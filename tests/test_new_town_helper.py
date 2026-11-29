@@ -702,8 +702,9 @@ def laserfiche_pages() -> list:
     and the portal's browser check for a file."""
     home = (SAVED / "home_civicplus.html").read_text().replace(
         "</body>", '<a href="/129/Agendas">Agendas &amp; Minutes</a></body>')
+    # Rockport's page also links the agendas' copies on its own site (relative links, so on this test's site).
     agendas = ('<a href="https://portal.laserfiche.com/Portal/Browse.aspx?id=170445&amp;repo=r-013b6fdc">'
-               'Meeting Minutes</a>')
+               'Meeting Minutes</a>' + (FIXTURES / "rockport_agendas_page.html").read_text())
     check = Page((FIXTURES / "laserfiche_browser_check.html").read_bytes(), status=403,
                  headers={"cf-mitigated": "challenge"})
     return [(r"/129/Agendas$", Page(agendas, BASE + "/129/Agendas")),
@@ -721,9 +722,10 @@ def test_helper_finds_a_laserfiche_repository_the_agendas_page_links(tmp_path, n
         "https://portal.laserfiche.com/Portal/ElectronicFile.aspx?docid=372328&repo=r-013b6fdc"]
     text = (out / "config" / "beverly.toml").read_text()
     table = tomllib.loads(text)["laserfiche_meetings"]
-    assert {k: table[k] for k in ("portal_url", "repository", "page_url", "download")} == {
+    assert {k: table[k] for k in ("portal_url", "repository", "page_url", "download", "copies_from")} == {
         "portal_url": "https://portal.laserfiche.com/Portal/", "repository": "r-013b6fdc",
-        "page_url": f"{BASE}/129/Agendas", "download": False}
+        "page_url": f"{BASE}/129/Agendas", "download": False, "copies_from": [f"{BASE}/129/Agendas"]}
+    assert any(a.what == "Laserfiche repository" and "also posted on this page" in a.answer for a in town.answers)
     # The boards the newest entries name, the most first.
     assert list(table["bodies"])[:2] == ["Select Board", "Planning Board"]
     # The town's own name is taken off: "Meeting Minutes Rockport Affordable Housing Trust" is the Trust's.

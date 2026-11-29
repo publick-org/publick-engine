@@ -469,7 +469,7 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
         for url in list(dict.fromkeys(linked))[:LASERFICHE_PAGES]:
             response = try_get(client, url)
             if response is not None and (found := laserfiche.links_on(response.text)):
-                page_url = url
+                page, page_url = response.text, url
                 break
     if not found:
         return
@@ -506,10 +506,15 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
             checked = True
         except FetchError:
             checked = None
-    town.site["laserfiche"] = {**settings, "names": [e["name"] for e in named], "browser_check": checked}
+    # The page linking the repository may post the same files on the town's own site (Rockport's agendas).
+    on_page = laserfiche.copies(page, page_url)
+    copied = sum(1 for e in named if laserfiche.copy_of(e["name"], on_page))
+    town.site["laserfiche"] = {**settings, "names": [e["name"] for e in named], "browser_check": checked,
+                               "copies": copied}
     town.found(1, "Laserfiche repository", f"{len(named)} of the newest agendas and minutes named with their meeting's "
                f"date, the newest filed {max(e['created'] for e in named)[:10]}"
-               + ("; a file asked for answered with a browser check" if checked else ""), page_url)
+               + ("; a file asked for answered with a browser check" if checked else "")
+               + (f"; {copied} of them also posted on this page, on the {town.kind}'s own site" if copied else ""), page_url)
 
 
 def laserfiche_bodies(names: list[str], town: str, least: int = MIN_MEETINGS, most: int = 40) -> list[tuple[str, int]]:
@@ -1363,11 +1368,14 @@ def config_laserfiche(c: Config, town: NewTown, since: date) -> None:
             source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}", since=since.isoformat())
     if found["browser_check"]:
         c.comment("The portal answers a request for a file with a browser check, never worked around: its agendas and "
-                  "minutes are linked, not saved, and get no summaries.")
+                  "minutes are linked, not saved, and get no summaries"
+                  + (", but for the copies the page below posts on the town's own site." if found.get("copies") else "."))
         c.set(download=False)
     elif found["browser_check"] is None:
         c.fill_in(1, "whether the portal gives a file for download: the helper couldn't tell. If it answers with a "
                   "browser check, set download = false.")
+    if found.get("copies"):
+        c.set(copies_from=[found["page_url"]])
     c.fill_in(5, "exclude_pattern, for entries whose names say agenda or minutes but aren't a board's meeting's.")
     c.header("[laserfiche_meetings.bodies]")
     c.fill_in(5, "each name the entries give (by how many of the newest have it) mapped to the board's name as the "

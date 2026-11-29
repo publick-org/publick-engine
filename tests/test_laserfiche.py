@@ -2,7 +2,8 @@
 portal.laserfiche.com. Run offline against the portal's saved answers to its search
 (tests/fixtures/laserfiche_*.json, saved 2026-11-29: the first 200 entries named "*Minutes*" and the first
 100 named "*Agenda*", the most recently modified first) and its browser check, as it answers a request for
-a file (tests/fixtures/laserfiche_browser_check.html)."""
+a file (tests/fixtures/laserfiche_browser_check.html); and the town's Agendas page, which links copies of the
+agendas on its own website (tests/fixtures/rockport_agendas_page.html, trimmed to those links)."""
 
 import copy
 import json
@@ -18,6 +19,7 @@ from pipeline.http import FetchError
 
 PORTAL = "https://portal.laserfiche.com/Portal/"
 SEARCH = "https://portal.laserfiche.com/Portal/SearchService.aspx/GetSearchListing"
+AGENDAS_PAGE = "https://www.rockportma.gov/129/Agendas"
 SETTINGS = {
     "portal_url": PORTAL,
     "repository": "r-013b6fdc",
@@ -103,7 +105,11 @@ class FakePortal:
 
     def get(self, url):
         self.request_count += 1
+        if url == AGENDAS_PAGE:
+            return Response((FIXTURES / "rockport_agendas_page.html").read_bytes(), url=url)
         self.files.append(url)
+        if url.startswith("https://www.rockportma.gov/DocumentCenter/View/"):
+            return Response(self.pdf + f"\n% {url}\n".encode(), url=url)
         assert url.startswith(f"{PORTAL}ElectronicFile.aspx?docid=") and url.endswith("&repo=r-013b6fdc")
         if self.refuse:
             raise FetchError(f"{url}: HTTP 403", 403)
@@ -215,12 +221,31 @@ def test_addresses():
     ({"exclude_pattern": "("}, "isn't a regular expression"),
     ({"max_pages_per_run": 0}, "max_pages_per_run must be"),
     ({"download": "no"}, "download must be true or false"),
+    ({"copies_from": "https://www.rockportma.gov/129/Agendas"}, "copies_from must be a list"),
+    ({"copies_from": ["www.rockportma.gov/129/Agendas"]}, "copies_from must be a list"),
 ])
 def test_check(change, message):
     with pytest.raises(SystemExit, match=message):
         laserfiche.check({"slug": "rockport-ma", "laserfiche_meetings": {**SETTINGS, **change}})
 
 
+
+
+def test_an_entrys_copy_on_the_towns_website():
+    found = laserfiche.copies((FIXTURES / "rockport_agendas_page.html").read_text(), AGENDAS_PAGE)
+    base = "https://www.rockportma.gov/DocumentCenter/View/"
+    # By its name, whatever its case and punctuation; a revised agenda is its own link.
+    assert laserfiche.copy_of("Planning Board Agenda 12-3-2026 630pm (PDF)", found) == \
+        base + "6505/Planning-Board-Agenda-12-3-2026-630pm-PDF"
+    revised = laserfiche.copy_of("Board of Library Trustees Agenda 11-30-26 6pm REVISED (PDF)", found)
+    assert revised.startswith(base) and "REVISED" in revised
+    assert revised != laserfiche.copy_of("Board of Library Trustees Agenda 11-30-26 6pm (PDF)", found)
+    # Else by its kind, day and board, where the page has one such link, and not where it has two.
+    assert laserfiche.copy_of("Planning Board Agenda 12-3-2026 (PDF)", found) == base + "6505/Planning-Board-Agenda-12-3-2026-630pm-PDF"
+    assert laserfiche.copy_of("Board of Library Trustees Agenda 11-30-26", found) is None
+    # A link off the town's site isn't its copy.
+    assert laserfiche.copies('<a href="https://elsewhere.example/a.pdf">Select Board Agenda 12-1-26</a>', AGENDAS_PAGE) == \
+        {"names": {}, "meetings": {}}
 
 
 # ---- Collecting ---------------------------------------------------------------------
@@ -421,6 +446,36 @@ def test_a_browser_check_on_a_download_is_never_worked_around(config, tmp_path):
     assert status["downloads_blocked"] is None and status["documents_added"] > 0
 
 
+def test_agendas_the_portal_wont_give_are_saved_from_the_towns_website(config, tmp_path):
+    client = FakePortal()
+    status = fetch_laserfiche_meetings.run(rockport(config, copies_from=[AGENDAS_PAGE]), client, tmp_path, now=NOW)
+    # download = false: nothing asked of the portal, the town's copies instead; its minutes have none, and are linked.
+    assert client.files and all(u.startswith("https://www.rockportma.gov/DocumentCenter/View/") for u in client.files)
+    assert status["errors"] == [] and status["documents_added"] == len(client.files)
+    store = load(tmp_path)
+    planning = store["laserfiche-2026-12-03-planning-board"]["agendas"][0]
+    assert planning["source_url"] == "https://www.rockportma.gov/DocumentCenter/View/6505/Planning-Board-Agenda-12-3-2026-630pm-PDF"
+    assert planning["copy_of"] == viewer("372539") and planning["entry_id"] == "372539"
+    assert planning["posted_on"] == "the Town of Rockport website" and planning["has_text"]
+    # The newest filed agenda's copy: the revised one.
+    trustees = store["laserfiche-2026-11-30-board-of-library-trustees"]["agendas"]
+    assert len(trustees) == 1 and "REVISED" in trustees[0]["source_url"]
+    assert not any(m.get("minutes") for m in store.values())
+    # The next run asks for none of them again.
+    again = FakePortal()
+    fetch_laserfiche_meetings.run(rockport(config, copies_from=[AGENDAS_PAGE]), again, tmp_path, now=NOW + timedelta(days=1))
+    assert again.files == []
+
+
+def test_after_a_browser_check_the_towns_copies_are_saved_instead(config, tmp_path):
+    client = FakePortal(checks=True)
+    status = fetch_laserfiche_meetings.run(rockport(config, download=True, copies_from=[AGENDAS_PAGE]), client, tmp_path,
+                                           now=NOW)
+    portal = [u for u in client.files if u.startswith(PORTAL)]
+    assert len(portal) == 1 and status["downloads_blocked"]
+    assert status["documents_added"] == len(client.files) - 1 > 0
+
+
 def test_a_browser_check_on_the_search_stops_the_run(config, tmp_path):
     with pytest.raises(fetch_laserfiche_meetings.Blocked, match="browser check"):
         fetch_laserfiche_meetings.run(config, FakePortal(search_checks=True), tmp_path, now=NOW)
@@ -454,6 +509,7 @@ def rockport_site(tmp_path_factory):
     town["sections"] = [s for s in town["sections"] if s["slug"] in ("meetings", "about")]
     for table in ("seeclickfix", "permits", "finance", "schools", "housing", "labor", "freshness", "storage"):
         town.pop(table, None)
+    town["laserfiche_meetings"]["copies_from"] = [AGENDAS_PAGE]
     data_dir = tmp_path_factory.mktemp("rockport-data")
     fetch_laserfiche_meetings.run(town, FakePortal(), data_dir, now=NOW)
     with pytest.MonkeyPatch.context() as mp:
@@ -477,7 +533,10 @@ def test_site_links_the_minutes_on_the_portal(rockport_site):
     assert "The minutes are posted on the town's records portal" in page
     assert "The portal doesn't let this site download a copy, so they aren't summarized here" in page
     assert "known from its agendas and minutes in the Town of Rockport's records portal (Laserfiche)" in page
-    assert "A copy of the agenda wasn't saved here. It is on the town's records portal" in page
+    # Its agenda saved from the town's website; one the website has no copy of is linked on the portal.
+    assert "Agenda posted on the Town of Rockport website (PDF" in page and "Saved copy" in page
     assert "on the Town of Rockport calendar" not in page and "Not listed on" not in page and "town website" not in page
+    linked = read(rockport_site, "meetings/2026-10-13-council-on-aging")
+    assert "A copy of the agenda wasn't saved here. It is on the town's records portal" in linked
     waiting = read(rockport_site, "meetings/2026-11-17-select-board")
     assert "Minutes haven't been posted on the town's records portal yet" in waiting

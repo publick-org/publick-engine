@@ -33,7 +33,15 @@ browser opens without signing in. Its file is at ElectronicFile.aspx?docid=<entr
 The portal at portal.laserfiche.com answers a request for a file with a browser check (Cloudflare's,
 HTTP 403 with cf-mitigated: challenge), though its search answers: Publick never works around one
 (pipeline/http.py), so there the agendas and minutes are linked, not saved (download = false, or the
-reader finds out and stops asking for a while: pipeline/fetch_laserfiche_meetings.py). Rockport's
+reader finds out and stops asking for a while: pipeline/fetch_laserfiche_meetings.py).
+
+A town can post the same files on its own website as well: Rockport's Agendas page links each agenda's
+PDF in its CivicPlus Document Center ("Planning Board Agenda 12-3-2026 630pm (PDF)", the entry's name),
+served as any page of the site is. [laserfiche_meetings] copies_from names such pages: a link on one,
+on the page's own site, is an entry's copy when its label is the entry's name (letters and figures,
+any case), or else the only link there of the same kind, day and board. A copy is saved where the
+portal's file isn't (copies). Rockport posts its minutes only in the repository, so only its agendas
+have copies. Rockport's
 portal gives a page of up to 100 entries a request, and sorts by either date. The portal's
 robots.txt redirects to its error page ("You must specify a repository"): it has no rules.
 
@@ -48,6 +56,7 @@ from datetime import datetime
 from urllib.parse import urlencode, urlsplit
 
 from pipeline import dates
+from pipeline.linkpage import links_in
 from pipeline.meeting_names import find_board, parse_name, words
 
 SOURCE = "laserfiche"
@@ -147,6 +156,44 @@ def page_url(settings: dict) -> str:
 def links_on(page: str) -> list[tuple[str, str]]:
     """The Laserfiche portals and repositories a page links: (portal address, repository), each once."""
     return list(dict.fromkeys((m.group(1), m.group(2)) for m in LINK.finditer(page)))
+
+
+# ---- Copies on the town's website ---------------------------------------------------------
+
+def normal(name: str) -> str:
+    """A name's letters and figures, in lower case, for matching an entry to a link's label."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", plain(name).lower()).split())
+
+
+def meeting_key(name: str) -> tuple | None:
+    """What a name says of its document, whatever the board's name maps to: its kind, day and board's words."""
+    kind, day = kind_of(plain(name)), dates.find_date(plain(name))
+    return (kind, day.isoformat(), normal(board_words(name))) if kind and day else None
+
+
+def copies(page: str, page_url: str) -> dict:
+    """The agendas and minutes a page of the town's own website links (copies_from), on its own site: each link's
+    address by its label's normal() name, and by its meeting_key, a list of them."""
+    host = urlsplit(page_url).hostname
+    found = {"names": {}, "meetings": {}}
+    for link in links_in(page, page_url):
+        if urlsplit(link["url"]).hostname != host or not (key := meeting_key(link["text"])):
+            continue
+        found["names"].setdefault(normal(link["text"]), link["url"])
+        found["meetings"].setdefault(key, [])
+        if link["url"] not in found["meetings"][key]:
+            found["meetings"][key].append(link["url"])
+    return found
+
+
+def copy_of(name: str, found: dict) -> str | None:
+    """The address of an entry's copy: the link labelled with its name, or else the only link of its kind, day and
+    board; None if there's none, or several."""
+    exact = found["names"].get(normal(name))
+    if exact:
+        return exact
+    same = found["meetings"].get(meeting_key(name)) or []
+    return same[0] if len(same) == 1 else None
 
 
 # ---- An entry's name ----------------------------------------------------------------------
@@ -260,3 +307,7 @@ def check(config: dict) -> None:
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
     if not isinstance(settings.get("download", True), bool):
         raise SystemExit(f"{where}: download must be true or false.")
+    pages = settings.get("copies_from", [])
+    if not (isinstance(pages, list) and all(isinstance(u, str) and re.match(r"https://[\w.-]+/", u) for u in pages)):
+        raise SystemExit(f'{where}: copies_from must be a list of the town\'s pages that link copies of its agendas or '
+                         'minutes, like ["https://www.rockportma.gov/129/Agendas"].')
