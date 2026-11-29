@@ -700,14 +700,16 @@ class FakePortalClient(FakeClient):
 def laserfiche_pages() -> list:
     """Beverly's pages, its homepage linking an Agendas page that links a Laserfiche repository, as Rockport's does,
     and the portal's browser check for a file."""
+    # Linked by a button with no text of its own, as Rockport's homepage links its Agendas & Minutes page, which
+    # redirects to /129/Agendas.
     home = (SAVED / "home_civicplus.html").read_text().replace(
-        "</body>", '<a href="/129/Agendas">Agendas &amp; Minutes</a></body>')
+        "</body>", '<a href="/129/Agendas-Minutes" class="fancyButton"><img src="/ImageRepository/a.png" alt=""></a></body>')
     # Rockport's page also links the agendas' copies on its own site (relative links, so on this test's site).
     agendas = ('<a href="https://portal.laserfiche.com/Portal/Browse.aspx?id=170445&amp;repo=r-013b6fdc">'
                'Meeting Minutes</a>' + (FIXTURES / "rockport_agendas_page.html").read_text())
     check = Page((FIXTURES / "laserfiche_browser_check.html").read_bytes(), status=403,
                  headers={"cf-mitigated": "challenge"})
-    return [(r"/129/Agendas$", Page(agendas, BASE + "/129/Agendas")),
+    return [(r"/129/Agendas-Minutes$", Page(agendas, BASE + "/129/Agendas")),
             (r"portal\.laserfiche\.com/Portal/ElectronicFile\.aspx\?docid=372328&repo=r-013b6fdc$", check)] + city_pages(home)
 
 

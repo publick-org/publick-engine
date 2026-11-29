@@ -464,12 +464,15 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
     found = laserfiche.links_on(page)
     if not found:
         host = urlsplit(page_url).hostname
-        linked = [link["url"] for link in links_in(page, page_url)
-                  if AGENDAS_LINK.search(link["text"]) and urlsplit(link["url"]).hostname == host]
+        # By its label, or by its address where its label isn't text (a CivicPlus homepage's button:
+        # /129/Agendas-Minutes).
+        linked = [link["url"] for link in links_in(page, page_url) if urlsplit(link["url"]).hostname == host
+                  and (AGENDAS_LINK.search(link["text"]) or AGENDAS_LINK.search(urlsplit(link["url"]).path.replace("-", " ")))]
         for url in list(dict.fromkeys(linked))[:LASERFICHE_PAGES]:
             response = try_get(client, url)
             if response is not None and (found := laserfiche.links_on(response.text)):
-                page, page_url = response.text, url
+                # Where it leads, if it redirects (/129/Agendas-Minutes to /129/Agendas).
+                page, page_url = response.text, getattr(response, "url", None) or url
                 break
     if not found:
         return
@@ -514,7 +517,7 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
     town.found(1, "Laserfiche repository", f"{len(named)} of the newest agendas and minutes named with their meeting's "
                f"date, the newest filed {max(e['created'] for e in named)[:10]}"
                + ("; a file asked for answered with a browser check" if checked else "")
-               + (f"; {copied} of them also posted on this page, on the {town.kind}'s own site" if copied else ""), page_url)
+               + (f"; {copied} of them also posted on this page, on its own website" if copied else ""), page_url)
 
 
 def laserfiche_bodies(names: list[str], town: str, least: int = MIN_MEETINGS, most: int = 40) -> list[tuple[str, int]]:
