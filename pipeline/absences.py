@@ -98,7 +98,8 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
     {"reason": "not_collected"}: no source this site reads carries this board's minutes; for a meeting
     from a school district's website or portal, with its source, address and name, where they may be;
     {"reason": "before", "since": date}: before the date this site collects minutes from;
-    {"reason": "linked", "url": ...}: the city links the minutes, and no copy is saved yet;
+    {"reason": "linked", "url": ...}: the city links the minutes, and no copy is saved yet ("copies": False
+    where its source saves none: [<source>_meetings] download = false);
     {"reason": "not_posted", "days": n, "source": ..., "url": ..., "name": ...}: not posted yet, n days
     after the meeting; for a school district's website, its address and name, from the listing there (a
     meeting combined with the city calendar's has the calendar's own)."""
@@ -118,7 +119,9 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
     if m["date"] < since:
         return {"reason": "before", "since": since}
     if m.get("minutes_url"):
-        return {"reason": "linked", "url": m["minutes_url"]}
+        # A source that saves no copies (a Laserfiche portal that answers a download with a browser check) says so.
+        kept = config.get(f"{source}_meetings", {}).get("download", True) if source in SCHOOL_SOURCES else True
+        return {"reason": "linked", "url": m["minutes_url"], **({} if kept else {"copies": False})}
     gap = {"reason": "not_posted", "days": (today - date.fromisoformat(m["date"])).days, "source": source}
     if source in SCHOOL_SOURCES:
         where = listing_in(m, source)

@@ -478,8 +478,8 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
     entries = []
     for name in laserfiche.NAMES:
         try:
-            listed, _ = laserfiche.entries(client.post_json(laserfiche.search_url(settings),
-                                                            laserfiche.search_body(settings, name, 0)).json())
+            listed, _, _ = laserfiche.entries(client.post_json(laserfiche.search_url(settings),
+                                                               laserfiche.search_body(settings, name, 0)).json())
         except BrowserCheck:
             town.note(1, f"{page_url} links a Laserfiche repository ({repository} on {portal}), but its search answered "
                       "with a browser check; never work around it.")
@@ -494,12 +494,14 @@ def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
         town.note(1, f"{page_url} links a Laserfiche repository ({repository} on {portal}), but its search found no "
                   "agendas or minutes named with their meeting's date.")
         return
-    minutes = next((e for e in named if laserfiche.kind_of(laserfiche.plain(e["name"])) == "minutes"), None)
+    # One PDF asked for: a browser check says to set download = false; a PDF, that it isn't needed; anything else
+    # (a sign-in page, an error), that the helper couldn't tell.
+    pdf = next((e for e in named if e["extension"] == "pdf"), None)
     checked = None
-    if minutes:
+    if pdf:
         try:
-            response = client.get(laserfiche.file_url(settings, minutes["id"]))
-            checked = is_browser_check(response) or not response.content.startswith(b"%PDF")
+            response = client.get(laserfiche.file_url(settings, pdf["id"]))
+            checked = True if is_browser_check(response) else False if response.content.startswith(b"%PDF") else None
         except BrowserCheck:
             checked = True
         except FetchError:
@@ -1315,7 +1317,7 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
     if "laserfiche" in site:
         config_laserfiche(c, town, since)
     if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
-                                                         "wordpress")):
+                                                         "wordpress", "laserfiche")):
         c.table("archive", "Minutes from the city's Archive Center. Minutes for meetings on or after minutes_since are "
                 "collected.", index="Archive.aspx", minutes_since=since.isoformat())
         c.fill_in(5, "[archive.aliases], the Archive Center's collection names for boards the calendar names otherwise.")

@@ -725,13 +725,25 @@ def test_helper_finds_a_laserfiche_repository_the_agendas_page_links(tmp_path, n
         "portal_url": "https://portal.laserfiche.com/Portal/", "repository": "r-013b6fdc",
         "page_url": f"{BASE}/129/Agendas", "download": False}
     # The boards the newest entries name, the most first.
-    assert list(table["bodies"])[:2] == ["Planning Board", "Select Board"]
+    assert list(table["bodies"])[:2] == ["Select Board", "Planning Board"]
     # The town's own name is taken off: "Meeting Minutes Rockport Affordable Housing Trust" is the Trust's.
     names = [e["name"] for f in ("laserfiche_minutes_1.json", "laserfiche_agendas_1.json")
              for e in laserfiche.entries(json.loads((FIXTURES / f).read_text()))[0]]
-    assert ("Affordable Housing Trust", 3) in new_town.laserfiche_bodies(names, "Rockport")
+    beverly, rockport = (dict(new_town.laserfiche_bodies(names, town)) for town in ("Beverly", "Rockport"))
+    assert "Rockport Affordable Housing Trust" in beverly and "Rockport Affordable Housing Trust" not in rockport
+    assert rockport["Affordable Housing Trust"] == beverly["Affordable Housing Trust"] + beverly["Rockport Affordable Housing Trust"]
     assert "To fill in: each name the entries give" in text
     assert {"label": "Agendas and minutes (Laserfiche)", "file": "meetings/laserfiche_status.json", "max_days": 2} in \
         tomllib.loads(text)["freshness"]["sources"]
     monkeypatch.setattr(config_mod, "CONFIG_DIR", out / "config")
     assert config_mod.load_config("beverly")["laserfiche_meetings"]["download"] is False
+
+
+def test_helper_says_when_it_cant_tell_whether_the_portal_gives_files(tmp_path, network):
+    """A sign-in page or an error for the file asked for isn't a browser check: download is left for a person."""
+    pages = [(p, Page("<html>Sign in</html>", status=200) if "ElectronicFile" in p else page) for p, page in laserfiche_pages()]
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY)
+    assert new_town.run(town, FakePortalClient(pages), network, tmp_path / "beverly-ma", checks=False) == 0
+    text = (tmp_path / "beverly-ma" / "config" / "beverly.toml").read_text()
+    assert "download" not in tomllib.loads(text)["laserfiche_meetings"]
+    assert "To fill in: whether the portal gives a file for download" in text

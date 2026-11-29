@@ -7,8 +7,9 @@ every board's agendas and minutes in repository r-013b6fdc, and links its folder
 Minutes page. Its folders can't be browsed without signing in, but the portal's search
 (SearchService.aspx/GetSearchListing, a POST of a JSON body) answers anyone. Each [laserfiche_meetings]
 `names` is a pattern the entries' names are searched with ({LF:Name="Meeting Minutes*"}): the answer
-lists each matching entry's id, name and extension, its page count and size, and its "Date created"
-(CreationDate, "11/24/2026 7:12:46 PM", when it was filed, not when the meeting was), newest first.
+lists each matching entry's id, name and extension, its page count and size, its "Date created"
+(CreationDate, "11/24/2026 7:12:46 PM", when it was filed, not when the meeting was) and its "Date
+modified" (LastModified: an entry renamed, or its file replaced), the most recently modified first.
 Rockport's entries have no template or fields, so the meeting is read from the name, as the clerk
 wrote it:
 
@@ -19,17 +20,21 @@ wrote it:
   "Planning-Board-Agenda-9-17-2026-630pm (PDF)"               a name with dashes for its spaces
 
 A name is a meeting's minutes when it says "minutes", and its agenda when it says "agenda" (or
-"posting"); its date is the first in it; its time ("6pm", "630pm", "1030am", "4:30 pm") the one
-after; its board, the longest of [laserfiche_meetings.bodies] it names, else `body`. A name with no
+"posting"); its date is the first in it; its time ("6pm", "630pm", "1030am", "4:30 pm", "630p") the
+one after; its board, the longest of [laserfiche_meetings.bodies] it names, else `body`. A name with no
 date, kind or board is reported, not guessed at. A meeting is one board's on one day; where it has
 more than one agenda (a revised one), or more than one file of minutes, the newest filed is linked.
+Two agendas of a board's day that give different times, neither saying it's revised (amended,
+updated, corrected), are two meetings. Minutes of an executive session ("Meeting Minutes Select Board
+10-6-2026 Executive Session") are linked with the day's meeting, not taken for its minutes.
 
 Each entry is linked at its viewer (DocView.aspx?id=<entry>&repo=<repository>), which a reader's
 browser opens without signing in. Its file is at ElectronicFile.aspx?docid=<entry>&repo=<repository>.
 The portal at portal.laserfiche.com answers a request for a file with a browser check (Cloudflare's,
 HTTP 403 with cf-mitigated: challenge), though its search answers: Publick never works around one
 (pipeline/http.py), so there the agendas and minutes are linked, not saved (download = false, or the
-reader finds out and stops asking for a while: pipeline/fetch_laserfiche_meetings.py). The portal's
+reader finds out and stops asking for a while: pipeline/fetch_laserfiche_meetings.py). Rockport's
+portal gives a page of up to 100 entries a request, and sorts by either date. The portal's
 robots.txt redirects to its error page ("You must specify a repository"): it has no rules.
 
 This module has the parts that need no network or storage; the run is
@@ -51,6 +56,9 @@ SEARCH = "SearchService.aspx/GetSearchListing"
 PAGE_SIZE = 100
 # The names searched for, by default: every entry whose name says it's minutes or an agenda.
 NAMES = ("*Minutes*", "*Agenda*")
+# Words that say an agenda replaces one filed before for the same meeting.
+REVISED = re.compile(r"\b(?:revised|amended|updated|corrected)\b", re.I)
+EXECUTIVE = re.compile(r"\bexecutive\s+session\b", re.I)
 # A link to a repository on a Laserfiche portal (Browse.aspx?id=...&repo=r-013b6fdc, Welcome.aspx?repo=...),
 # its address up to the portal's folder, and the repository's name.
 LINK = re.compile(r"""(https://[\w.-]+/(?:Portal|WebLink)/)(?:Browse|Welcome|DocView|Search)\.aspx\?[^"'<>\s]*?\brepo=([\w-]+)""",
@@ -79,29 +87,36 @@ def query(name: str) -> str:
 
 
 def search_body(settings: dict, name: str, start: int, size: int = PAGE_SIZE) -> dict:
-    """A page of a search's entries, the newest filed first."""
+    """A page of a search's entries, the most recently modified first."""
     return {"repoName": settings["repository"], "searchSyn": query(name), "searchUuid": "",
-            "sortColumn": "CreationDate", "startIdx": start, "endIdx": start + size, "getNewListing": True,
+            "sortColumn": "LastModified", "startIdx": start, "endIdx": start + size, "getNewListing": True,
             "sortOrder": 2, "displayInGridView": False}
 
 
-def entries(answer: dict) -> tuple[list[dict], int]:
-    """A page of a search's documents, each its id, name, extension and when it was filed (ISO, as the portal
-    gives it, in the town's time); and how many entries the search found. A folder or a shortcut isn't a
-    document, and is left out."""
+def entries(answer: dict) -> tuple[list[dict], int, int]:
+    """A page of a search's documents, each its id, name, extension, when it was filed and when last modified
+    (ISO, as the portal gives them, in the town's time; "" where it gives none); how many results the page
+    has, documents or not; and how many entries the search found. A folder or a shortcut isn't a document,
+    and is left out."""
     data = answer.get("data") or {}
     if data.get("failed"):
         raise ValueError(data.get("errMsg") or "the search failed")
     columns = [c.get("name") for c in data.get("columns") or []]
+    results = data.get("results") or []
+
+    def column(row: list, name: str) -> str:
+        at = columns.index(name) if name in columns else -1
+        return str(row[at]) if 0 <= at < len(row) else ""
+
     found = []
-    for item in data.get("results") or []:
+    for item in results:
         if not item.get("isEdoc") or not item.get("entryId"):
             continue
         row = item.get("data") or []
-        created = row[columns.index("CreationDate")] if "CreationDate" in columns and len(row) > columns.index("CreationDate") else ""
         found.append({"id": str(item["entryId"]), "name": " ".join(str(item.get("name") or "").split()),
-                      "extension": str(item.get("extension") or "").lower(), "created": created_at(created)})
-    return found, int(data.get("hitCount") or 0)
+                      "extension": str(item.get("extension") or "").lower(),
+                      "created": created_at(column(row, "CreationDate")), "modified": created_at(column(row, "LastModified"))})
+    return found, len(results), int(data.get("hitCount") or 0)
 
 
 def created_at(value: str) -> str:
@@ -182,9 +197,9 @@ def excluded(name: str, settings: dict) -> bool:
 
 
 def parse_entry(entry: dict, settings: dict) -> dict | None:
-    """An entry's meeting, from its name: its kind ("agenda" or "minutes"), date, board, start time (an
-    agenda's), and, for an agenda, the meeting's status and whether it's a special meeting. None for a name
-    without a date, kind or board (or one exclude_pattern leaves out)."""
+    """An entry's meeting, from its name: its kind ("agenda" or "minutes"), date, board, start time, whether it's
+    a special meeting, a revised agenda, or an executive session's, and, for an agenda, the meeting's status.
+    None for a name without a date, kind or board (or one exclude_pattern leaves out)."""
     name = plain(entry["name"])
     if excluded(name, settings):
         return None
@@ -196,10 +211,10 @@ def parse_entry(entry: dict, settings: dict) -> dict | None:
     if not body:
         return None
     found = parse_name(dates.without_dates(name), [body], {})
-    return {"kind": kind, "date": day[0].day.isoformat(), "body": body,
-            "start_time": start_time(rest) if kind == "agenda" else None,
+    return {"kind": kind, "date": day[0].day.isoformat(), "body": body, "start_time": start_time(rest),
             "status": found["status"] if kind == "agenda" else None,
-            "special": "special" in words(board_words(name)).split()}
+            "special": "special" in words(board_words(name)).split(),
+            "revised": bool(REVISED.search(name)), "executive": bool(EXECUTIVE.search(name))}
 
 
 # ---- The town's config --------------------------------------------------------------------

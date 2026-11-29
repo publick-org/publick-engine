@@ -1877,6 +1877,15 @@ msgstr ""
 "No se guardó aquí una copia de la agenda. Está en el <a href=\"%(url)s\">sitio web de la "
 "ciudad</a>."
 
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"A copy of the agenda wasn't saved here. It is on the <a href=\"%(url)s\">city's records "
+"portal</a>."
+msgstr ""
+"No se guardó aquí una copia de la agenda. Está en el <a href=\"%(url)s\">portal de documentos de "
+"la ciudad</a>."
+
 #. %(site)s is this website's name.
 #: site/templates/meeting.html
 #, python-format
@@ -8820,6 +8829,15 @@ msgstr ""
 "Las actas están <a href=\"%(url)s\">publicadas en el sitio web de la ciudad</a>. Todavía no se ha"
 " guardado una copia aquí."
 
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"The minutes are <a href=\"%(url)s\">posted on the city's records portal</a>. The portal doesn't "
+"let this site download a copy, so they aren't summarized here."
+msgstr ""
+"Las actas están <a href=\"%(url)s\">publicadas en el portal de documentos de la ciudad</a>. El "
+"portal no permite que este sitio descargue una copia, así que no se resumen aquí."
+
 #: site/templates/macros.html
 msgid ""
 "The minutes are a scanned document. A readable version of the full text will be added here; until"
@@ -9060,6 +9078,15 @@ msgid ""
 msgstr ""
 "Sabemos de esta reunión por sus <a href=\"%(url)s\">actas en el Centro de Archivos de la Ciudad "
 "de %(town)s</a>."
+
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"This meeting is known from its agendas and minutes in the City of %(town)s's records portal "
+"(Laserfiche), linked from <a href=\"%(url)s\">its website</a>."
+msgstr ""
+"Sabemos de esta reunión por sus agendas y actas en el portal de documentos de la Ciudad de "
+"%(town)s (Laserfiche), enlazado desde <a href=\"%(url)s\">su sitio web</a>."
 
 #: site/templates/meeting.html
 #, python-format
