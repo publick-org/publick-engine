@@ -180,7 +180,7 @@
 {% set about = namespace(notes=[]) %}
 {# Meetings known only from their documents, or from a school district's website, not from the city calendar. #}
 {% set district = m.source in ("drive", "finalsite", "page", "sharpschool", "diligent", "boardbook", "opengov", "ical", "schedule") %}
-{% set documents_only = m.source == "archive" or district %}
+{% set documents_only = m.source in ("archive", "laserfiche") or district %}
 <nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
   <ol>
     <li><a href="/meetings/">{{ _("Meetings") }}</a></li>
@@ -404,6 +404,7 @@
 {% elif source in ("diligent", "boardbook") %}{% set where_url, where = g.url, _("%(name)s meeting portal", name=g.name) %}
 {% elif source == "opengov" %}{% set where_url, where = g.url, _("state's Open Meetings portal") %}
 {% elif source == "meetingdocs" %}{% set where_url, where = g.url, _("city's events calendar") %}
+{% elif source == "laserfiche" %}{% set where_url, where = g.url, _("city's records portal") %}
 {% elif source == "agendacenter" %}{% set where_url, where = meeting_links.agenda_center, _("city's Agenda Center") %}
 {% elif source in ("civicclerk", "legistar", "primegov") %}{% set where_url, where = meeting_links.portal, _("city's meeting portal") %}
 {% elif source == "filelist" %}{% set where_url, where = meeting_links.documents_page, meeting_links.archive_name %}
@@ -413,6 +414,8 @@
 {% if g.reason == "not_posted" %}
 {# Translators: %(where)s is where the minutes would be posted, such as "city's Agenda Center"; %(num)s is a number of days. #}
 <p data-gap="not_posted">{% trans count=g.days, num=g.days | number, url=where_url, where=where %}Minutes haven't been posted on the <a href="{{ url }}">{{ where }}</a> yet, {{ num }} day after the meeting.{% pluralize %}Minutes haven't been posted on the <a href="{{ url }}">{{ where }}</a> yet, {{ num }} days after the meeting.{% endtrans %} {{ _("Minutes usually come out after the board approves them at a later meeting.") }}</p>
+{% elif g.reason == "linked" and g.get("copies") == false %}
+<p>{% trans url=g.url %}The minutes are <a href="{{ url }}">posted on the city's records portal</a>. The portal doesn't let this site download a copy, so they aren't summarized here.{% endtrans %}</p>
 {% elif g.reason == "linked" %}
 <p>{% trans url=g.url %}The minutes are <a href="{{ url }}">posted on the city website</a>. A copy hasn't been saved here yet.{% endtrans %}</p>
 {% elif g.reason == "before" %}
@@ -532,6 +535,8 @@
 {% elif district %}
 {# Translators: %(name)s is a school district, such as "Beverly Public Schools". #}
 <p>{% trans url=m.source_url, name=m.source_name %}Agenda not recorded here. It may be on the <a href="{{ url }}">{{ name }} website</a>.{% endtrans %}</p>
+{% elif (m.get("agenda_url") or m.documents_url) and m.source == "laserfiche" %}
+<p>{% trans url=m.get("agenda_url") or m.documents_url %}A copy of the agenda wasn't saved here. It is on the <a href="{{ url }}">city's records portal</a>.{% endtrans %}</p>
 {% elif m.get("agenda_url") or m.documents_url %}
 <p>{% trans url=m.get("agenda_url") or m.documents_url %}A copy of the agenda wasn't saved here. It is on the <a href="{{ url }}">city website</a>.{% endtrans %}</p>
 {% elif m.agenda_gap and m.agenda_gap.reason == "not_held" %}
@@ -605,6 +610,8 @@
 <p>{% trans url=m.minutes_doc.source_url, town=town.name %}This meeting is known from its <a href="{{ url }}">minutes in the City of {{ town }} Archive Center</a>.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "opengov" %}
 <p>{% trans url=m.source_url %}<a href="{{ url }}">This meeting on the state's Open Meetings portal</a>, where every public body in the state files its notices and minutes.{% endtrans %} {{ recorded }}</p>
+{% elif m.source == "laserfiche" %}
+<p>{% trans url=m.source_url, town=town.name %}This meeting is known from its agendas and minutes in the City of {{ town }}'s records portal (Laserfiche), linked from <a href="{{ url }}">its website</a>.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "meetingdocs" %}
 <p>{% trans url=m.source_url %}<a href="{{ url }}">This meeting on the city's events calendar</a>, where its agendas, minutes and recordings are posted.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "diligent" %}
