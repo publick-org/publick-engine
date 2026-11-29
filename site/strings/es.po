@@ -10180,6 +10180,10 @@ msgstr "calendario de eventos de la ciudad"
 msgid "city's meeting portal"
 msgstr "portal de reuniones de la ciudad"
 
+#: pipeline/meeting_sources.py site/templates/meeting.html
+msgid "city's records portal"
+msgstr "portal de documentos de la ciudad"
+
 #: pipeline/meeting_sources.py
 msgid "city's website"
 msgstr "sitio web de la ciudad"

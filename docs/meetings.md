@@ -211,6 +211,23 @@ exclude_pattern = '...' # entries to skip; include_pattern keeps only matching o
   agenda_category = "Meeting Agendas"
   minutes_category = "Meeting Minutes"
   ```
+- **A Laserfiche repository.** Rockport files every board's agendas and minutes in its repository on Laserfiche's public portal (`portal.laserfiche.com/Portal/`, repository `r-013b6fdc`), read by `[laserfiche_meetings]`, fetched by `pipeline.fetch_laserfiche_meetings` (`pipeline/laserfiche.py`). The repository's folders ask a visitor to sign in, but the portal's search (`SearchService.aspx/GetSearchListing`) answers anyone: each run searches for each of `names` (default `"*Minutes*"` and `"*Agenda*"`), a page of 100 entries at a time, newest filed first, back to two days before the newest entry the last run saw (on the first run, a month before `since`), at most `max_pages_per_run` (default 30) pages of each. The entries have no fields, so a meeting is read from the name, as the clerk wrote it: "Meeting Minutes Select Board 10-6-2026 (PDF)" is the Select Board's minutes of October 6, "Select Board Agenda 12-1-26 6pm (PDF)" its agenda for December 1 at 6 PM, and "CANCELED" in an agenda's name cancels the meeting. Its board is the longest of `bodies` the name has, else `body`; a name with no date, kind or board is listed in the run's summary (`unrecognized`, `undated`), not guessed at. A board's day is one meeting, linking its newest filed agenda and minutes at the portal's viewer (`DocView.aspx`), which opens without signing in. With `download` (the default), each is saved too (`ElectronicFile.aspx`), newest meeting first, up to `max_documents_per_run` (default 60). Rockport's portal answers a download with a browser check (Cloudflare's), which Publick never works around: its table sets `download = false`, so its agendas and minutes are linked and not saved, and its meetings get no summaries. Without it, a run that meets a check stops downloading, and no file is asked for again for 30 days (`downloads_blocked` in `meetings/laserfiche_status.json`). `page_url`, the town's page that links the repository, is linked as where the town posts them.
+
+  ```toml
+  [laserfiche_meetings]
+  portal_url = "https://portal.laserfiche.com/Portal/"
+  repository = "r-013b6fdc"
+  page_url = "https://www.rockportma.gov/129/Agendas"
+  source_name = "Town of Rockport"
+  since = "2026-07-01"
+  download = false   # the portal answers a download with a browser check
+  # names = ["*Minutes*", "*Agenda*"]; exclude_pattern = '...'; max_pages_per_run = 30; max_documents_per_run = 60
+
+  [laserfiche_meetings.bodies]   # words in entries' names -> the site's boards
+  "Select Board" = "Select Board"
+  "Library Board of Trustees" = "Board of Library Trustees"
+  "Board of Library Trustees" = "Board of Library Trustees"
+  ```
 - **A library of minutes on a SharpSchool website.** Springfield Public Schools posts its School Committee's minutes in a document library on its SharpSchool website, a folder a year ("2026 Meeting Minutes"), read by `[sharpschool_meetings]`, fetched by `pipeline.fetch_sharpschool_meetings` (`pipeline/sharpschool.py`). `page_url` is the library's page. The page draws the library with a script that asks the site's content service (`/portal/svc/ContentItemSvc.asmx/GetItemList`) for a folder's items, posting the folder's id and the library's settings written in that script; each run reads the page for them, then the top folder and the folders whose names have a year from `since` on. A file is a meeting's minutes when its name starts with its date and says "Minutes": "09.10.26 Minutes Regular Meeting". The rest of the name is the meeting's kind, and a time at its end is its start ("03.30.26 Minutes Special Meeting 515" is 5:15 PM; an hour from 1 to 7 without "am" or "pm" is in the afternoon). Each meeting is recorded as the board named in `body`, so it's shown with the city's listing of it (by its time, or without one by its kind: special or not). Other files are reported in `meetings/sharpschool_status.json`; `exclude_pattern` leaves out files by name. A file changed in the library is saved as a new version when its content differs; at most `max_documents_per_run` (default 60) a run, newest meetings first.
 
   ```toml

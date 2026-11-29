@@ -28,6 +28,7 @@ pipeline/                   Python package
   fetch_proudcity_meetings.py     Daily: every board's meetings, agendas and minutes (a city's ProudCity website, what changed since the last run) -> data/meetings/
   fetch_wordpress_meetings.py     Daily: every board's meetings (a city's WordPress calendar, The Events Calendar), and their agendas and minutes (the site's document library, what changed since the last run) -> data/meetings/
   fetch_boardbook_meetings.py   Daily: a school board's meetings, agendas and minutes (its organization's page on BoardBook Premier) -> data/meetings/
+  fetch_laserfiche_meetings.py   Daily: every board's agendas and minutes (a town's Laserfiche repository, by the portal's search) -> data/meetings/
   fetch_sharpschool_meetings.py   Daily: a board's minutes (a library of them on a district's SharpSchool website) -> data/meetings/
   fetch_opengov_meetings.py    Daily: public bodies' meetings, agendas and minutes (Rhode Island's Open Meetings portal), and their
                             videos as a clerk's dockets on ClerkBase link them (clerkbase.py) -> data/meetings/

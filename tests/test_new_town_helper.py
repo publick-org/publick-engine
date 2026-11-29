@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civicplus, digest, new_town
+from pipeline import build_site, civicplus, digest, laserfiche, new_town
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -680,3 +680,58 @@ def test_a_catch_all_portal_category_gives_the_boards_its_meetings_name():
         event("Planning Board", "General"), event("Planning Board - Meeting Postponed", "General"),
         event("October 7, 2025", "General"), event("Finance Committee", "City Council")]}
     assert new_town.categories(town) == {"City Council": 1, "Board of Assessors": 2, "Planning Board": 2}
+
+
+class FakePortalClient(FakeClient):
+    """Also answers a Laserfiche portal's search, with Rockport's saved first pages of minutes and agendas."""
+
+    def __init__(self, pages: list):
+        super().__init__(pages)
+        self.searched = []
+
+    def post_json(self, url, body):
+        assert url == "https://portal.laserfiche.com/Portal/SearchService.aspx/GetSearchListing"
+        self.searched.append(body["searchSyn"])
+        saved_page = {'{LF:Name="*Minutes*"}': "laserfiche_minutes_1.json",
+                      '{LF:Name="*Agenda*"}': "laserfiche_agendas_1.json"}[body["searchSyn"]]
+        return Page((FIXTURES / saved_page).read_bytes(), url)
+
+
+def laserfiche_pages() -> list:
+    """Beverly's pages, its homepage linking an Agendas page that links a Laserfiche repository, as Rockport's does,
+    and the portal's browser check for a file."""
+    home = (SAVED / "home_civicplus.html").read_text().replace(
+        "</body>", '<a href="/129/Agendas">Agendas &amp; Minutes</a></body>')
+    agendas = ('<a href="https://portal.laserfiche.com/Portal/Browse.aspx?id=170445&amp;repo=r-013b6fdc">'
+               'Meeting Minutes</a>')
+    check = Page((FIXTURES / "laserfiche_browser_check.html").read_bytes(), status=403,
+                 headers={"cf-mitigated": "challenge"})
+    return [(r"/129/Agendas$", Page(agendas, BASE + "/129/Agendas")),
+            (r"portal\.laserfiche\.com/Portal/ElectronicFile\.aspx\?docid=372328&repo=r-013b6fdc$", check)] + city_pages(home)
+
+
+def test_helper_finds_a_laserfiche_repository_the_agendas_page_links(tmp_path, network, monkeypatch):
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY)
+    out = tmp_path / "beverly-ma"
+    client = FakePortalClient(laserfiche_pages())
+    assert new_town.run(town, client, network, out, checks=False) == 0 and not town.stopped
+    assert client.searched == ['{LF:Name="*Minutes*"}', '{LF:Name="*Agenda*"}']
+    # One file asked for, to see whether the portal gives it: a browser check, so the table says not to ask.
+    assert [u for u in client.urls if "ElectronicFile" in u] == [
+        "https://portal.laserfiche.com/Portal/ElectronicFile.aspx?docid=372328&repo=r-013b6fdc"]
+    text = (out / "config" / "beverly.toml").read_text()
+    table = tomllib.loads(text)["laserfiche_meetings"]
+    assert {k: table[k] for k in ("portal_url", "repository", "page_url", "download")} == {
+        "portal_url": "https://portal.laserfiche.com/Portal/", "repository": "r-013b6fdc",
+        "page_url": f"{BASE}/129/Agendas", "download": False}
+    # The boards the newest entries name, the most first.
+    assert list(table["bodies"])[:2] == ["Planning Board", "Select Board"]
+    # The town's own name is taken off: "Meeting Minutes Rockport Affordable Housing Trust" is the Trust's.
+    names = [e["name"] for f in ("laserfiche_minutes_1.json", "laserfiche_agendas_1.json")
+             for e in laserfiche.entries(json.loads((FIXTURES / f).read_text()))[0]]
+    assert ("Affordable Housing Trust", 3) in new_town.laserfiche_bodies(names, "Rockport")
+    assert "To fill in: each name the entries give" in text
+    assert {"label": "Agendas and minutes (Laserfiche)", "file": "meetings/laserfiche_status.json", "max_days": 2} in \
+        tomllib.loads(text)["freshness"]["sources"]
+    monkeypatch.setattr(config_mod, "CONFIG_DIR", out / "config")
+    assert config_mod.load_config("beverly")["laserfiche_meetings"]["download"] is False

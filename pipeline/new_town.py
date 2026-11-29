@@ -17,7 +17,12 @@ leaves the rest marked for a person:
    with The Events Calendar (tribe/events/v1 among the namespaces /wp-json/
    lists: a [wordpress_meetings] table of its event categories, those that
    name a kind of body taken, the others left commented out, for a person to
-   map). A site that answers
+   map). A Laserfiche repository the homepage links, or one of the pages it
+   links for agendas or minutes, is read too, by its portal's search: a
+   [laserfiche_meetings] table whose bodies are the boards its newest
+   agendas and minutes name, for a person to map, with download = false
+   where the portal answers a file's download with a browser check (one
+   file is asked for, to see). A site that answers
    with a browser check ("Just a moment...") stops here: Publick never works
    around one, and asks the town to allow its crawler. So does a meeting
    platform the engine doesn't read, since that reader is its own piece of
@@ -89,11 +94,13 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civicplus, dates, fetch_place, legistar, meeting_sources, primegov, proudcity, tribe, wordpress, wpdocs,
+    agendacenter, civicclerk, civicplus, dates, fetch_place, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
+    wordpress, wpdocs,
 )
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import pdf_has_text
 from pipeline.http import FetchError, PoliteClient, is_browser_check
+from pipeline.linkpage import links_in
 from pipeline.meeting_names import parse_name, words
 
 # Names Publick, with an address to write to, as BLS asks of automated requests.
@@ -134,6 +141,9 @@ CALENDAR_MONTHS = 6
 # one, and a calendar with a single hearing (Beverly's and Waltham's planning departments') is the
 # Agenda Center's business.
 MIN_MEETINGS = 2
+# The most of the homepage's links to its agendas or minutes read for a link to a Laserfiche repository.
+LASERFICHE_PAGES = 3
+AGENDAS_LINK = re.compile(r"\b(?:agendas?|minutes)\b", re.I)
 # Names a city's governing body goes by; the engine assumes "City Council" unless told otherwise.
 GOVERNING = ("City Council", "Town Council", "Board of Mayor and Aldermen", "Board of Aldermen", "Select Board",
              "Board of Selectmen", "Selectboard")
@@ -353,7 +363,8 @@ def find_platform(town: NewTown, client) -> None:
             # A calendar of community events only: not where the city's boards post their meetings.
             town.note(1, f"{base} has The Events Calendar, but none of its {len(found['categories'])} categories names a "
                       "kind of body, so it isn't taken for the city's meetings.")
-    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress")) and not any(c["chosen"] for c in site.get("calendars", [])):
+    find_laserfiche(town, client, page, home.url or town.url)
+    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche")) and not any(c["chosen"] for c in site.get("calendars", [])):
         by_hand = [n for n, mark in BY_HAND.items() if re.search(mark, page, re.I)]
         if by_hand:
             raise Stop(f"{town.url} has {', '.join(by_hand)}. The engine reads it, but the helper doesn't set it up: "
@@ -444,6 +455,71 @@ def read_primegov(client, name: str, today: date) -> list[dict]:
             return []
         found += [m for m in data if (m.get("dateTime") or "")[:10] >= since]
     return found
+
+
+def find_laserfiche(town: NewTown, client, page: str, page_url: str) -> None:
+    """A Laserfiche repository the homepage links, or one of the pages it links for agendas or minutes (Rockport's
+    Agendas page): its newest filed minutes and agendas, by the portal's search, and whether the portal gives a
+    file for download or answers with a browser check (as portal.laserfiche.com does), never worked around."""
+    found = laserfiche.links_on(page)
+    if not found:
+        host = urlsplit(page_url).hostname
+        linked = [link["url"] for link in links_in(page, page_url)
+                  if AGENDAS_LINK.search(link["text"]) and urlsplit(link["url"]).hostname == host]
+        for url in list(dict.fromkeys(linked))[:LASERFICHE_PAGES]:
+            response = try_get(client, url)
+            if response is not None and (found := laserfiche.links_on(response.text)):
+                page_url = url
+                break
+    if not found:
+        return
+    portal, repository = found[0]
+    settings = {"portal_url": portal, "repository": repository, "page_url": page_url}
+    entries = []
+    for name in laserfiche.NAMES:
+        try:
+            listed, _ = laserfiche.entries(client.post_json(laserfiche.search_url(settings),
+                                                            laserfiche.search_body(settings, name, 0)).json())
+        except BrowserCheck:
+            town.note(1, f"{page_url} links a Laserfiche repository ({repository} on {portal}), but its search answered "
+                      "with a browser check; never work around it.")
+            return
+        except (FetchError, ValueError) as e:
+            town.note(1, f"{page_url} links a Laserfiche repository ({repository} on {portal}), but its search didn't "
+                      f"answer ({e}).")
+            return
+        entries += listed
+    named = [e for e in entries if laserfiche.kind_of(laserfiche.plain(e["name"])) and dates.find_date(laserfiche.plain(e["name"]))]
+    if not named:
+        town.note(1, f"{page_url} links a Laserfiche repository ({repository} on {portal}), but its search found no "
+                  "agendas or minutes named with their meeting's date.")
+        return
+    minutes = next((e for e in named if laserfiche.kind_of(laserfiche.plain(e["name"])) == "minutes"), None)
+    checked = None
+    if minutes:
+        try:
+            response = client.get(laserfiche.file_url(settings, minutes["id"]))
+            checked = is_browser_check(response) or not response.content.startswith(b"%PDF")
+        except BrowserCheck:
+            checked = True
+        except FetchError:
+            checked = None
+    town.site["laserfiche"] = {**settings, "names": [e["name"] for e in named], "browser_check": checked}
+    town.found(1, "Laserfiche repository", f"{len(named)} of the newest agendas and minutes named with their meeting's "
+               f"date, the newest filed {max(e['created'] for e in named)[:10]}"
+               + ("; a file asked for answered with a browser check" if checked else ""), page_url)
+
+
+def laserfiche_bodies(names: list[str], town: str, least: int = MIN_MEETINGS, most: int = 40) -> list[tuple[str, int]]:
+    """The boards a Laserfiche repository's agendas and minutes name, by how many entries name each, with their
+    date, time, kind and the town's name taken off ("Meeting Minutes Rockport Affordable Housing Trust 10-14-2026
+    (PDF)" -> "Affordable Housing Trust"): those of at least `least` entries, at most `most` of them."""
+    counts: Counter = Counter()
+    for name in names:
+        board = re.sub(rf"^{re.escape(town)}\s+", "", laserfiche.board_words(name), flags=re.I).strip(" ,-–:")
+        if board:
+            counts[board] += 1
+    return [(name, n) for name, n in counts.most_common(most) if n >= least]
 
 
 def read_proudcity(client, base: str, today: date) -> list[str]:
@@ -849,7 +925,7 @@ def readers(config: dict) -> set[str]:
     meetings = config.get("meetings", {})
     return {k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings} | (
         {"civicplus"} if "calendar_feed" in meetings else set()) | ({"proudcity"} if "proudcity_meetings" in config else set()) | (
-        {"wordpress"} if "wordpress_meetings" in config else set())
+        {"wordpress"} if "wordpress_meetings" in config else set()) | ({"laserfiche"} if "laserfiche_meetings" in config else set())
 
 
 def closest_town(town: NewTown, network: Path) -> None:
@@ -876,7 +952,8 @@ def town_readers(town: NewTown) -> set[str]:
     return ({"agenda_center"} if "agenda_center" in site else set()) | (
         {"civicplus"} if any(c["chosen"] for c in site.get("calendars", [])) else set()) | (
         {"civicclerk"} if "civicclerk" in site else set()) | ({"legistar"} if "legistar" in site else set()) | ({"primegov"} if "primegov" in site else set()) | (
-        {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set())
+        {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set()) | (
+        {"laserfiche"} if "laserfiche" in site else set())
 
 
 # Meeting systems with an address of their own (not the city website's), which a town on them alone links to.
@@ -1100,6 +1177,9 @@ def config_text(town: NewTown, short: bool = False) -> Config:
         sources.append({"label": "Meetings (ProudCity)", "file": "meetings/proudcity_status.json", "max_days": 2})
     if "wordpress" in site:
         sources.append({"label": "Meetings (city website)", "file": "meetings/wordpress_status.json", "max_days": 2})
+    if "laserfiche" in site:
+        sources.append({"label": "Agendas and minutes (Laserfiche)", "file": "meetings/laserfiche_status.json",
+                        "max_days": 2})
     fr = shared(town, "freshness", "summary_grace_days")
     c.table("freshness", "How often each data source should update. Figures published monthly or yearly are judged by "
             "the engine, by the period they cover (pipeline/rhythms.py).",
@@ -1232,6 +1312,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_proudcity(c, town, since)
     if "wordpress" in site:
         config_wordpress(c, town, since)
+    if "laserfiche" in site:
+        config_laserfiche(c, town, since)
     if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
                                                          "wordpress")):
         c.table("archive", "Minutes from the city's Archive Center. Minutes for meetings on or after minutes_since are "
@@ -1267,6 +1349,28 @@ def config_proudcity(c: Config, town: NewTown, since: date) -> None:
     c.fill_in(5, "each name the titles begin with (by how many posts have it) mapped to the board's name as the "
               f"{town.kind} names it; leave out any that isn't a public body.")
     for name, n in proudcity_bodies(found["titles"], town.name):
+        c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
+
+
+def config_laserfiche(c: Config, town: NewTown, since: date) -> None:
+    """[laserfiche_meetings]: the repository, and its boards from the names its agendas and minutes give."""
+    found = town.site["laserfiche"]
+    c.table("laserfiche_meetings", f"Every board's agendas and minutes from the {town.kind}'s Laserfiche repository, "
+            f"linked from {found['page_url']}.",
+            portal_url=found["portal_url"], repository=found["repository"], page_url=found["page_url"],
+            source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}", since=since.isoformat())
+    if found["browser_check"]:
+        c.comment("The portal answers a request for a file with a browser check, never worked around: its agendas and "
+                  "minutes are linked, not saved, and get no summaries.")
+        c.set(download=False)
+    elif found["browser_check"] is None:
+        c.fill_in(1, "whether the portal gives a file for download: the helper couldn't tell. If it answers with a "
+                  "browser check, set download = false.")
+    c.fill_in(5, "exclude_pattern, for entries whose names say agenda or minutes but aren't a board's meeting's.")
+    c.header("[laserfiche_meetings.bodies]")
+    c.fill_in(5, "each name the entries give (by how many of the newest have it) mapped to the board's name as the "
+              f"{town.kind} names it, one board under each of its names; leave out any that isn't a public body.")
+    for name, n in laserfiche_bodies(found["names"], town.name):
         c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
 
 
