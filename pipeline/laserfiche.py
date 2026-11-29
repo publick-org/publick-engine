@@ -82,6 +82,7 @@ NOT_THE_BOARD = re.compile(r"\((?:pdf|docx?)\)|\b(?:meeting\s+minutes|minutes?|a
                            r"updated|corrected|new|draft|approved|pdf)\b", re.I)
 CREATED = "%m/%d/%Y %I:%M:%S %p"
 DASHED = re.compile(r"(?<=[A-Za-z])-(?=[A-Za-z])")
+SPACED_DATE = re.compile(r"(?<![\d-])(\d{1,2}) (\d{1,2})[ -](\d{4})(?![\d-])")
 
 
 # ---- The search ---------------------------------------------------------------------------
@@ -200,8 +201,8 @@ def copy_of(name: str, found: dict) -> str | None:
 
 def plain(name: str) -> str:
     """A name with dashes for its spaces read with spaces ("Zoning-Board-of-Appeals-Agenda--9-30-2026-6pm" ->
-    "Zoning Board of Appeals Agenda 9-30-2026 6pm"), a ratio sign read as a colon ("4∶30pm"), and its spaces
-    made single."""
+    "Zoning Board of Appeals Agenda 9-30-2026 6pm"), a date with spaces for its dashes read with dashes ("11 18-2026"
+    -> "11-18-2026"), a ratio sign read as a colon ("4∶30pm"), and its spaces made single."""
     name = name.replace("∶", ":").replace("_", " ")
     if len(DASHED.findall(name)) >= 2:
         # Words joined by dashes, as a file's name on a web page is ("Planning-Board-Agenda-9-17-2026-630pm"),
@@ -209,6 +210,8 @@ def plain(name: str) -> str:
         name = re.sub(r"(?<=[A-Za-z])-+|-+(?=[A-Za-z])", " ", name)
         # A year, or a date's last figures, joined to the time after it: "9-17-2026-630pm", "10-7-26-630pm".
         name = re.sub(r"(?<=\d{4})-+(?=\d)|(?<=\d)-(?=\d{1,4}\s?[ap]\.?m?\b)|-{2,}", " ", name)
+    # A date written with spaces for its dashes ("School Committee Posting 11 18-2026", "Agenda 9 24 2026 4pm").
+    name = SPACED_DATE.sub(r"\1-\2-\3", name)
     return " ".join(name.split())
 
 
@@ -258,7 +261,9 @@ def parse_entry(entry: dict, settings: dict) -> dict | None:
     if not body:
         return None
     found = parse_name(dates.without_dates(name), [body], {})
-    return {"kind": kind, "date": day[0].day.isoformat(), "body": body, "start_time": start_time(rest),
+    # The time after the date, or else before it ("School Committee Posting 7pm 01 22 2025").
+    time = start_time(rest) or start_time(name[:day[0].start])
+    return {"kind": kind, "date": day[0].day.isoformat(), "body": body, "start_time": time,
             "status": found["status"] if kind == "agenda" else None,
             "special": "special" in words(board_words(name)).split(),
             "revised": bool(REVISED.search(name)), "executive": bool(EXECUTIVE.search(name))}

@@ -39,6 +39,7 @@ SETTINGS = {
         "Finance Committee": "Finance Committee",
         "Conservation Commission": "Conservation Commission",
         "Board of Fire Engineers": "Board of Fire Engineers",
+        "School Committee": "School Committee",
     },
 }
 NOW = datetime(2026, 11, 29, 7, 0, tzinfo=TZ)
@@ -162,6 +163,8 @@ def status_of(data_dir):
     ("Conservation-Commission-Agenda-10-7-26-630pm-PDF AMENDED",
      ("agenda", "2026-10-07", "Conservation Commission", "18:30", "scheduled")),
     ("Board of Fire Engineers Agenda 11-4-26 630p (PDF)", ("agenda", "2026-11-04", "Board of Fire Engineers", "18:30", "scheduled")),
+    ("School Committee Posting 11 18-2026 7pm (PDF)", ("agenda", "2026-11-18", "School Committee", "19:00", "scheduled")),
+    ("School Committee Posting 7pm 01 22 2025 (PDF)", ("agenda", "2025-01-22", "School Committee", "19:00", "scheduled")),
     ("Zoning Board of Appeals Sep 30 2020 Minutes (PDF)", ("minutes", "2020-09-30", "Zoning Board of Appeals", None, None)),
 ])
 def test_an_entrys_meeting_from_its_name(name, expected):
@@ -169,9 +172,17 @@ def test_an_entrys_meeting_from_its_name(name, expected):
     assert (found["kind"], found["date"], found["body"], found["start_time"], found["status"]) == expected
 
 
+def test_a_date_written_with_spaces():
+    found = laserfiche.parse_entry({"name": "Historical Commission Agenda 9 24 2026 4pm (PDF)"},
+                                   {**SETTINGS, "bodies": {"Historical Commission": "Historical Commission"}})
+    assert (found["date"], found["start_time"]) == ("2026-09-24", "16:00")
+    # A lot's number and a date's figures aren't taken for a date.
+    assert laserfiche.plain("Map 31 Lot 1-16 Stormwater Application 9-23-2025") == "Map 31 Lot 1-16 Stormwater Application 9-23-2025"
+
+
 @pytest.mark.parametrize("name", [
     "Meeting Minutes Cultural Council 08-27-2026 (PDF)",   # no board in bodies
-    "School Committee Posting 11 18-2026 7pm (PDF)",        # no date
+    "School Committee Posting 11/18 7pm (PDF)",              # no year
     "Tuna Wharf Rd- Map 36 Lot 36- Stormwater Application- 9-23-2025",   # neither agenda nor minutes
 ])
 def test_a_name_without_a_board_date_or_kind_is_no_meeting(name):
