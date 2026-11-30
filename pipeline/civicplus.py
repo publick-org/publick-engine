@@ -580,8 +580,8 @@ def collection_body(name: str) -> tuple[str, str]:
     kinds = [
         (r"\s*-?\s*Meeting Results" + years + "$", "results"),
         (r"\s*-?\s*Minutes" + years + "$", "minutes"),
-        (r"\s*-?\s*(?:Meeting\s+)?Agenda\s+Packets?" + years + "$", "packets"),
-        (r"\s*-?\s*(?:Meeting\s+)?Agendas?(?:\s+(?:and|&)\s+Packets)?" + years + "$", "agendas"),
+        (r"\s*-?\s*Agenda\s+Packets?" + years + "$", "packets"),
+        (r"\s*-?\s*Agendas?(?:\s+(?:and|&)\s+Packets)?" + years + "$", "agendas"),
     ]
     for pattern, kind in kinds:
         if re.search(pattern, name, re.I):

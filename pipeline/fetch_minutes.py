@@ -61,7 +61,7 @@ def find_meeting(store: dict, body: str, date: str, title: str) -> dict | None:
 
 def new_meeting_from_archive(store: dict, item: dict, body: str, stamp: str) -> dict:
     """A record for a meeting only the Archive Center's minutes or agenda tell of."""
-    title = body + (" Subcommittee Meeting" if "subcommittee" in item["title"].lower() else "")
+    title = body + (" Subcommittee Meeting" if subcommittee(item["title"], body) else "")
     meeting = {
         "id": f"archive-{item['id']}",
         "source": "archive",
@@ -150,64 +150,116 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return {"minutes_added": added, "meetings_created": created, **agendas, "errors": errors}
 
 
-# An agenda posted to say the meeting won't be held ("CANCELED: Conservation Commission Agenda").
-CANCELLED_ITEM = re.compile(r"^\W*cancell?ed\b", re.I)
+# An item of an agenda collection posted to say the meeting won't be held ("CANCELED: Conservation
+# Commission Agenda", "... Agenda - November 12 - CANCELLED").
+CANCELLED_ITEM = re.compile(r"\bcancel+(?:ed|ation)\b", re.I)
+# Items of an agenda collection that aren't a meeting's agenda: minutes, packets, presentations.
+NOT_AN_AGENDA = re.compile(r"\b(?:minutes|packets?|presentations?)\b", re.I)
+DEFAULT_MAX_AGENDAS_PER_RUN = 60
 
 
-def subcommittee(title: str) -> bool:
-    return "subcommittee" in title.lower()
+def subcommittee(title: str, body: str) -> bool:
+    """Whether a title names a subcommittee of the board, beyond what the board's own name says."""
+    return "subcommittee" in title.lower() and "subcommittee" not in body.lower()
 
 
-def posted_elsewhere(store: dict, body: str, date: str) -> bool:
-    """Whether a meeting of this board that day has an agenda from another source (the calendar's own
-    link to another site, a CivicClerk portal), saved or only linked: that source posts the board's
-    agendas, and an Archive Center copy isn't a revision of it."""
+def archive_meeting(store: dict, body: str, date: str, title: str) -> dict | None:
+    """The recorded meeting of this board that day that an Archive Center item titled title goes with:
+    its subcommittee's when the title names a subcommittee, otherwise the board's own."""
+    sub = subcommittee(title, body)
+    return next((m for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body)
+                 and subcommittee(m.get("title", ""), m["body"]) == sub), None)
+
+
+def posted_elsewhere(store: dict, body: str, date: str, title: str) -> bool:
+    """Whether the meeting an item goes with (the board's, or its subcommittee's) has an agenda from
+    another source that day (the calendar's own link to another site, a CivicClerk portal), saved or only
+    linked: that source posts the board's agendas, and an Archive Center copy isn't a revision of it."""
     def elsewhere(url):
         return bool(url) and "Archive.aspx" not in url
+    sub = subcommittee(title, body)
     return any(elsewhere(m.get("agenda_url")) or any(elsewhere(a.get("source_url")) for a in m.get("agendas", []))
-               for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body))
+               for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body)
+               and subcommittee(m.get("title", ""), m["body"]) == sub)
+
+
+def posted_number(agenda: dict) -> int | None:
+    """An Archive Center agenda's item number (its ADID), which the city numbers in the order it posts."""
+    number = agenda.get("revision_of", agenda["id"])
+    return int(number) if number.isdigit() else None
 
 
 def save_agendas(config: dict, client, collections: list[dict], store: dict, storage, stamp: str,
                  errors: list[str]) -> dict:
     """Save the agenda collections' agendas dated on or after [archive] agendas_since, each as the
-    agenda of its board's recorded meeting that day (find_meeting), unless another source posted that
-    meeting's agenda (posted_elsewhere). A meeting with no record (one the calendar didn't list, before
-    its minutes are posted) gets one, as its minutes would give it. A collection lists each board's newest items, so an agenda revised under a new
-    number is read oldest first, and the newest is the meeting's latest; one replaced under its own
+    agenda of its board's recorded meeting that day (archive_meeting), unless another source posted that
+    meeting's agenda (posted_elsewhere, which holds when that source was recorded first: a town's daily run
+    reads its calendars and portals before its Archive Center). A meeting with no record (one the calendar
+    didn't list, before its minutes are posted) gets one, as its minutes would give it. Minutes, packets and
+    presentations filed with the agendas are left out, and so are items agenda_exclude matches (another
+    board's agendas filed in the collection). A cancellation notice marks a meeting recorded from the
+    Archive Center cancelled. A collection lists each board's newest items; the newest
+    max_agendas_per_run (default 60) not yet saved are downloaded a run, and the rest wait for the next.
+    The items are read in the order they were posted, so an agenda revised under a new number is the
+    meeting's latest, and an older posting read afterwards isn't saved over it; one replaced under its own
     number is downloaded again in the days before the meeting (fetch_agenda's recheck)."""
-    since = str(config["archive"]["agendas_since"])
-    added, created = 0, 0
+    settings = config["archive"]
+    since = str(settings["agendas_since"])
+    exclude = re.compile(settings["agenda_exclude"], re.I) if settings.get("agenda_exclude") else None
+    wanted, cancelled, undated = [], [], 0
     for collection in collections:
         if civicplus.collection_body(collection["name"])[1] != "agendas":
             continue
         body = body_for(collection["name"], config)
-        items = [i for i in collection["items"] if i["date"] and i["date"] >= since and not CANCELLED_ITEM.search(i["title"])]
-        for item in sorted(items, key=lambda i: int(i["id"])):
-            if posted_elsewhere(store, body, item["date"]):
+        if not re.search(r"[^\W\d_]", body):
+            continue  # "Agendas", "2024 Agendas": no board's name
+        for item in collection["items"]:
+            if not item["date"]:
+                undated += 1
+            elif item["date"] >= since and not NOT_AN_AGENDA.search(item["title"]) and not (exclude and exclude.search(item["title"])):
+                (cancelled if CANCELLED_ITEM.search(item["title"]) else wanted).append((item, body))
+
+    marked = 0
+    for item, body in cancelled:
+        meeting = archive_meeting(store, body, item["date"], item["title"])
+        if meeting and meeting.get("source") == "archive" and meeting["status"] != "cancelled":
+            record_change(meeting, "status", meeting["status"], "cancelled", stamp)
+            meeting["status"] = "cancelled"
+            marked += 1
+
+    saved = {posted_number(a) for m in store.values() for a in m.get("agendas", [])}
+    new = sorted((w for w in wanted if int(w[0]["id"]) not in saved), key=lambda w: int(w[0]["id"]), reverse=True)
+    batch = new[:settings.get("max_agendas_per_run", DEFAULT_MAX_AGENDAS_PER_RUN)]
+    chosen = {w[0]["id"] for w in batch}
+    added, created = 0, 0
+    for item, body in sorted((w for w in wanted if int(w[0]["id"]) in saved or w[0]["id"] in chosen),
+                             key=lambda w: int(w[0]["id"])):
+        if posted_elsewhere(store, body, item["date"], item["title"]):
+            continue
+        meeting = archive_meeting(store, body, item["date"], item["title"])
+        details = {"agenda_id": item["id"], "agenda_url": item["url"]}
+        try:
+            if meeting is None:
+                pending = new_meeting_from_archive({}, item, body, stamp)
+                if pending["id"] in store:
+                    continue  # recorded under this item's earlier date: the city redated it
+                # Recorded once its agenda is saved, so a file that isn't one leaves no record behind.
+                fetch_agenda(client, pending, details, storage, stamp)
+                pending["slug"] = unique_slug(pending["slug"], store)
+                store[pending["id"]] = pending
+                created += 1
+                added += 1
                 continue
-            meeting = find_meeting(store, body, item["date"], item["title"])
-            if meeting and subcommittee(item["title"]) != subcommittee(meeting.get("title", "")):
-                # A board's subcommittee meeting the same day as the board's, or the board's beside its subcommittee's.
-                meeting = None
-            before = len(meeting.get("agendas", [])) if meeting else 0
-            try:
-                if meeting is None:
-                    # Recorded once its agenda is saved, so a file that isn't one leaves no record behind.
-                    pending = new_meeting_from_archive({}, item, body, stamp)
-                    fetch_agenda(client, pending, {"agenda_id": item["id"], "agenda_url": item["url"]}, storage, stamp)
-                    pending["slug"] = unique_slug(pending["slug"], store)
-                    store[pending["id"]] = pending
-                    created += 1
-                    meeting = pending
-                else:
-                    fetch_agenda(client, meeting, {"agenda_id": item["id"], "agenda_url": item["url"]}, storage, stamp,
-                                 recheck=True)
-            except FetchError as e:
-                errors.append(str(e))
-                continue
+            numbers = [n for n in map(posted_number, meeting.get("agendas", [])) if n is not None]
+            if numbers and max(numbers) > int(item["id"]):
+                continue  # an earlier posting than the meeting's latest agenda
+            before = len(meeting.get("agendas", []))
+            fetch_agenda(client, meeting, details, storage, stamp, recheck=True)
             added += len(meeting.get("agendas", [])) > before
-    return {"agendas_added": added, "meetings_created_from_agendas": created}
+        except FetchError as e:
+            errors.append(str(e))
+    return {"agendas_added": added, "agendas_waiting": len(new) - len(batch), "meetings_created_from_agendas": created,
+            "meetings_cancelled_from_agendas": marked, "agenda_items_undated": undated}
 
 
 # Meeting sources whose listings link each meeting's minutes, by the [meetings]
