@@ -1,13 +1,14 @@
 """Corrections of a meeting's summaries ([[meetings.corrections]] with replaces, remove_decision, or add_decision):
 shown on its page with the reason and the evidence, carried to every list of its decisions, and taken down, with a
-warning the network's daily alert lists, once the summary is made again or no longer has what they correct."""
+warning the network's daily alert lists, once the summary no longer has what they correct or is one they weren't
+checked against. What a correction fixes isn't kept off the site by the fact check."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from pipeline import build_site, i18n, network
+from pipeline import build_site, factcheck, i18n, network
 from pipeline.build_site import Decision
 
 URL = "/meetings/2026-11-04-city-council/"
@@ -127,13 +128,101 @@ def test_a_correction_that_no_longer_fits_is_not_shown(fix, problem):
     assert english["recording_summary"] == recording()
 
 
-def test_a_correction_comes_down_when_the_summary_is_made_again():
-    m, _, problems = corrected([correction(replaces="$7,881,647", checked="2026-11-04", **{"with": "$7,861,647"})])
+def test_a_decision_taken_off_or_added_comes_down_when_the_summary_is_made_again():
+    m, english, problems = corrected([correction(remove_decision="affordable housing", checked="2026-11-04")])
     assert "recording summary was made again after the correction was checked on 2026-11-04" in problems[0]
-    assert "$7,881,647" in m["recording_summary"]["decisions"][0] and m["summary_corrections"] == []
+    assert len(english["recording_summary"]["decisions"]) == 3 and m["summary_corrections"] == []
     # Made the day it was checked is the summary it was checked against.
-    _, _, problems = corrected([correction(replaces="$7,881,647", checked="2026-11-05", **{"with": "$7,861,647"})])
+    _, _, problems = corrected([correction(remove_decision="affordable housing", checked="2026-11-05")])
     assert problems == []
+
+
+def test_words_replaced_are_corrected_in_a_summary_made_again_from_the_same_document():
+    """A summary made again from the same transcript hears the same words, so its correction still holds; one of a
+    document fetched since the correction was checked wasn't checked, and comes down."""
+    fix = correction(replaces="$7,881,647", checked="2026-11-04", **{"with": "$7,861,647"})
+    m, _, problems = corrected([fix], m=meeting(transcript_doc={"fetched_at": "2026-11-04T20:00:00-05:00"}))
+    assert problems == [] and m["recording_summary"]["decisions"][0].startswith("Approved $7,861,647")
+    for doc in ({"fetched_at": "2026-11-05T09:00:00-05:00"}, None):
+        m, _, problems = corrected([fix], m=meeting(transcript_doc=doc))
+        assert "recording summary was made again after the correction was checked" in problems[0]
+        assert m["summary_corrections"] == []
+
+
+def agenda_failed(record: dict) -> dict:
+    """The record with the fact check's problems for $7,881,647 against an agenda that has $7,861,647, and for the
+    second decision's vote recounted from a committee."""
+    agenda = {"kind": "agenda", "what": "$7,881,647", "agenda": "$7,861,647"}
+    return {**record, "fact_check": {"version": 11, "source": "recording", "result": "failed", "problems": [
+        {"field": "summary", **agenda}, {"field": "decisions", "entry": 1, **agenda},
+        {"field": "decision_titles", "entry": 1, **agenda}, {"field": "discussion", "entry": 1, **agenda},
+        {"field": "decisions", "entry": 2, "kind": "committee", "what": "We did"}]}}
+
+
+def test_only_problems_with_the_words_corrected_are_cleared():
+    """A problem about what a sentence says (an outcome the minutes contradict, a quote not found) isn't fixed by
+    correcting a name in it, nor is a name problem whose words stay in the entry."""
+    record = recording(decisions=["Approved Councilor Smith's order to repave Smith Street."],
+                       decision_titles=["Smith Street"])
+    record["fact_check"] = {"version": 11, "source": "pdf", "result": "failed", "problems": [
+        {"field": "summary", "kind": "outcome", "what": "Members approved a $7,881,647 bond: says yes, but no"},
+        {"field": "decisions", "entry": 1, "kind": "quote", "what": "Smith Street"},
+        {"field": "decisions", "entry": 1, "kind": "name", "what": "Smith"}]}
+    fixes = [correction(replaces="Smith Street", **{"with": "Smyth Street"}),
+             correction(replaces="$7,881,647", **{"with": "$7,861,647"})]
+    assert build_site.cleared_by_corrections(record, fixes) is record
+    # Once no "Smith" is left in it, the name problem is fixed.
+    fixes.append(correction(replaces="Councilor Smith", **{"with": "Councilor Smyth"}))
+    assert [p["kind"] for p in build_site.cleared_by_corrections(record, fixes)["fact_check"]["problems"]] == [
+        "outcome", "quote"]
+
+
+def test_a_correction_whose_words_the_fact_check_keeps_off_for_another_reason_says_so():
+    record = agenda_failed(recording())
+    fix = correction(replaces="housing requirement", **{"with": "housing rule"})
+    with i18n.use("en"):
+        hidden = factcheck.shown(record, record, "recording")
+    _, _, problems = corrected([fix], raw=record, english={"preview": None, "minutes_summary": None,
+                                                           "recording_summary": hidden}, in_language=hidden)
+    assert "is only in what the fact check keeps off the site for another reason" in problems[0]
+
+
+def test_a_correction_clears_the_fact_check_problems_it_fixes():
+    record = agenda_failed(recording())
+    fix = correction(replaces="$7,881,647", **{"with": "$7,861,647"})
+    cleared = build_site.cleared_by_corrections(record, [fix])
+    # Only the committee's vote is left; the record is otherwise as it was.
+    assert cleared["fact_check"]["problems"] == [record["fact_check"]["problems"][-1]]
+    assert {k: v for k, v in cleared.items() if k != "fact_check"} == {k: v for k, v in record.items() if k != "fact_check"}
+    assert cleared["fact_check"]["result"] == "failed" and record["fact_check"]["problems"][0]["field"] == "summary"
+    # Words a correction doesn't touch, or another meeting's correction, clear nothing.
+    for others in ([], [correction(replaces="Frost", **{"with": "Frost Elementary"})], [correction(add_decision="x")]):
+        assert build_site.cleared_by_corrections(record, others) is record
+    # A problem's words among those replaced, and not among the words that replace them, are fixed too.
+    narrow = {**record, "fact_check": {**record["fact_check"], "problems": [
+        {"field": "decisions", "entry": 1, "kind": "number", "what": "881"},
+        {"field": "decisions", "entry": 1, "kind": "number", "what": "647"}]}}
+    assert [p["what"] for p in build_site.cleared_by_corrections(narrow, [fix])["fact_check"]["problems"]] == ["647"]
+
+
+def test_a_decision_the_fact_check_hid_for_the_words_corrected_is_shown_corrected():
+    record = agenda_failed(recording())
+    fixes = [correction(replaces="$7,881,647", **{"with": "$7,861,647"})]
+    with i18n.use("en"):
+        before = factcheck.shown(record, record, "recording")
+        assert len(before["decisions"]) == 1 and "$7,881,647" not in before["summary"]
+        cleared = build_site.cleared_by_corrections(record, fixes)
+        after = factcheck.shown(cleared, cleared, "recording")
+    # The committee's vote is still kept off; the decision for the Frost roof is back, with its title.
+    assert after["decisions"] == [record["decisions"][0], record["decisions"][2]]
+    assert after["decision_titles"][0] == record["decision_titles"][0]
+    m, english, problems = corrected(fixes, raw=cleared, english={"preview": None, "minutes_summary": None,
+                                                                  "recording_summary": after}, in_language=after)
+    assert problems == []
+    assert english["recording_summary"]["decisions"][0] == ("Approved $7,861,647 bond for the Frost Elementary "
+                                                            "School roof replacement.")
+    assert m["recording_summary"]["decisions"][0].title == "$7,861,647 bond for Frost Elementary School roof"
+    assert "$7,861,647" in english["recording_summary"]["summary"]
 
 
 def test_a_meeting_with_no_decisions_has_none_to_correct():
@@ -218,3 +307,61 @@ def test_a_translation_in_its_own_words_is_shown_corrected_in_english():
     assert first.corrected and first.page == 3 and first.title == "$7,861,647 bond for Frost Elementary School roof"
     assert rs["decisions"][1] == "Failed: an amendment to keep the 15% affordable housing requirement."
     assert not rs["decisions"][1].corrected
+
+
+def test_load_meetings_shows_a_decision_the_fact_check_hid_corrected(config, data_dir, monkeypatch):
+    """Through the build: a minutes decision hidden for an amount the minutes don't have is left out; with a
+    correction to the right amount, it's shown corrected, and English and the decisions lists agree."""
+    model = config["summaries"]["model"]
+    with i18n.use("en"):
+        all_meetings = build_site.load_meetings(data_dir, build_site.date(2026, 10, 1), model)["all"]
+    m = next(m for m in all_meetings if m["decisions_from"] == "minutes" and m["decisions"]["decided"])
+    sha = m["minutes_doc"]["sha256"]
+    original = build_site.summarize.cached
+
+    def cached(data_dir, sha256, kind="agenda", current=True):
+        record = original(data_dir, sha256, kind, current)
+        if sha256 != sha or not record:
+            return record
+        decisions = list(record["decisions"])
+        decisions[0] = decisions[0].rstrip(".") + ", for $9,999,999."
+        fc = record.get("fact_check") or {"version": 11, "source": "pdf", "problems": []}
+        return {**record, "decisions": decisions, "generated_at": "2026-01-01T00:00:00-05:00",
+                "fact_check": {**fc, "result": "failed", "problems": [
+                    {"field": "decisions", "entry": 1, "kind": "number", "what": "$9,999,999"}]}}
+
+    monkeypatch.setattr(build_site.summarize, "cached", cached)
+    fix = {"meeting": m["id"], "replaces": "$9,999,999", "with": "$1", "note": "n", "checked": "2026-01-02"}
+    with i18n.use("en"):
+        hidden = next(x for x in build_site.load_meetings(data_dir, build_site.date(2026, 10, 1), model)["all"]
+                      if x["id"] == m["id"])
+        loaded = build_site.load_meetings(data_dir, build_site.date(2026, 10, 1), model, [], [fix])
+    assert not any("$9,999,999" in str(d) for ds in hidden["decisions"].values() for d in ds)
+    shown = next(x for x in loaded["all"] if x["id"] == m["id"])
+    fixed = [d for ds in shown["decisions"].values() for d in ds if d.corrected]
+    assert len(fixed) == 1 and str(fixed[0]).endswith(", for $1.") and loaded["correction_problems"] == []
+    assert sum(map(len, shown["decisions"].values())) == sum(map(len, hidden["decisions"].values())) + 1
+
+
+def test_a_correction_taken_down_for_one_summary_brings_back_nothing_in_another():
+    """Checked against the recording; a revised agenda fetched since has the same words. The correction comes down
+    (the agenda's summary wasn't checked), so the recording's decision the fact check hid stays hidden."""
+    fix = correction(replaces="$7,881,647", **{"with": "$7,861,647"})
+    recording_record = agenda_failed(recording(generated_at="2026-11-05T13:01:48-05:00"))
+    agenda_record = {"kind": "agenda", "generated_at": "2026-11-12T05:00:00-05:00",
+                     "summary": "A $7,881,647 bond for the Frost roof."}
+    docs = {"agenda": {"fetched_at": "2026-11-11T09:00:00-05:00"}, "minutes": None,
+            "recording": {"fetched_at": "2026-11-05T12:00:00-05:00"}}
+    raws = {"agenda": agenda_record, "minutes": None, "recording": recording_record}
+    assert build_site.clearing_corrections([fix], raws, docs) == []
+    # Without the revised agenda's words, it clears what it fixes.
+    assert build_site.clearing_corrections([fix], {**raws, "agenda": {**agenda_record, "summary": "A bond."}}, docs) == [fix]
+    m = meeting(agenda=docs["agenda"], transcript_doc=docs["recording"])
+    with i18n.use("en"):
+        shown_recording = factcheck.shown(recording_record, recording_record, "recording")
+    m.update(preview=agenda_record, minutes_summary=None, recording_summary=shown(shown_recording))
+    english = {"preview": agenda_record, "minutes_summary": None, "recording_summary": shown_recording}
+    with i18n.use("en"):
+        problems = build_site.correct_summaries(m, [fix], raws, english)
+    assert "agenda summary was made again" in problems[0] and m["summary_corrections"] == []
+    assert not any("$7,881,647" in d for d in shown_recording["decisions"])
