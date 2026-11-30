@@ -160,10 +160,12 @@ def subcommittee(title: str) -> bool:
 
 def posted_elsewhere(store: dict, body: str, date: str) -> bool:
     """Whether a meeting of this board that day has an agenda from another source (the calendar's own
-    link to another site, a CivicClerk portal): that source posts the board's agendas, and an Archive
-    Center copy isn't a revision of it."""
-    return any("Archive.aspx" not in a.get("source_url", "") for m in store.values()
-               if m["date"] == date and slugify(m["body"]) == slugify(body) for a in m.get("agendas", []))
+    link to another site, a CivicClerk portal), saved or only linked: that source posts the board's
+    agendas, and an Archive Center copy isn't a revision of it."""
+    def elsewhere(url):
+        return bool(url) and "Archive.aspx" not in url
+    return any(elsewhere(m.get("agenda_url")) or any(elsewhere(a.get("source_url")) for a in m.get("agendas", []))
+               for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body))
 
 
 def save_agendas(config: dict, client, collections: list[dict], store: dict, storage, stamp: str,

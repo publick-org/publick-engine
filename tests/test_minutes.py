@@ -216,3 +216,19 @@ def test_subcommittee_agenda_gets_its_own_meeting(config, tmp_path):
     may21 = [m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-05-21"]
     assert sorted((m["title"], [a["id"] for a in m["agendas"]]) for m in may21) == [
         ("Planning Board", ["19693"]), ("Planning Board Subcommittee Meeting", ["19694"])]
+
+
+def test_archive_agenda_leaves_a_linked_agenda_from_another_source(config, tmp_path):
+    """A CivicClerk listing that links the board's agenda, without a saved copy, beside the calendar's listing."""
+    no_agenda = re.sub(r'<a [^>]*lnkDownloadAgenda.*?</a>', "", (FIXTURES / "civicplus_event.html").read_text(), flags=re.S)
+    fetch_meetings.run(config, FakeCityClient(event_page=no_agenda), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    store["civicclerk-7"] = {**next(m for m in store.values() if m["body"] == "Planning Board" and m["date"] == "2026-10-01"),
+                             "id": "civicclerk-7", "source": "civicclerk", "slug": "2026-10-01-planning-board-2",
+                             "agenda_url": "https://gloucesterma.api.civicclerk.com/v1/Meetings/GetMeetingFileStream(fileId=7)"}
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["archive"]["agendas_since"] = "2026-09-20"
+    summary = fetch_minutes.run(config, archive_client(retitle(ARCHIVE_PAGE, "20109", "October 1, 2026"), no_agenda),
+                                tmp_path, now=FETCHED_AT)
+    assert summary["agendas_added"] == 0
+    assert not any(m.get("agendas") for m in load(tmp_path).values() if m["date"] == "2026-10-01")
