@@ -2359,6 +2359,7 @@ def share_card_images(pages: LanguagePages, town_static: Path) -> None:
     """Each recent and upcoming meeting's card for social media (pipeline/share_cards.py), drawn with the English
     pages (another language's keep the town's share image), and each meeting with one given its share_card."""
     site = pages.config["site"]
+    html = share_cards_mod.page_html(pages.config, town_static)
     cards = {}
     for m in pages.meetings["all"]:
         when = format_date(m["date"]) + (f" · {format_time(m['start_time'])}" if m.get("start_time") else "")
@@ -2366,9 +2367,9 @@ def share_card_images(pages: LanguagePages, town_static: Path) -> None:
         if card:
             slug = m["url"].strip("/").split("/")[-1]
             cards[slug] = card
-            m["share_card"] = {"url": f"{pages.base_url}/static/{share_cards_mod.FOLDER}/{slug}.png?v={share_cards_mod.version(card)}",
+            m["share_card"] = {"url": f"{pages.base_url}/static/{share_cards_mod.FOLDER}/{slug}.png?v={share_cards_mod.version(card, html)}",
                                "alt": share_cards_mod.alt(card)}
-    share_cards_mod.write(cards, pages.out_dir / "static", pages.config, town_static)
+    share_cards_mod.write(cards, pages.out_dir / "static", html)
 
 
 def meeting_pages(pages: LanguagePages, search_records: list[dict] | None = None) -> None:
