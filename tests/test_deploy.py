@@ -151,37 +151,67 @@ def test_moved_pages_are_the_manifests_redirects(bucket, tmp_path):
     assert bucket.json("sites/t.publick.org/current.json")["redirects"] == {}
 
 
-def test_saved_pdfs_pages_are_stored_by_their_host_and_folder(bucket, tmp_path):
+STORE = ("files.publick.org", "t-ma")
+PAGE = "https://t-ma.publick.org/meetings/2026-11-24-city-council/"
+
+
+def test_saved_pdfs_pages_are_stored_for_the_town_s_folder(bucket, tmp_path):
     """The build's list of saved PDFs and their meetings' pages (build_site.DOCUMENT_PAGES_FILE) is stored for
-    the Worker under files/<host>/<folder>.json, after the site goes live; the file itself isn't published."""
+    the Worker at files/<host>/<prefix>.json, after the site goes live, and named in the manifest; the file itself
+    isn't published. Only the town's own PDFs, and pages on the site being published."""
     from pipeline import build_site
     assert deploy.DOCUMENT_PAGES == build_site.DOCUMENT_PAGES_FILE
-    page = "https://t-ma.publick.org/meetings/2026-11-24-city-council/"
     site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps({
-        "https://files.publick.org/t-ma/minutes/a%20b.pdf": page,
-        "https://FILES.publick.org/t-ma/agendas/c.pdf": page,
-        # Not one the Worker could name: not https, no folder, a page that isn't an address.
-        "http://files.publick.org/t-ma/minutes/d.pdf": page,
-        "https://files.publick.org/e.pdf": page,
+        "https://files.publick.org/t-ma/minutes/a%20b.pdf": PAGE,
+        "https://FILES.publick.org/t-ma/agendas/c.pdf": PAGE,
+        # Not the town's to name: another scheme, host or folder, a page on another site or not an address.
+        "http://files.publick.org/t-ma/minutes/d.pdf": PAGE,
+        "https://files.example.org/t-ma/minutes/d.pdf": PAGE,
+        "https://files.publick.org/other-ma/minutes/d.pdf": PAGE,
+        "https://files.publick.org/t-ma.pdf": PAGE,
+        "https://files.publick.org/t-ma/minutes/e.pdf": "https://other-ma.publick.org/meetings/x/",
         "https://files.publick.org/t-ma/minutes/f.pdf": "/meetings/x/",
     })})
-    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW, documents=STORE)
     assert bucket.puts[-1] == "files/files.publick.org/t-ma.json"
     stored = bucket.json("files/files.publick.org/t-ma.json")
     assert stored["format"] == deploy.DOCUMENT_PAGES_FORMAT and stored["build"] == result["build"]
-    assert stored["pages"] == {"/t-ma/minutes/a b.pdf": page, "/t-ma/agendas/c.pdf": page}
+    assert stored["pages"] == {"/t-ma/minutes/a b.pdf": PAGE, "/t-ma/agendas/c.pdf": PAGE}
     assert result["document_pages"] == 2
-    assert deploy.DOCUMENT_PAGES not in bucket.json("sites/t-ma.publick.org/current.json")["files"]
-    # A build without the list (a preview's, or an older engine's) leaves the stored one as it was.
+    live = bucket.json("sites/t-ma.publick.org/current.json")
+    assert deploy.DOCUMENT_PAGES not in live["files"] and live["document_pages"] == ["files/files.publick.org/t-ma.json"]
+    # A build without the list (an older engine's) leaves the stored one as it was.
     (site / deploy.DOCUMENT_PAGES).unlink()
-    assert deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1))["document_pages"] == 0
+    assert deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1), documents=STORE)["document_pages"] == 0
     assert bucket.json("files/files.publick.org/t-ma.json")["pages"] == stored["pages"]
+    assert bucket.json("sites/t-ma.publick.org/current.json")["document_pages"] == []
+
+
+def test_a_publish_without_the_town_s_bucket_stores_no_list(bucket, tmp_path):
+    # A preview, or a site that isn't a town's, whatever its build lists.
+    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps({"https://files.publick.org/t-ma/minutes/a.pdf": PAGE})})
+    assert deploy.publish(bucket, "b", site, "preview-t-ma.example.org", now=NOW)["document_pages"] == 0
+    assert not [k for k in bucket.objects if k.startswith("files/")]
+
+
+def test_document_store():
+    config = {"slug": "t", "site": {"domain": "t-ma.publick.org"},
+              "storage": {"bucket": "b", "public_url": "https://Files.publick.org/", "prefix": "t-ma"}}
+    assert deploy.document_store(config, "T-MA.publick.org") == STORE
+    # Its default prefix is the config's name.
+    unnamed = {**config, "storage": {"bucket": "b", "public_url": "https://files.publick.org"}}
+    assert deploy.document_store(unnamed, "t-ma.publick.org") == ("files.publick.org", "t")
+    assert deploy.document_store(config, "preview-t-ma.example.org") is None
+    assert deploy.document_store({k: v for k, v in config.items() if k != "storage"}, "t-ma.publick.org") is None
+    # A bucket under a path, or a folder of more than one part: not as the Worker looks them up.
+    for storage in ({"public_url": "https://files.publick.org/docs"}, {"prefix": "ma/t"}, {"public_url": "http://files.publick.org"}):
+        assert deploy.document_store({**config, "storage": {**config["storage"], **storage}}, "t-ma.publick.org") is None
 
 
 def test_prune_leaves_the_saved_pdfs_pages(bucket, tmp_path):
     site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps(
         {"https://files.publick.org/t-ma/minutes/a.pdf": "https://t-ma.publick.org/meetings/a/"})})
-    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW, documents=STORE)
     deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=30))
     assert "files/files.publick.org/t-ma.json" in bucket.objects
 

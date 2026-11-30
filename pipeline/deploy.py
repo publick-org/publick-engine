@@ -10,10 +10,13 @@ The bucket (Cloudflare R2, or any S3-compatible store) holds:
                                        that have moved (redirects), each to its new one
   sites/<domain>/current.json          the live build's manifest; the Worker
                                        (worker/index.js) reads this
-  files/<host>/<folder>.json           each saved PDF's path on <host> (the town's
-                                       documents bucket, files.publick.org) under
-                                       /<folder>/, to its meeting's page: the Worker
-                                       names that page as the PDF's canonical address
+  files/<host>/<prefix>.json           each of a town's saved PDFs' paths on <host>
+                                       (its documents bucket, files.publick.org) under
+                                       its [storage] prefix, to its meeting's page: the
+                                       Worker names that page as the PDF's canonical
+                                       address. Written only by a publish of the town's
+                                       own site (document_store()); its key is in the
+                                       manifest's document_pages, for remove-site.
 
 Publishing uploads every file the live build doesn't already use (on a daily
 run, only what changed), writes the build's manifest, then replaces
@@ -106,22 +109,38 @@ def site_redirects(site_dir: Path, files: dict[str, Path]) -> dict[str, str]:
     return dict(sorted(redirects.items()))
 
 
-def document_pages(site_dir: Path) -> dict[str, dict[str, str]]:
-    """The build's saved PDFs' pages, by the key the Worker reads them from: files/<host>/<folder>.json, each
-    PDF's path there ("/gloucester-ma/minutes/x.pdf", unquoted, as the Worker compares it) to its page's
-    address. Each town's PDFs are under a folder of their own, so a town's publish replaces only its own lists.
-    A build without the file (an older engine's, or a preview) has none."""
+def document_store(config: dict, domain: str) -> tuple[str, str] | None:
+    """The town's documents bucket's hostname and its folder there ("files.publick.org", "gloucester-ma"), for
+    a publish of the town's own site whose PDFs the Worker can name pages for: the bucket at the root of an https
+    address, and the town's PDFs in a folder of their own, the first part of their path, as the Worker looks them
+    up. None otherwise: a preview, another site, a town without a bucket."""
+    from pipeline.documents import BucketDocuments
+
+    if "storage" not in config or domain.lower() != config["site"]["domain"].lower():
+        return None
+    store = BucketDocuments(config["storage"], config["slug"], Path())
+    parts = urlsplit(store.public_url)
+    if parts.scheme != "https" or not parts.hostname or parts.path.strip("/") or not store.prefix or "/" in store.prefix:
+        return None
+    return parts.hostname.lower(), store.prefix
+
+
+def document_pages(site_dir: Path, domain: str, host: str, prefix: str) -> dict[str, str] | None:
+    """The build's saved PDFs' pages, for files/<host>/<prefix>.json: each PDF's path ("/gloucester-ma/minutes/x.pdf",
+    unquoted, as the Worker compares it) to its page's address. Only PDFs in the town's own folder on its own bucket,
+    and pages on the site being published: a list naming anything else is the build's mistake, and is left out.
+    None for a build without the list (an older engine's, or a preview's)."""
     path = site_dir / DOCUMENT_PAGES
-    groups: dict[str, dict[str, str]] = {}
-    for url, page in (json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}).items():
+    if not path.exists():
+        return None
+    pages = {}
+    for url, page in json.loads(path.read_text(encoding="utf-8")).items():
         parts = urlsplit(url)
         pdf = unquote(parts.path)
-        folder = pdf.lstrip("/").split("/", 1)[0]
-        if parts.scheme != "https" or not parts.hostname or not folder or "/" not in pdf.lstrip("/") \
-                or not page.startswith("https://"):
-            continue
-        groups.setdefault(f"files/{parts.hostname.lower()}/{folder}.json", {})[pdf] = page
-    return groups
+        if parts.scheme == "https" and (parts.hostname or "").lower() == host and pdf.startswith(f"/{prefix}/") \
+                and isinstance(page, str) and page.startswith(f"https://{domain}/"):
+            pages[pdf] = page
+    return pages
 
 
 def sha256(path: Path) -> str:
@@ -178,7 +197,9 @@ def list_keys(client, bucket: str, prefix: str) -> list[dict]:
 
 
 def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
-            now: datetime | None = None) -> dict:
+            now: datetime | None = None, documents: tuple[str, str] | None = None) -> dict:
+    """Publish the built site at site_dir as domain's live build. documents, the town's documents bucket's
+    hostname and folder (document_store()), stores the build's list of its saved PDFs' pages there too."""
     now = now or datetime.now(timezone.utc)
     files = site_files(site_dir)
     if "index.html" not in files:
@@ -207,19 +228,21 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
         list(pool.map(upload, paths.items()))
     uploaded = len(paths)
 
+    pages = document_pages(site_dir, domain, *documents) if documents else None
+    pages_key = f"files/{documents[0]}/{documents[1]}.json" if pages is not None else None
+
     digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()[:10]
     build = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{digest}"
     manifest = {"format": FORMAT, "domain": domain, "town": town, "build": build,
                 "created_at": now.isoformat(timespec="seconds"), "files": entries,
-                "redirects": redirects}
+                "redirects": redirects, "document_pages": [pages_key] if pages_key else []}
     put_json(client, bucket, site_key(domain, f"builds/{build}.json"), manifest)
     put_json(client, bucket, site_key(domain, "current.json"), manifest)
     # After the site is live, so a PDF is never named as belonging to a page that isn't there yet.
-    documents = document_pages(site_dir)
-    for key, pages in documents.items():
-        put_json(client, bucket, key, {"format": DOCUMENT_PAGES_FORMAT, "domain": domain, "build": build, "pages": pages})
+    if pages_key:
+        put_json(client, bucket, pages_key, {"format": DOCUMENT_PAGES_FORMAT, "domain": domain, "build": build, "pages": pages})
     return {"domain": domain, "build": build, "files": len(entries), "uploaded": uploaded,
-            "previous": (live or {}).get("build"), "document_pages": sum(len(p) for p in documents.values())}
+            "previous": (live or {}).get("build"), "document_pages": len(pages or {})}
 
 
 # How long check waits for the Worker to serve a new build (it reuses a manifest for 60 seconds).
@@ -348,9 +371,19 @@ def main() -> int:
     else:
         if not args.domain and not args.town:
             raise SystemExit("Pass --domain, or --town (or set TOWN).")
-        domain = args.domain or load_config(args.town)["site"]["domain"]
+        config = None
+        if args.town and not args.domain:
+            config = load_config(args.town)
+        elif args.town and args.command == "publish":
+            # Only for its documents bucket: a site published at an address of its own (publick.org) needn't be a town's.
+            try:
+                config = load_config(args.town)
+            except SystemExit:
+                pass
+        domain = args.domain or config["site"]["domain"]
         if args.command == "publish":
-            result = publish(client, bucket, args.site, domain, town=args.town or "")
+            result = publish(client, bucket, args.site, domain, town=args.town or "",
+                             documents=document_store(config, domain) if config else None)
         else:
             result = rollback(client, bucket, domain, args.build)
     print(json.dumps(result, indent=2))

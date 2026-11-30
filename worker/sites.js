@@ -23,7 +23,9 @@
 // towns' documents bucket) is passed through to the bucket as asked, and a
 // saved agenda or minutes there gets a Link header naming its meeting's page
 // as its canonical address (documentPage()), so search engines list the page,
-// with its summary, rather than the PDF.
+// with its summary, rather than the PDF. A rollback leaves the list as the
+// latest publish wrote it: a page it names that the older build lacks is a
+// 404, which search engines take as no canonical.
 //
 // The addresses that take a POST are the weekly digest's signup form's
 // (digest.js), on a site whose digest has a signup (its digest/thanks/ page),
@@ -112,16 +114,20 @@ export function clearManifests() {
   cachedFiles = 0;
 }
 
-// How long an instance reuses a folder's list of saved PDFs and their pages (documentPage()) before reading
+// How long an instance reuses a town's list of saved PDFs and their pages (documentPage()) before reading
 // it again, and how many of their entries it keeps (about 200 bytes each once parsed, so about 20 MB).
 export const DOCUMENT_PAGES_TTL_MS = 300_000;
 export const MAX_CACHED_DOCUMENTS = 100_000;
+// How long a PDF waits for its page to be found before it's served without it.
+export const DOCUMENT_PAGE_WAIT_MS = 1_000;
 const DOCUMENT_PAGES_FORMAT = 1;
 const documentLists = new Map(); // key -> {pages, fetchedAt, weight}, used longest ago first
+const documentReads = new Map(); // key -> the read of it in progress, shared by every request that needs it
 let cachedDocuments = 0;
 
 export function clearDocumentPages() {
   documentLists.clear();
+  documentReads.clear();
   cachedDocuments = 0;
 }
 
@@ -130,9 +136,50 @@ export function filesHosts(env) {
   return String(env.FILES_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 }
 
+function keepDocumentList(key, pages, now) {
+  const old = documentLists.get(key);
+  if (old) {
+    documentLists.delete(key);
+    cachedDocuments -= old.weight;
+  }
+  const weight = Math.max(1, Object.keys(pages).length);
+  // The lists used longest ago make room; one larger than the whole allowance is still kept, alone.
+  while (documentLists.size && cachedDocuments + weight > MAX_CACHED_DOCUMENTS) {
+    const oldest = documentLists.keys().next().value;
+    cachedDocuments -= documentLists.get(oldest).weight;
+    documentLists.delete(oldest);
+  }
+  const entry = { pages, fetchedAt: now, weight };
+  documentLists.set(key, entry);
+  cachedDocuments += weight;
+  return entry;
+}
+
+// A town's list, read from the bucket once however many requests ask for it meanwhile. If the bucket can't be
+// read, the list read before (kept, and tried again next time), or else none (not kept: tried again next request).
+function readDocumentList(env, key, now) {
+  let reading = documentReads.get(key);
+  if (!reading) {
+    reading = (async () => {
+      try {
+        const object = await env.SITES.get(key);
+        const data = object ? await object.json() : null;
+        const pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages && typeof data.pages === "object" ? data.pages : {};
+        return keepDocumentList(key, pages, now);
+      } catch (error) {
+        console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
+        return documentLists.get(key) || { pages: {} };
+      } finally {
+        documentReads.delete(key);
+      }
+    })();
+    documentReads.set(key, reading);
+  }
+  return reading;
+}
+
 // The page of the meeting a saved PDF belongs to, or null: from the list pipeline/deploy.py stores at
-// files/<host>/<folder>.json for the folder the PDF is in (each town's PDFs have their own), read at most
-// once per DOCUMENT_PAGES_TTL_MS. If the bucket can't be read, the list read before is used, or none.
+// files/<host>/<prefix>.json for the town whose folder the PDF is in, read at most once per DOCUMENT_PAGES_TTL_MS.
 export async function documentPage(env, host, pathname, now = Date.now()) {
   let path;
   try {
@@ -141,53 +188,42 @@ export async function documentPage(env, host, pathname, now = Date.now()) {
     return null;
   }
   const [, folder, ...rest] = path.split("/");
-  if (!folder || !rest.length || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder)) return null;
+  if (!rest.length || !/\.pdf$/i.test(path) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder)) return null;
   const key = `files/${host}/${folder}.json`;
-  let cached = documentLists.get(key);
-  if (cached && now - cached.fetchedAt < DOCUMENT_PAGES_TTL_MS) {
+  let list = documentLists.get(key);
+  if (list && now - list.fetchedAt < DOCUMENT_PAGES_TTL_MS) {
     documentLists.delete(key);
-    documentLists.set(key, cached);
+    documentLists.set(key, list);
   } else {
-    let pages = cached?.pages || {};
-    try {
-      const object = await env.SITES.get(key);
-      const data = object ? await object.json() : null;
-      pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages ? data.pages : {};
-    } catch (error) {
-      console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
-    }
-    const weight = Math.max(1, Object.keys(pages).length);
-    if (cached) {
-      documentLists.delete(key);
-      cachedDocuments -= cached.weight;
-    }
-    while (documentLists.size && cachedDocuments + weight > MAX_CACHED_DOCUMENTS) {
-      const oldest = documentLists.keys().next().value;
-      cachedDocuments -= documentLists.get(oldest).weight;
-      documentLists.delete(oldest);
-    }
-    cached = { pages, fetchedAt: now, weight };
-    documentLists.set(key, cached);
-    cachedDocuments += weight;
+    list = await readDocumentList(env, key, now);
   }
-  const page = Object.hasOwn(cached.pages, path) ? cached.pages[path] : null;
-  // Only an address that can stand in a Link header as it is.
-  return typeof page === "string" && /^https:\/\/[^\s<>"]+$/.test(page) ? page : null;
+  const page = Object.hasOwn(list.pages, path) ? list.pages[path] : null;
+  // Only an address that can stand in a Link header as it is: printable ASCII, nothing that ends the <...>.
+  return typeof page === "string" && /^https:\/\/[\x21-\x7e]+$/.test(page) && !/[<>"]/.test(page) ? page : null;
 }
 
 // A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
-// canonical address. Finding the page never stops the file being served.
+// canonical address. Finding the page never stops the file being served, nor holds it up for long.
 async function serveDocument(request, env, url) {
-  const lookup = request.method === "GET" || request.method === "HEAD"
-    ? documentPage(env, url.hostname.toLowerCase(), url.pathname).catch((error) => {
-      console.error(`${url.pathname}: finding its page failed: ${error.message}`);
-      return null;
-    })
-    : Promise.resolve(null);
+  let lookup = Promise.resolve(null);
+  if (request.method === "GET" || request.method === "HEAD") {
+    let timer;
+    lookup = Promise.race([
+      documentPage(env, url.hostname.toLowerCase(), url.pathname).catch((error) => {
+        console.error(`${url.pathname}: finding its page failed: ${error.message}`);
+        return null;
+      }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), DOCUMENT_PAGE_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+  }
   const [response, page] = await Promise.all([fetch(request), lookup]);
   if (!page || !(response.ok || response.status === 304)) return response;
   const answer = new Response(response.body, response);
-  answer.headers.set("Link", `<${page}>; rel="canonical"`);
+  try {
+    answer.headers.set("Link", `<${page}>; rel="canonical"`);
+  } catch (error) {
+    console.error(`${url.pathname}: its page can't be a header: ${error.message}`);
+  }
   return answer;
 }
 
