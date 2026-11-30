@@ -136,6 +136,68 @@ def test_parse_title_leaves_what_follows_a_colon_out_of_the_board(title, body):
     assert civicplus.parse_title(title)["body"] == body
 
 
+# What a clerk writes about the posting rather than the board (Needham's calendar, 2026): that the agenda was
+# revised, how the meeting is held, that the listing is its notice, or the month. None of it is the board's.
+@pytest.mark.parametrize("title, body", [
+    ("REVISED - SELECT BOARD - REGULAR MEETING (HYBRID)", "Select Board"),
+    ("Second Revised - Park and Recreation Commission (hybrid)", "Park and Recreation Commission"),
+    ("REVISED AGENDA FOR Needham Commission on Disabilities", "Needham Commission on Disabilities"),
+    ("Revised Board of Health", "Board of Health"),
+    ("Select Board & Park and Recreation Commission Appointment Subcommittee(revised 8/25/26",
+     "Select Board & Park and Recreation Commission Appointment Subcommittee"),
+    ("Taxation Aid Committee/ Property Tax Assistance Committee (Hybrid)- REVISED 5/20/2026",
+     "Taxation Aid Committee/ Property Tax Assistance Committee"),
+    ("PARK AND RECREATION COMMISSION - HYBRID - Revised Agenda11/13/26", "Park and Recreation Commission"),
+    ("SELECT BOARD AGENDA - Special Meeting", "Select Board"),
+    ("SELECT BOARD AGENDA Special Meeting", "Select Board"),
+    ("PARK and RECREATION COMMISSION", "Park and Recreation Commission"),
+    ("Norfolk County Conservation District Public Meeting", "Norfolk County Conservation District"),
+    ("NEEDHAM HUMAN RIGHTS COMMITTEE- HYBRID", "Needham Human Rights Committee"),
+    ("Solid Waste Disposal & Recycling Advisory Committee -Hybrid", "Solid Waste Disposal & Recycling Advisory Committee"),
+    ("Needham School Committee Policy Subcommittee Virtual Meeting", "Needham School Committee Policy Subcommittee"),
+    ("Conservation Commission Zoom Virtual Meeting Platform", "Conservation Commission"),
+    ("Water and Sewer Rate Structure Committee Meeting Notice - Hybrid", "Water and Sewer Rate Structure Committee"),
+    ("Board of Assessors Posting and Agenda - Hybrid", "Board of Assessors"),
+    ("July 2026 Retirement Board Meeting - Hybrid", "Retirement Board"),
+    # A dash within a word, a word that only starts like one of these, and Town Meeting stay.
+    ("Town-Financed Community Housing Oversight Committee - Hybrid", "Town-Financed Community Housing Oversight Committee"),
+    ("Remote Participation Study Committee", "Remote Participation Study Committee"),
+    ("Annual Town Meeting - Virtual", "Town Meeting"),
+    ("Charter Revision Committee", "Charter Revision Committee"),
+    ("Planning Board Revised Agenda October 1, 2026", "Planning Board"),
+    ("Third Revised - Board of Health", "Board of Health"),
+    ("Personnel Subcommittee Online Meeting", "Personnel Subcommittee"),
+    ("Finance Committee - Remote Only", "Finance Committee"),
+    # A dash set off on one side, but not before how the meeting is held, a word at the start that
+    # only says how some meet, and one at the end that isn't followed by "Meeting", are the board's.
+    ("Water- Sewer Commission", "Water- Sewer Commission"),
+    ("Pre- K Advisory Council", "Pre- K Advisory Council"),
+    ("Online Learning Advisory Committee", "Online Learning Advisory Committee"),
+    ("Virtual Learning Academy Board", "Virtual Learning Academy Board"),
+    ("Digital Equity Online", "Digital Equity Online"),
+    ("Committee on Remote", "Committee on Remote"),
+    ("Planning Board (in person) and (online", "Planning Board and (online"),
+    # A board named by an acronym stays in capitals.
+    ("BIDA Meeting", "BIDA"),
+    ("EVERSOURCE GAS - King St.", "EVERSOURCE GAS"),
+])
+def test_parse_title_leaves_the_postings_words_out_of_the_board(title, body):
+    assert civicplus.parse_title(title)["body"] == body
+
+
+def test_a_cancellation_is_a_status():
+    parsed = civicplus.parse_title("Cancellation: Finance Committee")
+    assert (parsed["body"], parsed["status"]) == ("Finance Committee", "cancelled")
+    assert civicplus.parse_title("CANCELLATION - Conservation Commission")["status"] == "cancelled"
+    # Not where it's the subject.
+    for title in ("Hearing on Cancellation of Easement", "Licensing Board - License Cancellation: Joe's Pub",
+                  "Conservation Commission - Order of Conditions Cancellation - 5 Elm St",
+                  "Tax Title Cancellation - Public Hearing"):
+        assert civicplus.parse_title(title)["status"] == "scheduled", title
+    # The other platforms' names too (meeting_names.parse_name).
+    assert meeting_names.parse_name("Cancellation: Finance Committee")["status"] == "cancelled"
+
+
 @pytest.mark.parametrize("value, expected", [
     ("06:00 PM - 11:59 PM", ("18:00", None)),       # CivicPlus default end time means "not given"
     ("06:30 PM - 08:30 PM", ("18:30", "20:30")),

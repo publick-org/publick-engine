@@ -38,7 +38,9 @@ TIME_PREFIX = re.compile(rf"^\s*(?:at\s+)?{CLOCK}\s*[-–:,@]?\s*", re.I)
 TIME_SUFFIX = re.compile(rf"[\s,\-–:@]*(?:\bat\s+)?{CLOCK}\s*$", re.I)
 PLACEHOLDER_LOCATIONS = {"", "event location"}
 STATUS_WORDS = {
-    "cancelled": re.compile(r"\bcancell?ed\b", re.I),
+    # And "Cancellation: Finance Committee" (Needham's calendar, 2026-10-21), at the start of the name only:
+    # "Licensing Board - License Cancellation: Joe's Pub" is the meeting's subject.
+    "cancelled": re.compile(r"\bcancell?ed\b|^\s*cancell?ation\b(?=\s*[:\-–])", re.I),
     "postponed": re.compile(r"\bpostponed\b", re.I),
     "rescheduled": re.compile(r"\brescheduled\b", re.I),
 }
@@ -76,6 +78,28 @@ def without_status(text: str) -> str:
         text = rx.sub(lambda m: "" if labels(text, m) else m.group(), text)
     return text
 
+
+# What a clerk writes into a listing's name about the posting, not the board: that its agenda was revised
+# and posted again ("REVISED - SELECT BOARD - REGULAR MEETING", "Second Revised - Park and Recreation
+# Commission", "REVISED AGENDA FOR Needham Commission on Disabilities", "Appointment Subcommittee(revised
+# 8/25/26", "Property Tax Assistance Committee (Hybrid)- REVISED 5/20/2026"), how the meeting is held, at
+# the end of the name ("Policy Subcommittee Virtual Meeting", "Conservation Commission Zoom Virtual Meeting
+# Platform", "Human Rights Committee- Hybrid", "Recycling Advisory Committee -Hybrid"), or that the listing
+# is its notice ("Rate Structure Committee Meeting Notice", "Board of Assessors Posting and Agenda"). All
+# from Needham's calendar, 2026. A board's name doesn't start with "Revised"; at its end, "Online" and
+# "Remote" are taken for how it meets only after a dash or before "Meeting" ("Digital Equity Online"
+# stays), and the others anywhere.
+REVISED_LEAD = re.compile(r"^(?:(?:second|third|2nd|3rd)\s+)?revised\b(?:\s+agenda\b)?(?:\s+for\b)?[\s\-–:]*", re.I)
+REVISED_TAIL = re.compile(r"\s*(?:[-–(]\s*|\s)revised\b(?:\s+agenda)?\s*(?:\d[\d/.\-]*)?\s*\)?\s*$", re.I)
+FORMAT_WORDS = r"virtual|hybrid|zoom|online|remote"
+_FORMAT_MORE = rf"(?:\s+(?:{FORMAT_WORDS}|only|meeting|platform))*"
+FORMAT_TAIL = re.compile(rf"(?:\s*[-–]\s*(?:{FORMAT_WORDS}){_FORMAT_MORE}"
+                         rf"|\s+(?:virtual|hybrid|zoom){_FORMAT_MORE}"
+                         rf"|\s+(?:online|remote)(?:\s+(?:{FORMAT_WORDS}|only))*\s+(?:meeting|platform))$", re.I)
+NOTICE_TAIL = re.compile(r"\s+(?:meeting\s+)?(?:notice|posting(?:\s+and)?)$", re.I)
+# A month and year before the board's name: "July 2026 Retirement Board Meeting - Hybrid".
+MONTH_YEAR_LEAD = re.compile(r"^(?:january|february|march|april|may|june|july|august|september|october|november|"
+                             r"december)\s+\d{4}\s+", re.I)
 
 # What a clerk writes after a board's name that names one of its committees: "City Council - Ordinance
 # Committee", "City Council - Committee of the Whole" (Lawrence's calendar). The meeting is the committee's.
@@ -150,7 +174,10 @@ def parse_title(title: str) -> dict:
     # Preservation Committee (CPC)"), its date (board_part), or the kind of meeting;
     # but with the committee of it that follows ("City Council - Ordinance
     # Committee", "Conservation Commission: Rapid Response Subcommittee": its committee).
-    pieces = re.split(r"\s+[-–]+\s+|:\s+", board_part(re.sub(r"\s*\([^)]*\)", "", name)))
+    # Without what says the agenda was revised, or how the meeting is held (REVISED_LEAD and the others).
+    board_name = board_part(re.sub(r"\s*\([^)]*\)", "", MONTH_YEAR_LEAD.sub("", REVISED_LEAD.sub("", name))))
+    board_name = FORMAT_TAIL.sub("", REVISED_TAIL.sub("", board_name)) or board_name
+    pieces = re.split(r"\s+[-–]+\s+|:\s+", board_name)
     body = pieces[0]
     if len(pieces) > 1 and OF_BOARD.match(pieces[1]):
         committee = re.sub(r"\s+meeting$", "", pieces[1], flags=re.I)
@@ -159,13 +186,30 @@ def parse_title(title: str) -> dict:
     # The kind of meeting, and "Agenda", which a board's name never ends with ("…Subcommittee on Mission
     # Meeting Agenda"); but Town Meeting is a board, whichever session it is (town_meeting).
     body = re.sub(r"\s+agenda$", "", body, flags=re.I)
-    body = town_meeting(body) or re.sub(r"\s+(?:(?:regular|special)\s+)?(?:meeting|public hearings?)$|\s+regular$",
+    body = NOTICE_TAIL.sub("", body)
+    body = FORMAT_TAIL.sub("", body) or body
+    body = town_meeting(body) or re.sub(r"\s+(?:(?:regular|special|public)\s+)?(?:meeting|public hearings?)$|\s+regular$",
                                         "", body, flags=re.I)
+    # "Agenda" before the kind of meeting: "SELECT BOARD AGENDA Special Meeting".
+    body = re.sub(r"\s+agenda$", "", body, flags=re.I)
     body = re.sub(r"\bspecial\s+", "", body, flags=re.I).strip() or name
+    # A board's name in capitals in a title that isn't ("SELECT BOARD AGENDA - Special Meeting") is
+    # written as a title in capitals is (tidy_case).
+    if in_capitals(body):
+        body = tidy_case(body)
     return {"title": name, "body": body, "status": status, "special": special}
 
 
 SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "or", "the", "to"}
+
+
+def in_capitals(name: str) -> bool:
+    """Whether a name is written in capitals, but for its small words: 'PARK and RECREATION COMMISSION'.
+    Not a name with fewer than two words of four letters or more: an acronym ('BIDA', 'EVERSOURCE GAS')
+    is written as it is."""
+    big = [w for w in name.split() if w.lower() not in SMALL_WORDS and any(c.isalpha() for c in w)]
+    long_words = [w for w in big if sum(c.isalpha() for c in w) >= 4]
+    return len(long_words) >= 2 and all(w.isupper() for w in big)
 
 
 def tidy_case(name: str) -> str:
