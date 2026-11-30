@@ -20,8 +20,9 @@
 // Worker also limits how often one IP address, and one email address, can sign
 // up (withinLimits).
 //
-// Sending: on each DIGEST_CRON trigger the scheduler reads each town in
-// DIGEST_TOWNS (its hostname; none, and nothing is sent) for its newest issue
+// Sending: on each DIGEST_CRON trigger the scheduler reads each digest town (its
+// hostname, from the TOWNS_KEY list in DIGEST_STORE, or else DIGEST_TOWNS; none,
+// and nothing is sent; digestTowns) for its newest issue
 // (/digest/feed.xml), and sends it once its date has passed (Sunday at 7 AM,
 // the town's time; the engine's digest.SEND_TIME), within SEND_WINDOW_HOURS: an
 // issue isn't sent late, nor twice (each issue sent is recorded in DIGEST_STORE
@@ -29,18 +30,29 @@
 // last week's at this week's last try fails the run, so a week skipped (neither
 // its Saturday nor its Sunday build published) is seen; so does an issue that
 // came, or couldn't be sent, until its window had closed, in the hour after.
-// Each run makes one request for each town, and a few more for each town
-// sending: Buttondown's tags are listed only when a town's tag isn't in
-// DIGEST_STORE yet, and its emails never.
+// Each town takes one request, and a few more when it's sending: Buttondown's
+// tags are listed only when a town's tag isn't in DIGEST_STORE yet, and its
+// emails never.
+//
+// Splitting the run: with DIGEST_QUEUE bound (a Cloudflare Queue, DIGEST_QUEUE_NAME), the scheduled run only
+// puts one message for each town on the queue, a hundred to a request (sendDigests), and the queue's consumer,
+// the same Worker, sends each town's issue (sendQueued), a few towns to an invocation, each with its own limits
+// on subrequests and time. So no single run handles every town, however many there are. A consumer that stops
+// partway has its towns not yet done delivered again; one whose tries all stop goes to DIGEST_DEAD_LETTER_QUEUE,
+// whose messages are recorded as not reached. A town's failure in the consumer is recorded in DIGEST_STORE
+// (FAILED_PREFIX) and reported by the next scheduled run, an hour later, all together in one issue update.
+// Without DIGEST_QUEUE, the scheduled run sends every town itself, one after another, as before.
 //
 // Testing: sendTest() sends an issue at once to the addresses given and no
 // subscriber, run by hand (worker/digest-test.js).
 //
 // Environment: BUTTONDOWN_SUBSCRIBE_KEY (the sites Worker's: subscribers read
 // and write, sending disabled) and BUTTONDOWN_SEND_KEY (the scheduler's:
-// emails read and write, sending enabled), secrets; DIGEST_TOWNS; DIGEST_STORE, a KV
-// namespace bound to the scheduler (keys below); and, optionally, SIGNUP_LIMITER, a rate
-// limiting binding for the sites Worker.
+// emails read and write, sending enabled), secrets; DIGEST_STORE, a KV namespace bound to
+// the scheduler (keys below), which holds the list of towns; DIGEST_TOWNS, the list as a
+// Worker variable, read only when DIGEST_STORE has none; optionally DIGEST_QUEUE, a Queue
+// producer binding, with the scheduler as its consumer; and, optionally, SIGNUP_LIMITER, a
+// rate limiting binding for the sites Worker.
 
 export const API = "https://api.buttondown.com/v1";
 export const SIGNUP_PATH = "/digest/subscribe";
@@ -72,12 +84,30 @@ const LEAVE_ALONE = ["blocked", "complained", "undeliverable", "removed"];
 // Subscribers asked to confirm (again) when they sign up: they unsubscribed, or never confirmed.
 const CONFIRM_AGAIN = ["unsubscribed", "unactivated"];
 // DIGEST_STORE's keys: "sent/<host>/<the issue's Monday>", an issue sent (or being sent), kept SENT_KEEP_DAYS;
-// and "tag/<tag name>", the ID of a town's tag in Buttondown, or "" for a town with no tag yet when last looked,
-// which is looked for again after NO_TAG_RECHECK_HOURS.
+// "tag/<tag name>", the ID of a town's tag in Buttondown, or "" for a town with no tag yet when last looked,
+// which is looked for again after NO_TAG_RECHECK_HOURS; TOWNS_KEY, the digest's towns, comma- or
+// space-separated hostnames, written when the scheduler is deployed (the network's worker.yml); and, with
+// DIGEST_QUEUE, "failed/<when>/<host>", a town the consumer couldn't send (its error in the key's metadata),
+// kept FAILED_KEEP_DAYS, with REPORTED_KEY, the time up to which they've been reported.
 const SENT_KEEP_DAYS = 120;
 const NO_TAG_RECHECK_HOURS = 24;
 // Pages of Buttondown's tags read before the run fails rather than miss a town's tag: 100 a page.
 const TAG_PAGES = 100;
+export const TOWNS_KEY = "towns";
+export const FAILED_PREFIX = "failed/";
+export const REPORTED_KEY = "failed-reported";
+const FAILED_KEEP_DAYS = 14;
+// A failure recorded this recently is left for the next run's report: KV's list can lag a write by up to a minute.
+const FAILED_SETTLE_MINUTES = 5;
+// The most of a town's error kept with its failure: a key's metadata holds 1,024 bytes.
+const FAILED_MESSAGE_CHARS = 700;
+// The queues, as the network's wrangler.scheduler.toml names them; they must match, as written.
+export const DIGEST_QUEUE_NAME = "publick-digest";
+export const DIGEST_DEAD_LETTER_QUEUE = "publick-digest-unsent";
+// The most messages one request puts on a queue (Cloudflare's limit for sendBatch).
+const QUEUE_BATCH = 100;
+// A town's message delivered this long after its run isn't sent from: the next run has its own.
+const QUEUE_STALE_MINUTES = 30;
 export const EMAIL = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 
 function buttondown(key, path, init = {}) {
@@ -399,27 +429,129 @@ export async function sendTown(env, host, now, cache) {
   return { host, done: "sent", subject: issue.subject };
 }
 
-// The digest's run: each town in DIGEST_TOWNS. One town failing doesn't stop the others; any failing
-// fails the run, naming each.
+// The digest's towns: the TOWNS_KEY list in DIGEST_STORE, or, until one is written there, DIGEST_TOWNS.
+export async function digestTowns(env) {
+  const stored = env.DIGEST_STORE ? await env.DIGEST_STORE.get(TOWNS_KEY) : null;
+  const list = stored !== null ? stored : env.DIGEST_TOWNS || "";
+  return [...new Set(list.split(/[\s,]+/).filter(Boolean).map((host) => host.toLowerCase()))];
+}
+
+function sendTownLogged(env, host, now, cache) {
+  return sendTown(env, host, now, cache).then((result) => {
+    console.log(`Digest ${host}: ${result.done}${result.subject ? ` (${result.subject})` : ""}`);
+    return result;
+  });
+}
+
+// Records a town the consumer couldn't send, for the next scheduled run to report (reportedFailures).
+export async function recordFailure(env, host, runAt, message, now = new Date()) {
+  console.error(`Digest ${host}: ${message}`);
+  await env.DIGEST_STORE.put(`${FAILED_PREFIX}${now.toISOString()}/${host}`, "", {
+    expirationTtl: FAILED_KEEP_DAYS * 24 * 3600,
+    metadata: { run: runAt.toISOString(), message: message.slice(0, FAILED_MESSAGE_CHARS) },
+  });
+}
+
+// The failures recorded since the last report, up to a few minutes ago, as errors naming each town and its run;
+// marks them reported. Reads one page of keys for each thousand failures.
+export async function reportedFailures(env, now) {
+  const since = (await env.DIGEST_STORE.get(REPORTED_KEY)) || "";
+  const until = new Date(now - FAILED_SETTLE_MINUTES * 60_000).toISOString();
+  const errors = [];
+  let cursor;
+  do {
+    const page = await env.DIGEST_STORE.list({ prefix: FAILED_PREFIX, cursor });
+    for (const { name, metadata } of page.keys) {
+      const [when, host] = name.slice(FAILED_PREFIX.length).split("/");
+      if (when <= since || when > until) continue;
+      const run = String(metadata?.run || "").slice(0, 16).replace("T", " ");
+      errors.push(new Error(`${host}${run ? ` (the run at ${run} UTC)` : ""}: ${metadata?.message || "failed"}`));
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  if (until > since) await env.DIGEST_STORE.put(REPORTED_KEY, until);
+  return errors;
+}
+
+// The digest's run: each digest town (digestTowns). With DIGEST_QUEUE, each is put on the queue for the consumer
+// (sendQueued) to send, and the run reports the towns the consumer couldn't send since the last report; without it,
+// each is sent here, one after another. One town failing doesn't stop the others; any failing fails the run,
+// naming each.
 export async function sendDigests(env, now = new Date()) {
-  const towns = (env.DIGEST_TOWNS || "").split(/[\s,]+/).filter(Boolean);
+  const towns = await digestTowns(env);
   if (!towns.length) return [];
-  if (!env.BUTTONDOWN_SEND_KEY) throw new Error("DIGEST_TOWNS names towns, but BUTTONDOWN_SEND_KEY isn't set");
-  if (!env.DIGEST_STORE) throw new Error("DIGEST_TOWNS names towns, but the DIGEST_STORE KV namespace isn't bound");
-  const cache = {};
+  if (!env.BUTTONDOWN_SEND_KEY) throw new Error("The digest has towns, but BUTTONDOWN_SEND_KEY isn't set");
+  if (!env.DIGEST_STORE) throw new Error("The digest has towns, but the DIGEST_STORE KV namespace isn't bound");
   const results = [];
   const failed = [];
-  for (const host of towns) {
+  if (env.DIGEST_QUEUE) {
     try {
-      const result = await sendTown(env, host, now, cache);
-      console.log(`Digest ${host}: ${result.done}${result.subject ? ` (${result.subject})` : ""}`);
-      results.push(result);
+      failed.push(...(await reportedFailures(env, now)));
     } catch (error) {
-      failed.push(new Error(`${host}: ${error.message}`));
+      failed.push(new Error(`reading the towns the queue couldn't send: ${error.message}`));
+    }
+    const at = now.toISOString();
+    for (let i = 0; i < towns.length; i += QUEUE_BATCH) {
+      const slice = towns.slice(i, i + QUEUE_BATCH);
+      try {
+        await env.DIGEST_QUEUE.sendBatch(slice.map((host) => ({ body: { host, at } })));
+        results.push(...slice.map((host) => ({ host, done: "queued" })));
+      } catch (error) {
+        failed.push(new Error(`${slice.join(", ")}: not put on the queue: ${error.message}`));
+      }
+    }
+    console.log(`Digest: ${results.length} of ${towns.length} towns put on the queue`);
+  } else {
+    const cache = {};
+    for (const host of towns) {
+      try {
+        results.push(await sendTownLogged(env, host, now, cache));
+      } catch (error) {
+        failed.push(new Error(`${host}: ${error.message}`));
+      }
     }
   }
   if (failed.length) throw new AggregateError(failed, failed.map((e) => e.message).join("; "));
   return results;
+}
+
+// The queue's consumer: each message a town to send for the scheduled run at its time. Each town is acknowledged
+// once it's done or its failure is recorded, so a consumer stopped partway (past a limit) has only the towns not
+// yet done delivered again. A message from DIGEST_DEAD_LETTER_QUEUE, whose tries all stopped, and one delivered
+// too late for its run, are recorded as not reached.
+export async function sendQueued(batch, env, now = new Date()) {
+  const dead = batch.queue === DIGEST_DEAD_LETTER_QUEUE;
+  const cache = {};
+  const seen = new Set();
+  for (const message of batch.messages) {
+    const host = typeof message.body?.host === "string" ? message.body.host : "";
+    const runAt = new Date(message.body?.at);
+    if (!host || Number.isNaN(runAt.getTime())) {
+      console.error(`Digest: a queued message without a town and its run's time: ${JSON.stringify(message.body)}`);
+      message.ack();
+      continue;
+    }
+    // A message delivered twice in one batch (Queues delivers at least once) is done once.
+    if (seen.has(`${host} ${message.body.at}`)) {
+      message.ack();
+      continue;
+    }
+    seen.add(`${host} ${message.body.at}`);
+    if (message.attempts > 1) console.log(`Digest ${host}: try ${message.attempts}`);
+    try {
+      if (dead) {
+        throw new Error(`not reached: each of its ${message.attempts} tries in the queue stopped before it was done`);
+      }
+      if (now - runAt > QUEUE_STALE_MINUTES * 60_000) {
+        throw new Error(`not reached: its message came ${Math.round((now - runAt) / 60_000)} minutes after its run, ` +
+          "so it's left to the next run");
+      }
+      await sendTownLogged(env, host, runAt, cache);
+    } catch (error) {
+      await recordFailure(env, host, runAt, error.message, now);
+    }
+    message.ack();
+  }
 }
 
 // ---- Testing ----------------------------------------------------------------

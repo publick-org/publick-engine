@@ -22,7 +22,8 @@
 // With each daily run's start it submits any new town's sitemap to Google
 // Search Console (search.js).
 //
-// On DIGEST_CRON it sends the towns' weekly digests (digest.js), and if any
+// On DIGEST_CRON it sends the towns' weekly digests, or with DIGEST_QUEUE puts
+// each town on the queue for its consumer to send (digest.js), and if any
 // fails, opens an issue (or comments on the one open) saying which.
 //
 // On RECORDINGS_CRON it starts the network's recordings run (RECORDINGS_WORKFLOW,
@@ -48,7 +49,8 @@
 // account the issues are assigned to (a var or a secret; none, and they're
 // assigned to no one); ENGINE_REPOSITORY, RELEASE_WORKFLOW, ENGINE_WORKFLOW and RECORDINGS_WORKFLOW; and SITES, a
 // service binding to the Worker that serves the sites, which the status page
-// is read through; for the digest, BUTTONDOWN_SEND_KEY and DIGEST_TOWNS (digest.js); and for
+// is read through; for the digest, BUTTONDOWN_SEND_KEY, DIGEST_STORE (which lists its towns), and
+// optionally DIGEST_QUEUE, whose consumer is this Worker too (digest.js); and for
 // Search Console, GSC_SERVICE_ACCOUNT_JSON and SEARCH_CONSOLE_SITE (search.js).
 
 import { DIGEST_CRON, sendDigests } from "./digest.js";
