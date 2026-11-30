@@ -212,10 +212,11 @@
     decided, and on the meetings page. form_id tells their fields apart; documents, whether the town's agendas and
     minutes are collected, for the note to say what it searches. -#}
 {% macro search_form(form_id, site_name, documents) -%}
-<form class="line-form site-search" role="search" action="/search/" method="get">
+{# Named by its label, so a page with another search (the home page's street lookup) tells the two apart. #}
+<form class="line-form site-search" role="search" action="/search/" method="get" aria-labelledby="{{ form_id }}-label">
   <div class="line-row">
     {# Translators: %(site)s is the site's name, such as "Gloucester Publick". #}
-    <label for="{{ form_id }}">{{ _("Search %(site)s", site=site_name) }}</label>
+    <label id="{{ form_id }}-label" for="{{ form_id }}">{{ _("Search %(site)s", site=site_name) }}</label>
     <div class="search-row">
       <input id="{{ form_id }}" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="{{ _('A street, project, topic, or official') }}" aria-describedby="{{ form_id }}-note">
       <button class="button" type="submit">{{ _("Search") }}</button>

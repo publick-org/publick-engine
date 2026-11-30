@@ -2,13 +2,13 @@ jinja2==3.1.6
 requests==2.34.2
 feedparser==6.0.14
 pypdf==7.1.1
-pdfplumber==0.11.10
+pdfplumber==0.11.11
 fpdf2==2.9.0
 anthropic==2.14.0
-boto3==1.44.6
-markdown==3.11.3
+boto3==1.44.12
+markdown==3.11.4
 openpyxl==3.1.5
-babel==2.18.0
+babel==2.19.0
 english-words==2.0.2
 python-dateutil==2.9.0.post0
 pagefind[bin]==1.6.0

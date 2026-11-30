@@ -92,8 +92,8 @@
 <div class="section-head">
   <h2 id="your-street">{{ _("What's happening on your street?") }}</h2>
 </div>
-{# The section's heading names the field. #}
-<form class="line-form" role="search" action="/streets/" method="get">
+{# The section's heading names the field, and the search, apart from the site's search above. #}
+<form class="line-form" role="search" action="/streets/" method="get" aria-labelledby="your-street">
   <div class="search-row">
     <input id="home-street" name="q" type="search" autocomplete="off" spellcheck="false" aria-labelledby="your-street" placeholder="{{ _('Street or address') }}">
     <button class="button button-primary" type="submit">{{ _("Look up") }}</button>
