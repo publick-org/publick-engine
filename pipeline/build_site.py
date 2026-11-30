@@ -980,22 +980,97 @@ def with_decision(record: dict | None, text) -> dict:
 SUMMARY_KINDS = {"agenda": "preview", "minutes": "minutes_summary", "recording": "recording_summary"}
 
 
+def summary_docs(m: dict) -> dict:
+    """The document each kind of a meeting's summary is made from."""
+    return {"agenda": m.get("agenda"), "minutes": m.get("minutes_doc"), "recording": m.get("transcript_doc")}
+
+
+# The fact check's problems that are the words themselves (factcheck.check(): a number, date, or name the document
+# doesn't have, or an amount or address the agenda gives otherwise), which a correction can fix; not what it says of
+# an outcome, a quote, a mover, or a committee's vote.
+WORD_PROBLEMS = ("number", "date", "name", "agenda")
+
+
+def correction_holds(c: dict, record: dict | None, doc: dict | None) -> bool:
+    """Whether a correction applies to a summary: made by the date it was `checked`, or, for words replaced, made
+    again since from a document fetched by then (the one it was checked against: one made again from it with the
+    same words has the same error, as a misheard name is in the transcript). A summary of a document fetched since,
+    such as minutes that came later, wasn't checked, and a decision taken off or added was checked against the
+    decisions as they were."""
+    checked = str(c["checked"])
+    if ((record or {}).get("generated_at") or "")[:10] <= checked:
+        return True
+    return "replaces" in c and bool(doc) and bool(doc.get("fetched_at")) and doc["fetched_at"][:10] <= checked
+
+
+def clearing_corrections(corrections: list[dict], raws: dict, docs: dict) -> list[dict]:
+    """The `replaces` corrections that may clear fact-check problems (cleared_by_corrections()): those
+    correct_summaries() will apply, holding (correction_holds()) for every summary of the meeting that has their words.
+    One that doesn't hold for one of them is taken down whole, so it must not bring back an entry it won't correct.
+    raws and docs: each kind's saved summary and its document."""
+    def has(c: dict, kind: str) -> bool:
+        return bool(replace_words(raws.get(kind), squeezed(c["replaces"]), "", "")[1])
+
+    return [c for c in corrections if "replaces" in c and any(has(c, k) for k in raws)
+            and all(correction_holds(c, raws.get(k), docs.get(k)) for k in raws if has(c, k))]
+
+
+def cleared_by_corrections(record: dict | None, corrections: list[dict], doc: dict | None = None) -> dict | None:
+    """A summary's record without the fact check's problems that its corrections' `replaces` fix, so the entry
+    they'd keep off the site (factcheck.shown()) is shown, with correct_summaries() correcting it. A problem is
+    fixed when it's about the words themselves (WORD_PROBLEMS) and they're no longer in its entry once the
+    corrections that apply to the summary (correction_holds(); doc: its document) replace their words: an amount
+    one digit off the agenda's, corrected to the agenda's, is shown corrected rather than not at all. Its other
+    problems stay, as does the rest of its check."""
+    fc = (record or {}).get("fact_check")
+    swaps = [(squeezed(c["replaces"]), squeezed(c["with"])) for c in corrections
+             if "replaces" in c and correction_holds(c, record, doc)]
+    if not fc or not fc.get("problems") or not swaps:
+        return record
+
+    def fixed(p: dict) -> bool:
+        # A decision's title is shown without its own problems' words, not hidden (shown()'s "untitled").
+        keeps_off = p["kind"] != "spelling" if p["field"] == "decision_titles" else factcheck.hides(fc, p)
+        value = record.get(p["field"])
+        if isinstance(value, list):
+            i = (p.get("entry") or 0) - 1
+            value = value[i] if 0 <= i < len(value) else None
+        what = squeezed(p.get("what") or "")
+        if not (keeps_off and p["kind"] in WORD_PROBLEMS and isinstance(value, str) and what):
+            return False
+        text = squeezed(value)
+        if not any(old in text for old, _ in swaps):
+            return False
+        for old, new in swaps:
+            text = text.replace(old, new)
+        return what not in text
+
+    kept = [p for p in fc["problems"] if not fixed(p)]
+    return record if len(kept) == len(fc["problems"]) else {**record, "fact_check": {**fc, "problems": kept}}
+
+
 def correct_summaries(m: dict, corrections: list[dict], raw: dict, english: dict) -> list[str]:
     """Apply a meeting's corrections of its summaries ([[meetings.corrections]]) to them as shown (m["preview"],
     m["minutes_summary"], m["recording_summary"]) and in English (english, by the same keys), each listed in
     m["summary_corrections"] for its page to say, with the reason, the evidence, and what changed. raw: each
-    kind's saved record, for when it was made. A correction is checked against the summary as it was on its
-    `checked` date: one made again since, words no longer in it, or a meeting with no decisions to correct, and it
-    isn't shown; the problems found are returned for the build to report."""
+    kind's saved record, for when it was made, and what's in it. Words replaced no longer in the summary, a summary
+    the correction doesn't hold for (correction_holds(): made since its `checked` date, of a document fetched since, or
+    for a decision taken off or added), or a meeting with no decisions to correct, and a correction isn't shown; the
+    problems found are returned for the build to report."""
     m["summary_corrections"] = []
     problems = []
     corrected = f"{m['url']}#corrections"
+    docs = summary_docs(m)
     for c in corrections:
         what = f"Correction for {m['body_en']} {m['date']}"
         checked = str(c["checked"])
         if "replaces" in c:
             old, new = squeezed(c["replaces"]), squeezed(c["with"])
             kinds = [k for k, key in SUMMARY_KINDS.items() if replace_words(english.get(key), old, new, corrected)[1]]
+            if not kinds and any(replace_words(raw.get(k), old, new, corrected)[1] for k in SUMMARY_KINDS):
+                problems.append(f"{what}: \"{old}\" is only in what the fact check keeps off the site for another "
+                                "reason, so it isn't shown. Check it again.")
+                continue
             if not kinds:
                 problems.append(f"{what}: \"{old}\" isn't in its summaries any more, so it isn't shown. Remove it, or "
                                 "check it again.")
@@ -1006,7 +1081,7 @@ def correct_summaries(m: dict, corrections: list[dict], raw: dict, english: dict
                 problems.append(f"{what}: the meeting has no decisions from its minutes or recording, so it isn't shown.")
                 continue
             kinds = [kind]
-        remade = [k for k in kinds if ((raw.get(k) or {}).get("generated_at") or "")[:10] > checked]
+        remade = [k for k in kinds if not correction_holds(c, raw.get(k), docs.get(k))]
         if remade:
             problems.append(f"{what}: its {remade[0]} summary was made again after the correction was checked on "
                             f"{checked}, so it isn't shown. Check it again.")
@@ -1170,7 +1245,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             if record and record.get("needs_transcript") and summarize.gave_up(
                     data_dir, doc["sha256"], "transcript", summary_model, summarize.TRANSCRIBE["version"]):
                 record["transcript_gave_up"] = True
-        pv_raw, ms_raw = m["preview"], m["minutes_summary"]
+        # What a correction fixes isn't kept off the site by the fact check: it's shown corrected (correct_summaries()).
+        docs = summary_docs(m)
+        clearing = clearing_corrections(fixes.get(m["id"], []), {k: m[key] for k, key in SUMMARY_KINDS.items()}, docs)
+        pv_raw, ms_raw, rs_raw = (cleared_by_corrections(m[key], clearing, docs[kind])
+                                  for kind, key in SUMMARY_KINDS.items())
         english = {"preview": factcheck.shown(pv_raw, pv_raw, "agenda"),
                    "minutes_summary": factcheck.shown(ms_raw, ms_raw, "minutes"), "body": m["body"]}
         m["preview"] = factcheck.shown(in_language(data_dir, pv_raw, "agenda", m["agenda"], terms or ()), pv_raw, "agenda")
@@ -1178,7 +1257,6 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
                                                ms_raw, "minutes")
         # The recording's summary is shown whole until the minutes' is, then only what was discussed, without what the
         # minutes contradict (factcheck.beside_minutes()).
-        rs_raw = m["recording_summary"]
         rs_checked = factcheck.beside_minutes(rs_raw, ms_raw)
         m["recording_summary"] = factcheck.shown(in_language(data_dir, rs_raw, "recording", m["transcript_doc"], terms or ()),
                                                  rs_checked, "recording")
