@@ -36,7 +36,7 @@ def test_day_list_events():
         "source_url": f"{BASE}/m/calendar/event/detail/6441", "raw_title": "Board of Appeal Public Meeting",
         "date": "2026-11-18", "start_time": "18:30", "end_time": "20:00",
         "location_name": "Herbert L. Jackson Council Chamber Room 106",
-        "title": "Board of Appeal Public Meeting", "body": "Board of Appeal Public", "status": "scheduled", "special": False,
+        "title": "Board of Appeal Public Meeting", "body": "Board of Appeal", "status": "scheduled", "special": False,
     }
 
 
