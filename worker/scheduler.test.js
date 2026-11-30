@@ -8,8 +8,8 @@ import {
   lastDailyRun, onSchedule, siteHosts, startRun, watch, watchSites,
 } from "./scheduler.js";
 import {
-  DIGEST_CRON, DIGEST_DEAD_LETTER_QUEUE, DIGEST_QUEUE_NAME, REPORTED_KEY, TEST_PREFIX, TOWNS_KEY, deleteTests, digestTowns,
-  newestIssue, sendDigests, sendQueued, sendTest,
+  DIGEST_CRON, DIGEST_DEAD_LETTER_QUEUE, DIGEST_QUEUE_NAME, REPORTED_KEY, markReported, TEST_PREFIX, TOWNS_KEY, deleteTests, digestTowns,
+  newestIssue, reportedFailures as reportedFailuresFor, sendDigests, sendQueued, sendTest,
 } from "./digest.js";
 import { main as digestTest } from "./digest-test.js";
 import { SEARCH_CONSOLE, networkSitemaps, submitSitemaps } from "./search.js";
@@ -449,7 +449,13 @@ test("with a queue, the run only puts each town on it, a hundred to a request", 
   assert.equal(results.length, 250);
   assert.ok(results.every((r) => r.done === "queued"));
   assert.deepEqual(queue.batches.map((b) => b.length), [100, 100, 50]);
-  assert.deepEqual(queue.batches[2][49], { body: { host: "town-249.publick.org", at: "2026-10-04T21:35:00.000Z" } });
+  const queued = queue.batches.flat();
+  assert.deepEqual(queued.map((m) => m.body.host).sort(), [...hosts].sort());
+  assert.ok(queued.every((m) => m.body.at === "2026-10-04T21:35:00.000Z"));
+  // In a new order each run.
+  const again = fakeQueue();
+  await sendDigests({ ...digestEnv("", null, store), DIGEST_QUEUE: again }, at("2026-10-04T22:35:00Z"));
+  assert.notDeepEqual(again.batches.flat().map((m) => m.body.host), queued.map((m) => m.body.host));
   // No feed read, nothing sent: that's the consumer's.
   assert.equal(calls.length, 0);
 });
@@ -492,8 +498,8 @@ test("the consumer sends each town for its run, and records one that fails for t
   assert.equal(issues.length, 1);
   assert.match(issues[0].body.body, /gloucester-ma\.publick\.org \(the run at 2026-10-04 21:35 UTC\): its feed: HTTP 503/);
   assert.equal(store.data.get(REPORTED_KEY), "2026-10-04T22:30:00.000Z");
-  assert.deepEqual(await sendDigests(env, at("2026-10-04T23:35:00Z")), [
-    { host: "gloucester-ma.publick.org", done: "queued" }, { host: "malden-ma.publick.org", done: "queued" }]);
+  assert.deepEqual((await sendDigests(env, at("2026-10-04T23:35:00Z"))).map((r) => r.host).sort(),
+    ["gloucester-ma.publick.org", "malden-ma.publick.org"]);
 });
 
 test("a failure recorded in the last few minutes waits for the next run's report", async () => {
@@ -503,9 +509,42 @@ test("a failure recorded in the last few minutes waits for the next run's report
   await store.put("failed/2026-10-04T22:20:00.000Z/a.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
   await store.put("failed/2026-10-04T22:33:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T22:35:00.000Z", message: "y" } });
   const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
-  await assert.rejects(sendDigests(env, at("2026-10-04T22:35:00Z")), (e) => e.errors.length === 1 && /a\.publick\.org/.test(e.message));
+  const first = await sendDigests(env, at("2026-10-04T22:35:00Z")).catch((e) => e);
+  assert.ok(first.errors.length === 1 && /a\.publick\.org/.test(first.message));
+  // Not marked reported until the report is made: the next run reads it again.
+  assert.equal(store.data.get(REPORTED_KEY), undefined);
+  await markReported(env, first.reportedUntil);
   await assert.rejects(sendDigests(env, at("2026-10-04T23:35:00Z")), (e) => e.errors.length === 1 && /b\.publick\.org/.test(e.message));
+  await markReported(env, "2026-10-04T23:30:00.000Z");
   assert.equal((await sendDigests(env, at("2026-10-05T00:35:00Z"))).length, 1);
+  assert.equal(store.data.get(REPORTED_KEY), "2026-10-05T00:30:00.000Z");
+});
+
+test("a report of many failures is cut short to fit in a GitHub comment, and marked reported once it's made", async () => {
+  withButtondown({});
+  const store = fakeStore({ [TOWNS_KEY]: "a.publick.org" });
+  for (let i = 0; i < 500; i++) {
+    await store.put(`failed/2026-10-04T22:0${i % 10}:00.000Z/town-${i}.publick.org`, "",
+      { metadata: { run: "2026-10-04T21:35:00.000Z", message: `its feed: HTTP 503 ${"x".repeat(900)}` } });
+  }
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, [{ number: 4 }]];
+  routes["POST /repos/publick-org/publick.org/issues/4/comments"] = [201, {}];
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  await assert.rejects(onSchedule({ cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() }, env));
+  const posted = calls.find((c) => c.path === "/repos/publick-org/publick.org/issues/4/comments");
+  assert.ok(posted.body.body.length < 65_536);
+  assert.match(posted.body.body, /- and 420 more/);
+  assert.equal(store.data.get(REPORTED_KEY), "2026-10-04T22:30:00.000Z");
+});
+
+test("a report GitHub refuses leaves the failures for the next run", async () => {
+  withButtondown({});
+  const store = fakeStore({ [TOWNS_KEY]: "a.publick.org" });
+  await store.put("failed/2026-10-04T22:00:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
+  routes["GET /repos/publick-org/publick.org/issues"] = [500, {}];
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  await assert.rejects(onSchedule({ cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() }, env));
+  assert.equal(store.data.get(REPORTED_KEY), undefined);
 });
 
 test("a town whose tries all stopped, or whose message came too late, is recorded as not reached", async () => {
@@ -515,12 +554,16 @@ test("a town whose tries all stopped, or whose message came too late, is recorde
   const dead = queueBatch([{ host: "a.publick.org", at: "2026-10-04T21:35:00.000Z" }], DIGEST_DEAD_LETTER_QUEUE, 4);
   await sendQueued(dead, env, at("2026-10-04T21:50:00Z"));
   const late = queueBatch([{ host: "b.publick.org", at: "2026-10-04T21:35:00.000Z" }]);
-  await sendQueued(late, env, at("2026-10-04T22:10:00Z"));
+  await sendQueued(late, env, at("2026-10-04T22:40:00Z"));
   const bad = queueBatch([{ nothing: true }]);
   await sendQueued(bad, env, at("2026-10-04T21:50:00Z"));
   assert.ok([dead, late, bad].every((b) => b.messages[0].acked));
-  assert.match(store.metadata.get("failed/2026-10-04T21:50:00.000Z/a.publick.org").message, /not reached: each of its 4 tries/);
-  assert.match(store.metadata.get("failed/2026-10-04T22:10:00.000Z/b.publick.org").message, /not reached: its message came 35 minutes/);
+  assert.match(store.metadata.get("failed/2026-10-04T21:50:00.000Z/a.publick.org").message, /not reached: its tries in the queue all stopped/);
+  assert.match(store.metadata.get("failed/2026-10-04T22:40:00.000Z/b.publick.org").message, /not reached: its message came 65 minutes/);
+  // Reported together, in one line that counts them.
+  const { errors } = await reportedFailuresFor(env, at("2026-10-04T23:35:00Z"));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /^2 towns weren't reached by the queue's consumer .*: a\.publick\.org, b\.publick\.org\./);
   assert.equal(calls.length, 0);
 });
 
