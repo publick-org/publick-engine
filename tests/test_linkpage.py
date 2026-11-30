@@ -200,6 +200,38 @@ def test_a_table_row_a_meeting():
     assert unrecognized == ["2015- Executive Sessions Posting Agenda Minutes"]
 
 
+def test_another_bodys_row_the_bodies_dont_map_is_reported_not_filed_under_the_board():
+    settings = methuen()
+    settings["bodies"] = {k: v for k, v in settings["bodies"].items() if k != "Finance Subcommittee"}
+    found, unrecognized = parsed(settings)
+    assert "2026-09-22-finance-subcommittee" not in found
+    assert any(row.startswith("2026-09-22 Finance Subcommittee") for row in unrecognized), unrecognized
+    # From before since, it isn't kept either way, so isn't reported.
+    assert parsed({**settings, "since": "2026-10-01"})[1] == unrecognized[-1:] == [
+        "2015- Executive Sessions Posting Agenda Minutes"]
+
+
+@pytest.mark.parametrize("name,board,another", [
+    ("Curriculum Subcommittee", "School Committee", True),
+    ("Policy Sub-Committee", "School Committee", True),
+    ("Negotiation Team", "School Committee", True),
+    ("Finance Committee", "School Committee", True),
+    ("Zoning Board of Adjustment", "Planning Board", True),
+    ("Town Council/ School Board Joint Session", "Derry School Board", True),
+    # The board's own name, whole or as its last words, and its kind of body with plain words or initials.
+    ("School Committee Special Meeting", "School Committee", False),
+    ("School Board Meeting", "Derry School Board", False),
+    ("Board of Education Meeting", "Board of Education", False),
+    ("Special Board Meeting", "Board of Education", False),
+    ("WSD Board Retreat", "School Board", False),
+    ("Annual Board Retreat", "School Board", False),
+    ("Business Meeting", "School Committee", False),
+    ("Policy & Advocacy", "School Committee", False),
+])
+def test_names_another_body(name, board, another):
+    assert linkpage.names_another_body(name, board) is another
+
+
 def test_a_rows_status():
     found, _ = parsed(methuen())
     assert found["2026-09-22-finance-subcommittee"]["status"] == "cancelled"
