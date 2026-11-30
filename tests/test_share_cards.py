@@ -34,6 +34,16 @@ def test_what_a_card_says():
     assert card(date="2026-09-02") is not None and card(date="2026-09-01") is None
 
 
+def test_a_card_is_drawn_in_the_town_color():
+    from pipeline.config import load_config
+    town = load_config("gloucester")
+    town["site"]["colors"] = {"primary": "#990000", "primary_dark": "#660000"}
+    html = share_cards.page_html(town, DATA_DIR)
+    # The town's main color for the band, the name, and the rule; small text stays the site's ink and grays.
+    assert "border-top: 16px solid #990000;" in html and "font-size: 40px; color: #990000;" in html
+    assert "border-top: 2px solid #990000;" in html and "#660000" not in html
+
+
 def test_a_card_is_versioned_by_what_it_says():
     c = share_cards.card(meeting(preview={"headline": "A"}), TODAY, "x", "Tue")
     assert share_cards.version(c) == share_cards.version(dict(c))

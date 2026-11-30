@@ -192,9 +192,12 @@ def test_town_colors_are_checked(colors, message):
         town_colors(town)
 
 
-def test_share_image_uses_the_town_ink_and_network_slate():
-    from pipeline.make_share_image import share_html
+def test_share_image_uses_the_town_color_and_network_slate():
+    from pipeline.make_share_image import INK, share_html
     town = load_config("gloucester")
-    town["site"]["colors"] = {"primary_dark": "#14284b"}
+    town["site"]["colors"] = {"primary": "#990000", "primary_dark": "#660000"}
     html = share_html(town)
-    assert "color: #14284b;" in html and ".name span { color: #2c4a63; }" in html and "#581824" not in html
+    # The town's main color for the band, the name, and the rule; the site's ink for the text.
+    assert "border-top: 20px solid #990000;" in html and ".name { color: #990000;" in html
+    assert f"color: {INK};" in html and ".name span { color: #2c4a63; }" in html
+    assert "#660000" not in html and "#581824" not in html
