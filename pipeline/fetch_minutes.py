@@ -150,11 +150,14 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return {"minutes_added": added, "meetings_created": created, **agendas, "errors": errors}
 
 
-# An item of an agenda collection posted to say the meeting won't be held ("CANCELED: Conservation
-# Commission Agenda", "... Agenda - November 12 - CANCELLED").
-CANCELLED_ITEM = re.compile(r"\bcancel+(?:ed|ation)\b", re.I)
-# Items of an agenda collection that aren't a meeting's agenda: minutes, packets, presentations.
+# An item of an agenda collection posted to say the meeting won't be held: the word first or last
+# ("CANCELED: Conservation Commission Agenda", "... Agenda - November 12 - CANCELLED"), not an agenda
+# item ("Cancellation of Taxes") or a mention ("rescheduled from the cancelled meeting").
+CANCELLED_ITEM = re.compile(r"^\W*cancel+(?:ed|ation)\b|\bcancel+ed\W*$", re.I)
+# Items of an agenda collection that aren't a meeting's agenda (minutes, packets, presentations), unless
+# the title says it's the agenda ("Agenda & Packet", "Agenda - approve minutes").
 NOT_AN_AGENDA = re.compile(r"\b(?:minutes|packets?|presentations?)\b", re.I)
+AGENDA_WORD = re.compile(r"\bagenda", re.I)
 DEFAULT_MAX_AGENDAS_PER_RUN = 60
 
 
@@ -181,6 +184,22 @@ def posted_elsewhere(store: dict, body: str, date: str, title: str) -> bool:
     return any(elsewhere(m.get("agenda_url")) or any(elsewhere(a.get("source_url")) for a in m.get("agendas", []))
                for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body)
                and subcommittee(m.get("title", ""), m["body"]) == sub)
+
+
+def board_name(store: dict, body: str) -> str:
+    """The board an agenda collection names, as the town's other sources name it: "Planning Board Meeting"
+    ("Planning Board Meeting Agendas") is the Planning Board when the store knows that board and not the
+    other; "Town Meeting" stays Town Meeting."""
+    short = re.sub(r"\s+Meeting$", "", body, flags=re.I)
+    if short == body:
+        return body
+    known = {slugify(m["body"]) for m in store.values()}
+    return short if slugify(short) in known and slugify(body) not in known else body
+
+
+def wanted_item(item: dict) -> bool:
+    title = item["title"]
+    return not NOT_AN_AGENDA.search(title) or bool(AGENDA_WORD.search(title))
 
 
 def posted_number(agenda: dict) -> int | None:
@@ -210,25 +229,37 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
     for collection in collections:
         if civicplus.collection_body(collection["name"])[1] != "agendas":
             continue
-        body = body_for(collection["name"], config)
+        body = board_name(store, body_for(collection["name"], config))
         if not re.search(r"[^\W\d_]", body):
             continue  # "Agendas", "2024 Agendas": no board's name
         for item in collection["items"]:
             if not item["date"]:
                 undated += 1
-            elif item["date"] >= since and not NOT_AN_AGENDA.search(item["title"]) and not (exclude and exclude.search(item["title"])):
+            elif item["date"] >= since and wanted_item(item) and not (exclude and exclude.search(item["title"])):
                 (cancelled if CANCELLED_ITEM.search(item["title"]) else wanted).append((item, body))
 
     marked = 0
     for item, body in cancelled:
+        sub = subcommittee(item["title"], body)
+        for meeting in store.values():
+            if (meeting.get("source") == "archive" and meeting["date"] == item["date"] and meeting["status"] != "cancelled"
+                    and slugify(meeting["body"]) == slugify(body) and subcommittee(meeting["title"], meeting["body"]) == sub):
+                record_change(meeting, "status", meeting["status"], "cancelled", stamp)
+                meeting["status"] = "cancelled"
+                marked += 1
+
+    def to_save(item: dict, body: str) -> bool:
+        """Whether an item not saved yet would be: its meeting's agenda isn't another source's, or a later
+        posting's, and the item isn't recorded under an earlier date."""
+        if posted_elsewhere(store, body, item["date"], item["title"]) or f"archive-{item['id']}" in store:
+            return False
         meeting = archive_meeting(store, body, item["date"], item["title"])
-        if meeting and meeting.get("source") == "archive" and meeting["status"] != "cancelled":
-            record_change(meeting, "status", meeting["status"], "cancelled", stamp)
-            meeting["status"] = "cancelled"
-            marked += 1
+        numbers = [n for n in map(posted_number, meeting.get("agendas", [])) if n is not None] if meeting else []
+        return not numbers or max(numbers) < int(item["id"])
 
     saved = {posted_number(a) for m in store.values() for a in m.get("agendas", [])}
-    new = sorted((w for w in wanted if int(w[0]["id"]) not in saved), key=lambda w: int(w[0]["id"]), reverse=True)
+    new = sorted((w for w in wanted if int(w[0]["id"]) not in saved and to_save(*w)), key=lambda w: int(w[0]["id"]),
+                 reverse=True)
     batch = new[:settings.get("max_agendas_per_run", DEFAULT_MAX_AGENDAS_PER_RUN)]
     chosen = {w[0]["id"] for w in batch}
     added, created = 0, 0

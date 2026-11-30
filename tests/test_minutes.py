@@ -296,7 +296,46 @@ def test_agendas_are_saved_a_few_a_run_newest_first(config, tmp_path):
     assert first["agendas_added"] == 3 and first["agendas_waiting"] > 0
     saved = sorted(a["id"] for m in load(tmp_path).values() for a in m.get("agendas", []))
     assert saved == ["20022", "20038", "20109"]
-    while fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)["agendas_waiting"]:
-        pass
+    for _ in range(5):
+        if not fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)["agendas_waiting"]:
+            break
+    else:
+        pytest.fail("agendas still waiting after five runs")
     sept17 = next(m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-09-17")
     assert [a["id"] for a in sept17["agendas"]] == ["20022", "20109"]
+
+
+def test_items_that_wont_be_saved_dont_hold_up_the_rest(config, tmp_path):
+    """A meeting whose agenda another source posts: its Archive Center copies don't take the run's places."""
+    fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    for date in ("2026-09-17", "2026-09-03"):
+        store[f"civicclerk-{date}"] = {"id": f"civicclerk-{date}", "source": "civicclerk", "date": date,
+                                       "body": "Planning Board", "title": "Planning Board", "slug": f"cc-{date}",
+                                       "status": "scheduled", "agenda_url": "https://example.civicclerk.com/file"}
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["archive"].update(agendas_since="2026-07-01", max_agendas_per_run=2)
+    summary = fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)
+    assert summary["agendas_added"] == 2 and summary["agendas_waiting"] == 1
+
+
+@pytest.mark.parametrize("title, cancelled, saved", [
+    ("CANCELED: Planning Board Agenda", True, False),
+    ("Planning Board Agenda - CANCELLED", True, False),
+    ("Agenda - Cancellation of Taxes", False, True),
+    ("Agenda (rescheduled from the cancelled meeting)", False, True),
+    ("Design Review Board Agenda & Packet", False, True),
+    ("Agenda - approve minutes", False, True),
+    ("Planning Board Minutes", False, False),
+    ("Planning Board packet", False, False),
+])
+def test_agenda_collection_items(title, cancelled, saved):
+    assert bool(fetch_minutes.CANCELLED_ITEM.search(title)) == cancelled
+    assert (fetch_minutes.wanted_item({"title": title}) and not cancelled) == saved
+
+
+def test_meeting_in_a_collections_name_is_the_boards_when_only_that_is_known():
+    store = {"1": {"body": "Planning Board"}, "2": {"body": "Town Meeting"}}
+    assert fetch_minutes.board_name(store, "Planning Board Meeting") == "Planning Board"
+    assert fetch_minutes.board_name(store, "Town Meeting") == "Town Meeting"
+    assert fetch_minutes.board_name({}, "Planning Board Meeting") == "Planning Board Meeting"
