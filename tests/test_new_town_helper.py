@@ -751,3 +751,13 @@ def test_helper_says_when_it_cant_tell_whether_the_portal_gives_files(tmp_path, 
     text = (tmp_path / "beverly-ma" / "config" / "beverly.toml").read_text()
     assert "download" not in tomllib.loads(text)["laserfiche_meetings"]
     assert "To fill in: whether the portal gives a file for download" in text
+
+
+def test_helper_reads_an_archive_centers_agendas(tmp_path, network):
+    """A CivicPlus city with an Archive Center and no Agenda Center: minutes, and agendas when it has
+    agenda collections."""
+    pages = [p for p in city_pages() if "AgendaCenter" not in p[0]]
+    pages.append((r"/Archive\.aspx$", saved("civicplus_archive_index.html")))
+    town, out, code = beverly(tmp_path, network, pages)
+    archive = tomllib.loads((out / "config" / "beverly.toml").read_text())["archive"]
+    assert archive["index"] == "Archive.aspx" and archive["agendas_since"] == archive["minutes_since"]

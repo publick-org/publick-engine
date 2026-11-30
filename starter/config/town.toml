@@ -66,8 +66,9 @@ status = "live"
 
 # Meetings, for a town whose website runs on CivicPlus: its address, the
 # calendar's RSS feed (the RSS link on its calendar page), and its Archive
-# Center, where minutes are collected from minutes_since on. Other platforms
-# each have a table of their own: docs/meetings.md.
+# Center, where minutes are collected from minutes_since on, and agendas from
+# agendas_since on (leave it out when the calendar's events link their
+# agendas). Other platforms each have a table of their own: docs/meetings.md.
 #
 # [meetings]
 # base_url = "https://www.example.gov"
@@ -76,6 +77,7 @@ status = "live"
 # [archive]
 # index = "Archive.aspx"
 # minutes_since = "2026-01-01"
+# agendas_since = "2026-01-01"
 
 # Who represents you: the Officials page, with the section "officials". Kept by
 # hand from the town's own website; checked is the day you last checked it.

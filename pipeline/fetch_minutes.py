@@ -6,7 +6,9 @@ date are downloaded, saved under data/meetings/minutes/ (or in the town's
 bucket; see pipeline/documents.py), and attached to the
 matching meeting in data/meetings/meetings.json. A meeting that was never on
 the calendar feed (usually because it predates this site) gets a record
-built from its minutes.
+built from its minutes. With [archive] agendas_since, the agenda collections'
+agendas dated on or after it are saved too, each as the agenda of its board's
+meeting that day, for a town whose calendar doesn't link its agendas.
 
 A town with an Agenda Center ([meetings.agenda_center]), a CivicClerk portal
 ([meetings.civicclerk]), a Legistar system ([meetings.legistar]), a PrimeGov portal
@@ -35,7 +37,7 @@ from pipeline import civicplus, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import (
-    load_store, normalize_body, pdf_has_text, record_change, save_store, slugify, unique_slug,
+    fetch_agenda, load_store, normalize_body, pdf_has_text, record_change, save_store, slugify, unique_slug,
 )
 from pipeline.http import FetchError, PoliteClient
 
@@ -57,7 +59,8 @@ def find_meeting(store: dict, body: str, date: str, title: str) -> dict | None:
     return candidates[0] if candidates else None
 
 
-def new_meeting_from_minutes(store: dict, item: dict, body: str, stamp: str) -> dict:
+def new_meeting_from_archive(store: dict, item: dict, body: str, stamp: str) -> dict:
+    """A record for a meeting only the Archive Center's minutes or agenda tell of."""
     title = body + (" Subcommittee Meeting" if "subcommittee" in item["title"].lower() else "")
     meeting = {
         "id": f"archive-{item['id']}",
@@ -133,7 +136,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                 continue
             meeting = find_meeting(store, body, item["date"], item["title"])
             if meeting is None:
-                meeting = new_meeting_from_minutes(store, item, body, stamp)
+                meeting = new_meeting_from_archive(store, item, body, stamp)
                 created += 1
             minutes = meeting.setdefault("minutes", [])
             if minutes:
@@ -142,8 +145,67 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             known.add(item["id"])
             added += 1
 
+    agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
     save_store(data_dir, store, config)
-    return {"minutes_added": added, "meetings_created": created, "errors": errors}
+    return {"minutes_added": added, "meetings_created": created, **agendas, "errors": errors}
+
+
+# An agenda posted to say the meeting won't be held ("CANCELED: Conservation Commission Agenda").
+CANCELLED_ITEM = re.compile(r"^\W*cancell?ed\b", re.I)
+
+
+def subcommittee(title: str) -> bool:
+    return "subcommittee" in title.lower()
+
+
+def posted_elsewhere(store: dict, body: str, date: str) -> bool:
+    """Whether a meeting of this board that day has an agenda from another source (the calendar's own
+    link to another site, a CivicClerk portal): that source posts the board's agendas, and an Archive
+    Center copy isn't a revision of it."""
+    return any("Archive.aspx" not in a.get("source_url", "") for m in store.values()
+               if m["date"] == date and slugify(m["body"]) == slugify(body) for a in m.get("agendas", []))
+
+
+def save_agendas(config: dict, client, collections: list[dict], store: dict, storage, stamp: str,
+                 errors: list[str]) -> dict:
+    """Save the agenda collections' agendas dated on or after [archive] agendas_since, each as the
+    agenda of its board's recorded meeting that day (find_meeting), unless another source posted that
+    meeting's agenda (posted_elsewhere). A meeting with no record (one the calendar didn't list, before
+    its minutes are posted) gets one, as its minutes would give it. A collection lists each board's newest items, so an agenda revised under a new
+    number is read oldest first, and the newest is the meeting's latest; one replaced under its own
+    number is downloaded again in the days before the meeting (fetch_agenda's recheck)."""
+    since = str(config["archive"]["agendas_since"])
+    added, created = 0, 0
+    for collection in collections:
+        if civicplus.collection_body(collection["name"])[1] != "agendas":
+            continue
+        body = body_for(collection["name"], config)
+        items = [i for i in collection["items"] if i["date"] and i["date"] >= since and not CANCELLED_ITEM.search(i["title"])]
+        for item in sorted(items, key=lambda i: int(i["id"])):
+            if posted_elsewhere(store, body, item["date"]):
+                continue
+            meeting = find_meeting(store, body, item["date"], item["title"])
+            if meeting and subcommittee(item["title"]) != subcommittee(meeting.get("title", "")):
+                # A board's subcommittee meeting the same day as the board's, or the board's beside its subcommittee's.
+                meeting = None
+            before = len(meeting.get("agendas", [])) if meeting else 0
+            try:
+                if meeting is None:
+                    # Recorded once its agenda is saved, so a file that isn't one leaves no record behind.
+                    pending = new_meeting_from_archive({}, item, body, stamp)
+                    fetch_agenda(client, pending, {"agenda_id": item["id"], "agenda_url": item["url"]}, storage, stamp)
+                    pending["slug"] = unique_slug(pending["slug"], store)
+                    store[pending["id"]] = pending
+                    created += 1
+                    meeting = pending
+                else:
+                    fetch_agenda(client, meeting, {"agenda_id": item["id"], "agenda_url": item["url"]}, storage, stamp,
+                                 recheck=True)
+            except FetchError as e:
+                errors.append(str(e))
+                continue
+            added += len(meeting.get("agendas", [])) > before
+    return {"agendas_added": added, "meetings_created_from_agendas": created}
 
 
 # Meeting sources whose listings link each meeting's minutes, by the [meetings]

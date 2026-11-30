@@ -571,13 +571,17 @@ def collection_body(name: str) -> tuple[str, str]:
 
     'Planning Board - Minutes' -> ('Planning Board', 'minutes')
     'City Council Agendas and Packets' -> ('City Council', 'agendas')
+    'Memorial Park Trustees Agenda' -> ('Memorial Park Trustees', 'agendas')
+    'Select Board Agenda Packets' -> ('Select Board', 'packets'): an agenda with its supporting papers,
+    often hundreds of pages, beside a collection of the agendas alone
     'Finance Committee - Minutes 2026' -> ('Finance Committee', 'minutes'): a collection of one
     year's documents, or of a range of years ('Planning Board Minutes 2026 - 2030')"""
     years = r"(?:\s+\d{4}(?:\s*-\s*\d{4})?)?"
     kinds = [
         (r"\s*-?\s*Meeting Results" + years + "$", "results"),
         (r"\s*-?\s*Minutes" + years + "$", "minutes"),
-        (r"\s*-?\s*Agendas(?: and Packets)?" + years + "$", "agendas"),
+        (r"\s*-?\s*(?:Meeting\s+)?Agenda\s+Packets?" + years + "$", "packets"),
+        (r"\s*-?\s*(?:Meeting\s+)?Agendas?(?:\s+(?:and|&)\s+Packets)?" + years + "$", "agendas"),
     ]
     for pattern, kind in kinds:
         if re.search(pattern, name, re.I):
