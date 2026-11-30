@@ -18,7 +18,7 @@ def client(responses, monkeypatch):
     c = PoliteClient("test", delay=0)
     answers = iter(responses)
     c.session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(
-        status_code=(a := next(answers))[0], headers=a[1] if len(a) > 1 else {}))
+        status_code=(a := next(answers))[0], headers=a[1] if len(a) > 1 else {}, text=""))
     return c, slept
 
 
@@ -60,7 +60,7 @@ def test_a_host_that_refuses_head_is_asked_with_a_get_not_followed(monkeypatch):
     c = PoliteClient("test", delay=0)
     gets = []
     c.session = SimpleNamespace(
-        head=lambda url, timeout, allow_redirects: SimpleNamespace(status_code=405, headers={}),
+        head=lambda url, timeout, allow_redirects: SimpleNamespace(status_code=405, headers={}, text=""),
         get=lambda url, timeout, allow_redirects: gets.append(allow_redirects) or SimpleNamespace(
             status_code=301, headers={"Location": "https://example.org/a.pdf"}))
     assert c.location("https://aptg.co/abc") == "https://example.org/a.pdf" and gets == [False]
@@ -72,7 +72,7 @@ def test_a_json_post_is_retried_as_a_get_is(monkeypatch):
     c = PoliteClient("test", delay=0)
     answers = iter([500, 200])
     c.session = SimpleNamespace(post=lambda url, json, timeout: sent.append(json) or SimpleNamespace(
-        status_code=next(answers), headers={}))
+        status_code=next(answers), headers={}, text=""))
     assert c.post_json("https://example.org/svc", {"parentId": "1"}).status_code == 200
     assert sent == [{"parentId": "1"}] * 2 and slept == [10] and c.request_count == 2
 
@@ -105,7 +105,7 @@ class Server:
     def get(self, url, timeout):
         self.urls.append(url)
         status, headers = self.answer(url)
-        return SimpleNamespace(status_code=status, headers=headers)
+        return SimpleNamespace(status_code=status, headers=headers, text="")
 
 
 @pytest.fixture
@@ -209,3 +209,38 @@ def test_without_a_limiter_the_client_keeps_the_lane_itself(clock):
     c.get(LIST_URL)
     c.get(LIST_URL)
     assert clock[0] - start == pytest.approx(LISTING.cooldown + LISTING.interval)
+
+
+def challenge(status, monkeypatch, headers=None, text="<title>Just a moment...</title>"):
+    """A client whose server answers every request with a browser check."""
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(
+        status_code=status, headers=headers or {}, text=text))
+    return c
+
+
+@pytest.mark.parametrize("status,headers", [(503, {}), (403, {}), (429, {}), (403, {"cf-mitigated": "challenge"})])
+def test_a_browser_check_is_asked_for_once_and_raised(status, headers, monkeypatch, tmp_path):
+    noted = tmp_path / "checks"
+    monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    c = challenge(status, monkeypatch, headers, text="" if headers else "<title>Just a moment...</title>")
+    with pytest.raises(http.BrowserCheck, match="answered with a browser check") as e:
+        c.get("https://example.org/meetings?key=secret")
+    assert c.request_count == 1 and e.value.status == status and isinstance(e.value, FetchError)
+    # Noted for the step that ran it, without the query.
+    assert noted.read_text() == "https://example.org/meetings\n" and "secret" not in str(e.value)
+
+
+def test_a_check_is_raised_where_its_note_cant_be_written(monkeypatch, tmp_path):
+    monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(tmp_path / "missing" / "checks"))
+    with pytest.raises(http.BrowserCheck):
+        challenge(503, monkeypatch).get("https://example.org")
+
+
+def test_an_ordinary_503_is_still_tried_again(monkeypatch):
+    monkeypatch.delenv(http.BROWSER_CHECKS_ENV, raising=False)
+    c = challenge(503, monkeypatch, text="Service Unavailable")
+    with pytest.raises(FetchError) as e:
+        c.get("https://example.org")
+    assert not isinstance(e.value, http.BrowserCheck) and c.request_count == c.retries + 1

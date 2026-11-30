@@ -17,7 +17,7 @@ from test_wordfile import docx, p
 from pipeline import fetch_wordpress_meetings as fetch
 from pipeline import htmlfile, meeting_sources, pdftext, proudcity, tribe, wpdocs
 from pipeline.config import load_config
-from pipeline.http import FetchError, is_browser_check
+from pipeline.http import BrowserCheck, FetchError
 
 SAVED = FIXTURES / "wordpress"
 SITE = "https://brockton.gov"
@@ -512,7 +512,7 @@ def test_main_reports_and_stops(config, tmp_path, monkeypatch, capsys):
     assert sum("HTTP 500" in w for w in warnings) == 1
 
     def blocked(*a, **k):
-        raise fetch.Blocked(f"{SITE}/wp-json/: answered with a browser check", 403)
+        raise BrowserCheck(f"{SITE}/wp-json/: answered with a browser check", 403)
     monkeypatch.setattr(fetch, "run", blocked)
     assert fetch.main() == 1
     assert "::error::" in (out := capsys.readouterr().out) and "doesn't work around" in out
@@ -575,13 +575,8 @@ def test_a_documents_half_that_fails_says_so(config, tmp_path):
 
 
 def test_a_browser_check_stops_the_run():
-    class Challenge:
-        url, status_code, headers, text = f"{SITE}/wp-json/", 403, {"cf-mitigated": "challenge"}, ""
-    assert is_browser_check(Challenge())
-    with pytest.raises(fetch.Blocked):
-        fetch.stop_at_browser_check(Challenge())
-    with pytest.raises(fetch.Blocked):
-        fetch.stop_if_refused(fetch.Blocked("x", 403))
+    with pytest.raises(BrowserCheck):
+        fetch.stop_if_refused(BrowserCheck("x", 503))
     fetch.stop_if_refused(FetchError("x", 500))
 
 

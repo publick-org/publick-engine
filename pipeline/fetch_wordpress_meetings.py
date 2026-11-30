@@ -32,7 +32,7 @@ warns of it. A run that couldn't read the library says why (documents_error), ra
 
 Requests are spaced request_delay (default 2) seconds apart, across every process on the machine that reads
 the same site (pipeline/http.py HostLimiter). A refusal (HTTP 401, 403, or 429 after the client's retries)
-or a browser check stops the run with an error: Publick never works around one.
+or a browser check (the client's BrowserCheck) stops the run with an error: Publick never works around one.
 
 Usage:
     python -m pipeline.fetch_wordpress_meetings [--town brockton]
@@ -57,7 +57,7 @@ from pipeline.fetch_meetings import (
     load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
 )
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, HostLimiter, PoliteClient, is_browser_check
+from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "wordpress_status.json"
@@ -77,19 +77,9 @@ KEEP_UNMATCHED = timedelta(days=366)
 REFUSED = (401, 403, 429)
 
 
-class Blocked(FetchError):
-    """The site answered with a browser check, or refused: the run stops."""
-
-
-def stop_at_browser_check(response, *args, **kwargs):
-    """A response hook: a browser check stops the run (Blocked), whatever was asked."""
-    if is_browser_check(response):
-        raise Blocked(f"{response.url}: answered with a browser check", response.status_code)
-
-
 def stop_if_refused(error: FetchError) -> None:
     """Raise a refusal or a browser check again, to stop the run: never read around one."""
-    if isinstance(error, Blocked) or error.status in REFUSED:
+    if isinstance(error, BrowserCheck) or error.status in REFUSED:
         raise error
 
 
@@ -404,7 +394,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         try:
             documents = read_documents(client, store, settings, previous, saver, since, stamp, errors, waiting)
         except FetchError as e:
-            if isinstance(e, Blocked) or e.status in REFUSED:
+            if isinstance(e, BrowserCheck) or e.status in REFUSED:
                 # The meetings the calendar listed are kept; the run stops.
                 save_store(data_dir, store, config)
                 raise
@@ -454,11 +444,10 @@ def main() -> int:
         return 0
     settings = config["wordpress_meetings"]
     client = PoliteClient(config["site"]["user_agent"], delay=settings.get("request_delay", 2.0), limiter=HostLimiter())
-    client.session.hooks["response"].append(stop_at_browser_check)
     try:
         status = run(config, client, args.data)
     except FetchError as e:
-        refused = isinstance(e, Blocked) or e.status in REFUSED
+        refused = isinstance(e, BrowserCheck) or e.status in REFUSED
         print(f"::error::The city website's meetings could not be read: {e}"
               + (". The site refused or checked the browser; Publick doesn't work around that." if refused else ""))
         return 1

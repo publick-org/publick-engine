@@ -58,6 +58,11 @@ def fake_steps(monkeypatch, tmp_path):
             "fail": "import sys; sys.exit(3)",
             "hang": "import time; time.sleep(30)",
             "env": f"import json, os; open({str(tmp_path / 'env.json')!r}, 'w').write(json.dumps(dict(os.environ)))",
+            # A reader that meets a browser check and, as some do with a page's error, goes on and exits 0.
+            "check": "from pipeline import http; http.note_browser_check('https://example.org/meetings')",
+            "checks": "import sys; from pipeline import http; "
+                      "[http.note_browser_check(f'https://example.org/Town Meeting {n}.pdf') for n in range(5)]; "
+                      "sys.exit(1)",
         }[kind]
         return [sys.executable, "-c", script]
 
@@ -82,6 +87,23 @@ def test_failing_required_step_fails_the_run(fake_steps, capsys):
     fake_steps["Compute 311 scorecard"] = "fail"
     assert not update.run("gloucester")["ok"]
     assert "::error::gloucester: Compute 311 scorecard" in capsys.readouterr().out
+
+
+def test_a_browser_check_is_the_steps_error_whatever_the_reader_did(fake_steps):
+    fake_steps["Fetch meetings"] = "check"
+    step, *others = update.run("gloucester")["steps"]
+    assert (step["ok"], step["browser_check"]) == (False, ["https://example.org/meetings"])
+    assert step["error"] == "answered with a browser check: https://example.org/meetings"
+    assert all("browser_check" not in s and s["ok"] for s in others)
+
+
+def test_a_steps_many_browser_checks_are_counted_and_its_exit_kept(fake_steps):
+    fake_steps["Fetch meetings"] = "checks"
+    step = update.run("gloucester")["steps"][0]
+    assert step["browser_check"][0] == "https://example.org/Town Meeting 0.pdf" and len(step["browser_check"]) == 5
+    assert step["error"] == ("answered with a browser check: https://example.org/Town Meeting 0.pdf, "
+                             "https://example.org/Town Meeting 1.pdf, https://example.org/Town Meeting 2.pdf "
+                             "and 2 more; exited with status 1")
 
 
 def test_hung_step_is_stopped(fake_steps):

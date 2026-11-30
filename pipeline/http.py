@@ -30,11 +30,17 @@ BROWSER_CHECK = re.compile(r"Just a moment(?:\.\.\.|…)|Checking your browser|c
                            r"challenges\.cloudflare\.com|_Incapsula_Resource", re.I)
 
 
+# A file each browser check met is noted in, a line each (the address without its query), when the
+# environment names one: pipeline/update.py gives each step its own, and records what it noted as the
+# step's error, whatever the reader made of the exception.
+BROWSER_CHECKS_ENV = "PUBLICK_BROWSER_CHECKS"
+
+
 def is_browser_check(response) -> bool:
     """Whether a response is a browser check instead of the page asked for: Cloudflare's header for it, or
     a refusal whose page says so."""
     return response.headers.get("cf-mitigated") == "challenge" or (
-        response.status_code in (403, 429, 503) and bool(BROWSER_CHECK.search(response.text[:20000])))
+        response.status_code in (403, 429, 503) and bool(BROWSER_CHECK.search((getattr(response, "text", "") or "")[:20000])))
 # The longest a server's Retry-After is waited for, in seconds.
 MAX_RETRY_AFTER = 300
 
@@ -173,6 +179,21 @@ class FetchError(Exception):
         self.status = status
 
 
+class BrowserCheck(FetchError):
+    """The site answered with a browser check (is_browser_check). It isn't asked again: the reader stops, and
+    the site is asked to let the project in. Publick never works around one."""
+
+
+def note_browser_check(where: str) -> None:
+    path = os.environ.get(BROWSER_CHECKS_ENV)
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(where + "\n")
+        except OSError:
+            pass  # The BrowserCheck raised still says so.
+
+
 class Refused(FetchError):
     """A lane the host refused (Lane): this request, or another process's within the cool-down."""
 
@@ -281,6 +302,11 @@ class PoliteClient:
             except requests.RequestException as e:
                 last_error, asked = e, None
                 continue
+            if is_browser_check(response):
+                # The host and path only: never the query, which may carry a key.
+                where = f"{parts.scheme}://{host}{parts.path}"
+                note_browser_check(where)
+                raise BrowserCheck(f"{where}: answered with a browser check", response.status_code)
             if response.status_code in RETRY_STATUS:
                 last_error = FetchError(f"HTTP {response.status_code}", response.status_code)
                 asked = retry_after(response.headers.get("Retry-After", ""))
