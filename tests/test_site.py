@@ -442,6 +442,21 @@ def test_decisions_page_and_csv(site_dir):
     assert ('href="/meetings/past/">All decisions' in home) == (len(rows) > 1)
 
 
+def test_saved_pdfs_pages(site_dir):
+    """Each PDF saved in the town's bucket, to its meeting's page (for the network's Worker); the tests keep PDFs in
+    the site, which serves them itself, so the list is empty."""
+    from pipeline.build_site import DOCUMENT_PAGES_FILE, document_pages
+    assert json.loads((site_dir / DOCUMENT_PAGES_FILE).read_text(encoding="utf-8")) == {}
+    site, page, other = "https://t-ma.publick.org", "https://t-ma.publick.org/meetings/a/", "https://t-ma.publick.org/meetings/b/"
+    pdf = lambda name: {"saved_copy_url": f"https://files.publick.org/t-ma/minutes/{name}.pdf"}
+    rows = [{"url": page, "agenda": {"saved_copy_url": f"{site}/meetings/agendas/x.pdf"}, "minutes": pdf("m")},
+            {"url": other, "agenda": pdf("m"), "minutes": None},
+            {"url": other, "agenda": {"saved_copy_url": None}, "minutes": pdf("n")}]
+    # The site's own copies aren't listed, and a PDF saved for two meetings goes to the first.
+    assert document_pages(rows, site) == {"https://files.publick.org/t-ma/minutes/m.pdf": page,
+                                          "https://files.publick.org/t-ma/minutes/n.pdf": other}
+
+
 def test_open_data_export(site_dir, data_dir):
     """/data/meetings.json: every meeting the site lists, in its documented format, with what the
     meeting pages show of each summary and decision, and no costs."""

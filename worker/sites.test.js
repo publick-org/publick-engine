@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 import worker from "./index.js";
-import { MANIFEST_REFRESH_MS, MANIFEST_TTL_MS, MAX_CACHED_FILES, clearManifests, loadManifest, movedTo, resolve } from "./sites.js";
+import { DOCUMENT_PAGES_RETRY_MS, DOCUMENT_PAGES_TTL_MS, DOCUMENT_PAGE_WAIT_MS, DOCUMENT_READ_STALE_MS, MANIFEST_REFRESH_MS, MAX_CACHED_DOCUMENTS, MANIFEST_TTL_MS, MAX_CACHED_FILES, clearDocumentPages, clearManifests, documentPage,
+  loadManifest, movedTo, resolve } from "./sites.js";
 import { MAX_FORM_BYTES } from "./digest.js";
 
 function entry(blob, type = "text/html; charset=utf-8") {
@@ -48,7 +49,10 @@ function env(manifest = MANIFEST) {
 
 const get = (path, options = {}) => new Request(`https://t.publick.org${path}`, options);
 
-beforeEach(clearManifests);
+beforeEach(() => {
+  clearManifests();
+  clearDocumentPages();
+});
 
 test("serves pages by clean URL", async () => {
   const e = env();
@@ -718,4 +722,216 @@ test("a site without the digest's signup takes no POST", async () => {
   assert.equal(response.status, 405);
   const other = await worker.fetch(new Request("https://t.publick.org/digest/", { method: "POST" }), env(SIGNUP_MANIFEST));
   assert.equal(other.status, 405);
+});
+
+// The documents bucket (FILES_HOSTS): passed through, with a saved PDF's meeting page as its canonical address.
+const PAGE = "https://t-ma.publick.org/meetings/2026-11-24-city-council/";
+
+function filesEnv(lists = { "files/files.publick.org/t-ma.json": { format: 1, pages: { "/t-ma/minutes/a b.pdf": PAGE } } }) {
+  return { SITES: bucket(lists), FILES_HOSTS: "files.publick.org, files.example.org" };
+}
+
+// The bucket behind the files host: what fetch(request) reaches from a route. Restored after each use.
+async function withOrigin(answer, run) {
+  const original = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (request) => {
+    asked.push(request);
+    return typeof answer === "function" ? answer(request) : answer.clone();
+  };
+  try {
+    return await run(asked);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+const pdf = () => new Response("%PDF", { status: 200, headers: { "Content-Type": "application/pdf", ETag: '"e"' } });
+
+test("a saved PDF names its meeting's page as its canonical address", async () => {
+  await withOrigin(pdf(), async (asked) => {
+    const response = await worker.fetch(new Request("https://FILES.publick.org/t-ma/minutes/a%20b.pdf"), filesEnv());
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Link"), `<${PAGE}>; rel="canonical"`);
+    // The bucket's own answer otherwise, as it gave it.
+    assert.equal(response.headers.get("Content-Type"), "application/pdf");
+    assert.equal(response.headers.get("ETag"), '"e"');
+    assert.equal(await response.text(), "%PDF");
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].url, "https://files.publick.org/t-ma/minutes/a%20b.pdf");
+  });
+});
+
+test("HEAD, a range and an unchanged file name the page too; a missing file doesn't", async () => {
+  const e = filesEnv();
+  const url = "https://files.publick.org/t-ma/minutes/a%20b.pdf";
+  for (const [status, request] of [[206, new Request(url, { headers: { Range: "bytes=0-3" } })],
+    [304, new Request(url, { headers: { "If-None-Match": '"e"' } })], [200, new Request(url, { method: "HEAD" })]]) {
+    await withOrigin(new Response(status === 304 || request.method === "HEAD" ? null : "%PDF", { status }), async () => {
+      const response = await worker.fetch(request, e);
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("Link"), `<${PAGE}>; rel="canonical"`);
+    });
+  }
+  await withOrigin(new Response("Not found", { status: 404 }), async () => {
+    const response = await worker.fetch(new Request(url), e);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("Link"), null);
+  });
+});
+
+test("a file with no page, or in a folder with no list, is passed through as it is", async () => {
+  const e = filesEnv();
+  for (const path of ["/t-ma/minutes/other.pdf", "/other-ma/minutes/a%20b.pdf", "/t-ma.pdf", "/", "/%E0%A4%A.pdf", "/t-ma/agendas/constructor"]) {
+    await withOrigin(pdf(), async (asked) => {
+      const response = await worker.fetch(new Request(`https://files.publick.org${path}`), e);
+      assert.equal(response.status, 200, path);
+      assert.equal(response.headers.get("Link"), null, path);
+      assert.equal(asked.length, 1, path);
+    });
+  }
+});
+
+test("the files host never reads a site's manifest, and passes other methods through", async () => {
+  const e = filesEnv();
+  await withOrigin(new Response(null, { status: 405 }), async (asked) => {
+    const response = await worker.fetch(new Request("https://files.publick.org/t-ma/minutes/a%20b.pdf", { method: "POST" }), e);
+    assert.equal(response.status, 405);
+    assert.equal(asked.length, 1);
+  });
+  assert.ok(e.SITES.reads.every((key) => key.startsWith("files/")));
+  // Without FILES_HOSTS the host is just another hostname with no site.
+  const response = await worker.fetch(new Request("https://files.publick.org/t-ma/minutes/a%20b.pdf"), { SITES: bucket({}) });
+  assert.equal(response.status, 404);
+});
+
+test("a list it can't read, or a page that isn't an address, never stops the file", async () => {
+  const failing = { SITES: { get: async () => { throw new Error("R2 is down"); } }, FILES_HOSTS: "files.publick.org" };
+  const odd = filesEnv({ "files/files.publick.org/t-ma.json": { format: 1, pages: {
+    "/t-ma/minutes/a.pdf": "/meetings/x/", "/t-ma/minutes/b.pdf": "https://t-ma.publick.org/x/>; rel=next",
+    "/t-ma/minutes/c.pdf": "https://t-ma.publick.org/réunion/" } } });
+  const later = filesEnv({ "files/files.publick.org/t-ma.json": { format: 2, pages: { "/t-ma/minutes/a b.pdf": PAGE } } });
+  for (const [e, path] of [[failing, "/t-ma/minutes/a%20b.pdf"], [odd, "/t-ma/minutes/a.pdf"], [odd, "/t-ma/minutes/b.pdf"],
+    [odd, "/t-ma/minutes/c.pdf"],
+    [later, "/t-ma/minutes/a%20b.pdf"]]) {
+    await withOrigin(pdf(), async () => {
+      const response = await worker.fetch(new Request(`https://files.publick.org${path}`), e);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("Link"), null);
+    });
+  }
+});
+
+test("a folder's list is read once in a while, and kept if the bucket stops answering", async () => {
+  const objects = { "files/files.publick.org/t-ma.json": { format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } } };
+  let down = false;
+  const reads = [];
+  const e = { SITES: { async get(key) {
+    reads.push(key);
+    if (down) throw new Error("R2 is down");
+    return objects[key] ? { json: async () => objects[key] } : null;
+  } } };
+  const host = "files.publick.org";
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 0), PAGE);
+  assert.equal(await documentPage(e, host, "/t-ma/agendas/b.pdf", 1000), null);
+  assert.equal(reads.length, 1);
+  down = true;
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", DOCUMENT_PAGES_TTL_MS + 1), PAGE);
+  assert.equal(reads.length, 2);
+  down = false;
+  objects["files/files.publick.org/t-ma.json"].pages = {};
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 2 * DOCUMENT_PAGES_TTL_MS + 2), null);
+});
+
+test("requests that need a list at once share one read of it, and only PDFs need one", async () => {
+  const reads = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const e = { SITES: { async get(key) {
+    reads.push(key);
+    await gate;
+    return { json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) };
+  } } };
+  const host = "files.publick.org";
+  const asked = [0, 1, 2].map(() => documentPage(e, host, "/t-ma/minutes/a.pdf", 0));
+  release();
+  assert.deepEqual(await Promise.all(asked), [PAGE, PAGE, PAGE]);
+  assert.equal(reads.length, 1);
+  // Refreshed at once by several requests, still one read, and still counted once: a list as large as the
+  // allowance leaves room for nothing else, but stays itself.
+  assert.equal(await documentPage(e, host, "/t-ma/agendas/x.txt", 0), null);
+  assert.equal(await documentPage(e, host, "/t-ma", 0), null);
+  assert.equal(reads.length, 1);
+  await Promise.all([0, 1, 2].map(() => documentPage(e, host, "/t-ma/minutes/a.pdf", DOCUMENT_PAGES_TTL_MS)));
+  assert.equal(reads.length, 2);
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", DOCUMENT_PAGES_TTL_MS + 1), PAGE);
+  assert.equal(reads.length, 2);
+});
+
+test("the lists used longest ago make room for others", async () => {
+  const half = Math.floor(MAX_CACHED_DOCUMENTS / 2) + 1;
+  const list = (folder) => Object.fromEntries(Array.from({ length: half }, (_, i) => [`/${folder}/minutes/${i}.pdf`, PAGE]));
+  const reads = [];
+  const e = { SITES: { async get(key) {
+    reads.push(key);
+    const folder = key.split("/")[2].replace(".json", "");
+    return { json: async () => ({ format: 1, pages: list(folder) }) };
+  } } };
+  const host = "files.publick.org";
+  await documentPage(e, host, "/a-ma/minutes/0.pdf", 0);
+  await documentPage(e, host, "/b-ma/minutes/0.pdf", 0);
+  await documentPage(e, host, "/b-ma/minutes/1.pdf", 0);
+  assert.equal(reads.length, 2);
+  await documentPage(e, host, "/a-ma/minutes/0.pdf", 0);
+  assert.equal(reads.length, 3);
+});
+
+test("a list it couldn't read is read again a little later, not on every request", async () => {
+  let down = true;
+  let reads = 0;
+  // Failing as the call is made, not later: the read still ends, and isn't left shared for good.
+  const e = { SITES: { get() {
+    reads += 1;
+    if (down) throw new Error("R2 is down");
+    return Promise.resolve({ json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) });
+  } } };
+  const host = "files.publick.org";
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 0), null);
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 1), null);
+  assert.equal(reads, 1);
+  down = false;
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", DOCUMENT_PAGES_RETRY_MS), PAGE);
+  assert.equal(reads, 2);
+});
+
+test("a read that never ends is shared only briefly, and kept going for the request that started it", async () => {
+  const waited = [];
+  let calls = 0;
+  const e = { SITES: { get() {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : Promise.resolve({ json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) });
+  } } };
+  const host = "files.publick.org";
+  const first = documentPage(e, host, "/t-ma/minutes/a.pdf", 0, { waitUntil: (p) => waited.push(p) });
+  assert.equal(waited.length, 1);
+  const realNow = Date.now;
+  Date.now = () => realNow() + DOCUMENT_READ_STALE_MS;
+  try {
+    assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 1), PAGE);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(calls, 2);
+  void first;
+});
+
+test("a list slow to read doesn't hold the file up", async () => {
+  const e = { SITES: { get: () => new Promise(() => {}) }, FILES_HOSTS: "files.publick.org" };
+  const started = Date.now();
+  await withOrigin(pdf(), async () => {
+    const response = await worker.fetch(new Request("https://files.publick.org/t-ma/minutes/a.pdf"), e);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Link"), null);
+  });
+  assert.ok(Date.now() - started < DOCUMENT_PAGE_WAIT_MS + 500);
 });

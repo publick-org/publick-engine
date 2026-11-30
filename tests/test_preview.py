@@ -42,6 +42,11 @@ def test_no_file_names_the_town_s_address(preview_dir, config):
             assert config["site"]["domain"] not in text, path
 
 
+def test_names_no_saved_pdf_s_page(preview_dir):
+    # A preview's pages aren't the town's: the network's Worker mustn't name them as its PDFs' pages.
+    assert not (preview_dir / build_site.DOCUMENT_PAGES_FILE).exists()
+
+
 def test_another_language_s_pages_are_noindex_too(tmp_path, monkeypatch):
     monkeypatch.setattr(build_site, "load_config", test_spanish_site.bilingual_config)
     monkeypatch.setattr(i18n, "strings", lambda lang: test_spanish_site.ENGINE_STRINGS if lang == "es" else {})
