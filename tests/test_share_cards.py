@@ -44,10 +44,16 @@ def test_a_card_is_drawn_in_the_town_color():
     assert "border-top: 2px solid #990000;" in html and "#660000" not in html
 
 
-def test_a_card_is_versioned_by_what_it_says():
+def test_a_card_is_versioned_by_what_it_says_and_how_its_drawn():
+    from pipeline.config import load_config
     c = share_cards.card(meeting(preview={"headline": "A"}), TODAY, "x", "Tue")
-    assert share_cards.version(c) == share_cards.version(dict(c))
-    assert share_cards.version(c) != share_cards.version({**c, "headline": "B"})
+    town = load_config("gloucester")
+    html = share_cards.page_html(town, DATA_DIR)
+    assert share_cards.version(c, html) == share_cards.version(dict(c), html)
+    assert share_cards.version(c, html) != share_cards.version({**c, "headline": "B"}, html)
+    # A town that changes its colors gets new addresses, so cached cards are fetched again.
+    town["site"]["colors"] = {"primary": "#990000"}
+    assert share_cards.version(c, html) != share_cards.version(c, share_cards.page_html(town, DATA_DIR))
 
 
 def test_the_build_draws_recent_meetings_cards(tmp_path):

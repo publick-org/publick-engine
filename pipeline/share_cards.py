@@ -10,8 +10,9 @@ the town's image. They're English only: another language's pages keep the town's
 
 Drawn by the build (build_site.py, --no-share-cards to skip), with Playwright: one browser for
 the town, each card filled into the same page and screenshotted. Each card's address carries
-a version from what it says, so a site that cached a card picks up a new one when the agenda's
-headline becomes the minutes'.
+a version from what it says and the page it's drawn on (the town's colors, icon, and name among
+them), so a site that cached a card picks up a new one when the agenda's headline becomes the
+minutes', or the town's colors change.
 """
 
 from __future__ import annotations
@@ -23,8 +24,7 @@ from datetime import date, timedelta
 from html import escape
 from pathlib import Path
 
-from pipeline.config import colors
-from pipeline.make_share_image import INK
+from pipeline.config import INK, colors
 
 # Meetings this many days back, and every later one, get a card. The summaries' remake_since
 # (summarize.KINDS) was set this far back when their headlines were rewritten for the cards.
@@ -56,9 +56,9 @@ def card(m: dict, today: date, domain: str, when: str) -> dict | None:
     return {"board": m["body"], "when": when, "kicker": kicker, "headline": headline, "foot": foot}
 
 
-def version(c: dict) -> str:
-    """The card's ?v=, from what it says and how it's drawn."""
-    return hashlib.sha256(json.dumps([c, PAGE], sort_keys=True).encode()).hexdigest()[:10]
+def version(c: dict, html: str) -> str:
+    """The card's ?v=, from what it says and the page it's drawn on (page_html)."""
+    return hashlib.sha256(json.dumps([c, html], sort_keys=True).encode()).hexdigest()[:10]
 
 
 def alt(c: dict) -> str:
@@ -77,15 +77,15 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><style>
 @font-face {{ font-family: "Source Serif 4"; font-weight: 700; src: url("{serif}"); }}
 html, body {{ margin: 0; width: 1200px; height: 630px; }}
 body {{ font-family: "Public Sans", sans-serif; background: #fff; color: {ink}; box-sizing: border-box;
-  border-top: 16px solid {town}; padding: 48px 72px 56px; display: flex; flex-direction: column; }}
+  border-top: 16px solid {town}; padding: 36px 72px 40px; display: flex; flex-direction: column; }}
 .brand {{ display: flex; align-items: center; gap: 18px; font-family: "Source Serif 4", serif; font-weight: 700; font-size: 40px; color: {town}; }}
 .brand img {{ width: 56px; height: 56px; border: 2px solid {ink}; }}
 .brand span {{ color: {network}; }}
 .rule {{ margin: 26px 0 34px; border-top: 2px solid {town}; border-bottom: 6px double {town}; height: 4px; }}
-#board {{ font-family: "Source Serif 4", serif; font-weight: 700; font-size: 64px; line-height: 1.08;
+#board {{ font-family: "Source Serif 4", serif; font-weight: 700; font-size: 64px; line-height: 1.08; padding-bottom: 10px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
 #board.long {{ font-size: 50px; }}
-#when {{ margin-top: 12px; font-size: 30px; color: #3d444c; }}
+#when {{ margin-top: 2px; font-size: 30px; color: #3d444c; }}
 #kicker {{ margin-top: 34px; font-size: 22px; letter-spacing: .08em; text-transform: uppercase; color: #5b636b; }}
 #kicker:empty {{ display: none; }}
 #headline {{ margin-top: 8px; font-size: 32px; line-height: 1.3;
@@ -115,8 +115,8 @@ def page_html(config: dict, town_static: Path) -> str:
         icon=data_url(icon, "image/svg+xml"), prefix=escape(site["name_prefix"]), suffix=escape(site["name_suffix"]))
 
 
-def write(cards: dict[str, dict], out_static: Path, config: dict, town_static: Path) -> None:
-    """Draw each card (by meeting slug) to out_static/share/meetings/<slug>.png."""
+def write(cards: dict[str, dict], out_static: Path, html: str) -> None:
+    """Draw each card (by meeting slug) to out_static/share/meetings/<slug>.png, on html (page_html)."""
     if not cards:
         return
     from playwright.sync_api import sync_playwright
@@ -126,7 +126,7 @@ def write(cards: dict[str, dict], out_static: Path, config: dict, town_static: P
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1200, "height": 630})
-        page.set_content(page_html(config, town_static))
+        page.set_content(html)
         page.evaluate("document.fonts.ready")
         for slug, c in cards.items():
             page.evaluate(FILL, c)

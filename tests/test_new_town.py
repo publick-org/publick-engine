@@ -193,7 +193,8 @@ def test_town_colors_are_checked(colors, message):
 
 
 def test_share_image_uses_the_town_color_and_network_slate():
-    from pipeline.make_share_image import INK, share_html
+    from pipeline.config import INK
+    from pipeline.make_share_image import share_html
     town = load_config("gloucester")
     town["site"]["colors"] = {"primary": "#990000", "primary_dark": "#660000"}
     html = share_html(town)

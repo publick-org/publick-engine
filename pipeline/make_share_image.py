@@ -20,12 +20,9 @@ import struct
 from html import escape
 from pathlib import Path
 
-from pipeline.config import DEFAULT_TOWN, ENGINE_DIR, TOWN_STATIC_DIR, colors, load_config
+from pipeline.config import DEFAULT_TOWN, ENGINE_DIR, INK, TOWN_STATIC_DIR, colors, load_config
 
 STATIC = ENGINE_DIR / "site" / "static"
-# The site's --ink (site/static/css/site.css), for the cards' text: small type in a town's color is
-# hard to read in some (a dark red), so the town's color is kept to the band, its name, and the rule.
-INK = "#1b1f24"
 
 
 def font_url(name: str) -> str:
@@ -40,7 +37,7 @@ def svg_url(name: str) -> str:
 
 
 def share_html(config: dict) -> str:
-    """The masthead as it appears at the top of every page, with the site's icon."""
+    """The masthead, with the site's icon, under a band of the town's main color."""
     site, sections = config["site"], config["sections"]
     ink, town, network = INK, colors(config)["primary"], colors(config)["network"]
     # The street lookup is built only for a town with a source for it (see build_site).

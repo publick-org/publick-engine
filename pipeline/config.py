@@ -365,6 +365,10 @@ def load_config(town: str) -> dict:
 # masthead and share image (Publick slate), the same for every town.
 DEFAULT_COLORS = {"primary": "#1e3e80", "primary_dark": "#011536", "primary_soft": "#e8edf6",
                   "accent": "#581824", "network": "#2c4a63"}
+# The site's --ink (site/static/css/site.css), for the share images' text: small type in a town's
+# color is hard to read in some (a dark red), so they keep the town's color to the band, the town's
+# name, and the rule.
+INK = "#1b1f24"
 
 
 def colors(config: dict) -> dict:
