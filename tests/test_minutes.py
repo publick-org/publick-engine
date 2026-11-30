@@ -1,6 +1,7 @@
 """Tests for collecting minutes from the Archive Center, offline."""
 
 import json
+import re
 
 import pytest
 
@@ -134,3 +135,207 @@ def test_missing_prices_send_nothing(config, tmp_path):
     result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
     assert not client.calls and result["summarized"] == 0 and result["remaining"] > 0
     assert "input_price" in result["errors"][0]
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Memorial Park Trustees Agenda", ("Memorial Park Trustees", "agendas")),
+    ("LEPC Meeting Agenda", ("LEPC Meeting", "agendas")),
+    ("Town Meeting Agendas", ("Town Meeting", "agendas")),
+    ("Large House Review Study Committee Agendas & Packets", ("Large House Review Study Committee", "agendas")),
+    ("Select Board Agenda Packets", ("Select Board", "packets")),
+    ("Zoning Board of Appeals Agenda Packet", ("Zoning Board of Appeals", "packets")),
+])
+def test_collection_body_agendas_and_packets(name, expected):
+    assert civicplus.collection_body(name) == expected
+
+
+def archive_client(page: str, event_page: str | None = None):
+    class Client(FakeCityClient):
+        def get(self, url):
+            if url.endswith("/Archive.aspx"):
+                self.urls.append(url)
+                return FakeResponse(page.encode())
+            return super().get(url)
+    return Client(event_page=event_page)
+
+
+ARCHIVE_PAGE = (FIXTURES / "civicplus_archive_index.html").read_text()
+
+
+def retitle(page: str, adid: str, title: str) -> str:
+    """The archive index with item adid titled title."""
+    page, n = re.subn(rf'(value="1_\d_0_{adid}">)[^<]*', rf"\g<1>{title} ", page)
+    assert n == 1
+    return page
+
+
+def test_archive_agendas_are_saved_with_agendas_since(config, tmp_path):
+    config["archive"]["agendas_since"] = "2026-07-01"
+    # A second agenda for September 17 (the fixture's revision, 20109, is the newer number), and a
+    # cancellation notice in place of August 6's.
+    page = retitle(retitle(ARCHIVE_PAGE, "20022", "September 17, 2026"), "19985", "CANCELED: Planning Board August 6, 2026")
+    summary = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    board = {m["date"]: m for m in store.values() if m["body"] == "Planning Board"}
+    assert sorted(board) == ["2026-07-16", "2026-09-03", "2026-09-17"]
+    assert [a["id"] for a in board["2026-09-17"]["agendas"]] == ["20022", "20109"]
+    assert all(m["source"] == "archive" and not m.get("minutes") for m in board.values())
+    assert summary["agendas_added"] == 4 and summary["meetings_created_from_agendas"] == 3
+    # Saved agendas aren't saved again.
+    assert fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)["agendas_added"] == 0
+    assert len(load(tmp_path)) == len(store)
+
+
+def test_archive_agenda_attaches_to_the_calendar_meeting(config, tmp_path):
+    no_agenda = re.sub(r'<a [^>]*lnkDownloadAgenda.*?</a>', "", (FIXTURES / "civicplus_event.html").read_text(), flags=re.S)
+    fetch_meetings.run(config, FakeCityClient(event_page=no_agenda), tmp_path, now=FETCHED_AT)
+    config["archive"]["agendas_since"] = "2026-09-20"
+    page = retitle(ARCHIVE_PAGE, "20109", "October 1, 2026")
+    fetch_minutes.run(config, archive_client(page, no_agenda), tmp_path, now=FETCHED_AT)
+    meeting = next(m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-10-01")
+    assert meeting.get("source", "calendar") == "calendar"
+    assert [a["id"] for a in meeting["agendas"]] == ["20109"]
+
+
+def test_archive_agenda_leaves_another_sources_agenda(config, tmp_path):
+    fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    meeting = next(m for m in store.values() if m["body"] == "Planning Board" and m["date"] == "2026-10-01")
+    for agenda in meeting["agendas"]:
+        agenda["source_url"] = "https://gloucesterma.api.civicclerk.com/v1/Meetings/GetMeetingFileStream(fileId=7)"
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["archive"]["agendas_since"] = "2026-09-20"
+    page = retitle(ARCHIVE_PAGE, "20109", "October 1, 2026")
+    summary = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    after = load(tmp_path)[meeting["id"]]
+    assert after["agendas"] == meeting["agendas"] and summary["agendas_added"] == 0
+
+
+def test_subcommittee_agenda_gets_its_own_meeting(config, tmp_path):
+    config["archive"]["agendas_since"] = "2026-05-21"
+    fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)
+    may21 = [m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-05-21"]
+    assert sorted((m["title"], [a["id"] for a in m["agendas"]]) for m in may21) == [
+        ("Planning Board", ["19693"]), ("Planning Board Subcommittee Meeting", ["19694"])]
+
+
+def test_archive_agenda_leaves_a_linked_agenda_from_another_source(config, tmp_path):
+    """A CivicClerk listing that links the board's agenda, without a saved copy, beside the calendar's listing."""
+    no_agenda = re.sub(r'<a [^>]*lnkDownloadAgenda.*?</a>', "", (FIXTURES / "civicplus_event.html").read_text(), flags=re.S)
+    fetch_meetings.run(config, FakeCityClient(event_page=no_agenda), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    store["civicclerk-7"] = {**next(m for m in store.values() if m["body"] == "Planning Board" and m["date"] == "2026-10-01"),
+                             "id": "civicclerk-7", "source": "civicclerk", "slug": "2026-10-01-planning-board-2",
+                             "agenda_url": "https://gloucesterma.api.civicclerk.com/v1/Meetings/GetMeetingFileStream(fileId=7)"}
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["archive"]["agendas_since"] = "2026-09-20"
+    summary = fetch_minutes.run(config, archive_client(retitle(ARCHIVE_PAGE, "20109", "October 1, 2026"), no_agenda),
+                                tmp_path, now=FETCHED_AT)
+    assert summary["agendas_added"] == 0
+    assert not any(m.get("agendas") for m in load(tmp_path).values() if m["date"] == "2026-10-01")
+
+
+def rename_agendas(page: str, name: str) -> str:
+    """The archive index with the Planning Board's agenda collection named name."""
+    assert "Planning Board - Agendas:" in page
+    return page.replace("Planning Board - Agendas:", f"{name}:", 1)
+
+
+def test_a_subcommittee_boards_meetings_are_kept_across_runs(config, tmp_path):
+    """A board whose own name says Subcommittee: its meetings are recorded once, and minutes saved with them stay."""
+    config["archive"]["agendas_since"] = "2026-07-01"
+    page = rename_agendas(ARCHIVE_PAGE, "Capital Subcommittee - Agendas")
+    first = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    capital = {k: m for k, m in store.items() if m["body"] == "Capital Subcommittee"}
+    assert first["meetings_created_from_agendas"] == len(capital) == 5
+    assert all(m["title"] == "Capital Subcommittee" for m in capital.values())
+    key = next(k for k, m in capital.items() if m["date"] == "2026-09-03")
+    store[key]["minutes"] = [{"id": "1"}]
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    client = archive_client(page)
+    again = fetch_minutes.run(config, client, tmp_path, now=FETCHED_AT)
+    after = load(tmp_path)
+    assert again["agendas_added"] == again["meetings_created_from_agendas"] == 0
+    assert after[key]["minutes"] == [{"id": "1"}] and after[key]["slug"] == store[key]["slug"]
+    assert len(after) == len(store)
+
+
+def test_a_cancellation_notice_cancels_the_archive_meeting(config, tmp_path):
+    config["archive"]["agendas_since"] = "2026-07-01"
+    fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)
+    # The city posts a notice that the September 3 meeting is cancelled.
+    page = retitle(ARCHIVE_PAGE, "20022", "September 3, 2026 - CANCELLED")
+    summary = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    meeting = next(m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-09-03")
+    assert meeting["status"] == "cancelled" and summary["meetings_cancelled_from_agendas"] == 1
+    assert meeting["history"][-1]["field"] == "status"
+
+
+def test_items_that_arent_the_boards_agenda_are_left_out(config, tmp_path):
+    config["archive"]["agendas_since"] = "2026-07-01"
+    config["archive"]["agenda_exclude"] = r"^SBC\b"
+    page = retitle(retitle(retitle(ARCHIVE_PAGE, "20022", "Planning Board Minutes September 3, 2026"),
+                           "19985", "SBC Agenda September 3, 2026"), "19906", "Presentation to the Board July 16, 2026")
+    fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    board = {m["date"]: [a["id"] for a in m["agendas"]] for m in load(tmp_path).values() if m["body"] == "Planning Board"}
+    assert board == {"2026-09-03": ["20038"], "2026-09-17": ["20109"]}
+
+
+def test_a_collection_with_no_boards_name_is_left_out(config, tmp_path):
+    config["archive"]["agendas_since"] = "2026-07-01"
+    summary = fetch_minutes.run(config, archive_client(rename_agendas(ARCHIVE_PAGE, "2026 Agendas")), tmp_path,
+                                now=FETCHED_AT)
+    assert summary["agendas_added"] == 0 and not any(m.get("agendas") for m in load(tmp_path).values())
+
+
+def test_agendas_are_saved_a_few_a_run_newest_first(config, tmp_path):
+    config["archive"].update(agendas_since="2026-01-01", max_agendas_per_run=3)
+    page = retitle(ARCHIVE_PAGE, "20022", "September 17, 2026")
+    first = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    assert first["agendas_added"] == 3 and first["agendas_waiting"] > 0
+    saved = sorted(a["id"] for m in load(tmp_path).values() for a in m.get("agendas", []))
+    assert saved == ["20022", "20038", "20109"]
+    for _ in range(5):
+        if not fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)["agendas_waiting"]:
+            break
+    else:
+        pytest.fail("agendas still waiting after five runs")
+    sept17 = next(m for m in load(tmp_path).values() if m["body"] == "Planning Board" and m["date"] == "2026-09-17")
+    assert [a["id"] for a in sept17["agendas"]] == ["20022", "20109"]
+
+
+def test_items_that_wont_be_saved_dont_hold_up_the_rest(config, tmp_path):
+    """A meeting whose agenda another source posts: its Archive Center copies don't take the run's places."""
+    fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    for date in ("2026-09-17", "2026-09-03"):
+        store[f"civicclerk-{date}"] = {"id": f"civicclerk-{date}", "source": "civicclerk", "date": date,
+                                       "body": "Planning Board", "title": "Planning Board", "slug": f"cc-{date}",
+                                       "status": "scheduled", "agenda_url": "https://example.civicclerk.com/file"}
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["archive"].update(agendas_since="2026-07-01", max_agendas_per_run=2)
+    summary = fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)
+    assert summary["agendas_added"] == 2 and summary["agendas_waiting"] == 1
+
+
+@pytest.mark.parametrize("title, cancelled, saved", [
+    ("CANCELED: Planning Board Agenda", True, False),
+    ("Planning Board Agenda - CANCELLED", True, False),
+    ("Agenda - Cancellation of Taxes", False, True),
+    ("Agenda (rescheduled from the cancelled meeting)", False, True),
+    ("Design Review Board Agenda & Packet", False, True),
+    ("Agenda - approve minutes", False, True),
+    ("Planning Board Minutes", False, False),
+    ("Planning Board packet", False, False),
+])
+def test_agenda_collection_items(title, cancelled, saved):
+    assert bool(fetch_minutes.CANCELLED_ITEM.search(title)) == cancelled
+    assert (fetch_minutes.wanted_item({"title": title}) and not cancelled) == saved
+
+
+def test_meeting_in_a_collections_name_is_the_boards_when_only_that_is_known():
+    store = {"1": {"body": "Planning Board"}, "2": {"body": "Town Meeting"}}
+    assert fetch_minutes.board_name(store, "Planning Board Meeting") == "Planning Board"
+    assert fetch_minutes.board_name(store, "Town Meeting") == "Town Meeting"
+    assert fetch_minutes.board_name({}, "Planning Board Meeting") == "Planning Board Meeting"
