@@ -151,6 +151,41 @@ def test_moved_pages_are_the_manifests_redirects(bucket, tmp_path):
     assert bucket.json("sites/t.publick.org/current.json")["redirects"] == {}
 
 
+def test_saved_pdfs_pages_are_stored_by_their_host_and_folder(bucket, tmp_path):
+    """The build's list of saved PDFs and their meetings' pages (build_site.DOCUMENT_PAGES_FILE) is stored for
+    the Worker under files/<host>/<folder>.json, after the site goes live; the file itself isn't published."""
+    from pipeline import build_site
+    assert deploy.DOCUMENT_PAGES == build_site.DOCUMENT_PAGES_FILE
+    page = "https://t-ma.publick.org/meetings/2026-11-24-city-council/"
+    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps({
+        "https://files.publick.org/t-ma/minutes/a%20b.pdf": page,
+        "https://FILES.publick.org/t-ma/agendas/c.pdf": page,
+        # Not one the Worker could name: not https, no folder, a page that isn't an address.
+        "http://files.publick.org/t-ma/minutes/d.pdf": page,
+        "https://files.publick.org/e.pdf": page,
+        "https://files.publick.org/t-ma/minutes/f.pdf": "/meetings/x/",
+    })})
+    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    assert bucket.puts[-1] == "files/files.publick.org/t-ma.json"
+    stored = bucket.json("files/files.publick.org/t-ma.json")
+    assert stored["format"] == deploy.DOCUMENT_PAGES_FORMAT and stored["build"] == result["build"]
+    assert stored["pages"] == {"/t-ma/minutes/a b.pdf": page, "/t-ma/agendas/c.pdf": page}
+    assert result["document_pages"] == 2
+    assert deploy.DOCUMENT_PAGES not in bucket.json("sites/t-ma.publick.org/current.json")["files"]
+    # A build without the list (a preview's, or an older engine's) leaves the stored one as it was.
+    (site / deploy.DOCUMENT_PAGES).unlink()
+    assert deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1))["document_pages"] == 0
+    assert bucket.json("files/files.publick.org/t-ma.json")["pages"] == stored["pages"]
+
+
+def test_prune_leaves_the_saved_pdfs_pages(bucket, tmp_path):
+    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps(
+        {"https://files.publick.org/t-ma/minutes/a.pdf": "https://t-ma.publick.org/meetings/a/"})})
+    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=30))
+    assert "files/files.publick.org/t-ma.json" in bucket.objects
+
+
 def test_a_redirect_to_a_page_the_build_lacks_isnt_published(bucket, tmp_path):
     site = make_site(tmp_path, {deploy.REDIRECTS: json.dumps({"/meetings/old/": "/meetings/gone/"})})
     with pytest.raises(SystemExit, match="/meetings/gone/"):

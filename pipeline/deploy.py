@@ -10,6 +10,10 @@ The bucket (Cloudflare R2, or any S3-compatible store) holds:
                                        that have moved (redirects), each to its new one
   sites/<domain>/current.json          the live build's manifest; the Worker
                                        (worker/index.js) reads this
+  files/<host>/<folder>.json           each saved PDF's path on <host> (the town's
+                                       documents bucket, files.publick.org) under
+                                       /<folder>/, to its meeting's page: the Worker
+                                       names that page as the PDF's canonical address
 
 Publishing uploads every file the live build doesn't already use (on a daily
 run, only what changed), writes the build's manifest, then replaces
@@ -47,6 +51,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
 from pipeline.config import DEFAULT_TOWN, TOWN_DIR, load_config
@@ -55,8 +60,12 @@ FORMAT = 1
 # The build's moved pages, each address to the one it sends readers to (build_site.REDIRECTS_FILE): put in
 # the manifest, where the Worker answers them with a permanent redirect, rather than published as a file.
 REDIRECTS = "redirects.json"
+# The build's saved PDFs, each to its meeting's page (build_site.DOCUMENT_PAGES_FILE): stored apart from the
+# site, by the PDFs' own host and folder (document_pages()), rather than published as a file.
+DOCUMENT_PAGES = "document-pages.json"
+DOCUMENT_PAGES_FORMAT = 1
 # Files a GitHub Pages build needs that the Worker doesn't.
-SKIPPED = {"CNAME", ".nojekyll", REDIRECTS}
+SKIPPED = {"CNAME", ".nojekyll", REDIRECTS, DOCUMENT_PAGES}
 # Content types Python's table lacks or gets wrong on some systems.
 TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json",
          ".geojson": "application/geo+json", ".webmanifest": "application/manifest+json",
@@ -95,6 +104,24 @@ def site_redirects(site_dir: Path, files: dict[str, Path]) -> dict[str, str]:
     if missing:
         raise SystemExit(f"{site_dir}/{REDIRECTS} sends readers to pages the build doesn't have: {', '.join(missing[:5])}")
     return dict(sorted(redirects.items()))
+
+
+def document_pages(site_dir: Path) -> dict[str, dict[str, str]]:
+    """The build's saved PDFs' pages, by the key the Worker reads them from: files/<host>/<folder>.json, each
+    PDF's path there ("/gloucester-ma/minutes/x.pdf", unquoted, as the Worker compares it) to its page's
+    address. Each town's PDFs are under a folder of their own, so a town's publish replaces only its own lists.
+    A build without the file (an older engine's, or a preview) has none."""
+    path = site_dir / DOCUMENT_PAGES
+    groups: dict[str, dict[str, str]] = {}
+    for url, page in (json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}).items():
+        parts = urlsplit(url)
+        pdf = unquote(parts.path)
+        folder = pdf.lstrip("/").split("/", 1)[0]
+        if parts.scheme != "https" or not parts.hostname or not folder or "/" not in pdf.lstrip("/") \
+                or not page.startswith("https://"):
+            continue
+        groups.setdefault(f"files/{parts.hostname.lower()}/{folder}.json", {})[pdf] = page
+    return groups
 
 
 def sha256(path: Path) -> str:
@@ -187,8 +214,12 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
                 "redirects": redirects}
     put_json(client, bucket, site_key(domain, f"builds/{build}.json"), manifest)
     put_json(client, bucket, site_key(domain, "current.json"), manifest)
+    # After the site is live, so a PDF is never named as belonging to a page that isn't there yet.
+    documents = document_pages(site_dir)
+    for key, pages in documents.items():
+        put_json(client, bucket, key, {"format": DOCUMENT_PAGES_FORMAT, "domain": domain, "build": build, "pages": pages})
     return {"domain": domain, "build": build, "files": len(entries), "uploaded": uploaded,
-            "previous": (live or {}).get("build")}
+            "previous": (live or {}).get("build"), "document_pages": sum(len(p) for p in documents.values())}
 
 
 # How long check waits for the Worker to serve a new build (it reuses a manifest for 60 seconds).

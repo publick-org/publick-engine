@@ -19,6 +19,12 @@
 // cookie, over the browser's, for the homepage. Every other address is served
 // as asked, so a shared link opens in the language it was shared in.
 //
+// A hostname in FILES_HOSTS (wrangler.toml's [vars]: files.publick.org, the
+// towns' documents bucket) is passed through to the bucket as asked, and a
+// saved agenda or minutes there gets a Link header naming its meeting's page
+// as its canonical address (documentPage()), so search engines list the page,
+// with its summary, rather than the PDF.
+//
 // The addresses that take a POST are the weekly digest's signup form's
 // (digest.js), on a site whose digest has a signup (its digest/thanks/ page),
 // and the address alerts' (alerts.js), on a site with alerts (its alerts/thanks/
@@ -104,6 +110,85 @@ function forget(host) {
 export function clearManifests() {
   manifests.clear();
   cachedFiles = 0;
+}
+
+// How long an instance reuses a folder's list of saved PDFs and their pages (documentPage()) before reading
+// it again, and how many of their entries it keeps (about 200 bytes each once parsed, so about 20 MB).
+export const DOCUMENT_PAGES_TTL_MS = 300_000;
+export const MAX_CACHED_DOCUMENTS = 100_000;
+const DOCUMENT_PAGES_FORMAT = 1;
+const documentLists = new Map(); // key -> {pages, fetchedAt, weight}, used longest ago first
+let cachedDocuments = 0;
+
+export function clearDocumentPages() {
+  documentLists.clear();
+  cachedDocuments = 0;
+}
+
+// The hostnames this Worker passes through to the documents bucket.
+export function filesHosts(env) {
+  return String(env.FILES_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+}
+
+// The page of the meeting a saved PDF belongs to, or null: from the list pipeline/deploy.py stores at
+// files/<host>/<folder>.json for the folder the PDF is in (each town's PDFs have their own), read at most
+// once per DOCUMENT_PAGES_TTL_MS. If the bucket can't be read, the list read before is used, or none.
+export async function documentPage(env, host, pathname, now = Date.now()) {
+  let path;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const [, folder, ...rest] = path.split("/");
+  if (!folder || !rest.length || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder)) return null;
+  const key = `files/${host}/${folder}.json`;
+  let cached = documentLists.get(key);
+  if (cached && now - cached.fetchedAt < DOCUMENT_PAGES_TTL_MS) {
+    documentLists.delete(key);
+    documentLists.set(key, cached);
+  } else {
+    let pages = cached?.pages || {};
+    try {
+      const object = await env.SITES.get(key);
+      const data = object ? await object.json() : null;
+      pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages ? data.pages : {};
+    } catch (error) {
+      console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
+    }
+    const weight = Math.max(1, Object.keys(pages).length);
+    if (cached) {
+      documentLists.delete(key);
+      cachedDocuments -= cached.weight;
+    }
+    while (documentLists.size && cachedDocuments + weight > MAX_CACHED_DOCUMENTS) {
+      const oldest = documentLists.keys().next().value;
+      cachedDocuments -= documentLists.get(oldest).weight;
+      documentLists.delete(oldest);
+    }
+    cached = { pages, fetchedAt: now, weight };
+    documentLists.set(key, cached);
+    cachedDocuments += weight;
+  }
+  const page = Object.hasOwn(cached.pages, path) ? cached.pages[path] : null;
+  // Only an address that can stand in a Link header as it is.
+  return typeof page === "string" && /^https:\/\/[^\s<>"]+$/.test(page) ? page : null;
+}
+
+// A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
+// canonical address. Finding the page never stops the file being served.
+async function serveDocument(request, env, url) {
+  const lookup = request.method === "GET" || request.method === "HEAD"
+    ? documentPage(env, url.hostname.toLowerCase(), url.pathname).catch((error) => {
+      console.error(`${url.pathname}: finding its page failed: ${error.message}`);
+      return null;
+    })
+    : Promise.resolve(null);
+  const [response, page] = await Promise.all([fetch(request), lookup]);
+  if (!page || !(response.ok || response.status === 304)) return response;
+  const answer = new Response(response.body, response);
+  answer.headers.set("Link", `<${page}>; rel="canonical"`);
+  return answer;
 }
 
 // Whether the manifest lists a file: its own keys only, so a path like /constructor isn't
@@ -299,6 +384,7 @@ export async function handle(request, env, ctx) {
 
 async function route(request, env, ctx) {
   const url = new URL(request.url);
+  if (filesHosts(env).includes(url.hostname.toLowerCase())) return serveDocument(request, env, url);
   if (request.method === "POST" && url.pathname === SIGNUP_PATH) {
     const manifest = await loadManifest(env, url.hostname.toLowerCase());
     if (manifest && manifest.files["digest/thanks/index.html"]) return subscribe(request, env, url, manifest);

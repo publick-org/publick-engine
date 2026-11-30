@@ -2497,6 +2497,9 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
     export = meetings_export(meetings["all"], config, base_url, pages.built_at, pages.env.globals["document_url"])
     (out_dir / "data").mkdir(parents=True, exist_ok=True)
     (out_dir / "data" / "meetings.json").write_text(json.dumps(export, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    if not config.get("preview"):
+        (out_dir / DOCUMENT_PAGES_FILE).write_text(
+            json.dumps(document_pages(export["meetings"], base_url), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if pages.documents:
         # A town with a bucket keeps them there (pipeline/documents.py), and recordings' transcripts always.
         for folder in ("agendas", "minutes", "transcripts"):
@@ -2725,6 +2728,26 @@ def export_document(m: dict, kind: str, document_url) -> dict | None:
     if kind == "minutes":
         out["is_minutes"] = not (record and record.get("is_minutes") is False)
     return out
+
+
+# Each saved agenda's and minutes' address in the town's bucket (files.publick.org), to the page of the meeting it
+# belongs to: pipeline/deploy.py stores the list beside the site rather than publishing it, and the network's Worker
+# names that page as the PDF's canonical address (worker/sites.js), so a search engine lists the meeting's page,
+# with its summary, rather than the file. Not written for a preview, whose pages are another site's.
+DOCUMENT_PAGES_FILE = "document-pages.json"
+
+
+def document_pages(rows: list[dict], base_url: str) -> dict[str, str]:
+    """From the meetings' export (meetings_export()'s rows): each saved PDF's address outside the site, to its
+    meeting's page. A PDF saved for more than one meeting goes to the first listed."""
+    pages = {}
+    for row in rows:
+        for kind in ("agenda", "minutes"):
+            url = (row[kind] or {}).get("saved_copy_url") or ""
+            # A PDF the site serves itself (a town without a bucket) is under base_url: not one for the list.
+            if url.startswith("https://") and not url.startswith(base_url + "/"):
+                pages.setdefault(url, row["url"])
+    return pages
 
 
 def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at: datetime, document_url) -> dict:
