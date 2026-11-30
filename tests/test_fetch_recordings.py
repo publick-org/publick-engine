@@ -496,6 +496,17 @@ def test_a_town_of_two_words_before_its_board():
                                           "South Kingstown") is None
 
 
+def test_a_town_name_with_the_or_of_before_its_board():
+    meetings = listed_meetings(("a", "Select Board", "2026-10-22"), ("b", "Planning Board", "2026-10-22"))
+    for title in ("Manchester-by-the-Sea Select Board 10/22/2026", "Manchester by the Sea Select Board Meeting",
+                  "MBTS Select Board 10/22/2026", "October 22, 2026 Select Board"):
+        assert recordings.board_from_listings(title, "2026-10-22", meetings, "Manchester-by-the-Sea") == \
+            "Select Board", title
+    # Part of its name, or another town's, is not its own.
+    for title in ("Manchester Select Board 10/22/2026", "Gloucester Select Board 10/22/2026"):
+        assert recordings.board_from_listings(title, "2026-10-22", meetings, "Manchester-by-the-Sea") is None, title
+
+
 def test_a_committee_listed_under_its_boards_name_is_titled_by_its_own():
     meetings = listed_meetings(
         ("a", "Board of Public Education", "2026-10-27"),

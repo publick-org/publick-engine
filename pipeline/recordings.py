@@ -192,9 +192,13 @@ NUMBER = re.compile(r"\d+(st|nd|rd|th|am|pm)?")
 def own_lead(lead: list[str], town: list[str]) -> bool:
     """Whether the words before a board's name in a title are only its date, its kind of meeting, and
     the town's own name or initials."""
-    rest = [w for w in lead if w not in LEAD and not NUMBER.fullmatch(w)]
+    def kept(ws):
+        return [w for w in ws if w not in LEAD and not NUMBER.fullmatch(w)]
+    rest = kept(lead)
     initials = "".join(w[0] for w in town) if len(town) > 1 else None
-    return not rest or rest == town or rest == [initials]
+    # The town's name goes through the same filter as the lead, so the words it shares with LEAD ("the"
+    # and "of" in "Manchester-by-the-Sea") don't keep it from matching itself.
+    return not rest or rest == kept(town) or rest == [initials]
 
 
 def name_score(name: str, title: list[str], town: list[str] = ()) -> int | None:

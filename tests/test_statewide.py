@@ -199,6 +199,38 @@ def test_a_town_reads_its_inventory_row_from_the_store(tmp_path, monkeypatch):
     assert housing.shi(client, gloucester())["percent"] == 8.04 and len(client.urls) == 1
 
 
+def test_a_town_is_found_in_the_inventory_by_its_dor_code(monkeypatch):
+    monkeypatch.setattr(housing, "pdf_text", shi_pdf_text)
+    inventory = housing.fetch_inventory(FakeHousing(), gloucester()["housing"]["shi_url"])
+    assert inventory["rows"]["Gloucester"]["dor_code"] == "107"
+    found = housing.town_row(inventory, gloucester())
+    assert found["shi_units"] == 1117 and "dor_code" not in found
+    # A name the PDF writes its own way ("Manchester-By-The-Sea") needs no shi_name.
+    manchester = {"housing": {"shi_url": "x"}, "finance": {"dls_municipality": "Manchester By The Sea",
+                                                          "dls_code": "166"}}
+    assert housing.town_row(inventory, manchester)["shi_units"] == 115
+    # shi_name, when set, overrides the code.
+    assert housing.town_row(inventory, {**manchester, "housing": {"shi_name": "Gloucester"}})["shi_units"] == 1117
+    with pytest.raises(FetchError, match="DOR code 999 not found"):
+        housing.town_row(inventory, {**manchester, "finance": {"dls_code": "999"}})
+    with pytest.raises(FetchError, match="shi_name 'Manchester' not found"):
+        housing.town_row(inventory, {**manchester, "housing": {"shi_name": "Manchester"}})
+    with pytest.raises(FetchError, match="needs \\[finance\\] dls_code or \\[housing\\] shi_name"):
+        housing.town_row(inventory, {"housing": {}})
+
+
+def test_an_inventory_saved_without_dor_codes_is_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(housing, "pdf_text", shi_pdf_text)
+    monkeypatch.setattr(housing, "client", lambda config: FakeHousing())
+    housing.refresh(tmp_path, [gloucester()], NoRequests(), NOW)
+    path = tmp_path / "ma" / housing.SHI_FILE
+    saved = json.loads(path.read_text())
+    rows = {name: {k: v for k, v in row.items() if k != "dor_code"} for name, row in saved["rows"].items()}
+    path.write_text(statewide.dumps({k: v for k, v in saved.items() if k != "rows"}, rows))
+    assert housing.refresh(tmp_path, [gloucester()], NoRequests(), NOW + timedelta(days=1))["fetched"] == 1
+    assert json.loads(path.read_text())["rows"]["Gloucester"]["dor_code"] == "107"
+
+
 def test_school_figures_are_fetched_once_for_every_district(tmp_path, monkeypatch):
     client = FakeDESE()
     towns = [gloucester(), {**gloucester(), "slug": "another"}]
