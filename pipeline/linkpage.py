@@ -141,6 +141,23 @@ def find_date(value: str) -> dates.Found | None:
     return found[0] if found else None
 
 
+# Words of a link's label that say it's a meeting's document (label_date).
+NAMES_A_DOCUMENT = re.compile(r"\b(?:minutes|agenda|posting)\b", re.I)
+
+
+def label_date(label: str) -> dates.Found | None:
+    """The first date in one link's own label: as find_date, and, in a label that names its document
+    ("Minutes 10 21 26", Rockport Public Schools' School Committee minutes; "Agenda", "Posting"), also
+    figures with spaces as the date reader takes them (pipeline/dates.py: month, day and two-digit year
+    as the label's last words and not after a figure, or a year first). A label that names no document
+    ("Policy 5 1 25", "Bus Route 3 4 26") could be a number's, and so could a page's other text, so
+    neither is read so: an undated link under a dated line stays that line's meeting's."""
+    found = find_date(label)
+    if found or not NAMES_A_DOCUMENT.search(label):
+        return found
+    return next(iter(dates.find_dates(label, short_dashed_years=False, spaced=True)), None)
+
+
 def time_of(value: str) -> str | None:
     """'6:00 PM' -> '18:00'."""
     found = TIME.search(value)
@@ -157,7 +174,7 @@ def links_in(fragment: str, page_url: str) -> list[dict]:
 
 def only_a_date(label: str) -> bool:
     """Whether a link's label is a date and nothing else ("January 14, 2026", "2026-01-14")."""
-    dated = find_date(label)
+    dated = label_date(label)
     return bool(dated) and not re.sub(r"[\W_]+", "", without(label, dated))
 
 
@@ -285,7 +302,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None) -> 
             if url.startswith(("#", "mailto:", "tel:", "javascript:")):
                 continue
             target = {"url": urljoin(page_url, url), "text": label}
-            dated = find_date(label)
+            dated = label_date(label)
             if dated:
                 rest = without(label, dated)
                 found.append({"start": token.start(), "date": dated.day.isoformat(), "name": tidy(DOCUMENT_WORDS.sub(" ", rest)),

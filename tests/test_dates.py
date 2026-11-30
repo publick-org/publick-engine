@@ -131,6 +131,15 @@ def test_one_date_written_over_another_is_read_once():
     assert [(f.day, f.start, f.end) for f in found] == [(date(2026, 12, 17), 8, 25)]
 
 
+def test_a_link_label_reads_spaces_without_dashes():
+    """spaced=True reads figures with spaces where short_dashed_years=False would leave them, and
+    still not dashes with a two-digit year, nor spaces after another figure."""
+    assert iso("Minutes 10 21 26", short_dashed_years=False, spaced=True) == "2026-10-21"
+    assert dates.find_date("Agenda 10-14-26", short_dashed_years=False, spaced=True) is None
+    assert dates.find_date("Ward 3 11 5 26", short_dashed_years=False, spaced=True) is None
+    assert dates.find_date("Board of Assessors 11 5 26", spaced=False) is None
+
+
 def test_a_page_reads_dashes_only_with_a_full_year():
     assert dates.find_date("11-11-26 Board Meeting", short_dashed_years=False) is None
     # Nor figures with spaces.

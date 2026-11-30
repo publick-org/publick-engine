@@ -166,6 +166,13 @@ def status_of(data_dir):
     ("School Committee Posting 11 18-2026 7pm (PDF)", ("agenda", "2026-11-18", "School Committee", "19:00", "scheduled")),
     ("School Committee Posting 7pm 01 22 2025 (PDF)", ("agenda", "2025-01-22", "School Committee", "19:00", "scheduled")),
     ("Zoning Board of Appeals Sep 30 2020 Minutes (PDF)", ("minutes", "2020-09-30", "Zoning Board of Appeals", None, None)),
+    # Spaces for dashes, and a two-digit year: before the time, after it, or before a status.
+    ("School Committee Posting 3 4 26 7pm (PDF)", ("agenda", "2026-03-04", "School Committee", "19:00", "scheduled")),
+    ("School Committee Posting 9 16 26 730pm (PDF)", ("agenda", "2026-09-16", "School Committee", "19:30", "scheduled")),
+    ("School Committee Posting 9am 8 17 26 (PDF)", ("agenda", "2026-08-17", "School Committee", "09:00", "scheduled")),
+    ("School Committee Posting 7pm 12 17 25 (PDF)", ("agenda", "2025-12-17", "School Committee", "19:00", "scheduled")),
+    ("Select Board Agenda 3 4 26 CANCELED", ("agenda", "2026-03-04", "Select Board", None, "cancelled")),
+    ("Select Board Minutes 3 4 26 - Revised (PDF)", ("minutes", "2026-03-04", "Select Board", None, None)),
 ])
 def test_an_entrys_meeting_from_its_name(name, expected):
     found = laserfiche.parse_entry({"name": name}, SETTINGS)
@@ -178,6 +185,13 @@ def test_a_date_written_with_spaces():
     assert (found["date"], found["start_time"]) == ("2026-09-24", "16:00")
     # A lot's number and a date's figures aren't taken for a date.
     assert laserfiche.plain("Map 31 Lot 1-16 Stormwater Application 9-23-2025") == "Map 31 Lot 1-16 Stormwater Application 9-23-2025"
+    # Nor three short figures with a two-digit year anywhere but right after the name's kind or its time:
+    # a ward's, a lot's, an item's or a room's numbers, even before a time or the file's type.
+    for name in ("Map 31 Lot 1 16 26 Stormwater Application 9-23-2025", "Item 4 5 26 Agenda", "Ward 3 11 5 26 (PDF)",
+                 "Zoning Board Minutes Map 31 Lot 1 16 26 (PDF)", "Planning Board Agenda Map 12 Lot 4 5 26 7pm",
+                 "Agenda Item 4 5 26 7pm", "Minutes Room 11 5 26 7pm", "Agenda 3 4 26 1 2"):
+        assert laserfiche.plain(name) == name, name
+    assert laserfiche.parse_entry({"name": "Select Board Agenda Ward 3 11 5 26 (PDF)"}, SETTINGS) is None
 
 
 @pytest.mark.parametrize("name", [

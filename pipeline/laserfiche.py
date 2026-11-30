@@ -83,6 +83,14 @@ NOT_THE_BOARD = re.compile(r"\((?:pdf|docx?)\)|\b(?:meeting\s+minutes|minutes?|a
 CREATED = "%m/%d/%Y %I:%M:%S %p"
 DASHED = re.compile(r"(?<=[A-Za-z])-(?=[A-Za-z])")
 SPACED_DATE = re.compile(r"(?<![\d-])(\d{1,2}) (\d{1,2})[ -](\d{4})(?![\d-])")
+# The same with a two-digit year ("School Committee Posting 3 4 26 7pm (PDF)", "Posting 7pm 1 7 26 (PDF)"),
+# only where a name's date is: right after its kind ("Posting", "Agenda", "Minutes") or its time, and before
+# no other figure but its time (short_date). Anywhere else three short figures are as often a ward's, a
+# lot's, an item's or a room's numbers ("Ward 3 11 5 26", "Agenda Map 12 Lot 4 5 26 7pm").
+SPACED_SHORT_DATE = re.compile(r"(?<![\d-])(\d{1,2}) (\d{1,2}) (\d{2})(?![\d-])")
+# What a name's date comes right after: its kind, or its time ("Posting 7pm 1 7 26").
+KIND_BEFORE = re.compile(r"\b(?:agenda|posting|minutes?)\s+$", re.I)
+TIME_BEFORE = re.compile(r"(?<![\d:])\d{1,4}(?::\d{2})?\s?[ap]\.?m\b\.?\s+$", re.I)
 
 
 # ---- The search ---------------------------------------------------------------------------
@@ -202,7 +210,7 @@ def copy_of(name: str, found: dict) -> str | None:
 def plain(name: str) -> str:
     """A name with dashes for its spaces read with spaces ("Zoning-Board-of-Appeals-Agenda--9-30-2026-6pm" ->
     "Zoning Board of Appeals Agenda 9-30-2026 6pm"), a date with spaces for its dashes read with dashes ("11 18-2026"
-    -> "11-18-2026"), a ratio sign read as a colon ("4∶30pm"), and its spaces made single."""
+    -> "11-18-2026", "3 4 26 7pm" -> "3-4-26 7pm"), a ratio sign read as a colon ("4∶30pm"), and its spaces made single."""
     name = name.replace("∶", ":").replace("_", " ")
     if len(DASHED.findall(name)) >= 2:
         # Words joined by dashes, as a file's name on a web page is ("Planning-Board-Agenda-9-17-2026-630pm"),
@@ -210,9 +218,22 @@ def plain(name: str) -> str:
         name = re.sub(r"(?<=[A-Za-z])-+|-+(?=[A-Za-z])", " ", name)
         # A year, or a date's last figures, joined to the time after it: "9-17-2026-630pm", "10-7-26-630pm".
         name = re.sub(r"(?<=\d{4})-+(?=\d)|(?<=\d)-(?=\d{1,4}\s?[ap]\.?m?\b)|-{2,}", " ", name)
-    # A date written with spaces for its dashes ("School Committee Posting 11 18-2026", "Agenda 9 24 2026 4pm").
+    # A date written with spaces for its dashes ("School Committee Posting 11 18-2026", "Agenda 9 24 2026 4pm",
+    # "School Committee Posting 3 4 26 7pm").
     name = SPACED_DATE.sub(r"\1-\2-\3", name)
+    name = SPACED_SHORT_DATE.sub(lambda found: short_date(found, name), name)
     return " ".join(name.split())
+
+
+def short_date(found: re.Match, name: str) -> str:
+    """A month, day and two-digit year with spaces (SPACED_SHORT_DATE) written with dashes where it's the name's
+    date: right after the name's kind or its time, and followed by no figure but its time. Else as it was."""
+    before, after = name[:found.start()], name[found.end():]
+    if not (KIND_BEFORE.search(before) or TIME_BEFORE.search(before)):
+        return found.group(0)
+    if re.match(r"\s*\d", after) and not TIME.match(after.lstrip()):
+        return found.group(0)
+    return "-".join(found.groups())
 
 
 def kind_of(name: str) -> str | None:

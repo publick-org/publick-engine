@@ -31,7 +31,8 @@ without_dates takes year-less dates out with yearless=True, without reading them
 
 A dashed date with a two-digit year ("11-11-26") is a date by default, as in titles and file
 names. A reader of a whole page passes short_dashed_years=False, where figures with dashes are
-as often something else's; it doesn't read figures with spaces ("11 5 26") either.
+as often something else's; it doesn't read figures with spaces ("11 5 26") either, unless it
+passes spaced=True for a text that is one link's own label ("Minutes 10 21 26").
 
 Figures with spaces are a date only as a title's last word, not after a figure, since in the middle of
 a title, or after another figure, they are as often an address, a phone number or an item's
@@ -148,10 +149,11 @@ def _compact(text: str, near: date, window: tuple[int, int]):
 
 
 def _candidates(text: str, *, yearless: bool, short_dashed_years: bool, near: date | None = None,
-                window: tuple[int, int] | None = None):
+                window: tuple[int, int] | None = None, spaced: bool | None = None):
     """(start, end, year or None, month, day) for each date written in the text, read or not, in
-    no order; a date with no year only if yearless, and figures run together only in a window."""
-    spaced = (SPACED, YEAR_FIRST_SPACED) if short_dashed_years else ()
+    no order; a date with no year only if yearless, figures run together only in a window, and
+    figures with spaces only if spaced (by default, as short_dashed_years)."""
+    spaced = (SPACED, YEAR_FIRST_SPACED) if (short_dashed_years if spaced is None else spaced) else ()
     for pattern in FORMS + spaced:
         for m in pattern.finditer(text):
             if pattern in spaced and FIGURE_BEFORE.search(text, 0, m.start()):
@@ -176,14 +178,14 @@ def _candidates(text: str, *, yearless: bool, short_dashed_years: bool, near: da
 
 
 def _written(text: str, *, yearless: bool, short_dashed_years: bool, near: date | None = None,
-             window: tuple[int, int] | None = None) -> list[tuple]:
+             window: tuple[int, int] | None = None, spaced: bool | None = None) -> list[tuple]:
     """(start, end, year or None, month, day) for each date written in the text, read or not, in order.
     Of dates written over one another, the one that starts first, then the longest: "December 17,
     2026" rather than its "December 17", and "February 29, 2027", which isn't a day, rather than its
     "February 29", which would be."""
     kept, end = [], 0
     for item in sorted(_candidates(text, yearless=yearless, short_dashed_years=short_dashed_years, near=near,
-                                   window=window),
+                                   window=window, spaced=spaced),
                        key=lambda c: (c[0], -c[1])):
         if item[0] >= end:
             kept.append(item)
@@ -197,14 +199,16 @@ def _check_window(near: date | None, window: tuple[int, int] | None) -> None:
 
 
 def find_dates(text: str | None, *, near: date | None = None, short_dashed_years: bool = True,
-               window: tuple[int, int] | None = None) -> list[Found]:
+               window: tuple[int, int] | None = None, spaced: bool | None = None) -> list[Found]:
     """Every date in the text that is one, in the order written. Dates without a year are read
     only given `near`, each in the year that puts it nearest that day; figures run together
-    ("1132026") only given `near` and `window`, when one reading is in it."""
+    ("1132026") only given `near` and `window`, when one reading is in it; figures with spaces
+    ("11 5 26") as short_dashed_years says, unless spaced says otherwise."""
     _check_window(near, window)
     found = []
     for start, end, year, month, day in _written(text or "", yearless=near is not None,
-                                                 short_dashed_years=short_dashed_years, near=near, window=window):
+                                                 short_dashed_years=short_dashed_years, near=near, window=window,
+                                                 spaced=spaced):
         value = _make(year, month, day) if year else _nearest(month, day, near)
         if value:
             found.append(Found(value, start, end))
@@ -212,9 +216,9 @@ def find_dates(text: str | None, *, near: date | None = None, short_dashed_years
 
 
 def find_date(text: str | None, *, near: date | None = None, short_dashed_years: bool = True,
-              window: tuple[int, int] | None = None) -> date | None:
+              window: tuple[int, int] | None = None, spaced: bool | None = None) -> date | None:
     """The first date in the text, or None."""
-    found = find_dates(text, near=near, short_dashed_years=short_dashed_years, window=window)
+    found = find_dates(text, near=near, short_dashed_years=short_dashed_years, window=window, spaced=spaced)
     return found[0].day if found else None
 
 

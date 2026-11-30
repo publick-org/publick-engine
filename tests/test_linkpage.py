@@ -115,6 +115,54 @@ def test_figures_that_arent_a_month_day_and_year(value, expected):
     assert linkpage.find_date("13.02.26 Minutes") is None
 
 
+ROCKPORT_MINUTES = "https://www.rpk12.org/minutes-and-resources-2"
+
+
+def test_a_links_label_reads_a_date_with_spaces_and_a_short_year():
+    """Rockport Public Schools labels its School Committee minutes "Minutes 10 21 26". A link's own
+    label is read so, as its last words; a page's other text isn't, nor figures after another figure."""
+    assert linkpage.label_date("Minutes 10 21 26").day.isoformat() == "2026-10-21"
+    assert linkpage.label_date("October 21, 2026").day.isoformat() == "2026-10-21"
+    # A year first is a date anywhere in a label that names its document, as the date reader takes it.
+    assert linkpage.label_date("Minutes 2026 1 15 Draft").day.isoformat() == "2026-01-15"
+    assert linkpage.find_date("Minutes 10 21 26") is None
+    # Not figures after another figure, nor in a label that names no document, nor dashes with a short year.
+    for value in ("Minutes Room 11 5 26 City Hall", "Minutes Ward 3 11 5 26", "Agenda 10-14-26", "Minutes 10 21 26 7",
+                  "Policy 5 1 25", "Bus Route 3 4 26", "Report Card Grades 9 10 11", "10 21 26"):
+        assert linkpage.label_date(value) is None, value
+    # So a cell of "10 21 26" isn't a date that its column's heading would name.
+    assert not linkpage.only_a_date("10 21 26")
+
+
+def test_an_undated_document_under_a_dated_line_stays_its_meetings():
+    """A link whose label ends in figures but names no document ("Policy 5 1 25") is still the
+    document of the meeting of the dated line above it, not a meeting of its own."""
+    page = """<p>October 21, 2026 School Committee Meeting</p>
+<ul><li><a href="/files/agenda.pdf">Agenda</a></li><li><a href="/files/policy.pdf">Policy 5 1 25</a></li>
+<li><a href="/files/grades.pdf">Report Card Grades 9 10 11</a></li></ul>"""
+    found = linkpage.entries(page, ROCKPORT_MINUTES)
+    assert [(e["date"], [link["text"] for link in e["links"]]) for e in found] == \
+        [("2026-10-21", ["Agenda", "Policy 5 1 25", "Report Card Grades 9 10 11"])]
+
+
+def test_a_list_of_links_labelled_with_spaced_dates():
+    """Rockport Public Schools' Minutes and Resources page, as it lists a school year's documents:
+    each meeting's slides and minutes, each link labelled with its meeting's date."""
+    page = """<li class="ss-accordion-record"><h2>2026-2027</h2><div>
+<p><a href="https://files.smartsites.parentsquare.com/12981/sc_meeting_slide_deck_10-7-26.pdf">SC Meeting Slide Deck 10 7 26</a></p>
+<p><a href="https://files.smartsites.parentsquare.com/12981/2_minutes_10_7_26.pdf">Minutes 10 7 26</a></p>
+<p><a href="https://files.smartsites.parentsquare.com/12981/sc_meeting_slide_deck_10-21-26.pdf">SC Meeting Slide Deck 10 21 26</a></p>
+<p><a href="https://files.smartsites.parentsquare.com/12981/2_minutes_10_21_26.pdf">Minutes 10 21 26</a></p>
+</div></li>"""
+    settings = {"page_url": ROCKPORT_MINUTES, "source_name": "Rockport Public Schools", "since": "2026-07-01",
+                "body": "School Committee", "exclude_pattern": r"\bslide deck\b"}
+    found, unrecognized = linkpage.meetings(page, ROCKPORT_MINUTES, settings, None)
+    assert not unrecognized
+    minutes = {m["date"]: m["minutes_url"] for m in found}
+    assert minutes == {"2026-10-07": "https://files.smartsites.parentsquare.com/12981/2_minutes_10_7_26.pdf",
+                       "2026-10-21": "https://files.smartsites.parentsquare.com/12981/2_minutes_10_21_26.pdf"}
+
+
 @pytest.mark.parametrize("value, expected", [
     ("Business Meeting 6:00 PM", "18:00"), ("Workshop, 6 p.m.", "18:00"), ("Policy Subcommittee 9:30am", "09:30"),
     ("Business Meeting", None),
