@@ -50,6 +50,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +68,8 @@ REDIRECTS = "redirects.json"
 # site, by the PDFs' own host and folder (document_pages()), rather than published as a file.
 DOCUMENT_PAGES = "document-pages.json"
 DOCUMENT_PAGES_FORMAT = 1
+# A town's folder in its documents bucket, as the Worker looks it up (worker/sites.js documentPage()).
+FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # Files a GitHub Pages build needs that the Worker doesn't.
 SKIPPED = {"CNAME", ".nojekyll", REDIRECTS, DOCUMENT_PAGES}
 # Content types Python's table lacks or gets wrong on some systems.
@@ -120,7 +123,7 @@ def document_store(config: dict, domain: str) -> tuple[str, str] | None:
         return None
     store = BucketDocuments(config["storage"], config["slug"], Path())
     parts = urlsplit(store.public_url)
-    if parts.scheme != "https" or not parts.hostname or parts.path.strip("/") or not store.prefix or "/" in store.prefix:
+    if parts.scheme != "https" or not parts.hostname or parts.path.strip("/") or not FOLDER.fullmatch(store.prefix):
         return None
     return parts.hostname.lower(), store.prefix
 
@@ -378,8 +381,8 @@ def main() -> int:
             # Only for its documents bucket: a site published at an address of its own (publick.org) needn't be a town's.
             try:
                 config = load_config(args.town)
-            except SystemExit:
-                pass
+            except (SystemExit, Exception) as e:
+                print(f"No town config to name its saved PDFs' pages from: {e}", file=sys.stderr)
         domain = args.domain or config["site"]["domain"]
         if args.command == "publish":
             result = publish(client, bucket, args.site, domain, town=args.town or "",

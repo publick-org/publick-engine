@@ -204,7 +204,8 @@ def test_document_store():
     assert deploy.document_store(config, "preview-t-ma.example.org") is None
     assert deploy.document_store({k: v for k, v in config.items() if k != "storage"}, "t-ma.publick.org") is None
     # A bucket under a path, or a folder of more than one part: not as the Worker looks them up.
-    for storage in ({"public_url": "https://files.publick.org/docs"}, {"prefix": "ma/t"}, {"public_url": "http://files.publick.org"}):
+    for storage in ({"public_url": "https://files.publick.org/docs"}, {"prefix": "ma/t"}, {"prefix": "_t"},
+                    {"public_url": "http://files.publick.org"}):
         assert deploy.document_store({**config, "storage": {**config["storage"], **storage}}, "t-ma.publick.org") is None
 
 

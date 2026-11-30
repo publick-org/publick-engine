@@ -120,9 +120,13 @@ export const DOCUMENT_PAGES_TTL_MS = 300_000;
 export const MAX_CACHED_DOCUMENTS = 100_000;
 // How long a PDF waits for its page to be found before it's served without it.
 export const DOCUMENT_PAGE_WAIT_MS = 1_000;
+// After a read that failed, how long before the list is read again; and how long a read in progress is
+// shared before a request starts its own (one whose request ended may never finish).
+export const DOCUMENT_PAGES_RETRY_MS = 30_000;
+export const DOCUMENT_READ_STALE_MS = 5_000;
 const DOCUMENT_PAGES_FORMAT = 1;
 const documentLists = new Map(); // key -> {pages, fetchedAt, weight}, used longest ago first
-const documentReads = new Map(); // key -> the read of it in progress, shared by every request that needs it
+const documentReads = new Map(); // key -> {reading, startedAt}: the read in progress, shared by the requests that need it
 let cachedDocuments = 0;
 
 export function clearDocumentPages() {
@@ -155,32 +159,34 @@ function keepDocumentList(key, pages, now) {
   return entry;
 }
 
-// A town's list, read from the bucket once however many requests ask for it meanwhile. If the bucket can't be
-// read, the list read before (kept, and tried again next time), or else none (not kept: tried again next request).
-function readDocumentList(env, key, now) {
-  let reading = documentReads.get(key);
-  if (!reading) {
-    reading = (async () => {
-      try {
-        const object = await env.SITES.get(key);
-        const data = object ? await object.json() : null;
-        const pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages && typeof data.pages === "object" ? data.pages : {};
-        return keepDocumentList(key, pages, now);
-      } catch (error) {
-        console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
-        return documentLists.get(key) || { pages: {} };
-      } finally {
-        documentReads.delete(key);
-      }
-    })();
-    documentReads.set(key, reading);
-  }
+// A town's list, read from the bucket once however many requests ask for it meanwhile (ctx.waitUntil keeps the
+// read going if the request that started it ends first). If the bucket can't be read, the list read before, or
+// else none, is kept for DOCUMENT_PAGES_RETRY_MS before trying again.
+function readDocumentList(env, ctx, key, now) {
+  const shared = documentReads.get(key);
+  if (shared && Date.now() - shared.startedAt < DOCUMENT_READ_STALE_MS) return shared.reading;
+  // Begun after this function returns, so it's in documentReads before anything in it can finish.
+  const reading = Promise.resolve().then(async () => {
+    try {
+      const object = await env.SITES.get(key);
+      const data = object ? await object.json() : null;
+      const pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages && typeof data.pages === "object" ? data.pages : {};
+      return keepDocumentList(key, pages, now);
+    } catch (error) {
+      console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
+      return keepDocumentList(key, documentLists.get(key)?.pages || {}, now - DOCUMENT_PAGES_TTL_MS + DOCUMENT_PAGES_RETRY_MS);
+    } finally {
+      if (documentReads.get(key)?.reading === reading) documentReads.delete(key);
+    }
+  });
+  documentReads.set(key, { reading, startedAt: Date.now() });
+  if (ctx?.waitUntil) ctx.waitUntil(reading);
   return reading;
 }
 
 // The page of the meeting a saved PDF belongs to, or null: from the list pipeline/deploy.py stores at
 // files/<host>/<prefix>.json for the town whose folder the PDF is in, read at most once per DOCUMENT_PAGES_TTL_MS.
-export async function documentPage(env, host, pathname, now = Date.now()) {
+export async function documentPage(env, host, pathname, now = Date.now(), ctx = null) {
   let path;
   try {
     path = decodeURIComponent(pathname);
@@ -195,7 +201,7 @@ export async function documentPage(env, host, pathname, now = Date.now()) {
     documentLists.delete(key);
     documentLists.set(key, list);
   } else {
-    list = await readDocumentList(env, key, now);
+    list = await readDocumentList(env, ctx, key, now);
   }
   const page = Object.hasOwn(list.pages, path) ? list.pages[path] : null;
   // Only an address that can stand in a Link header as it is: printable ASCII, nothing that ends the <...>.
@@ -204,12 +210,12 @@ export async function documentPage(env, host, pathname, now = Date.now()) {
 
 // A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
 // canonical address. Finding the page never stops the file being served, nor holds it up for long.
-async function serveDocument(request, env, url) {
+async function serveDocument(request, env, ctx, url) {
   let lookup = Promise.resolve(null);
   if (request.method === "GET" || request.method === "HEAD") {
     let timer;
     lookup = Promise.race([
-      documentPage(env, url.hostname.toLowerCase(), url.pathname).catch((error) => {
+      documentPage(env, url.hostname.toLowerCase(), url.pathname, Date.now(), ctx).catch((error) => {
         console.error(`${url.pathname}: finding its page failed: ${error.message}`);
         return null;
       }),
@@ -420,7 +426,7 @@ export async function handle(request, env, ctx) {
 
 async function route(request, env, ctx) {
   const url = new URL(request.url);
-  if (filesHosts(env).includes(url.hostname.toLowerCase())) return serveDocument(request, env, url);
+  if (filesHosts(env).includes(url.hostname.toLowerCase())) return serveDocument(request, env, ctx, url);
   if (request.method === "POST" && url.pathname === SIGNUP_PATH) {
     const manifest = await loadManifest(env, url.hostname.toLowerCase());
     if (manifest && manifest.files["digest/thanks/index.html"]) return subscribe(request, env, url, manifest);

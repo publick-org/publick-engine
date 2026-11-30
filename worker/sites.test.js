@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 import worker from "./index.js";
-import { DOCUMENT_PAGES_TTL_MS, DOCUMENT_PAGE_WAIT_MS, MANIFEST_REFRESH_MS, MAX_CACHED_DOCUMENTS, MANIFEST_TTL_MS, MAX_CACHED_FILES, clearDocumentPages, clearManifests, documentPage,
+import { DOCUMENT_PAGES_RETRY_MS, DOCUMENT_PAGES_TTL_MS, DOCUMENT_PAGE_WAIT_MS, DOCUMENT_READ_STALE_MS, MANIFEST_REFRESH_MS, MAX_CACHED_DOCUMENTS, MANIFEST_TTL_MS, MAX_CACHED_FILES, clearDocumentPages, clearManifests, documentPage,
   loadManifest, movedTo, resolve } from "./sites.js";
 import { MAX_FORM_BYTES } from "./digest.js";
 
@@ -886,15 +886,43 @@ test("the lists used longest ago make room for others", async () => {
   assert.equal(reads.length, 3);
 });
 
-test("a list it couldn't read is read again on the next request", async () => {
+test("a list it couldn't read is read again a little later, not on every request", async () => {
   let down = true;
-  const e = { SITES: { async get() {
+  let reads = 0;
+  // Failing as the call is made, not later: the read still ends, and isn't left shared for good.
+  const e = { SITES: { get() {
+    reads += 1;
     if (down) throw new Error("R2 is down");
-    return { json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) };
+    return Promise.resolve({ json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) });
   } } };
-  assert.equal(await documentPage(e, "files.publick.org", "/t-ma/minutes/a.pdf", 0), null);
+  const host = "files.publick.org";
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 0), null);
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 1), null);
+  assert.equal(reads, 1);
   down = false;
-  assert.equal(await documentPage(e, "files.publick.org", "/t-ma/minutes/a.pdf", 1), PAGE);
+  assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", DOCUMENT_PAGES_RETRY_MS), PAGE);
+  assert.equal(reads, 2);
+});
+
+test("a read that never ends is shared only briefly, and kept going for the request that started it", async () => {
+  const waited = [];
+  let calls = 0;
+  const e = { SITES: { get() {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : Promise.resolve({ json: async () => ({ format: 1, pages: { "/t-ma/minutes/a.pdf": PAGE } }) });
+  } } };
+  const host = "files.publick.org";
+  const first = documentPage(e, host, "/t-ma/minutes/a.pdf", 0, { waitUntil: (p) => waited.push(p) });
+  assert.equal(waited.length, 1);
+  const realNow = Date.now;
+  Date.now = () => realNow() + DOCUMENT_READ_STALE_MS;
+  try {
+    assert.equal(await documentPage(e, host, "/t-ma/minutes/a.pdf", 1), PAGE);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(calls, 2);
+  void first;
 });
 
 test("a list slow to read doesn't hold the file up", async () => {
