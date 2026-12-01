@@ -401,6 +401,17 @@ def read_calendars(client, base: str, names: dict[str, str], today: date) -> lis
              "titles": titles[cid]} for cid, name in names.items()]
 
 
+# How many titles boards_only keeps the config's comment names, for a person to check.
+KEPT_LISTED = 12
+# BOARD_WORD's words that a community event's title has too.
+LOOSE = re.compile(r"\b(?:teams?|districts?|trusts?)\b", re.I)
+
+
+def loose_only(title: str) -> bool:
+    """Whether a title has a word for a public body only among LOOSE's ("Green Team Cleanup")."""
+    return bool(LOOSE.search(title)) and not BOARD_WORD.search(LOOSE.sub(" ", title))
+
+
 def choose_calendars(town: NewTown) -> None:
     """The calendars the config reads, each with at least MIN_MEETINGS meetings: those whose events are
     mostly meetings, and those with meetings
@@ -1292,13 +1303,18 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
             # A mixed calendar's other meetings (a neighborhood meeting on a street project) are left out on purpose.
             boards = {"boards_only": True}
             dropped = sorted({t for cal in chosen if not cal["mixed"] for t in cal["titles"] if not matches(boards, t)})
-            kept = sorted({t for cal in chosen if cal["mixed"] for t in cal["titles"] if matches(boards, t)})
+            # Every calendar with events besides its meetings: those kept only for a word a community event has
+            # too ("Green Team Cleanup", "School District Vacation", "Housing Trust Fund Deadline") first.
+            kept = sorted({t for cal in chosen if cal["meetings"] < cal["events"] for t in cal["titles"] if matches(boards, t)},
+                          key=lambda t: (not loose_only(t), t))
             if dropped:
                 c.fill_in(5, "boards_only leaves out these meetings; an include_pattern of the board's name in them "
                           "brings them back: " + "; ".join(f'"{t}"' for t in dropped[:6]) + ".")
             if kept:
-                c.fill_in(5, f"boards_only keeps these from {', '.join(mixed)}; an exclude_pattern can leave out any "
-                          f"that aren't a board's meetings: " + "; ".join(f'"{t}"' for t in kept[:6]) + ".")
+                c.fill_in(5, "boards_only keeps these from calendars with other events; an exclude_pattern can leave out "
+                          "any that aren't a board's meetings: " + "; ".join(f'"{t}"' for t in kept[:KEPT_LISTED])
+                          + (f"; and {len(kept) - KEPT_LISTED} more (the report's calendars)" if len(kept) > KEPT_LISTED else "")
+                          + ".")
         if "agenda_center" in site:
             c.comment("A meeting on the calendar and in the Agenda Center is shown once.")
         c.fill_in(5, "check the calendars read, and any left out that list meetings.")

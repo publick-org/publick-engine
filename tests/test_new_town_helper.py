@@ -665,6 +665,17 @@ def test_a_mixed_calendar_keeps_only_titles_naming_a_board(tmp_path):
     assert '"Waltham School Committee Meeting"' in todo
 
 
+def test_titles_kept_only_for_a_word_a_community_event_has_are_named_first():
+    assert new_town.loose_only("Green Team Cleanup") and new_town.loose_only("School District Vacation")
+    assert not new_town.loose_only("Affordable Housing Trust Board") and not new_town.loose_only("Planning Board")
+    config, town = new_town.Config(), waltham()
+    main = next(cal for cal in town.site["calendars"] if cal["name"] == "Main Calendar")
+    main["titles"] = main["titles"] + ["Green Team Cleanup"]
+    new_town.config_meetings(config, town, "City Council", date(2026, 1, 1), short=False)
+    kept = next(t for _, t in config.todo if t.startswith("boards_only keeps"))
+    assert kept.index('"Green Team Cleanup"') < kept.index('"Waltham School Committee Meeting"')
+
+
 def test_committees_posted_under_another_category():
     town = waltham()
     boards = [civicplus.parse_title(t)["body"] for cal in town.site["calendars"] if cal["chosen"] for t in cal["titles"]]
