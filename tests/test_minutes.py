@@ -382,3 +382,20 @@ def test_a_town_with_nothing_to_collect_has_no_minutes_waiting(config, tmp_path,
     assert run_main(monkeypatch, config, tmp_path) == 0
     saved = json.loads(status.read_text())
     assert saved["minutes_waiting"] == 0 and saved["agendas_waiting"] == 0 and saved["updated_at"]
+
+
+def test_a_meeting_known_from_its_agenda_has_a_page(config, tmp_path, monkeypatch):
+    """A meeting recorded from an Archive Center agenda, with no minutes yet, builds its page."""
+    from pipeline import build_site, bucket_data
+    from conftest import BUILT_AT
+    data = tmp_path / "data"
+    fetch_meetings.run(config, FakeCityClient(), data, now=FETCHED_AT)
+    config["archive"]["agendas_since"] = "2026-07-01"
+    fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), data, now=FETCHED_AT)
+    meeting = next(m for m in load(data).values() if m.get("source") == "archive" and m.get("agendas") and not m.get("minutes"))
+    monkeypatch.setattr(build_site, "load_config", lambda slug: config)
+    monkeypatch.setattr(bucket_data.requests, "get", lambda url, timeout, headers: type("R", (), {"status_code": 404})())
+    out = tmp_path / "site"
+    build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
+    page = (out / "meetings" / meeting["slug"] / "index.html").read_text()
+    assert "known from its" in page and f'Archive.aspx?ADID={meeting["agendas"][-1]["id"]}' in page
