@@ -283,11 +283,22 @@ def test_whats_left_out_after_choosing_is_added_to_the_runs_stopped_message(tmp_
     run.too_costly.append("minutes b")
     run.report_too_costly()
     assert run.stopped == "2 waiting for a run with room for them: minutes a, minutes b"
-    # A run stopped for another reason says that instead.
-    run.stopped = "out of credit"
-    run.too_costly.append("minutes c")
+    run.result()
+
+
+def test_a_refused_batch_names_what_didnt_fit_after_the_reason_the_run_stopped(tmp_path):
+    client = FakeAnthropic()
+    run = refused_batch(tmp_path, client, allowance=1.0)
+    run.stopped = "translations wait: this run's budget for them is spent"
+    run.allowance = min(run.queued_cost.values())
+    run.send_queued()
+    assert run.stopped.startswith("translations wait: this run's budget for them is spent; 16 waiting for a run "
+                                  "with room for them: ")
+    # Named once, however many times more are left out.
+    run.too_costly.append("minutes x")
     run.report_too_costly()
-    assert run.stopped == "out of credit"
+    assert run.stopped.count("waiting for a run") == 1 and run.stopped.count("translations wait") == 1
+    assert "17 waiting" in run.stopped
     run.result()
 
 

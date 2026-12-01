@@ -1269,8 +1269,10 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             # Counted as a try once, when it's first logged.
             tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version)
                      if failed(cost(e.usage, prices), e.usage) else 0)
+            # Given up on only under the current prompt (summary_gave_up()): an older one's is made again anyway.
             out["errors"].append(f"{kind} {doc['id']}: {e}" + (f"; not tried again after {tries} tries"
-                                                               if tries >= MAX_TRIES else ""))
+                                                               if tries >= MAX_TRIES and version == KINDS[kind]["version"]
+                                                               else ""))
             continue
         except Exception as e:
             # A response that can't be read (not JSON): paid for, and sent again one at a time.
@@ -1537,14 +1539,16 @@ class SummaryRun:
         self.report_too_costly()
 
     def report_too_costly(self) -> None:
-        """Name the documents left for a run with room for them in the run's stopped message, unless the run
-        stopped for another reason; called again when more are left out, the message names them all."""
+        """Name the documents left for a run with room for them in the run's stopped message, after the reason
+        the run stopped, if it stopped for another; called again when more are left out, it names them all."""
         if not self.too_costly:
             return
         message = (f"{len(self.too_costly)} waiting for a run with room for them: "
                    + ", ".join(self.too_costly[:5]) + (", ..." if len(self.too_costly) > 5 else ""))
-        if self.stopped is None or self.stopped == self.too_costly_message:
-            self.stopped = message
+        other = self.stopped
+        if other and self.too_costly_message:
+            other = other.removesuffix(self.too_costly_message).removesuffix("; ") or None
+        self.stopped = f"{other}; {message}" if other else message
         self.too_costly_message = message
 
     def summarize(self, kind: str, meeting: dict, doc: dict) -> bool:
