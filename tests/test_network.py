@@ -779,6 +779,7 @@ def test_a_ready_batch_followed_by_the_next_one_publishes_the_town_again(tmp_pat
     assert result["collected"] and result["deployed"]
 
 
+
 def write_status(data, count, listed=120, rows=None):
     (data / "meetings").mkdir(parents=True, exist_ok=True)
     rows = rows if rows is not None else [f"agendacenter-{i} (2026-11-09): City Council -> City Council Budget Committee"
@@ -794,104 +795,175 @@ def test_the_run_record_keeps_the_listings_filed_by_their_title(tmp_path):
     assert network.filed_by_title(data, {}) is None
     write_status(data, 2, rows=["agendacenter-1 (2026-11-09): City Council -> City Council Budget Committee"])
     first = network.filed_by_title(data, {})
-    assert first == {"Agenda Center": {"count": 2, "listed": 120, "previous": None,
+    assert first == {"Agenda Center": {"count": 2, "listed": 120, "baseline": 2,
                                        "rows": ["agendacenter-1 (2026-11-09): City Council -> City Council Budget Committee"]}}
+    # A jump keeps the count from before it as the baseline, run after run, until the count comes back down.
     write_status(data, 40)
-    assert network.filed_by_title(data, {"filed_by_title": first})["Agenda Center"]["previous"] == 2
+    jumped = network.filed_by_title(data, {"filed_by_title": first})
+    assert jumped["Agenda Center"]["baseline"] == 2
+    write_status(data, 41)
+    still = network.filed_by_title(data, {"filed_by_title": jumped})
+    assert still["Agenda Center"]["baseline"] == 2
+    write_status(data, 3)
+    assert network.filed_by_title(data, {"filed_by_title": still})["Agenda Center"]["baseline"] == 3
 
 
-def test_the_alert_names_a_jump_in_listings_filed_by_their_title(tmp_path):
+def test_the_alert_names_a_jump_in_listings_filed_by_their_title_until_it_comes_down(tmp_path):
     """Every listing is counted again each run: 2 to 40 is a board's rows filed anew, 2 to 3 a new meeting."""
     from datetime import datetime, timezone
     root = make_root(tmp_path, towns=("gloucester-ma",))
     data = root / "towns" / "gloucester-ma" / "data"
     at = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
     good = dict(finished_at="2026-11-09T09:00:00+00:00", last_good_at="2026-11-09T09:00:00+00:00", steps=[])
+    record = {}
 
-    def run(before, now, listed=120):
-        write_status(data, before, listed)
-        previous = {"filed_by_title": network.filed_by_title(data, {})}
-        write_status(data, now, listed)
-        write_record(root, "gloucester-ma", **good, filed_by_title=network.filed_by_title(data, previous))
+    def run(count, listed=120):
+        write_status(data, count, listed)
+        record["filed_by_title"] = network.filed_by_title(data, record)
+        write_record(root, "gloucester-ma", **good, **record)
         return network.behind(root, 30, at)
 
-    rows = run(2, 40)
+    assert run(2) == []
+    rows = run(40)
     assert [r["folder"] for r in rows] == ["gloucester-ma"]
     [problem] = rows[0]["problems"]
     assert problem.startswith("Agenda Center: 2 to 40 listings filed under a committee their title names, of 120 (")
     assert problem.count("agendacenter-") == network.FILED_BY_TITLE_LISTED
-    assert run(2, 3) == []
-    assert run(40, 40) == []
-    assert run(40, 2) == []
+    # Named on the next run too, unfixed; not once the count is back.
+    assert run(40) == rows
+    assert run(2) == []
+    assert run(3) == []
     # A few more in a short calendar is a share of it.
-    assert run(0, 3, listed=20) != []
-    # A record from before the count: nothing to compare with.
-    write_record(root, "gloucester-ma", **good, filed_by_title={"Agenda Center": {"count": 40, "listed": 120,
-                                                                                    "previous": None, "rows": []}})
-    assert network.behind(root, 30, at) == []
+    record.clear()
+    run(0, listed=20)
+    assert run(3, listed=20) != []
 
 
-def write_agenda(data, name, actions, taken=(), version=8):
+def write_agenda(data, name, actions, taken=(), version=8, made="2026-11-20T09:00:00-05:00"):
     (data / "summaries").mkdir(parents=True, exist_ok=True)
-    record = {"kind": "agenda", "prompt_version": version, "headline": "h", "summary": "s",
+    record = {"kind": "agenda", "prompt_version": version, "headline": "h", "summary": "s", "generated_at": made,
               "items": [f"Item {i}" for i in range(len(actions))], "item_actions": list(actions),
               "fact_check": {"result": "ok", "source": "text", "problems": [
                   {"field": "item_actions", "entry": i + 1, "kind": "action", "what": "x"} for i in taken]}}
     (data / "summaries" / f"{name}.json").write_text(json.dumps(record))
 
 
-def test_the_run_record_counts_the_agendas_item_actions(tmp_path):
+AT = network.datetime(2026, 11, 30, 12, 0, tzinfo=network.timezone.utc)
+
+
+def test_the_run_record_counts_the_recent_agendas_item_actions(tmp_path):
     data = tmp_path / "data"
-    assert network.agenda_actions(data, {}) is None
+    assert network.agenda_actions(data, {}, "v1.0.0", AT) is None
     write_agenda(data, "a", ["vote", "vote", "referred", "information"], taken=[3])
     write_agenda(data, "b", ["vote"] * 5)
     write_agenda(data, "c", ["unstated", "unstated", "vote"])
-    write_agenda(data, "old", ["vote", "referred"], version=6)
-    counts = network.agenda_actions(data, {"engine": "v1.0.0"})
-    assert {k: v for k, v in counts.items() if k not in ("shown", "previous")} == {
+    write_agenda(data, "old-prompt", ["vote", "referred"], version=6)
+    # Summarized before the window: not counted, so a fix shows as new agendas come in.
+    write_agenda(data, "old", ["vote", "vote", "vote", "vote"], taken=[0, 1, 2, 3], made="2026-10-01T09:00:00-04:00")
+    counts = network.agenda_actions(data, {}, "v1.0.0", AT)
+    assert {k: v for k, v in counts.items() if k not in ("shown", "baseline")} == {
         "agendas": 3, "given": 10, "taken_away": 1, "grouped": 1, "counted": 2, "one_action": 1}
-    # Agenda a's: the item whose action was taken away (its last) is shown as unstated. b and c aren't grouped (one action,
-    # and fewer than half stated).
+    # Agenda a's: the item whose action was taken away (its last) is shown as unstated. b and c aren't grouped (one
+    # action, and fewer than half stated).
     assert counts["shown"] == {"vote": 2, "hearing": 0, "continued": 0, "referred": 1, "information": 0, "unstated": 1}
-    assert counts["previous"] is None
-    again = network.agenda_actions(data, {"engine": "v1.0.0", "agenda_actions": counts})
-    assert again["previous"] == {"engine": "v1.0.0", "shown": counts["shown"]}
+    assert counts["baseline"] == {"engine": "v1.0.0", "shown": counts["shown"]}
 
 
-def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong(tmp_path):
-    def problems(**counts):
-        base = {"agendas": 10, "given": 40, "taken_away": 2, "grouped": 8, "counted": 10, "one_action": 1,
-                "shown": {"vote": 30, "referred": 20, "information": 10}, "previous": None}
-        record = {"engine": "v1.2.0", "agenda_actions": {**base, **counts}}
-        return network.agenda_action_problems(record)
+def mix(vote, referred, information=10):
+    return {"vote": vote, "hearing": 0, "continued": 0, "referred": referred, "information": information, "unstated": 0}
 
-    assert problems() == []
-    assert problems(agenda_actions=None) == []
-    # Most given actions taken away; a few agendas' worth doesn't count.
-    assert problems(taken_away=30) == ["agenda item actions: 30 of 40 given taken away by the check"]
-    assert problems(given=10, taken_away=10) == []
-    # Nearly every item under one action, in most agendas.
-    assert problems(one_action=9) == ["agenda item actions: 9 of 10 agendas give nearly every item one action"]
-    assert problems(counted=4, one_action=4) == []
-    # The mix moved sharply with an engine change; not without one, nor on a few items.
-    before = {"engine": "v1.1.0", "shown": {"vote": 10, "referred": 40, "information": 10}}
-    assert problems(previous=before) == [
+
+def test_the_mix_keeps_its_baseline_from_the_earlier_engine_while_it_differs(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    write_agenda(data, "a", ["vote", "referred"])
+
+    def counts(previous, engine, now):
+        # The counts as agenda_actions() makes them, with the items shown set to `now`.
+        from pipeline import build_site
+        groups = [(a, ["x"] * n) for a, n in now.items() if n]
+        monkeypatch.setattr(build_site, "agenda_groups", lambda preview: groups)
+        return {"engine": engine, "agenda_actions": network.agenda_actions(data, previous, engine, AT)}
+
+    first = counts({}, "v1.1.0", mix(10, 40))
+    moved = counts(first, "v1.2.0", mix(30, 20))
+    assert moved["agenda_actions"]["baseline"] == {"engine": "v1.1.0", "shown": mix(10, 40)}
+    assert network.agenda_action_problems(moved) == [
         "agenda item actions: referred went from 67% to 33% of the items shown, from engine v1.1.0 to v1.2.0",
         "agenda item actions: vote went from 17% to 50% of the items shown, from engine v1.1.0 to v1.2.0"]
-    assert problems(previous={**before, "engine": "v1.2.0"}) == []
-    assert problems(previous={"engine": "v1.1.0", "shown": {"vote": 5, "referred": 20}}) == []
-    assert problems(previous={"engine": "v1.1.0", "shown": {"vote": 28, "referred": 22, "information": 10}}) == []
+    # Still named on the next run, on the same engine, while the mix stays moved.
+    again = counts(moved, "v1.2.0", mix(30, 20))
+    assert network.agenda_action_problems(again) == network.agenda_action_problems(moved)
+    # Too few items on the new engine yet: the baseline waits, and nothing is named.
+    few = counts(first, "v1.2.0", mix(5, 5, 0))
+    assert few["agenda_actions"]["baseline"]["engine"] == "v1.1.0" and network.agenda_action_problems(few) == []
+    # Back near the baseline: it moves to this engine, and nothing is named.
+    fixed = counts(again, "v1.3.0", mix(11, 39))
+    assert fixed["agenda_actions"]["baseline"] == {"engine": "v1.3.0", "shown": mix(11, 39)}
+    assert network.agenda_action_problems(fixed) == []
+
+
+def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong():
+    def problems(**counts):
+        base = {"agendas": 10, "given": 40, "taken_away": 2, "grouped": 8, "counted": 10, "one_action": 1,
+                "shown": mix(30, 20), "baseline": {"engine": "v1.2.0", "shown": mix(30, 20)}}
+        return network.agenda_action_problems({"engine": "v1.2.0", "agenda_actions": {**base, **counts}})
+
+    assert problems() == []
+    assert network.agenda_action_problems({"engine": "v1.2.0", "agenda_actions": None}) == []
+    # Most given actions taken away; a few agendas' worth doesn't count.
+    assert problems(taken_away=30) == ["agenda item actions: 30 of 40 given in the last 30 days taken away by the check"]
+    assert problems(given=10, taken_away=10) == []
+    # Nearly every item under one action, in most agendas.
+    assert problems(one_action=9) == ["agenda item actions: 9 of 10 agendas in the last 30 days give nearly every item "
+                                      "one action"]
+    assert problems(counted=4, one_action=4) == []
+    # A mix that moved on the same engine isn't named; nor one on too few items.
+    assert problems(baseline={"engine": "v1.2.0", "shown": mix(10, 40)}) == []
+    assert problems(baseline={"engine": "v1.1.0", "shown": mix(5, 20, 0)}) == []
+
+
+def test_a_count_that_fails_keeps_its_baseline_and_is_named(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+    root = make_root(tmp_path, towns=("gloucester-ma",))
+    data = root / "towns" / "gloucester-ma" / "data"
+    write_status(data, 2)
+    previous = {"filed_by_title": {"Agenda Center": {"count": 40, "listed": 120, "baseline": 2, "rows": []}}}
+
+    def broken(data, previous, engine=None, at=None):
+        raise ValueError("bad summary")
+
+    monkeypatch.setattr(network, "agenda_actions", broken)
+    result = {"engine": "v1.2.0"}
+    network.count_watched(result, data, {**previous, "agenda_actions": {"kept": True}}, "gloucester-ma")
+    assert result["agenda_actions"] == {"kept": True}
+    assert result["count_errors"] == {"agenda_actions": "bad summary"}
+    assert "gloucester-ma: agenda item actions not counted: bad summary" in capsys.readouterr().out
+    good = dict(finished_at="2026-11-09T09:00:00+00:00", last_good_at="2026-11-09T09:00:00+00:00", steps=[])
+    write_record(root, "gloucester-ma", **good, count_errors={"agenda_actions": "bad summary"})
+    rows = network.behind(root, 30, datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc))
+    assert rows[0]["problems"] == ["couldn't count agenda item actions: bad summary"]
+
+
+def test_a_malformed_record_doesnt_stop_the_alert(tmp_path, capsys):
+    from datetime import datetime, timezone
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma"))
+    good = dict(finished_at="2026-11-09T09:00:00+00:00", last_good_at="2026-11-09T09:00:00+00:00", steps=[])
+    write_record(root, "gloucester-ma", **good, agenda_actions={"given": 5}, filed_by_title={"Agenda Center": {}})
+    write_record(root, "salem-ma", **good, count_errors={"filed_by_title": "status.json: bad JSON"})
+    rows = network.behind(root, 30, datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc))
+    assert [r["folder"] for r in rows] == ["salem-ma"]
+    assert "gloucester-ma: its run record's counts couldn't be read" in capsys.readouterr().out
 
 
 def test_a_run_records_the_counts_for_the_alert(tmp_path, steps):
     root = make_root(tmp_path)
     data = root / "towns" / "gloucester-ma" / "data"
     write_status(data, 2)
-    write_agenda(data, "a", ["vote", "vote", "referred", "information"])
+    write_agenda(data, "a", ["vote", "vote", "referred", "information"], made=network.now())
     network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     write_status(data, 40)
     network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     record = json.loads((data / network.RUN_RECORD).read_text())
-    assert record["filed_by_title"]["Agenda Center"]["previous"] == 2
-    assert record["agenda_actions"]["previous"]["shown"]["vote"] == 2
+    assert record["filed_by_title"]["Agenda Center"]["baseline"] == 2
+    assert record["agenda_actions"]["shown"]["vote"] == 2 and record["count_errors"] is None
     assert network.filed_by_title_jumps(record)
