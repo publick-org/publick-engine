@@ -360,7 +360,9 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     filename = re.search(r'filename="?([^";]+)', disposition)
     name = f"{doc_id}.pdf"
     storage.put("agendas", name, content)
-    if agendas:
+    # The agenda posted as a file, after the same agenda typed into the meeting's page (save_page_agenda), takes
+    # its place as the latest without being a revision of it.
+    if agendas and not all(a.get("from_page") for a in agendas):
         record_change(meeting, "agenda", agendas[-1]["id"], doc_id, now)
     agendas.append({
         "id": doc_id,
@@ -374,6 +376,70 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
         "fetched_at": now,
         **({"converted_from": converted} if converted else {}),
     })
+
+
+# What an event page's description has to be a meeting's agenda (page_agenda).
+AGENDA_WORD = re.compile(r"\bagenda\b", re.I)
+# How to join the meeting, which a notice has as much as an agenda does: not what the meeting takes up.
+JOINING = re.compile(r"\b(?:zoom|webinar|meeting id|passcode|password|dial(?:-in)?|join|one.tap)\b|https?://|www\.|"
+                     r"(?:\+1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b|\+\d{10,}", re.I)
+# A notice of a hearing, which can be as long as an agenda.
+NOTICE = re.compile(r"\bnotice of (?:a )?(?:public )?hearing\b|\blegal notice\b|\bhereby given\b", re.I)
+# A page that says the agenda is to come, or that the meeting is off.
+NOT_YET = re.compile(r"\bagenda (?:will be|to be|is to be) (?:posted|published|available)|\bagenda to follow\b|"
+                     r"\bagenda forthcoming\b", re.I)
+CANCELLED_LINE = re.compile(r"^\W*(?:cancel+ed|cancellation)\b", re.I)
+PAGE_AGENDA_LINES = 3
+PAGE_AGENDA_CHARS = 150
+# A description this long, without how to join, is an agenda whether or not it says so (Needham's Planning
+# Board's never does).
+UNNAMED_AGENDA_CHARS = 600
+
+
+def page_agenda(lines: list[str]) -> bool:
+    """Whether an event page's description is the meeting's agenda: what the meeting takes up, beyond how to
+    join it, at least PAGE_AGENDA_LINES lines and PAGE_AGENDA_CHARS characters of it, and saying "agenda" (or
+    UNNAMED_AGENDA_CHARS of it); not a page saying the agenda is to come, the meeting is cancelled, or a
+    hearing will be held (a legal notice)."""
+    substance = [line for line in lines if not JOINING.search(line)]
+    size = sum(len(line) for line in substance)
+    text = " ".join(lines)
+    if NOT_YET.search(text) or NOTICE.search(text) or any(CANCELLED_LINE.search(line) for line in lines[:3]):
+        return False
+    return (len(substance) >= PAGE_AGENDA_LINES and size >= PAGE_AGENDA_CHARS
+            and (bool(AGENDA_WORD.search(text)) or size >= UNNAMED_AGENDA_CHARS))
+
+
+def save_page_agenda(meeting: dict, lines: list[str], page_url: str, storage, now: str) -> bool:
+    """Save the agenda typed into a CivicPlus calendar event's page (its description) as a PDF of its lines,
+    for a town whose boards post their agendas that way ([meetings.civicplus] agenda_text): when the page links
+    no agenda file, the meeting has no agenda saved from a file,
+    and the text says it's an agenda (page_agenda). Saved again, as a new version recorded in the meeting's
+    history, when the text changes. Returns whether it saved one."""
+    agendas = meeting.get("agendas", [])
+    if not page_agenda(lines) or any(not a.get("from_page") for a in agendas):
+        return False
+    content = wordfile.text_pdf(lines, "Publick (from the agenda on a city web page)")
+    latest = agendas[-1] if agendas else None
+    if wordfile.unchanged(latest, content, "html", storage, "agendas"):
+        return False
+    sha = hashlib.sha256(content).hexdigest()
+    earlier = next((a for a in agendas if a["sha256"] == sha), None)
+    if earlier:
+        # The text put back as it was: that version is the latest again.
+        agendas.remove(earlier)
+        record_change(meeting, "agenda", latest["id"], earlier["id"], now)
+        agendas.append({**earlier, "fetched_at": now})
+        return True
+    agendas = meeting.setdefault("agendas", [])
+    doc_id = f"page-{meeting['id']}-{sha[:8]}"
+    storage.put("agendas", f"{doc_id}.pdf", content)
+    if latest:
+        record_change(meeting, "agenda", latest["id"], doc_id, now)
+    agendas.append({"id": doc_id, "from_page": True, "source_url": page_url, "file": f"{doc_id}.pdf",
+                    "original_filename": None, "sha256": sha, "bytes": len(content), "has_text": pdf_has_text(content),
+                    "fetched_at": now, "converted_from": "html"})
+    return True
 
 
 def adopt_drive_meeting(store: dict, event: dict) -> dict | None:
@@ -420,6 +486,7 @@ class Calendar:
     unmatched: list[str] | None = None
     past_link: Callable[..., None] | None = None
     filed_by_title: list[str] | None = None
+    past_wants: Callable[..., bool] | None = None
 
 
 # How many listings of each kind the run's status names, after the count of them all: a calendar's filed under
@@ -555,6 +622,16 @@ def civicplus_list_calendar(config: dict) -> Calendar:
         merge(meeting, {k: found[k] for k in ("remote_url",) if found.get(k)}, stamp, track=True)
         page_address(meeting, found, stamp)
         fetch_agenda(client, meeting, found, storage, stamp, recheck=True)
+        if settings.get("agenda_text") and not found.get("agenda_url"):
+            save_page_agenda(meeting, found.get("description", []), meeting["source_url"], storage, stamp)
+
+    def text_past_link(client, meeting, storage, stamp):
+        """A past meeting's page, read once (PAST_LINK_DAYS) for the agenda typed into it: a meeting recorded
+        before agenda_text was set, or listed only after it was held. Only one with no agenda (past_wants): a
+        page changed after the meeting (its recording linked, a note added) isn't a revised agenda."""
+        found = civicplus.parse_event_page(client.get(meeting["source_url"]).text, base_url)
+        if not found.get("agenda_url"):
+            save_page_agenda(meeting, found.get("description", []), meeting["source_url"], storage, stamp)
 
     def read_link(client, meeting, stamp):
         """The page of a meeting in a town with an Agenda Center: its address, and the listing its agenda link names."""
@@ -595,7 +672,12 @@ def civicplus_list_calendar(config: dict) -> Calendar:
     if "agenda_center" in source:
         return Calendar("city calendar", events, owns, agenda_link, wants_link, civicplus_title_body,
                         past_link=past_link)
-    return Calendar("city calendar", events, owns, details, title_body=civicplus_title_body)
+    # The older calendar's pages have the description (civicplus.description_lines); the newer one's don't.
+    def no_agenda(meeting, store):
+        return not meeting.get("agendas") and not civicplus.on_newer_calendar(meeting.get("source_url"))
+
+    return Calendar("city calendar", events, owns, details, title_body=civicplus_title_body,
+                    past_link=text_past_link if settings.get("agenda_text") else None, past_wants=no_agenda)
 
 
 def agenda_center_calendar(config: dict) -> Calendar:
@@ -1015,7 +1097,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                 or meeting.get("agenda_link_checked") or not meeting.get("source_url")):
             continue
         calendar = next((c for c in town_calendars if c.past_link and c.owns(meeting)), None)
-        if not calendar or (calendar.wants and not calendar.wants(meeting, store, today)):
+        if (not calendar or (calendar.wants and not calendar.wants(meeting, store, today))
+                or (calendar.past_wants and not calendar.past_wants(meeting, store))):
             continue
         try:
             pages += 1

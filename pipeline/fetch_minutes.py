@@ -187,11 +187,13 @@ def archive_meeting(store: dict, body: str, date: str, title: str) -> dict | Non
 def posted_elsewhere(store: dict, body: str, date: str, title: str) -> bool:
     """Whether the meeting an item goes with (the board's, or its subcommittee's) has an agenda from
     another source that day (the calendar's own link to another site, a CivicClerk portal), saved or only
-    linked: that source posts the board's agendas, and an Archive Center copy isn't a revision of it."""
+    linked: that source posts the board's agendas, and an Archive Center copy isn't a revision of it. An agenda
+    typed into a calendar event's page (fetch_meetings.save_page_agenda) isn't one: the file takes its place."""
     def elsewhere(url):
         return bool(url) and "Archive.aspx" not in url
     sub = subcommittee(title, body)
-    return any(elsewhere(m.get("agenda_url")) or any(elsewhere(a.get("source_url")) for a in m.get("agendas", []))
+    return any(elsewhere(m.get("agenda_url")) or any(elsewhere(a.get("source_url")) for a in m.get("agendas", [])
+                                                      if not a.get("from_page"))
                for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body)
                and subcommittee(m.get("title", ""), m["body"]) == sub)
 

@@ -110,8 +110,10 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
             for d in m.get(field, []):
                 if d["sha256"] not in seen:
                     seen.add(d["sha256"])
-                    docs.append((d.get("fetched_at", ""), rank[m["id"]], len(docs), d))
-        out[field] = [d for *_, d in sorted(docs, key=lambda t: t[:3])]
+                    # An agenda typed into a calendar page (from_page) comes before any file of it, whichever
+                    # listing has each: the file is the meeting's agenda (fetch_meetings.save_page_agenda).
+                    docs.append((not d.get("from_page"), d.get("fetched_at", ""), rank[m["id"]], len(docs), d))
+        out[field] = [d for *_, d in sorted(docs, key=lambda t: t[:4])]
     out["history"] = sorted(({**h, "listing": listing_of(m)} for m in records for h in m.get("history", [])),
                             key=lambda h: h["at"])
     # A cancellation on any listing stands: a city that cancels a meeting in one place

@@ -116,6 +116,49 @@ def parse_name(name: str) -> dict | None:
     return {"date": day_iso, "kind": rest or "Meeting", "start_time": time, "special": "special" in words(rest).split()}
 
 
+AGENDA = re.compile(r"\bagenda\b", re.I)
+# The number a clerk puts first to order a folder's files: "0_SC Agenda 7-13-26".
+ORDER_NUMBER = re.compile(r"^\d+_")
+# An agenda's supporting papers, or a closed session's: not the meeting's own agenda.
+NOT_THE_AGENDA = re.compile(r"^(?!.*\bagenda\s*(?:and|&)\s*packet\b).*\bpacket\b|\bexecutive session agenda\b", re.I)
+
+
+def parse_agenda_name(name: str) -> dict | None:
+    """An agenda file's meeting from its name, which says "agenda" and gives the date anywhere:
+    'November 17, 2026 School Committee Meeting Agenda', 'SC Agenda 7-28-26', '0_SC Agenda 7-13-26',
+    'SC_Agenda_11-17-26', 'SC Special Joint Hybrid Meeting Agenda 6-10-25' -> {"date": "2025-06-10",
+    "special": True}. With two dates ("Revised 11/14/26 Agenda for November 17, 2026"), the later is the
+    meeting's. None for a name without both, or for a packet's or an executive session's."""
+    name = ORDER_NUMBER.sub("", name).replace("_", " ")
+    found = dates.find_dates(name) if AGENDA.search(name) and not NOT_THE_AGENDA.search(name) else []
+    if not found:
+        return None
+    return {"date": max(f.day for f in found).isoformat(), "special": "special" in words(name).split()}
+
+
+def agenda_files(found: list[dict], settings: dict, timezone_name: str) -> tuple[list[dict], list[str]]:
+    """The agendas among a library's items, the newest change for a meeting posted twice (by its day, and
+    whether it's special), and the names of files that aren't any meeting's agenda."""
+    exclude = settings.get("exclude_pattern")
+    agendas, unrecognized = {}, []
+    for item in found:
+        if is_folder(item) or not item.get("DownloadLink"):
+            continue
+        name = str(item.get("Name") or "").strip()
+        if exclude and re.search(exclude, name, re.I):
+            continue
+        meeting = parse_agenda_name(name)
+        if not meeting:
+            unrecognized.append(name)
+            continue
+        entry = {**meeting, "name": name, "item_id": item.get("ItemId"), "url": item["DownloadLink"],
+                 "extension": str(item.get("Extension") or "").lower(), "changed": changed(item, timezone_name)}
+        key = (meeting["date"], meeting["special"])
+        if key not in agendas or entry["changed"] > agendas[key]["changed"]:
+            agendas[key] = entry
+    return list(agendas.values()), unrecognized
+
+
 def files(found: list[dict], settings: dict, timezone_name: str) -> tuple[list[dict], list[str]]:
     """The minutes among a folder's items, newest change first for a meeting posted twice, and the
     names of files that aren't any meeting's minutes."""
@@ -149,6 +192,8 @@ def check(config: dict) -> None:
     if missing:
         raise SystemExit(f"{where} needs {', '.join(missing)}: the library's page, who posts it, the first "
                          "meeting date to collect, and the board whose minutes it holds.")
+    if "agendas_url" in settings and not re.match(r"https://[\w.-]+/", str(settings["agendas_url"])):
+        raise SystemExit(f"{where}: agendas_url must be the page of the library of the board's agendas.")
     if not re.match(r"https://[\w.-]+/", str(settings["page_url"])):
         raise SystemExit(f'{where}: page_url must be the library\'s page, like '
                          '"https://www.springfieldpublicschools.com/school_committee/school_committee_meeting-_minutes_archive".')

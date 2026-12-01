@@ -916,3 +916,149 @@ def test_moved_pages_of_two_meetings_on_one_day_have_titles_of_their_own(lang):
     assert "(2 of 2)" in by_order[1]
     # A board's only meeting that day keeps the plain title, with no time.
     assert "9:30" not in alone and alone.startswith("Council on Aging")
+
+
+# ---- An agenda typed into the event's page ([meetings.civicplus] agenda_text) -------------------
+
+def typed_agenda(*items: str) -> str:
+    """An event page whose description is the meeting's agenda, as Needham's boards post theirs, with a div inside it."""
+    lines = "".join(f"<p>{item}</p>" for item in items)
+    return (f'<html><div itemprop="description" class="fr-view"><p>CITY COUNCIL</p><div><p>AGENDA</p></div>{lines}'
+            "<p>POSTED 9/28/2026 @ 9:00AM</p></div><div>Other page parts</div></html>")
+
+
+TYPED_PAGE = typed_agenda("1. Call to order", "2. Approval of the minutes of September 22, 2026",
+                           "3. Public hearing: 10 Main Street site plan review")
+
+
+def test_an_event_pages_description_is_read_as_lines():
+    assert civicplus.description_lines(TYPED_PAGE) == [
+        "CITY COUNCIL", "AGENDA", "1. Call to order", "2. Approval of the minutes of September 22, 2026",
+        "3. Public hearing: 10 Main Street site plan review", "POSTED 9/28/2026 @ 9:00AM"]
+    assert civicplus.description_lines("<html><div>No description</div></html>") == []
+
+
+def test_an_agenda_typed_into_the_page_is_saved_when_the_town_reads_them(malden, tmp_path):
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    council = load_store(tmp_path)["6395"]
+    (agenda,) = council["agendas"]
+    assert agenda["from_page"] and agenda["converted_from"] == "html" and agenda["has_text"]
+    assert agenda["source_url"] == f"{BASE}/Calendar.aspx?EID=6395" and agenda["id"].startswith("page-6395-")
+    assert (tmp_path / "meetings" / "agendas" / agenda["file"]).exists()
+    # The same text again isn't saved again; a changed agenda is a new version, in the meeting's history.
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    assert len(load_store(tmp_path)["6395"]["agendas"]) == 1
+    revised = typed_agenda("1. Call to order", "2. Approval of the minutes of September 22, 2026",
+                           "3. Public hearing: 10 Main Street site plan review", "4. Fire station bond order")
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": revised}), tmp_path, now=NOW)
+    council = load_store(tmp_path)["6395"]
+    assert len(council["agendas"]) == 2 and council["history"][-1]["field"] == "agenda"
+
+
+def test_a_typed_agenda_is_saved_only_where_the_town_reads_them_and_the_page_says_agenda(malden, tmp_path):
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    assert not load_store(tmp_path)["6395"].get("agendas")
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    notice = TYPED_PAGE.replace("AGENDA", "NOTICE")
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": notice}), tmp_path, now=NOW)
+    assert not load_store(tmp_path)["6395"].get("agendas")
+    short = typed_agenda().replace("POSTED 9/28/2026 @ 9:00AM", "")
+    assert not fetch_meetings.page_agenda(civicplus.description_lines(short))
+
+
+def test_a_past_meetings_page_is_read_once_for_its_typed_agenda(malden, tmp_path):
+    fetch_meetings.run(malden, FakeMalden(), tmp_path, now=NOW)
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    later = NOW.replace(day=30)
+    meeting = load_store(tmp_path)["6395"]
+    assert meeting["date"] < later.date().isoformat()
+    client = FakeMalden(event_pages={"6395": TYPED_PAGE})
+    fetch_meetings.run(malden, client, tmp_path, now=later)
+    assert load_store(tmp_path)["6395"]["agendas"][0]["from_page"]
+    again = FakeMalden(event_pages={"6395": TYPED_PAGE})
+    fetch_meetings.run(malden, again, tmp_path, now=later)
+    assert "6395" not in read_pages(again)
+
+
+def test_an_agenda_file_takes_the_typed_agendas_place(malden, tmp_path):
+    """Posted as a file later (an Archive Center's), the agenda is the meeting's latest, not a revision."""
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    store = load_store(tmp_path)
+    council = store["6395"]
+    from pipeline import fetch_minutes
+    assert not fetch_minutes.posted_elsewhere(store, council["body"], council["date"], council["title"])
+    fetch_meetings.fetch_agenda(FakeMalden(), council, {"agenda_id": "777", "agenda_url": f"{BASE}/AgendaCenter/ViewFile/777"},
+                                fetch_meetings.open_documents(malden, tmp_path), NOW.isoformat())
+    assert [a.get("from_page", False) for a in council["agendas"]] == [True, False]
+    assert not any(h["field"] == "agenda" for h in council.get("history", []))
+    # And the typed agenda isn't saved over the file afterwards.
+    assert not fetch_meetings.save_page_agenda(council, civicplus.description_lines(TYPED_PAGE), council["source_url"],
+                                               fetch_meetings.open_documents(malden, tmp_path), NOW.isoformat())
+
+
+@pytest.mark.parametrize("lines, agenda", [
+    (["The agenda will be posted 48 hours before the meeting.", "Join Zoom Meeting", "https://us06web.zoom.us/j/1",
+      "Meeting ID: 880 4672 5264", "Passcode: 1234"], False),
+    (["CANCELLED", "The Board's meeting of November 12 is cancelled.",
+      "Items on the agenda will be taken up at the December 8 meeting.", "Board of Health", "Town Hall"], False),
+    # Dates aren't phone numbers, and "Joint" or "Dialogue" isn't how to join.
+    (["Agenda", "Approval of minutes of 10.14.2026 and of 2026-11-18", "Joint review with Select Board of the FY28 capital plan",
+      "Dialogue with student representatives about the school year"], True),
+    # A legal notice, however long.
+    (["NOTICE OF PUBLIC HEARING"] + ["The Planning Board will hold a public hearing on the petition of 10 Main Street "
+                                     "LLC for site plan approval under Section 7.4 of the Zoning By-Law"] * 6, False),
+    # A meeting moved here from another day.
+    (["POSTPONED from November 3", "Board of Health Agenda", "1. Call to order and roll call of members",
+      "2. Approval of the minutes of October 20", "3. Discussion of the flu clinic schedule"], True),
+    # A long agenda that never says so (Needham's Planning Board's).
+    (["NEEDHAM PLANNING BOARD", "Tuesday, December 1, 2026 7:00 p.m."]
+     + [f"{i}. Public hearing on the site plan for {i}0 Main Street, continued from the last meeting" for i in range(1, 9)],
+     True),
+])
+def test_what_a_pages_description_must_be_to_be_an_agenda(lines, agenda):
+    assert fetch_meetings.page_agenda(lines) is agenda
+
+
+def test_a_file_on_another_listing_stays_the_meetings_agenda(malden, tmp_path):
+    """Two listings of one meeting: a typed agenda saved later on one doesn't put the other's file in its past."""
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    store = load_store(tmp_path)
+    council = store["6395"]
+    file_agenda = {"id": "15668", "source_url": f"{BASE}/Archive.aspx?ADID=15668", "file": "15668.pdf", "sha256": "f",
+                   "bytes": 1, "fetched_at": "2026-10-01T06:00:00-04:00"}
+    store["archive-15668"] = {**council, "id": "archive-15668", "source": "archive", "slug": council["slug"] + "-2",
+                              "agendas": [file_agenda]}
+    combined = listings.combine([council, store["archive-15668"]], "same_time")
+    assert [a["id"] for a in combined["agendas"]][-1] == "15668"
+
+
+def test_a_typed_agenda_put_back_as_it_was_is_the_latest_again(malden, tmp_path):
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    revised = TYPED_PAGE.replace("3. Public hearing", "3. Continued public hearing")
+    for page in (TYPED_PAGE, revised, TYPED_PAGE):
+        fetch_meetings.run(malden, FakeMalden(event_pages={"6395": page}), tmp_path, now=NOW)
+    agendas = load_store(tmp_path)["6395"]["agendas"]
+    assert len(agendas) == 2 and len({a["id"] for a in agendas}) == 2
+    assert agendas[-1]["sha256"] != agendas[0]["sha256"] or agendas[-1]["id"] == agendas[0]["id"]
+    first = civicplus.description_lines(TYPED_PAGE)
+    assert agendas[-1]["id"].startswith("page-6395-") and fetch_meetings.page_agenda(first)
+
+
+def test_a_past_page_isnt_read_again_once_its_meeting_has_an_agenda(malden, tmp_path):
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    fetch_meetings.run(malden, FakeMalden(event_pages={"6395": TYPED_PAGE}), tmp_path, now=NOW)
+    later = NOW.replace(day=30)
+    client = FakeMalden(event_pages={"6395": TYPED_PAGE.replace("1. Call", "Recording: 1. Call")})
+    fetch_meetings.run(malden, client, tmp_path, now=later)
+    assert "6395" not in read_pages(client) and len(load_store(tmp_path)["6395"]["agendas"]) == 1
+
+
+def test_typed_agendas_arent_read_in_a_town_with_an_agenda_center(malden):
+    from pipeline import meeting_sources
+    malden["meetings"]["civicplus"]["agenda_text"] = True
+    malden["meetings"]["agenda_center"] = {"base_url": BASE, "since": "2026-01-01"}
+    with pytest.raises(SystemExit, match="agenda_text"):
+        meeting_sources.check(malden)

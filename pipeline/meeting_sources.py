@@ -109,6 +109,11 @@ READERS = tuple(s for s in SOURCES if s.module)
 
 def check(config: dict) -> None:
     """Stop a meeting source's table that can't work, as the config is loaded, not partway through a run."""
+    meetings = config.get("meetings", {})
+    if meetings.get("civicplus", {}).get("agenda_text") and "agenda_center" in meetings:
+        raise SystemExit(f"[meetings.civicplus] agenda_text in config/{config.get('slug', '')}.toml: a town with an "
+                         "Agenda Center ([meetings.agenda_center]) has its agendas there, and its calendar's pages "
+                         "are read only for the listing their agenda link names.")
     for source in SOURCES:
         if source.checker:
             importlib.import_module(source.checker).check(config)
