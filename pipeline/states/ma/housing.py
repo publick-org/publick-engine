@@ -1,8 +1,11 @@
 """Massachusetts housing figures, added to the housing page by pipeline.fetch_housing.
 
 - The share of year-round homes on the state's Subsidized Housing Inventory
-  (Chapter 40B), from the state's PDF, when [housing] has shi_url. In the
-  network, the PDF is read once for every town (refresh, statewide.py).
+  (Chapter 40B), from the state's PDF, when [housing] has shi_url. The town's
+  row is found by [housing] shi_name, the town's name as the PDF lists it,
+  when that is set and listed, else by its DOR code ([finance] dls_code), the
+  PDF's Muni_ID. In the network, the PDF is read once for every town (refresh,
+  statewide.py); a town the saved copy doesn't have reads the PDF itself.
 - Residential parcels by type, from the Mass. Division of Local Services, when
   the town has a [finance] table.
 """
@@ -65,9 +68,10 @@ SHI_FILE = "shi.json"
 
 
 def parse_inventory(text: str) -> dict:
-    """Every municipality's row of the inventory, by name as the PDF lists it."""
+    """Every municipality's row of the inventory, by name as the PDF lists it, with its DOR code."""
     as_of = re.search(r"as of ([A-Z][a-z]+ \d{1,2}, \d{4})", text)
-    rows = {m.group(1): {"year_round_homes": int(m.group(3).replace(",", "")),
+    rows = {m.group(1): {"dor_code": str(int(m.group(2))),
+                         "year_round_homes": int(m.group(3).replace(",", "")),
                          "development_units": int(m.group(4).replace(",", "")),
                          "shi_units": int(m.group(5).replace(",", "")),
                          "percent": float(m.group(6))}
@@ -79,16 +83,38 @@ def parse_inventory(text: str) -> dict:
             "census_year": int(census.group(1)) if census else None, "rows": rows}
 
 
-def town_row(inventory: dict, town: str) -> dict:
+def dor_code(config: dict) -> str | None:
+    """The town's DOR code ([finance] dls_code) as the inventory's rows keep it, without leading zeros."""
+    code = str(config.get("finance", {}).get("dls_code") or "").strip()
+    if code and not code.isdigit():
+        raise FetchError(f"[finance] dls_code {code!r} isn't a DOR code")
+    return str(int(code)) if code else None
+
+
+def find_row(inventory: dict, config: dict) -> dict | None:
+    """The town's row: by [housing] shi_name, the town's name as the PDF lists it, when that's set and listed;
+    else by its DOR code ([finance] dls_code)."""
+    name = config["housing"].get("shi_name")
+    if name and name in inventory["rows"]:
+        return inventory["rows"][name]
+    code = dor_code(config)
+    if not name and not code:
+        raise FetchError("the Subsidized Housing Inventory needs [finance] dls_code or [housing] shi_name")
+    found = [row for row in inventory["rows"].values() if code and row.get("dor_code") == code]
+    if len(found) > 1:
+        raise FetchError(f"the Subsidized Housing Inventory gives DOR code {code} to {len(found)} municipalities")
+    return found[0] if found else None
+
+
+def town_row(inventory: dict, config: dict) -> dict:
     """The town's figures from the inventory: year-round homes, development units, SHI units, percent."""
-    row = inventory["rows"].get(town)
+    row = find_row(inventory, config)
     if not row:
-        raise FetchError(f"{town} not found in the Subsidized Housing Inventory")
-    return {"as_of": inventory["as_of"], "census_year": inventory["census_year"], **row, "goal_percent": 10}
-
-
-def parse_shi(text: str, town: str) -> dict:
-    return town_row(parse_inventory(text), town)
+        tried = [f"shi_name {config['housing']['shi_name']!r}"] if config["housing"].get("shi_name") else []
+        tried += [f"DOR code {dor_code(config)}"] if dor_code(config) else []
+        raise FetchError(f"{' or '.join(tried)} not found in the Subsidized Housing Inventory")
+    figures = {k: v for k, v in row.items() if k != "dor_code"}
+    return {"as_of": inventory["as_of"], "census_year": inventory["census_year"], **figures, "goal_percent": 10}
 
 
 def fetch_inventory(client, url: str) -> dict:
@@ -100,10 +126,9 @@ def fetch_inventory(client, url: str) -> dict:
 
 def shi(client, config: dict) -> dict:
     """The town's row, from the statewide store when it has the town, else from the PDF itself."""
-    h = config["housing"]
     saved = statewide.read(SHI_FILE)
-    inventory = saved if saved and h["shi_name"] in saved["rows"] else fetch_inventory(client, h["shi_url"])
-    return {**town_row(inventory, h["shi_name"]), "source_url": SHI_PAGE}
+    inventory = saved if saved and find_row(saved, config) else fetch_inventory(client, config["housing"]["shi_url"])
+    return {**town_row(inventory, config), "source_url": SHI_PAGE}
 
 
 def refresh(state_dir, configs: list[dict], _client, now: datetime) -> dict:

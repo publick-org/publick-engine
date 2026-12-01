@@ -126,6 +126,9 @@ TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?", re.I)
 MOVED_FROM = re.compile(r"\b(?:rescheduled|moved|postponed)\s+from\b.*", re.I)
 DOCUMENT_WORDS = re.compile(r"\b(?:amended|revised|original|draft|approved|agenda|minutes)\b", re.I)
 STATUS_IN_NAME = re.compile(r"\b(?:cancell?ed|postponed|rescheduled)\b", re.I)
+# Words that name a kind of public body, as meeting_names.words writes them ("Sub-Committee" as "sub committee").
+BODY_KIND = re.compile(r" (?:sub ?committees?|committees?|boards?|commissions?|councils?|authority|trustees|task force"
+                       r"|working group|teams?) ")
 
 
 def text(fragment: str) -> str:
@@ -360,12 +363,35 @@ def meeting_fields(links: list[dict], settings: dict) -> dict:
     return fields
 
 
+def names_another_body(name: str, default: str | None) -> bool:
+    """Whether an entry's name names a kind of body the default board's name hasn't ("Curriculum Subcommittee"
+    or "Negotiation Team" for "School Committee", "Town Council/ School Board Joint Session" for "Derry School
+    Board"). A name with only the board's own kind ("Emergency Board Meeting", "Finance Committee" for "School
+    Committee") is the board's, as is its own name, whole or as its last words ("School Board" for "Derry
+    School Board"), which is taken out first."""
+    text = words(name)
+    own = words(default or "").split()
+    for start in range(max(len(own) - 1, 1)):
+        text = text.replace(" " + " ".join(own[start:]) + " ", " ")
+    # The whole board meeting as a committee is the board's.
+    text = text.replace(" committee of the whole ", " ")
+    own_kinds = {kind_word(m.group(0)) for m in BODY_KIND.finditer(words(default or ""))}
+    return any(kind_word(m.group(0)) not in own_kinds for m in BODY_KIND.finditer(text))
+
+
+def kind_word(match: str) -> str:
+    """'sub committees' -> 'subcommittee': one spelling of a kind of body."""
+    kind = match.strip().replace(" ", "")
+    return kind[:-1] if kind.endswith("s") and kind != "trustees" else kind
+
+
 def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
              more: list[tuple[str, str]] = (), resolve=None) -> tuple[list[dict], list[str]]:
     """The page's meetings, newest listed first as the page lists them, each with its date, board,
     name, status, whether it's special, its time if given, and its documents (as
     meeting_fields gives them); and the entries with a document but no date, or no
-    board, reported rather than guessed at. Links whose label matches exclude_pattern (a
+    board, reported rather than guessed at: an entry naming another kind of body than [page_meetings]
+    body's (names_another_body) is a board's only where [page_meetings.bodies] maps it to one. Links whose label matches exclude_pattern (a
     translation, say) are left out. `board` is the board of a page of one board's meetings
     ([page_meetings.pages]): every meeting on it is that board's, and its key names it, so
     two boards' meetings on one day are kept apart. `more`, (page, address) pairs, are read
@@ -400,7 +426,11 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
         if not documents and not (folders and entry["date"]):
             continue
         name = entry["name"]
-        body = find_board(name, [], bodies) or default
+        # Another body's entry [page_meetings.bodies] doesn't map is reported, not filed under the default board;
+        # one from before since isn't kept either way, so isn't reported.
+        another = (not board and names_another_body(name, default)
+                   and not (entry["date"] and entry["date"] < str(settings.get("since", ""))))
+        body = find_board(name, [], bodies) or (None if another else default)
         if not entry["date"] or not body:
             unrecognized.append(entry["raw"])
             continue

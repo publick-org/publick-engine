@@ -44,7 +44,9 @@ from there (pipeline/agenda_minutes.py); what each agenda linked is kept in
 meetings/page_status.json (agenda_minutes), so a past agenda isn't read again.
 
 Entries with a document but no date or no board are listed in the run's
-summary, not guessed at.
+summary, not guessed at; so is an entry that names another body than the
+board ("Curriculum Subcommittee", "Negotiation Team") under a name
+[page_meetings.bodies] doesn't map, rather than filed under the board.
 
 Usage:
     python -m pipeline.fetch_page_meetings [--town methuen]
@@ -203,7 +205,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "documents_rechecked": counts["checked"],
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
-        # Entries with a document but no date, or no board: add the board to [page_meetings.bodies] if it's one.
+        # Entries with a document but no date, or no board, or another body's name: add the board to
+        # [page_meetings.bodies] if it's one.
         "unrecognized": sorted(set(unrecognized)),
         "new_unrecognized": sorted(set(unrecognized) - set(reported)),
         "errors": errors,
