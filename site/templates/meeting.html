@@ -608,8 +608,10 @@
   {% endfor %}
 </ul>
 <p>{{ recorded }}</p>
-{% elif m.source == "archive" %}
+{% elif m.source == "archive" and m.minutes_doc %}
 <p>{% trans url=m.minutes_doc.source_url, town=town.name %}This meeting is known from its <a href="{{ url }}">minutes in the City of {{ town }} Archive Center</a>.{% endtrans %} {{ recorded }}</p>
+{% elif m.source == "archive" and m.agenda %}
+<p>{% trans url=m.agenda.source_url, town=town.name %}This meeting is known from its <a href="{{ url }}">agenda in the City of {{ town }} Archive Center</a>.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "opengov" %}
 <p>{% trans url=m.source_url %}<a href="{{ url }}">This meeting on the state's Open Meetings portal</a>, where every public body in the state files its notices and minutes.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "laserfiche" %}

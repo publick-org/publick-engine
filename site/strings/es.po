@@ -9093,6 +9093,15 @@ msgstr "Esta reunión no se celebró como estaba anunciada, así que no hay una 
 #: site/templates/meeting.html
 #, python-format
 msgid ""
+"This meeting is known from its <a href=\"%(url)s\">agenda in the City of %(town)s Archive "
+"Center</a>."
+msgstr ""
+"Sabemos de esta reunión por su <a href=\"%(url)s\">agenda en el Centro de Archivos de la Ciudad "
+"de %(town)s</a>."
+
+#: site/templates/meeting.html
+#, python-format
+msgid ""
 "This meeting is known from its <a href=\"%(url)s\">minutes in the City of %(town)s Archive "
 "Center</a>."
 msgstr ""
