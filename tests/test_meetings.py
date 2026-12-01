@@ -472,6 +472,10 @@ def test_an_alias_matches_without_a_trailing_meeting_or_agenda():
     ({"boards_only": True}, "Public Meeting for ZBA", True),
     ({"boards_only": True}, "Capital Projects Committeee", True),
     ({"boards_only": True}, "Halloween Parade", False),
+    # Community events whose titles have a broader word for an organization.
+    ({"boards_only": True}, "Recreation Department Egg Hunt", False),
+    ({"boards_only": True}, "Historical Association Lecture", False),
+    ({"boards_only": True}, "Book Group", False),
     # A town's include_pattern adds its own names to the engine's words.
     ({"boards_only": True, "include_pattern": r"\bbeautify londonderry\b"}, "Beautify Londonderry", True),
     ({"boards_only": True, "include_pattern": r"\bbeautify londonderry\b"}, "Planning Board", True),

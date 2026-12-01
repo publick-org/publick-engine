@@ -173,6 +173,12 @@ BODY_WORD = re.compile(r"\b(?:boards?|(?:sub-?)?com+it+e+s?|com+is+ions?|com+is+
                        r"authorities|trusts?|trustees|departments?|associations?|task force|ZBA|selectboard|selectmen|"
                        r"aldermen|assessors|registrars|town meeting|caucus|delegation|panel|group|team|district|"
                        r"agency|corporation|collaborative|cabinet|legislature|assembly|convention)\b", re.I)
+# A word for a public body that meets, in a calendar event's title (matches, with boards_only): the narrower
+# part of BODY_WORD, without the words a community event's title has as often as a board's ("Recreation
+# Department Egg Hunt", "Book Group", "Historical Association Lecture").
+BOARD_WORD = re.compile(r"\b(?:boards?|(?:sub-?)?com+it+e+s?|com+is+ions?|com+is+ioners?|councils?|authority|"
+                        r"authorities|trusts?|trustees|task force|ZBA|selectboard|selectmen|aldermen|assessors|"
+                        r"registrars|town meeting|teams?|districts?)\b", re.I)
 # What a listing titled by its subject says it is: a hearing, or another kind of session a board holds within
 # its meeting. A name that says neither ("Youth Advisory") may be a board's, and stays its own.
 SUBJECT_KIND = re.compile(r"\b(?:hearings?|workshops?|work sessions?|presentations?|forums?|briefings?|"
@@ -425,11 +431,11 @@ FILED_BY_TITLE = 10
 def matches(settings: dict, title: str) -> bool:
     """Whether a calendar entry is a public meeting, by the calendar's
     include_pattern and exclude_pattern (both optional). With boards_only, a title
-    is kept when it has a word for a public body (BODY_WORD), or else matches
+    is kept when it has a word for a public body (BOARD_WORD), or else matches
     include_pattern, which then adds the town's own names to the engine's words."""
     include, exclude = settings.get("include_pattern"), settings.get("exclude_pattern")
     if settings.get("boards_only"):
-        kept = bool(BODY_WORD.search(title)) or bool(include and re.search(include, title, re.I))
+        kept = bool(BOARD_WORD.search(title)) or bool(include and re.search(include, title, re.I))
     else:
         kept = not include or bool(re.search(include, title, re.I))
     return kept and not (exclude and re.search(exclude, title, re.I))

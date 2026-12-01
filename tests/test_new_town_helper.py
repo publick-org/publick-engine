@@ -560,7 +560,11 @@ def test_a_dark_muted_brand_color_is_a_candidate():
               "#3e6abd": 14, "#ff0000": 13, "#383838": 11, "#facb74": 10, "#12639d": 8, "#426c3c": 6}
     picked, how = new_town.pick_colors(Counter(counts))
     assert picked["primary"] == "#274322"
-    assert all(not new_town._colorful(c) for c in ("#333333", "#222222", "#383838", "#3a445d", "#0a0a0f"))
+    assert all(not new_town._colorful(c) for c in ("#333333", "#222222", "#383838", "#3a445d", "#0a0a0f",
+                                                    # A site's blue-black text.
+                                                    "#1f2937", "#111827", "#0f172a", "#1e293b", "#1a1a2e"))
+    # Dark brand colors that spread far are colorful however dark (Malden's navy, Beverly's).
+    assert new_town._colorful("#091937") and new_town._colorful("#041e41")
 
 
 def test_primary_passes_on_every_background_its_links_are_on():
