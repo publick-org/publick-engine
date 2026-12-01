@@ -463,3 +463,22 @@ def test_an_alias_matches_without_a_trailing_meeting_or_agenda():
     for name in ("Public Services/Committee of the Whole", "Public Services/Committee of the Whole Meeting Agenda"):
         assert fetch_meetings.normalize_body(name, aliases) == "City Council Public Services Committee"
     assert fetch_meetings.normalize_body("Public Services", aliases) == "Public Services"
+
+
+@pytest.mark.parametrize("settings, title, kept", [
+    ({"boards_only": True}, "Affordable Housing Trust", True),
+    ({"boards_only": True}, "Coastal Stream Team Meeting", True),
+    ({"boards_only": True}, "Fall Town Meeting", True),
+    ({"boards_only": True}, "Public Meeting for ZBA", True),
+    ({"boards_only": True}, "Capital Projects Committeee", True),
+    ({"boards_only": True}, "Halloween Parade", False),
+    # A town's include_pattern adds its own names to the engine's words.
+    ({"boards_only": True, "include_pattern": r"\bbeautify londonderry\b"}, "Beautify Londonderry", True),
+    ({"boards_only": True, "include_pattern": r"\bbeautify londonderry\b"}, "Planning Board", True),
+    ({"boards_only": True, "exclude_pattern": r"\bopen house\b"}, "Planning Board Open House", False),
+    # Without boards_only, include_pattern alone decides, as before.
+    ({"include_pattern": r"\bbeautify londonderry\b"}, "Planning Board", False),
+    ({}, "Halloween Parade", True),
+])
+def test_boards_only_keeps_titles_naming_a_body(settings, title, kept):
+    assert fetch_meetings.matches(settings, title) is kept

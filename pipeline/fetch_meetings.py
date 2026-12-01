@@ -170,7 +170,7 @@ def rename(store: dict, town_calendars: list, aliases: dict, town: str, seen: di
 # titled by its subject, not its board: "FY27 Residential Factor Public Hearing" (Malden's calendar,
 # 2026-11-10), the City Council's hearing at its 7 PM meeting.
 BODY_WORD = re.compile(r"\b(?:boards?|(?:sub-?)?com+it+e+s?|com+is+ions?|com+is+ioners?|councils?|authority|"
-                       r"authorities|trusts?|trustees|departments?|associations?|task force|selectboard|selectmen|"
+                       r"authorities|trusts?|trustees|departments?|associations?|task force|ZBA|selectboard|selectmen|"
                        r"aldermen|assessors|registrars|town meeting|caucus|delegation|panel|group|team|district|"
                        r"agency|corporation|collaborative|cabinet|legislature|assembly|convention)\b", re.I)
 # What a listing titled by its subject says it is: a hearing, or another kind of session a board holds within
@@ -424,9 +424,15 @@ FILED_BY_TITLE = 10
 
 def matches(settings: dict, title: str) -> bool:
     """Whether a calendar entry is a public meeting, by the calendar's
-    include_pattern and exclude_pattern (both optional)."""
+    include_pattern and exclude_pattern (both optional). With boards_only, a title
+    is kept when it has a word for a public body (BODY_WORD), or else matches
+    include_pattern, which then adds the town's own names to the engine's words."""
     include, exclude = settings.get("include_pattern"), settings.get("exclude_pattern")
-    return (not include or bool(re.search(include, title, re.I))) and not (exclude and re.search(exclude, title, re.I))
+    if settings.get("boards_only"):
+        kept = bool(BODY_WORD.search(title)) or bool(include and re.search(include, title, re.I))
+    else:
+        kept = not include or bool(re.search(include, title, re.I))
+    return kept and not (exclude and re.search(exclude, title, re.I))
 
 
 # How far ahead a CivicPlus calendar's event pages are read for the Agenda Center listing their
@@ -486,7 +492,7 @@ def civicplus_list_calendar(config: dict) -> Calendar:
     base_url = settings.get("base_url", source.get("base_url"))
     wanted = {c.lower() for c in settings.get("calendars", [])}
     # The patterns can be given in [meetings], as for the feed.
-    rules = {k: settings.get(k, source.get(k)) for k in ("include_pattern", "exclude_pattern")}
+    rules = {k: settings.get(k, source.get(k)) for k in ("include_pattern", "exclude_pattern", "boards_only")}
 
     def events(client, today, store):
         month, found, moved = today.replace(day=1), {}, []

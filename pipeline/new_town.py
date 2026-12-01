@@ -98,7 +98,7 @@ from pipeline import (
     wordpress, wpdocs,
 )
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
-from pipeline.fetch_meetings import pdf_has_text
+from pipeline.fetch_meetings import BODY_WORD, matches, pdf_has_text
 from pipeline.http import FetchError, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
 from pipeline.meeting_names import parse_name, words
@@ -130,8 +130,9 @@ WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
                r"community\.highbond\.com|diligent\.community|diligentoneplatform"}
-# A calendar event that is a public body's meeting, by its title.
-MEETING = r"\b(boards?|commissions?|committees?|subcommittees?|councils?|authority|trustees|meetings?|hearings?|ZBA|task force)\b"
+# A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
+# fetch_meetings.BODY_WORD), or a meeting or hearing of any kind.
+MEETING = r"\b(meetings?|hearings?)\b"
 # A title that names a public body, which a calendar with other events is filtered by: its
 # meetings, not the neighborhood meetings and hearings a city holds on its projects.
 BOARD = r"\b(boards?|commissions?|committees?|subcommittees?|councils?|authority|trustees|ZBA|task force)\b"
@@ -153,6 +154,13 @@ SCHOOL_BOARDS = ("School Committee", "Board of Education", "School Board")
 # red), so not the city's. A city's colors are those its stylesheets use at least MIN_USES times.
 CIVICPLUS_COLORS = {"#0098f7", "#ff0000", "#12639d", "#cc3333", "#0b5486", "#fef7cb", "#f3eec3", "#f6d146", "#a7c6e4"}
 MIN_USES = 10
+# A color is colorful when its channels spread more than COLORFUL, or, for a color darker than DARK (its brightest
+# channel), as far relative to its lightness: a dark forest green or navy (#274322, spread 0.13) can't spread as far
+# as a bright one, and a slate gray (#3a445d) still doesn't count.
+COLORFUL = 0.16
+DARK = 0.4
+# The least spread that counts, however dark: below it, a near-black is a gray.
+MIN_SPREAD = 0.06
 # WCAG AA for text on white.
 MIN_CONTRAST = 4.5
 # The site's light gray background (--soft in site/static/css/site.css): the footer, a page's contents.
@@ -389,7 +397,7 @@ def read_calendars(client, base: str, names: dict[str, str], today: date) -> lis
         for e in civicplus.parse_list(response.text, base) if response is not None else []:
             if e["calendar_id"] in counts:
                 counts[e["calendar_id"]]["events"] += 1
-                if re.search(MEETING, e["raw_title"], re.I):
+                if BODY_WORD.search(e["raw_title"]) or re.search(MEETING, e["raw_title"], re.I):
                     titles[e["calendar_id"]].append(e["raw_title"])
         month = (month + timedelta(days=32)).replace(day=1)
     return [{"id": cid, "name": name, "events": counts[cid]["events"], "meetings": len(titles[cid]),
@@ -734,8 +742,11 @@ def hue(color: str) -> float:
 
 
 def _colorful(color: str) -> bool:
+    """Whether a color is a hue, not a gray: its channels' spread (chroma), measured against its lightness, so
+    a dark color needs proportionally less (as saturation in HSV is)."""
     channels = _rgb(color)
-    return max(channels) - min(channels) > 0.16
+    spread, value = max(channels) - min(channels), max(channels)
+    return spread >= MIN_SPREAD and spread > COLORFUL * min(1.0, value / DARK)
 
 
 def stylesheet_colors(css: str) -> Counter:
@@ -811,6 +822,10 @@ def find_colors(town: NewTown, client) -> None:
         response = try_get(client, url)
         if response is not None:
             counts.update(stylesheet_colors(response.text))
+    candidates = [c for c, n in counts.most_common() if n >= MIN_USES and _colorful(c) and c not in CIVICPLUS_COLORS]
+    if candidates:
+        town.found(1, "Color candidates", ", ".join(f"{c} ({counts[c]} uses)" for c in candidates[:3]),
+                   f"{host}'s stylesheets, most used first")
     picked = pick_colors(counts)
     if picked:
         town.site["colors"], town.site["colors_how"] = picked
@@ -1074,7 +1089,7 @@ def config_text(town: NewTown, short: bool = False) -> Config:
               "other towns' configs begin.")
     c.lines.append("#")
     c.comment("The site is in English and Spanish ([site] languages), as every town's is. The first runs draft the "
-              "Spanish for the town's own text; [strings.es], at the end, can correct it.")
+              "Spanish for the town's own text; a [strings.es] table can correct it.")
     c.blank()
     c.header("[site]")
     c.set(name=f"{town.name} Publick")
@@ -1152,7 +1167,7 @@ def config_text(town: NewTown, short: bool = False) -> Config:
                 "long_input_price", "long_output_price", "max_cost_per_run")
     c.table("summaries", "Plain-English agenda text and previews, and decisions from minutes, written by a language "
             "model and labeled as AI-generated on the site. Only meetings from `since` on are summarized, about three "
-            "months before launch, so the town's history doesn't take the month's budget.",
+            "months before launch: a new town's site starts with its recent meetings, not its whole history.",
             model=sm.get("model"), effort=sm.get("effort"), since=summaries_since.isoformat(),
             max_per_run=sm.get("max_per_run"))
     c.set("Prices per million tokens, for the spending limit below; a model priced higher for a long prompt has its "
@@ -1269,16 +1284,18 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
                 + (f", and {', '.join(mixed)}, with meetings of the {place}'s boards among its other events" if mixed else "")
                 + "." + (f" Not read: {', '.join(others)}." if others else ""), calendars=[cal["name"] for cal in chosen])
         if any(cal["meetings"] < cal["events"] for cal in chosen):
-            c.comment("Some of their events aren't meetings: only titles naming a board are kept.")
-            c.lines.append(f"include_pattern = '{BOARD}'")
+            c.comment("Some of their events aren't meetings: only titles with a word for a public body (the engine's "
+                      "list, fetch_meetings.BODY_WORD) are kept.")
+            c.set(boards_only=True)
             # A mixed calendar's other meetings (a neighborhood meeting on a street project) are left out on purpose.
-            dropped = sorted({t for cal in chosen if not cal["mixed"] for t in cal["titles"] if not re.search(BOARD, t, re.I)})
-            kept = sorted({t for cal in chosen if cal["mixed"] for t in cal["titles"] if re.search(BOARD, t, re.I)})
+            boards = {"boards_only": True}
+            dropped = sorted({t for cal in chosen if not cal["mixed"] for t in cal["titles"] if not matches(boards, t)})
+            kept = sorted({t for cal in chosen if cal["mixed"] for t in cal["titles"] if matches(boards, t)})
             if dropped:
-                c.fill_in(5, "include_pattern leaves out these meetings, which a board's name in it can bring back: "
-                          + "; ".join(f'"{t}"' for t in dropped[:6]) + ".")
+                c.fill_in(5, "boards_only leaves out these meetings; an include_pattern of the board's name in them "
+                          "brings them back: " + "; ".join(f'"{t}"' for t in dropped[:6]) + ".")
             if kept:
-                c.fill_in(5, f"include_pattern keeps these from {', '.join(mixed)}; an exclude_pattern can leave out any "
+                c.fill_in(5, f"boards_only keeps these from {', '.join(mixed)}; an exclude_pattern can leave out any "
                           f"that aren't a board's meetings: " + "; ".join(f'"{t}"' for t in kept[:6]) + ".")
         if "agenda_center" in site:
             c.comment("A meeting on the calendar and in the Agenda Center is shown once.")

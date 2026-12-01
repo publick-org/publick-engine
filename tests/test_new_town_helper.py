@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civicplus, digest, laserfiche, new_town
+from pipeline import build_site, civicplus, digest, fetch_meetings, laserfiche, new_town
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -553,6 +553,16 @@ def test_colors_from_the_stylesheet(town):
     assert new_town.link_contrast(picked["primary"]) >= 4.5
 
 
+def test_a_dark_muted_brand_color_is_a_candidate():
+    """Sutton's dark green (#274322, its homepage's link band) spreads 0.13 between its channels: as colorful,
+    for its lightness, as a bright color spreading far more. A dark gray isn't."""
+    counts = {"#ffffff": 187, "#0098f7": 54, "#cccccc": 51, "#000000": 44, "#274322": 40, "#333333": 38, "#222222": 27,
+              "#3e6abd": 14, "#ff0000": 13, "#383838": 11, "#facb74": 10, "#12639d": 8, "#426c3c": 6}
+    picked, how = new_town.pick_colors(Counter(counts))
+    assert picked["primary"] == "#274322"
+    assert all(not new_town._colorful(c) for c in ("#333333", "#222222", "#383838", "#3a445d", "#0a0a0f"))
+
+
 def test_primary_passes_on_every_background_its_links_are_on():
     """Medford's blue is 4.6 to 1 on white, but 4.2 on the footer's gray and 4.0 on its own tint:
     darkened as far as it must be for all three."""
@@ -639,9 +649,11 @@ def test_a_mixed_calendar_keeps_only_titles_naming_a_board(tmp_path):
     new_town.config_meetings(config, town, "City Council", date(2026, 1, 1), short=False)
     text = config.text()
     meetings = tomllib.loads(text)["meetings"]
-    assert meetings["civicplus"]["include_pattern"] == new_town.BOARD
-    assert re.search(new_town.BOARD, "Waltham School Committee Meeting", re.I)
-    assert not re.search(new_town.BOARD, "Neighborhood Meeting to discuss Warren/Main/Gore/Barbara traffic intersection", re.I)
+    # The engine's words for a public body, not a pattern copied into the config.
+    assert meetings["civicplus"]["boards_only"] is True and "include_pattern" not in meetings["civicplus"]
+    assert fetch_meetings.matches(meetings["civicplus"], "Waltham School Committee Meeting")
+    assert not fetch_meetings.matches(meetings["civicplus"],
+                                      "Neighborhood Meeting to discuss Warren/Main/Gore/Barbara traffic intersection")
     todo = " ".join(t for _, t in config.todo)
     # The boards' own meetings the pattern would drop are named, for a person to bring back; the mixed
     # calendar's neighborhood meetings aren't, since leaving them out is the point.
