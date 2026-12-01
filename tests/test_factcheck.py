@@ -1245,6 +1245,65 @@ def test_a_hearing_put_off_to_a_later_meeting_is_continued():
         {**record, "fact_check": {**record["fact_check"], "item_action_version": 0}})
 
 
+def unmapped_pdf(*runs: tuple[str, str]) -> bytes:
+    """A one-page PDF whose runs of text are each in font F1 (a Type0 font, Identity-H, with no /ToUnicode), written as
+    the glyph numbers of the standard glyph order, or in F2 (Helvetica), as they are: (font, text)."""
+    def shown(font, text):
+        if font == "F1":
+            return "<" + "".join(f"{ord(c) - factcheck.UNMAPPED_OFFSET:04X}" for c in text) + "> Tj"
+        return "(" + text + ") Tj"
+    ops = "BT " + " ".join(f"/{font} 12 Tf 72 {700 - 20 * i} Td {shown(font, text)}"
+                           for i, (font, text) in enumerate(runs)) + " ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+        f"<< /Length {len(ops)} >>\nstream\n{ops}\nendstream",
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Tahoma /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Tahoma "
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 500 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{obj}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def test_text_in_a_font_with_no_map_to_characters_is_read_in_the_standard_glyph_order():
+    """Bangor's City Council action forms print their labels in a font with no map to characters, and the values filled
+    in beside them in one with: the labels are read back, the values left as they are."""
+    pdf = unmapped_pdf(("F1", "CITY COUNCIL ACTION"), ("F1", "Introduced for:"), ("F2", "Consent"))
+    text = factcheck.pages(pdf)[0]
+    assert "CITY COUNCIL ACTION" in text and "Introduced for:" in text and "Consent" in text
+    assert factcheck.unshifted("&,7<\x03&281&,/") == "CITY COUNCIL"
+    # Not text in that order (a glyph number past "~"): left as it is.
+    assert factcheck.unshifted("\u0100abc") == "\u0100abc"
+
+
+def test_a_forms_label_and_its_value_are_found_on_one_page():
+    """An item's action words from a form ("Introduced for: Consent", Bangor's City Council, 2026-11-23) are found where
+    the form's text has its label in one place and its value in another, on the same page; not where they're on
+    different pages, or with no label."""
+    form = "CITY COUNCIL ACTION\nIntroduced for:\nCommittee Action\n11/23/2026 27-005\nRecommend for passage\nConsent\n"
+    agenda = "CONSENT AGENDA\nORDER Authorizing the Execution of a Municipal Quitclaim Deed\n"
+    record = agenda_record(["vote", "vote"], ["Introduced for: Consent", "Recommend for passage"],
+                           items=["Hammond Street deed", "Aircraft deicer"])
+    record["fact_check"] = factcheck.check(record, "agenda", [agenda, form], meeting_date="2026-11-23")
+    assert [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"] == []
+    # The label on one page and the value on another.
+    record["fact_check"] = factcheck.check(record, "agenda", [agenda + "Consent\n", "Introduced for:\nOrder\n" * 3],
+                                           meeting_date="2026-11-23")
+    assert [p["entry"] for p in record["fact_check"]["problems"] if p["field"] == "item_actions"] == [1, 2]
+    assert not factcheck.in_agenda("Introduced for: X", "", [factcheck.letters_only(form)])
+
+
 def test_an_items_action_goes_with_its_item():
     """An item held back takes its action with it; with no text to look in, or no check, no item has one."""
     record = agenda_record(["referred", "vote"], ["refer O&A", "FCV"],
