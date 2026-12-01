@@ -777,3 +777,121 @@ def test_a_ready_batch_followed_by_the_next_one_publishes_the_town_again(tmp_pat
     assert calls == ["Collect summaries", "Write digest subject", "Build site", "Check site", "Publish site",
                      "Check live site"]
     assert result["collected"] and result["deployed"]
+
+
+def write_status(data, count, listed=120, rows=None):
+    (data / "meetings").mkdir(parents=True, exist_ok=True)
+    rows = rows if rows is not None else [f"agendacenter-{i} (2026-11-09): City Council -> City Council Budget Committee"
+                                          for i in range(min(count, 10))]
+    (data / "meetings" / "status.json").write_text(json.dumps({"calendars": {
+        "Agenda Center": {"updated_at": "2026-11-09T08:00:00-05:00", "listed": listed,
+                          "filed_by_title": {"count": count, "rows": rows}},
+        "city calendar": {"updated_at": "2026-11-09T08:00:00-05:00", "listed": 40}}}))
+
+
+def test_the_run_record_keeps_the_listings_filed_by_their_title(tmp_path):
+    data = tmp_path / "data"
+    assert network.filed_by_title(data, {}) is None
+    write_status(data, 2, rows=["agendacenter-1 (2026-11-09): City Council -> City Council Budget Committee"])
+    first = network.filed_by_title(data, {})
+    assert first == {"Agenda Center": {"count": 2, "listed": 120, "previous": None,
+                                       "rows": ["agendacenter-1 (2026-11-09): City Council -> City Council Budget Committee"]}}
+    write_status(data, 40)
+    assert network.filed_by_title(data, {"filed_by_title": first})["Agenda Center"]["previous"] == 2
+
+
+def test_the_alert_names_a_jump_in_listings_filed_by_their_title(tmp_path):
+    """Every listing is counted again each run: 2 to 40 is a board's rows filed anew, 2 to 3 a new meeting."""
+    from datetime import datetime, timezone
+    root = make_root(tmp_path, towns=("gloucester-ma",))
+    data = root / "towns" / "gloucester-ma" / "data"
+    at = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
+    good = dict(finished_at="2026-11-09T09:00:00+00:00", last_good_at="2026-11-09T09:00:00+00:00", steps=[])
+
+    def run(before, now, listed=120):
+        write_status(data, before, listed)
+        previous = {"filed_by_title": network.filed_by_title(data, {})}
+        write_status(data, now, listed)
+        write_record(root, "gloucester-ma", **good, filed_by_title=network.filed_by_title(data, previous))
+        return network.behind(root, 30, at)
+
+    rows = run(2, 40)
+    assert [r["folder"] for r in rows] == ["gloucester-ma"]
+    [problem] = rows[0]["problems"]
+    assert problem.startswith("Agenda Center: 2 to 40 listings filed under a committee their title names, of 120 (")
+    assert problem.count("agendacenter-") == network.FILED_BY_TITLE_LISTED
+    assert run(2, 3) == []
+    assert run(40, 40) == []
+    assert run(40, 2) == []
+    # A few more in a short calendar is a share of it.
+    assert run(0, 3, listed=20) != []
+    # A record from before the count: nothing to compare with.
+    write_record(root, "gloucester-ma", **good, filed_by_title={"Agenda Center": {"count": 40, "listed": 120,
+                                                                                    "previous": None, "rows": []}})
+    assert network.behind(root, 30, at) == []
+
+
+def write_agenda(data, name, actions, taken=(), version=8):
+    (data / "summaries").mkdir(parents=True, exist_ok=True)
+    record = {"kind": "agenda", "prompt_version": version, "headline": "h", "summary": "s",
+              "items": [f"Item {i}" for i in range(len(actions))], "item_actions": list(actions),
+              "fact_check": {"result": "ok", "source": "text", "problems": [
+                  {"field": "item_actions", "entry": i + 1, "kind": "action", "what": "x"} for i in taken]}}
+    (data / "summaries" / f"{name}.json").write_text(json.dumps(record))
+
+
+def test_the_run_record_counts_the_agendas_item_actions(tmp_path):
+    data = tmp_path / "data"
+    assert network.agenda_actions(data, {}) is None
+    write_agenda(data, "a", ["vote", "vote", "referred", "information"], taken=[3])
+    write_agenda(data, "b", ["vote"] * 5)
+    write_agenda(data, "c", ["unstated", "unstated", "vote"])
+    write_agenda(data, "old", ["vote", "referred"], version=6)
+    counts = network.agenda_actions(data, {"engine": "v1.0.0"})
+    assert {k: v for k, v in counts.items() if k not in ("shown", "previous")} == {
+        "agendas": 3, "given": 10, "taken_away": 1, "grouped": 1, "counted": 2, "one_action": 1}
+    # Agenda a's: the item whose action was taken away (its last) is shown as unstated. b and c aren't grouped (one action,
+    # and fewer than half stated).
+    assert counts["shown"] == {"vote": 2, "hearing": 0, "continued": 0, "referred": 1, "information": 0, "unstated": 1}
+    assert counts["previous"] is None
+    again = network.agenda_actions(data, {"engine": "v1.0.0", "agenda_actions": counts})
+    assert again["previous"] == {"engine": "v1.0.0", "shown": counts["shown"]}
+
+
+def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong(tmp_path):
+    def problems(**counts):
+        base = {"agendas": 10, "given": 40, "taken_away": 2, "grouped": 8, "counted": 10, "one_action": 1,
+                "shown": {"vote": 30, "referred": 20, "information": 10}, "previous": None}
+        record = {"engine": "v1.2.0", "agenda_actions": {**base, **counts}}
+        return network.agenda_action_problems(record)
+
+    assert problems() == []
+    assert problems(agenda_actions=None) == []
+    # Most given actions taken away; a few agendas' worth doesn't count.
+    assert problems(taken_away=30) == ["agenda item actions: 30 of 40 given taken away by the check"]
+    assert problems(given=10, taken_away=10) == []
+    # Nearly every item under one action, in most agendas.
+    assert problems(one_action=9) == ["agenda item actions: 9 of 10 agendas give nearly every item one action"]
+    assert problems(counted=4, one_action=4) == []
+    # The mix moved sharply with an engine change; not without one, nor on a few items.
+    before = {"engine": "v1.1.0", "shown": {"vote": 10, "referred": 40, "information": 10}}
+    assert problems(previous=before) == [
+        "agenda item actions: referred went from 67% to 33% of the items shown, from engine v1.1.0 to v1.2.0",
+        "agenda item actions: vote went from 17% to 50% of the items shown, from engine v1.1.0 to v1.2.0"]
+    assert problems(previous={**before, "engine": "v1.2.0"}) == []
+    assert problems(previous={"engine": "v1.1.0", "shown": {"vote": 5, "referred": 20}}) == []
+    assert problems(previous={"engine": "v1.1.0", "shown": {"vote": 28, "referred": 22, "information": 10}}) == []
+
+
+def test_a_run_records_the_counts_for_the_alert(tmp_path, steps):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    write_status(data, 2)
+    write_agenda(data, "a", ["vote", "vote", "referred", "information"])
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    write_status(data, 40)
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    record = json.loads((data / network.RUN_RECORD).read_text())
+    assert record["filed_by_title"]["Agenda Center"]["previous"] == 2
+    assert record["agenda_actions"]["previous"]["shown"]["vote"] == 2
+    assert network.filed_by_title_jumps(record)
