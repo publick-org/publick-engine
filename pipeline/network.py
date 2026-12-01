@@ -521,16 +521,17 @@ def document_coverage(root: Path, name: str) -> dict | None:
         return None
 
 
-def agenda_coverage(root: Path, name: str) -> dict | None:
+def agenda_coverage(root: Path, name: str) -> dict:
     """Whether the town's recent meetings have their agendas (pipeline/launch_check.py), for a new town's first
-    fetches (the network's add-town.yml), which read it from the run record. None, and the run goes on, if it
-    can't be counted."""
+    fetches (the network's add-town.yml), which read it from the run record. When it can't be counted, the run
+    goes on, and the record says why ("error"), so the first fetches don't take it for an engine without the
+    check."""
     from pipeline import launch_check
     try:
         return launch_check.town_record(root / TOWNS / name / "data", town_config(root, name))
     except Exception as e:  # a check for the first fetches; never a reason for the town's run to fail
         print(f"::warning::{name}: agenda coverage not counted: {e}")
-        return None
+        return {"checked": False, "ok": False, "error": str(e) or type(e).__name__}
 
 
 def officials_leads(data: Path) -> dict | None:

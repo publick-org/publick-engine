@@ -1,4 +1,4 @@
-"""Whether a town's meetings have their agendas, before it launches.
+"""Whether a town's meetings have their agendas, before it's announced.
 
 A town whose sources list its meetings but don't give their agendas (the
 agendas are filed somewhere the town's config doesn't read, or the reader
@@ -6,22 +6,33 @@ saves only minutes) builds, passes its site checks, and publishes a meetings
 page of dates and minutes with nothing on what each meeting will take up. That
 is plain in its data once its meetings are fetched, and nothing else catches
 it. This counts, from the meetings as the site lists them (pipeline/listings.py),
-those held in the last WINDOW_DAYS days (not today's, and not one cancelled,
-postponed or rescheduled), and those with an agenda: one saved, or a link to one
-(document_gaps.has_agenda). It fails when too small a share have one, and
-names the boards with at least MIN_MEETINGS meetings and no agenda for any.
+those held in the last WINDOW_DAYS days before the town's today, and those with
+an agenda: one saved, or a link to the agenda itself (agenda_url; a link to a
+page of the meeting's or the board's documents doesn't count). Left out: a
+meeting cancelled, postponed or rescheduled, one no longer listed, and one
+known only from a source that gives dates and no documents (a district's
+calendar feed or schedule: absences.NO_DOCUMENTS).
 
-The share a town must reach is [meetings] min_agenda_share in its config
-(default DEFAULT_MIN_SHARE). A town whose boards don't post agendas online, or
-not all of them, sets a lower one, with a comment saying why, so the decision
-is in the config rather than found by a reader.
+It fails when
+  - the share with an agenda is below the town's [meetings] min_agenda_share
+    (default DEFAULT_MIN_SHARE), or
+  - the governing body ([meetings] governing_body) has at least MIN_MEETINGS
+    meetings and an agenda for none.
+It names the boards with at least MIN_MEETINGS meetings and no agenda for any.
+With fewer than MIN_HELD meetings held (a check fetch of a few weeks, a summer
+recess) there are too few to tell: it isn't checked ("checked": false), which
+isn't a failure. A town that collects no documents ([meetings] documents =
+false) isn't checked either. A town whose boards don't post agendas online, or
+not all of them, sets a lower min_agenda_share, with a comment saying why, so
+the decision is in its config rather than found by a reader.
 
-It runs before a town launches: in the add-a-town helper's checks
-(pipeline/new_town.py) and in the guide's checks before merging (the network's
-ADDING-A-TOWN.md). Every fetching run also records it in the town's run record
-(pipeline/network.py, run.json, "agendas"), where the first fetches (the
-network's add-town.yml) read it and fail when it doesn't pass. It reads only
-the town's data, so it costs no requests.
+Where it runs: the add-a-town helper's checks (pipeline/new_town.py), the
+guide's checks before a town's pull request is merged (the network's
+ADDING-A-TOWN.md), and every fetching run, which records it in the town's run
+record (pipeline/network.py, run.json, "agendas"). A new town's first fetches
+(the network's add-town.yml) read that record and fail when it doesn't pass,
+before the town is announced. It reads only the town's data, so it costs no
+requests.
 
 Usage:
     python -m pipeline.launch_check [--town needham] [--data DIR]
@@ -32,21 +43,40 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pipeline import listings
-from pipeline.absences import NOT_HELD
+from pipeline.absences import NO_DOCUMENTS, NOT_HELD
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
-from pipeline.document_gaps import has_agenda
 
 WINDOW_DAYS = 60
 MIN_MEETINGS = 2
-DEFAULT_MIN_SHARE = 0.5
-# Fewer meetings than this in the window says too little either way (a new town fetched for a few weeks, a
-# town in its summer recess): the check reports the counts and passes.
+# Every town that has its agendas read has more than this share of its meetings with one (0.74 to 1.0, on
+# 2026-12-01); a town with the agendas of only some of its boards is below it.
+DEFAULT_MIN_SHARE = 0.7
 MIN_HELD = 5
 MAX_LISTED = 20
+
+
+def has_agenda(meeting: dict) -> bool:
+    """A saved agenda, or a link to the agenda itself: not a page of the meeting's or the board's documents
+    (documents_url), which a reader gives every meeting whether or not it has an agenda."""
+    return bool(meeting.get("agendas") or meeting.get("agenda_url"))
+
+
+def dates_only(meeting: dict) -> bool:
+    """Known only from sources that give dates and no documents."""
+    sources = {x.get("source", "calendar") for x in meeting.get("listings") or [meeting]}
+    return bool(meeting.get("from_schedule")) or sources <= set(NO_DOCUMENTS)
+
+
+def town_today(config: dict) -> date:
+    """Today where the town is ([site] timezone, which every town has from the network's defaults), so a run in
+    the evening doesn't count that evening's meetings as held; UTC's without one."""
+    timezone = config.get("site", {}).get("timezone")
+    return datetime.now(ZoneInfo(timezone)).date() if timezone else date.today()
 
 
 def agenda_coverage(data_dir: Path, town: str = "", today: date | None = None) -> dict:
@@ -54,7 +84,8 @@ def agenda_coverage(data_dir: Path, town: str = "", today: date | None = None) -
     since = (today - timedelta(days=WINDOW_DAYS)).isoformat()
     meetings, _ = listings.read(data_dir, town=town)
     held = [m for m in meetings.values()
-            if since <= m["date"] < today.isoformat() and m.get("status") not in NOT_HELD]
+            if since <= m["date"] < today.isoformat() and m.get("status") not in NOT_HELD and m.get("listed", True)
+            and not dates_only(m)]
     by_board: dict[str, list[dict]] = {}
     for m in held:
         by_board.setdefault(m["body"], []).append(m)
@@ -70,18 +101,24 @@ def agenda_coverage(data_dir: Path, town: str = "", today: date | None = None) -
         "share": round(with_agenda / len(held), 3) if held else None,
         "boards_without_agendas": without[:MAX_LISTED],
         "boards_without_agendas_count": len(without),
+        "_without": [b["board"] for b in without],
     }
 
 
-def check(coverage: dict, min_share: float) -> list[str]:
-    """What's wrong with the coverage, as lines to print; empty when it passes."""
-    if coverage["held"] < MIN_HELD or coverage["share"] >= min_share:
+def check(coverage: dict, min_share: float, governing_body: str = "") -> list[str]:
+    """What's wrong with the coverage, as lines to print; empty when it passes or there's too little to tell."""
+    if coverage["held"] < MIN_HELD:
         return []
-    lines = [f"{coverage['with_agenda']} of {coverage['held']} meetings held from {coverage['since']} to "
-             f"{coverage['until']} have an agenda ({coverage['share']:.0%}; the town's least is {min_share:.0%}: "
-             "[meetings] min_agenda_share). Find where these boards post their agendas and read them, or set "
-             "min_agenda_share lower with a comment saying why."]
-    if coverage["boards_without_agendas"]:
+    lines = []
+    if coverage["share"] < min_share:
+        lines.append(f"{coverage['with_agenda']} of {coverage['held']} meetings held from {coverage['since']} to "
+                     f"{coverage['until']} have an agenda ({coverage['share']:.0%}; the town's least is "
+                     f"{min_share:.0%}: [meetings] min_agenda_share). Find where these boards post their agendas "
+                     "and read them, or set min_agenda_share lower with a comment saying why.")
+    if governing_body and governing_body in coverage.get("_without", []):
+        lines.append(f"The {governing_body} ([meetings] governing_body) has no agenda for any of its meetings held "
+                     f"from {coverage['since']} to {coverage['until']}: find where it posts them and read them.")
+    if lines and coverage["boards_without_agendas"]:
         lines.append("Boards with no agenda for any meeting:")
         lines += [f"  {b['board']} ({b['meetings']} meetings)" for b in coverage["boards_without_agendas"]]
         more = coverage["boards_without_agendas_count"] - len(coverage["boards_without_agendas"])
@@ -91,16 +128,32 @@ def check(coverage: dict, min_share: float) -> list[str]:
 
 
 def min_share(config: dict) -> float:
-    return float(config.get("meetings", {}).get("min_agenda_share", DEFAULT_MIN_SHARE))
+    value = config.get("meetings", {}).get("min_agenda_share", DEFAULT_MIN_SHARE)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"[meetings] min_agenda_share is a share from 0 to 1, such as 0.5, not {value!r}")
+    return float(value)
 
 
 def town_record(data_dir: Path, config: dict, today: date | None = None) -> dict:
-    """The coverage, the town's least share, whether it passes ("ok"), and what's wrong ("problems"), for the
-    run record and the command line."""
-    coverage = agenda_coverage(data_dir, config.get("town", {}).get("name", ""), today)
+    """For the run record and the command line: the coverage, the town's least share, whether it was checked
+    ("checked": false with too few meetings to tell, or for a town that collects no documents), whether it
+    passes ("ok"), and what's wrong ("problems")."""
+    meetings = config.get("meetings", {})
     least = min_share(config)
-    problems = check(coverage, least)
-    return {**coverage, "min_share": least, "ok": not problems, "problems": problems}
+    if not meetings.get("documents", True):
+        return {"checked": False, "ok": True, "min_share": least, "problems": [],
+                "why": "the town collects no documents ([meetings] documents = false)"}
+    coverage = agenda_coverage(data_dir, config.get("town", {}).get("name", ""), today or town_today(config))
+    governing = meetings.get("governing_body", "City Council")
+    problems = check(coverage, least, governing)
+    without = coverage.pop("_without")
+    checked = coverage["held"] >= MIN_HELD
+    record = {**coverage, "min_share": least, "governing_body": governing,
+              "governing_body_without_agendas": governing in without, "checked": checked, "ok": not problems,
+              "problems": problems}
+    if not checked:
+        record["why"] = f"{coverage['held']} meetings held from {coverage['since']} on: too few to tell (fewer than {MIN_HELD})"
+    return record
 
 
 def main() -> int:
@@ -108,10 +161,16 @@ def main() -> int:
     parser.add_argument("--town", default=DEFAULT_TOWN)
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     args = parser.parse_args()
-    record = town_record(args.data, load_config(args.town))
+    try:
+        record = town_record(args.data, load_config(args.town))
+    except ValueError as e:
+        print(f"::error::{e}")
+        return 1
     print(json.dumps({k: v for k, v in record.items() if k != "problems"}, indent=2))
+    if not record["checked"]:
+        print(f"::warning::Agendas not checked: {record['why']}.")
     for i, line in enumerate(record["problems"]):
-        print(f"::error::{line}" if i == 0 else line)
+        print(f"::error::{line}" if line[0] != " " and not line.startswith("Boards") else line)
     return 0 if record["ok"] else 1
 
 

@@ -76,7 +76,7 @@ status = "live"
 # The share of the meetings held lately that must have an agenda for the town
 # to launch (pipeline/launch_check.py); lower only where its boards don't post
 # them online, with a comment saying which.
-# min_agenda_share = 0.5
+# min_agenda_share = 0.7
 #
 # [archive]
 # index = "Archive.aspx"

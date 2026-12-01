@@ -789,3 +789,9 @@ def test_helper_reads_an_archive_centers_agendas(tmp_path, network):
     town, out, code = beverly(tmp_path, network, pages)
     archive = tomllib.loads((out / "config" / "beverly.toml").read_text())["archive"]
     assert archive["index"] == "Archive.aspx" and archive["agendas_since"] == archive["minutes_since"]
+    # Its checks fetch the Archive Center's agendas before checking that meetings have them.
+    commands = []
+    new_town.run_checks(town, out, full=False, runner=lambda command, cwd, env, **kw: commands.append(command) or type(
+        "Done", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    names = [c["name"] for c in town.checks]
+    assert names.index("Fetch Archive Center agendas and minutes") < names.index("Agendas")
