@@ -641,8 +641,8 @@ ONE_ACTION_SHARE = 0.9
 # a few agendas don't decide it: more than ACTIONS_TAKEN_SHARE of the actions given taken away by the check, of at
 # least ACTIONS_LEAST given (the agenda's words for them aren't being copied, or found); more than ONE_ACTION_TOWN_SHARE
 # of its agendas, of at least ONE_ACTION_AGENDAS, giving nearly every item one action; or the share of the items shown
-# as referred or voted on moved by ACTION_MIX_MOVE or more from its baseline on an earlier engine, of at least
-# ACTION_MIX_LEAST items shown each time.
+# as referred or voted on, in the summaries made the newest way (made_by()), moved by ACTION_MIX_MOVE or more from those
+# made the way before, of at least ACTION_MIX_LEAST items shown each.
 ACTIONS_TAKEN_SHARE = 0.5
 ACTIONS_LEAST = 20
 ONE_ACTION_TOWN_SHARE = 0.8
@@ -666,6 +666,15 @@ def mix_moved(shown: dict, baseline: dict) -> list[tuple[str, float, float]]:
     return moved
 
 
+def made_by(record: dict) -> str:
+    """What made an agenda summary's item actions as the page shows them, as specifically as the record says: the
+    prompt's version and the model that answered it, and the fact check's version and its item actions' version
+    (pipeline/factcheck.py VERSION, ITEM_ACTION_VERSION). The record keeps no engine version."""
+    fc = record.get("fact_check") or {}
+    return (f"prompt {record.get('prompt_version')} on {record.get('model') or 'an unnamed model'}, "
+            f"check {fc.get('version')}.{fc.get('item_action_version')}")
+
+
 def agenda_actions(data: Path, previous: dict, engine: str | None = None, at: datetime | None = None) -> dict | None:
     """How the town's agendas' item actions (pipeline/summarize.py split_items) fare, for the daily alert
     (agenda_action_problems()), which reads only run records. Of the agendas summarized in the last ACTIONS_DAYS with
@@ -673,16 +682,21 @@ def agenda_actions(data: Path, previous: dict, engine: str | None = None, at: da
     those the fact check took away (pipeline/factcheck.py item_action_problems(), kind "action"); how many agendas the
     meeting page groups by action at all (pipeline/build_site.py agenda_groups()); how many have ONE_ACTION_ITEMS items
     or more ("counted"), and how many of those give nearly every item one action ("one_action"); and the items the
-    pages show under each action ("shown"). With a baseline for the mix, the items shown by action on an earlier
-    engine: kept from the previous run's (previous: its run record) while this engine's mix has too few items to
-    compare, or has moved from it (mix_moved()), so the alert names it until it's fixed; otherwise this run's, on
-    this engine (engine, default the previous run's). None for a town with no such agenda."""
+    pages show under each action ("shown").
+
+    For a change in that mix to be seen, the items shown are also counted by what made each summary (made_by()):
+    "mix" is the newest such group's (the one with the summary made last), and "baseline" the mix of the group before
+    it, from the previous run's record (previous). The baseline is kept while the newest group is another and has fewer
+    than ACTION_MIX_LEAST items, or has moved from it (mix_moved()), so the alert names the move until it's fixed;
+    otherwise it becomes the newest group's mix. It's never replaced by a mix of fewer than ACTION_MIX_LEAST items.
+    None for a town with no such agenda and no baseline. (engine: unused, as every watched count is given it.)"""
     # Imported here, as listings is in activity(): the build and the check need the readers' packages.
     from pipeline import build_site, factcheck, summarize
     at = at or datetime.now(timezone.utc)
     since = at - timedelta(days=ACTIONS_DAYS)
     counts = {"agendas": 0, "given": 0, "taken_away": 0, "grouped": 0, "counted": 0, "one_action": 0,
               "shown": {a: 0 for a in summarize.ITEM_ACTIONS}}
+    groups_made: dict[str, dict] = {}
     for path in sorted((data / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         actions = record.get("item_actions") or []
@@ -698,18 +712,29 @@ def agenda_actions(data: Path, previous: dict, engine: str | None = None, at: da
         if len(actions) >= ONE_ACTION_ITEMS:
             counts["counted"] += 1
             counts["one_action"] += max(map(given.count, set(given)), default=0) >= ONE_ACTION_SHARE * len(actions)
+        group = groups_made.setdefault(made_by(record), {"last": made, "shown": {a: 0 for a in summarize.ITEM_ACTIONS}})
+        group["last"] = max(group["last"], made, key=datetime.fromisoformat)
         groups = build_site.agenda_groups(factcheck.shown(record, record, "agenda"))
         if groups:
             counts["grouped"] += 1
             for action, items in groups:
                 counts["shown"][action] = counts["shown"].get(action, 0) + len(items)
-    engine = engine or previous.get("engine")
-    base = (previous.get("agenda_actions") or {}).get("baseline")
-    if (base and base.get("engine") != engine and sum(base["shown"].values()) >= ACTION_MIX_LEAST
-            and (sum(counts["shown"].values()) < ACTION_MIX_LEAST or mix_moved(counts["shown"], base["shown"]))):
-        counts["baseline"] = base
-    else:
-        counts["baseline"] = {"engine": engine, "shown": counts["shown"]}
+                group["shown"][action] = group["shown"].get(action, 0) + len(items)
+    before = previous.get("agenda_actions") or {}
+    base = before.get("baseline")
+    newest = max(groups_made.items(), key=lambda g: datetime.fromisoformat(g[1]["last"]), default=None)
+    counts["mix"] = {"made_by": newest[0], "shown": newest[1]["shown"]} if newest else before.get("mix")
+    mix = counts["mix"]
+    enough = mix is not None and sum(mix["shown"].values()) >= ACTION_MIX_LEAST
+    if not base:
+        # The first count: the group before the newest, if it has enough items, else the newest.
+        earlier = [{"made_by": k, "shown": g["shown"]} for k, g in groups_made.items()
+                   if mix and k != mix["made_by"] and sum(g["shown"].values()) >= ACTION_MIX_LEAST]
+        base = max(earlier, key=lambda b: groups_made[b["made_by"]]["last"]) if earlier else (mix if enough else None)
+    elif enough and (mix["made_by"] == base["made_by"] or not mix_moved(mix["shown"], base["shown"])):
+        # The same group, counted again, or a newer one that hasn't moved from it: it's the baseline now.
+        base = mix
+    counts["baseline"] = base
     return counts if counts["agendas"] or base else None
 
 
@@ -725,11 +750,11 @@ def agenda_action_problems(record: dict) -> list[str]:
     if counts["counted"] >= ONE_ACTION_AGENDAS and counts["one_action"] > ONE_ACTION_TOWN_SHARE * counts["counted"]:
         problems.append(f"agenda item actions: {counts['one_action']} of {counts['counted']} agendas in the last "
                         f"{ACTIONS_DAYS} days give nearly every item one action")
-    base = counts.get("baseline") or {}
-    if base.get("engine") != record.get("engine"):
-        for action, before, now in mix_moved(counts["shown"], base.get("shown") or {}):
+    base, mix = counts.get("baseline"), counts.get("mix")
+    if base and mix and base["made_by"] != mix["made_by"]:
+        for action, before, now in mix_moved(mix["shown"], base["shown"]):
             problems.append(f"agenda item actions: {action} went from {before:.0%} to {now:.0%} of the items shown, "
-                            f"from engine {base.get('engine')} to {record.get('engine')}")
+                            f"from summaries made with {base['made_by']} to {mix['made_by']}")
     return problems
 
 

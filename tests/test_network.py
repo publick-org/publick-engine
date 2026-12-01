@@ -861,51 +861,71 @@ def test_the_run_record_counts_the_recent_agendas_item_actions(tmp_path):
     # Summarized before the window: not counted, so a fix shows as new agendas come in.
     write_agenda(data, "old", ["vote", "vote", "vote", "vote"], taken=[0, 1, 2, 3], made="2026-10-01T09:00:00-04:00")
     counts = network.agenda_actions(data, {}, "v1.0.0", AT)
-    assert {k: v for k, v in counts.items() if k not in ("shown", "baseline")} == {
+    assert {k: v for k, v in counts.items() if k not in ("shown", "mix", "baseline")} == {
         "agendas": 3, "given": 10, "taken_away": 1, "grouped": 1, "counted": 2, "one_action": 1}
     # Agenda a's: the item whose action was taken away (its last) is shown as unstated. b and c aren't grouped (one
     # action, and fewer than half stated).
     assert counts["shown"] == {"vote": 2, "hearing": 0, "continued": 0, "referred": 1, "information": 0, "unstated": 1}
-    assert counts["baseline"] == {"engine": "v1.0.0", "shown": counts["shown"]}
+    # Too few items for a baseline.
+    assert counts["mix"]["shown"] == counts["shown"] and counts["baseline"] is None
 
 
 def mix(vote, referred, information=10):
     return {"vote": vote, "hearing": 0, "continued": 0, "referred": referred, "information": information, "unstated": 0}
 
 
-def test_the_mix_keeps_its_baseline_from_the_earlier_engine_while_it_differs(tmp_path, monkeypatch):
+def write_made(data, name, model, made, vote, referred, information=0):
+    """An agenda of vote + referred + information items, each shown under its action, made by `model` at `made`."""
+    write_agenda(data, name, ["vote"] * vote + ["referred"] * referred + ["information"] * information, made=made)
+    path = data / "summaries" / f"{name}.json"
+    record = json.loads(path.read_text())
+    record["model"] = model
+    record["fact_check"].update(version=11, item_action_version=1)
+    path.write_text(json.dumps(record))
+
+
+def test_the_mix_is_compared_by_what_made_the_summaries(tmp_path):
+    """The window holds the earlier way's summaries for a while after a change: the newest group is compared with the
+    one before it once it has enough items, and the earlier one's mix is kept until then, and while they differ."""
     data = tmp_path / "data"
-    write_agenda(data, "a", ["vote", "referred"])
-
-    def counts(previous, engine, now):
-        # The counts as agenda_actions() makes them, with the items shown set to `now`.
-        from pipeline import build_site
-        groups = [(a, ["x"] * n) for a, n in now.items() if n]
-        monkeypatch.setattr(build_site, "agenda_groups", lambda preview: groups)
-        return {"engine": engine, "agenda_actions": network.agenda_actions(data, previous, engine, AT)}
-
-    first = counts({}, "v1.1.0", mix(10, 40))
-    moved = counts(first, "v1.2.0", mix(30, 20))
-    assert moved["agenda_actions"]["baseline"] == {"engine": "v1.1.0", "shown": mix(10, 40)}
+    write_made(data, "old", "model-a", "2026-11-10T09:00:00-05:00", 10, 40, 10)
+    first = {"agenda_actions": network.agenda_actions(data, {}, "v1", AT)}
+    a = "prompt 8 on model-a, check 11.1"
+    assert first["agenda_actions"]["baseline"] == first["agenda_actions"]["mix"] == {
+        "made_by": a, "shown": mix(10, 40)}
+    # The new way's first summaries: too few items to compare, so the baseline waits and nothing is named.
+    write_made(data, "new-1", "model-b", "2026-11-28T09:00:00-05:00", 10, 5)
+    waiting = {"agenda_actions": network.agenda_actions(data, first, "v2", AT)}
+    assert waiting["agenda_actions"]["mix"]["made_by"] == "prompt 8 on model-b, check 11.1"
+    assert waiting["agenda_actions"]["baseline"]["made_by"] == a
+    assert network.agenda_action_problems(waiting) == []
+    # Enough of them, and moved: named, and still named on the next run.
+    write_made(data, "new-2", "model-b", "2026-11-29T09:00:00-05:00", 20, 15, 10)
+    moved = {"agenda_actions": network.agenda_actions(data, waiting, "v2", AT)}
     assert network.agenda_action_problems(moved) == [
-        "agenda item actions: referred went from 67% to 33% of the items shown, from engine v1.1.0 to v1.2.0",
-        "agenda item actions: vote went from 17% to 50% of the items shown, from engine v1.1.0 to v1.2.0"]
-    # Still named on the next run, on the same engine, while the mix stays moved.
-    again = counts(moved, "v1.2.0", mix(30, 20))
+        "agenda item actions: referred went from 67% to 33% of the items shown, from summaries made with "
+        "prompt 8 on model-a, check 11.1 to prompt 8 on model-b, check 11.1",
+        "agenda item actions: vote went from 17% to 50% of the items shown, from summaries made with "
+        "prompt 8 on model-a, check 11.1 to prompt 8 on model-b, check 11.1"]
+    again = {"agenda_actions": network.agenda_actions(data, moved, "v3", AT)}
     assert network.agenda_action_problems(again) == network.agenda_action_problems(moved)
-    # Too few items on the new engine yet: the baseline waits, and nothing is named.
-    few = counts(first, "v1.2.0", mix(5, 5, 0))
-    assert few["agenda_actions"]["baseline"]["engine"] == "v1.1.0" and network.agenda_action_problems(few) == []
-    # Back near the baseline: it moves to this engine, and nothing is named.
-    fixed = counts(again, "v1.3.0", mix(11, 39))
-    assert fixed["agenda_actions"]["baseline"] == {"engine": "v1.3.0", "shown": mix(11, 39)}
+    # A newer way back near the first: it becomes the baseline, and nothing is named.
+    write_made(data, "fixed", "model-c", "2026-11-30T09:00:00-05:00", 11, 39, 10)
+    fixed = {"agenda_actions": network.agenda_actions(data, again, "v4", AT)}
+    assert fixed["agenda_actions"]["baseline"]["made_by"] == "prompt 8 on model-c, check 11.1"
     assert network.agenda_action_problems(fixed) == []
+    # A quiet month: nothing in the window, and the baseline is kept, not emptied.
+    later = network.datetime(2027, 2, 1, tzinfo=network.timezone.utc)
+    quiet = network.agenda_actions(data, fixed, "v5", later)
+    assert quiet["agendas"] == 0 and quiet["baseline"] == fixed["agenda_actions"]["baseline"]
+    assert network.agenda_action_problems({"agenda_actions": quiet}) == []
 
 
 def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong():
     def problems(**counts):
         base = {"agendas": 10, "given": 40, "taken_away": 2, "grouped": 8, "counted": 10, "one_action": 1,
-                "shown": mix(30, 20), "baseline": {"engine": "v1.2.0", "shown": mix(30, 20)}}
+                "shown": mix(30, 20), "mix": {"made_by": "b", "shown": mix(30, 20)},
+                "baseline": {"made_by": "b", "shown": mix(30, 20)}}
         return network.agenda_action_problems({"engine": "v1.2.0", "agenda_actions": {**base, **counts}})
 
     assert problems() == []
@@ -917,9 +937,10 @@ def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong():
     assert problems(one_action=9) == ["agenda item actions: 9 of 10 agendas in the last 30 days give nearly every item "
                                       "one action"]
     assert problems(counted=4, one_action=4) == []
-    # A mix that moved on the same engine isn't named; nor one on too few items.
-    assert problems(baseline={"engine": "v1.2.0", "shown": mix(10, 40)}) == []
-    assert problems(baseline={"engine": "v1.1.0", "shown": mix(5, 20, 0)}) == []
+    # A mix that moved within one group isn't named; nor one on too few items.
+    assert problems(baseline={"made_by": "b", "shown": mix(10, 40)}) == []
+    assert problems(baseline={"made_by": "a", "shown": mix(5, 20, 0)}) == []
+    assert problems(baseline={"made_by": "a", "shown": mix(10, 40)}) != []
 
 
 def test_a_count_that_fails_keeps_its_baseline_and_is_named(tmp_path, monkeypatch, capsys):
