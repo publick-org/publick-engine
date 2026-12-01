@@ -47,7 +47,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import listings
+from pipeline import dnn, listings, proudcity, tribe
 from pipeline.absences import NO_DOCUMENTS, NOT_HELD
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 
@@ -58,18 +58,32 @@ MIN_MEETINGS = 2
 DEFAULT_MIN_SHARE = 0.7
 MIN_HELD = 5
 MAX_LISTED = 20
+# Sources whose documents_url is the meeting's own page, which every meeting has, agenda or not.
+PAGE_SOURCES = {tribe.SOURCE, proudcity.SOURCE, "legistar"}
+
+
+def sources(meeting: dict) -> set[str]:
+    return {x.get("source", "calendar") for x in meeting.get("listings") or [meeting]}
 
 
 def has_agenda(meeting: dict) -> bool:
-    """A saved agenda, or a link to the agenda itself: not a page of the meeting's or the board's documents
-    (documents_url), which a reader gives every meeting whether or not it has an agenda."""
-    return bool(meeting.get("agendas") or meeting.get("agenda_url"))
+    """A saved agenda, or a link to one: agenda_url, or documents_url, which most readers set only when the
+    meeting's agenda or packet is posted (an Agenda Center's, CivicClerk's, PrimeGov's, a file list's). Not
+    where documents_url is the page every meeting gets, agenda or not (PAGE_SOURCES), nor a DNN calendar's
+    link to a board's page of documents (build_site.check_listing sets it aside the same way)."""
+    if meeting.get("agendas") or meeting.get("agenda_url"):
+        return True
+    url = meeting.get("documents_url")
+    if not url or sources(meeting) <= PAGE_SOURCES:
+        return False
+    return not (meeting["id"].startswith("dnn-") and not dnn.names_day(url, meeting["date"]))
 
 
 def dates_only(meeting: dict) -> bool:
-    """Known only from sources that give dates and no documents."""
-    sources = {x.get("source", "calendar") for x in meeting.get("listings") or [meeting]}
-    return bool(meeting.get("from_schedule")) or sources <= set(NO_DOCUMENTS)
+    """Known only from sources that give dates and no documents: a district's calendar feed or schedule, or a
+    Drive reader's entry from a schedule (from_schedule) that no other listing joined."""
+    listed = sources(meeting)
+    return listed <= set(NO_DOCUMENTS) or (bool(meeting.get("from_schedule")) and len(meeting.get("listings") or [meeting]) == 1)
 
 
 def town_today(config: dict) -> date:
@@ -163,7 +177,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         record = town_record(args.data, load_config(args.town))
-    except ValueError as e:
+    except (ValueError, KeyError) as e:  # a share that isn't one, a [site] timezone that isn't one
         print(f"::error::{e}")
         return 1
     print(json.dumps({k: v for k, v in record.items() if k != "problems"}, indent=2))

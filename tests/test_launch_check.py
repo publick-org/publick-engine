@@ -98,14 +98,20 @@ def test_the_window_is_the_days_before_today(data):
     assert record["held"] == sum(1 for m in meetings.values() if first <= m["date"] < days[-1])
 
 
-def test_a_link_to_the_boards_documents_isnt_an_agenda(data):
+@pytest.mark.parametrize("source, counts", [("calendar", True), ("agendacenter", True), ("civicclerk", True),
+                                             ("wordpress", False), ("proudcity", False), ("legistar", False)])
+def test_a_documents_link_counts_unless_every_meeting_has_one(data, source, counts):
+    """Most readers set documents_url only once the agenda or packet is posted; a WordPress or ProudCity post, or a
+    Legistar meeting page, is every meeting's, agenda or not."""
     meetings = store(data)
     for m in meetings.values():
         m.pop("agendas", None)
         m.pop("agenda_url", None)
-        m["documents_url"] = "https://www.example.gov/board/documents"
+        m["source"] = source
+        m["documents_url"] = "https://www.example.gov/meeting/documents"
     save(data, meetings)
-    assert launch_check.town_record(data, load_config("gloucester"), TODAY)["with_agenda"] == 0
+    record = launch_check.town_record(data, load_config("gloucester"), TODAY)
+    assert (record["with_agenda"] == record["held"] > 0) == counts
 
 
 def test_the_governing_body_without_agendas_fails_however_many_others_have(data):
