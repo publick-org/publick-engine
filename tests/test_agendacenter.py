@@ -380,7 +380,7 @@ def test_minutes_are_downloaded_for_meetings_since_the_start(malden, tmp_path):
     fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
     client = FakeAgendaCenter()
     summary = fetch_minutes.run_linked(malden, client, tmp_path, now=NOW)
-    assert summary == {"minutes_added": 3, "minutes_waiting": 0, "errors": []}
+    assert summary == {"minutes_added": 3, "minutes_waiting": 0, "waiting_newest": None, "errors": []}
     store = load_store(tmp_path)
     appeal = store["agendacenter-4400"]
     assert appeal["minutes"][0]["id"] == "agendacenter-4400"
@@ -401,7 +401,7 @@ def test_minutes_per_run_limit(malden, tmp_path):
     fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
     malden["meetings"]["agenda_center"]["max_minutes_per_run"] = 1
     summary = fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=NOW)
-    assert summary == {"minutes_added": 1, "minutes_waiting": 2, "errors": []}
+    assert summary == {"minutes_added": 1, "minutes_waiting": 2, "waiting_newest": "2026-09-08", "errors": []}
     # The newest first.
     assert load_store(tmp_path)["agendacenter-4400"].get("minutes")
 
@@ -439,3 +439,21 @@ def test_same_day_meetings_of_different_kinds_are_numbered(malden, tmp_path):
     assert [m["id"] for m in finance] == ["agendacenter-4453", "agendacenter-9452"]
     alone = next(m for m in meetings if m["id"] == "agendacenter-4441")
     assert not alone["same_day"] and alone["day_part"] is None
+
+
+def test_minutes_left_for_a_later_run_are_counted_as_waiting(malden, tmp_path):
+    from pipeline import waiting
+
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    malden["meetings"]["agenda_center"]["max_minutes_per_run"] = 1
+    summary = fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    status = fetch_minutes.write_status(tmp_path, [summary], now=NOW)
+    assert status["minutes_waiting"] == 2 and status["waiting_newest"] == "2026-09-08"
+    assert waiting.readers(tmp_path)["minutes_status"] == {"count": 2, "unit": "minutes", "newest": "2026-09-08"}
+    assert waiting.total(tmp_path) == 2
+
+    summary = fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    fetch_minutes.write_status(tmp_path, [summary], now=NOW)
+    summary = fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    fetch_minutes.write_status(tmp_path, [summary], now=NOW)
+    assert waiting.total(tmp_path) == 0

@@ -18,6 +18,11 @@ pipeline.fetch_meetings records the link, and this downloads the minutes of
 meetings since the table's `since` date (a town with [meetings] documents =
 false downloads none).
 
+A run saves at most max_minutes_per_run of each table's minutes (and [archive]
+max_agendas_per_run agendas), newest first. What it leaves for a later run is
+counted in data/meetings/minutes_status.json, as "minutes_waiting" and
+"agendas_waiting" (pipeline.waiting).
+
 Usage:
     python -m pipeline.fetch_minutes [--town gloucester]
 """
@@ -37,9 +42,11 @@ from pipeline import civicplus, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import (
-    fetch_agenda, load_store, normalize_body, pdf_has_text, record_change, save_store, slugify, unique_slug,
+    fetch_agenda, load_store, meetings_dir, normalize_body, pdf_has_text, record_change, save_json, save_store, slugify,
+    unique_slug,
 )
 from pipeline.http import FetchError, PoliteClient
+from pipeline.waiting import Waiting
 
 
 def body_for(collection_name: str, config: dict) -> str:
@@ -159,6 +166,8 @@ CANCELLED_ITEM = re.compile(r"^\W*cancel+(?:ed|ation)\b|\bcancel+ed\W*$", re.I)
 NOT_AN_AGENDA = re.compile(r"\b(?:minutes|packets?|presentations?)\b", re.I)
 AGENDA_WORD = re.compile(r"\bagenda", re.I)
 DEFAULT_MAX_AGENDAS_PER_RUN = 60
+# Under data/meetings/: what the last run left for the next (pipeline.waiting).
+STATUS_FILE = "minutes_status.json"
 
 
 def subcommittee(title: str, body: str) -> bool:
@@ -262,6 +271,9 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
                  reverse=True)
     batch = new[:settings.get("max_agendas_per_run", DEFAULT_MAX_AGENDAS_PER_RUN)]
     chosen = {w[0]["id"] for w in batch}
+    left = Waiting()
+    for item, _ in new[len(batch):]:
+        left.add(item["date"])
     added, created = 0, 0
     for item, body in sorted((w for w in wanted if int(w[0]["id"]) in saved or w[0]["id"] in chosen),
                              key=lambda w: int(w[0]["id"])):
@@ -289,7 +301,7 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
             added += len(meeting.get("agendas", [])) > before
         except FetchError as e:
             errors.append(str(e))
-    return {"agendas_added": added, "agendas_waiting": len(new) - len(batch), "meetings_created_from_agendas": created,
+    return {"agendas_added": added, **left.status("agendas"), "meetings_created_from_agendas": created,
             "meetings_cancelled_from_agendas": marked, "agenda_items_undated": undated}
 
 
@@ -315,7 +327,7 @@ def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None
         # Agenda Center minutes are named for the meeting's agenda number.
         return meeting.get("minutes_id") or f"agendacenter-{meeting['id'].removeprefix('agendacenter-')}"
 
-    added, waiting_count, errors = 0, 0, []
+    added, left, errors = 0, Waiting(), []
     for source, settings in tables.items():
         waiting = sorted((m for m in store.values() if m.get("source") == source and m.get("minutes_url")
                           and m["date"] >= settings["since"]
@@ -336,9 +348,10 @@ def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None
                 record_change(meeting, "minutes", minutes[-1]["id"], doc["id"], stamp)
             minutes.append(doc)
             added += 1
-        waiting_count += len(waiting) - len(batch)
+        for meeting in waiting[len(batch):]:
+            left.add(meeting["date"])
     save_store(data_dir, store, config)
-    return {"minutes_added": added, "minutes_waiting": waiting_count, "errors": errors}
+    return {"minutes_added": added, **left.status("minutes"), "errors": errors}
 
 
 def main() -> int:
@@ -361,11 +374,29 @@ def main() -> int:
             return 1
     if linked:
         summaries.append(run_linked(config, client, args.data))
+    write_status(args.data, summaries)
     for summary in summaries:
         print(json.dumps(summary, indent=2))
         for error in summary["errors"]:
             print(f"::warning::{error}")
     return 0
+
+
+def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = None) -> dict:
+    """meetings/minutes_status.json: what this run saved, and what it left for a later run, as
+    "minutes_waiting" and "agendas_waiting" with "waiting_newest" (pipeline.waiting), so a new town's
+    first fetches run again until the backlog is 0."""
+    newest = [s["waiting_newest"] for s in summaries if s.get("waiting_newest")]
+    status = {
+        "updated_at": (now or datetime.now().astimezone()).isoformat(timespec="seconds"),
+        "minutes_added": sum(s.get("minutes_added", 0) for s in summaries),
+        "minutes_waiting": sum(s.get("minutes_waiting", 0) for s in summaries),
+        "agendas_waiting": sum(s.get("agendas_waiting", 0) for s in summaries),
+        "waiting_newest": max(newest) if newest else None,
+        "errors": [e for s in summaries for e in s["errors"]],
+    }
+    save_json(meetings_dir(data_dir) / STATUS_FILE, status)
+    return status
 
 
 if __name__ == "__main__":
