@@ -1349,9 +1349,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         key=lambda b: b["name"].lower(),
     )
     week_end = (today + timedelta(days=7)).isoformat()
-    # Meetings whose minutes record decisions, newest first. Minutes that turned
-    # out to be another document (an agenda filed as minutes) are left out.
-    decided = [m for m in past if m["decisions"]["decided"] or m["decisions"]["recommended"]]
+    # Meetings whose minutes record decisions, newest first.
+    decided = recorded_decisions(past)
     return {
         "all": meetings,
         # The corrections not shown (apply_corrections(), correct_summaries()), for the build to report.
@@ -2416,10 +2415,26 @@ PAST_PAGE = "meetings/past/index.html"
 PAST_MONTHS = 12
 
 
+def recorded_decisions(meetings: list[dict]) -> list[dict]:
+    """The meetings whose minutes record decisions or recommendations, in their order. Minutes that turned out to
+    be another document (an agenda filed as minutes) record none."""
+    return [m for m in meetings if m["decisions"]["decided"] or m["decisions"]["recommended"]]
+
+
+def add_months(month: str, n: int) -> str:
+    """The first day (YYYY-MM-01) of the month n months after the one a date (YYYY-MM-DD) is in."""
+    months = int(month[:4]) * 12 + int(month[5:7]) - 1 + n
+    return f"{months // 12:04d}-{months % 12 + 1:02d}-01"
+
+
 def past_cutoff(today: date) -> str:
     """The first day (YYYY-MM-DD) of the earliest month the past meetings page keeps (PAST_MONTHS)."""
-    months = today.year * 12 + today.month - 1 - (PAST_MONTHS - 1)
-    return f"{months // 12:04d}-{months % 12 + 1:02d}-01"
+    return add_months(today.isoformat(), 1 - PAST_MONTHS)
+
+
+def moved_off(month: str) -> str:
+    """The day a month (YYYY-MM-DD, any day of it) moves from the past meetings page to its year's page."""
+    return add_months(month, PAST_MONTHS)
 
 
 def past_pages(meetings: dict, today: date) -> dict:
@@ -2439,7 +2454,7 @@ def past_context(split: dict, year: str | None) -> dict:
     year with its months (YYYY-MM-01), newest first, for the links to their pages}."""
     shown = dict(split["years"]).get(year, []) if year else split["recent"]
     return {"year": year, "meetings": shown,
-            "decided": [m for m in shown if m["decisions"]["decided"] or m["decisions"]["recommended"]],
+            "decided": recorded_decisions(shown),
             "years": [(y, [month for month, _items in group_by(items, "month")]) for y, items in split["years"]]}
 
 
@@ -2466,9 +2481,15 @@ def past_year_pages(pages: LanguagePages) -> None:
     """Each earlier year's past meetings, on a page of its own (PAST_PAGE, PAST_MONTHS), where the town has the
     past meetings page."""
     split = past_pages(pages.meetings, pages.today)
+    if not split["years"]:
+        return
+    # The list of years, on every year's page, last changed when the newest year's first month moved.
+    years_listed = moved_off(split["years"][0][1][-1]["date"])
     for year, items in split["years"]:
-        pages.render(PAST_PAGE, f"/meetings/past/{year}/", lastmod=max(pages.changed[id(m)] for m in items),
-                     past=past_context(split, year))
+        # A year's page changes when one of its meetings does, when its newest month moves onto it, and when
+        # the list of years does.
+        lastmod = max(max(pages.changed[id(m)] for m in items), moved_off(items[0]["date"]), years_listed)
+        pages.render(PAST_PAGE, f"/meetings/past/{year}/", lastmod=lastmod, past=past_context(split, year))
 
 
 def moved_pages(pages: LanguagePages) -> None:

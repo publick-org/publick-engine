@@ -96,3 +96,25 @@ def test_each_source_of_minutes_gives_its_own_note():
         ("https://schools.example/board", "2026-03-01")]
     assert notes[2]["listing"] == "school district's meeting portal" and "%(listing)s" in notes[2]["note"]
     assert meeting_sources.minutes_sources({"meetings": {"civicplus": {}}}) == []
+
+
+def test_every_reader_of_linked_minutes_has_a_note():
+    """Each of the city's readers whose minutes are read (fetch_minutes.LINKED), and [archive], says on the past
+    meetings page where its minutes come from: a new one needs its entry in CITY_SOURCES."""
+    from pipeline.fetch_minutes import LINKED
+    assert {s.key for s in meeting_sources.CITY_SOURCES} == {f"meetings.{t}" for t in LINKED.values()} | {"archive"}
+
+
+def test_a_source_whose_minutes_are_elsewhere_has_no_note():
+    """A school table whose board posts its minutes elsewhere (minutes = false) gives no note, as it carries none."""
+    table = {"page_url": "https://schools.example/board", "since": "2026-03-01", "source_name": "Schools"}
+    assert meeting_sources.minutes_sources({"diligent_meetings": table})
+    assert not meeting_sources.minutes_sources({"diligent_meetings": {**table, "minutes": False}})
+
+
+def test_the_drive_note_names_its_board():
+    """The Google Drive source's note names the board its folders are for, or else who posts them."""
+    table = {"page_url": "https://schools.example/", "since": "2026-01-01", "source_name": "Lewiston Public Schools"}
+    [note] = meeting_sources.minutes_sources({"drive_meetings": {**table, "body": "School Committee"}})
+    assert note["name"] == "School Committee" and "%(name)s website" in note["note"]
+    assert meeting_sources.minutes_sources({"drive_meetings": table})[0]["name"] == "Lewiston Public Schools"

@@ -4514,6 +4514,13 @@ msgstr "En %(year)s"
 msgid "In %(year)s the city's assessed values were %(ratio)s%% of market value."
 msgstr "En %(year)s, los valores tasados de la ciudad eran el %(ratio)s%% del valor de mercado."
 
+#. the start of a year's past meetings page's description in search results; %(year)s is the year and
+#. %(decisions)s the titles of some of its main decisions, separated by semicolons.
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "In %(year)s: %(decisions)s."
+msgstr "En %(year)s: %(decisions)s."
+
 #: site/pages/housing/index.html
 msgid "In buildings of 5+"
 msgstr "En edificios de 5 o más"
@@ -5016,6 +5023,11 @@ msgstr "Principal"
 #: site/templates/macros.html
 msgid "Main decisions first"
 msgstr "Primero las decisiones principales"
+
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "Main decisions in %(year)s"
+msgstr "Las principales decisiones de %(year)s"
 
 #: site/states/me/budget.html
 msgid ""
@@ -5751,6 +5763,12 @@ msgid "No meetings take place this week"
 msgstr ""
 
 #: site/pages/meetings/past/index.html
+msgid "No meetings were held in the last twelve months. Each earlier year's are on its own page, below."
+msgstr ""
+"No hubo reuniones en los últimos doce meses. Las de cada año anterior están en su propia página, "
+"abajo."
+
+#: site/pages/meetings/past/index.html
 msgid "No past meetings have been recorded yet. This list fills in as meetings take place."
 msgstr ""
 "Todavía no se ha registrado ninguna reunión pasada. Esta lista se irá llenando a medida que se "
@@ -6090,6 +6108,10 @@ msgstr "Otros puntos"
 #: pipeline/states/ma/housing.py
 msgid "Other residential"
 msgstr "Otras residenciales"
+
+#: site/pages/meetings/past/index.html
+msgid "Other years"
+msgstr "Otros años"
 
 #: site/pages/data/index.html
 msgid "Our correction of the city's listing, with the reason, the evidence, and the day it was checked."
@@ -10373,8 +10395,8 @@ msgstr "en el <a href=\"%(url)s\">%(listing)s</a>"
 
 #: pipeline/meeting_sources.py
 #, python-format
-msgid "on the <a href=\"%(url)s\">School Committee website</a>"
-msgstr "en el <a href=\"%(url)s\">sitio web del Comité Escolar</a>"
+msgid "on the <a href=\"%(url)s\">%(name)s website</a>"
+msgstr "en el <a href=\"%(url)s\">sitio web de %(name)s</a>"
 
 #: pipeline/meeting_sources.py
 #, python-format
