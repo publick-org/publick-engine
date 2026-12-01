@@ -34,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import sharpschool
+from pipeline import identity, sharpschool, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
@@ -92,10 +92,23 @@ def read_library(client, settings: dict) -> list[dict]:
     return every
 
 
-def board_meeting(store: dict, body: str, day: str) -> dict | None:
-    """The board's recorded meeting that day, the one these minutes recorded first."""
-    found = [m for m in store.values() if m["date"] == day and slugify(m["body"]) == slugify(body)]
-    return next((m for m in found if m.get("source") == sharpschool.SOURCE), found[0] if found else None)
+def board_meeting(store: dict, body: str, day: str, special: bool, town: str = "") -> dict | None:
+    """The board's recorded meeting that day (its name compared as identity.board_key does, so a calendar's
+    "Needham School Committee" is the School Committee): only a special one for a special meeting's agenda, a
+    regular one first for a regular meeting's, and the one these minutes recorded before another source's
+    listing."""
+    key = identity.board_key(body, town)
+    found = [m for m in store.values() if m["date"] == day and identity.board_key(m["body"], town) == key]
+    # A special meeting's agenda goes only with a special meeting; a regular one's with either.
+    found = [m for m in found if bool(m.get("special")) == special] or ([] if special else found)
+    found.sort(key=lambda m: (m.get("source") != sharpschool.SOURCE, m["id"]))
+    return found[0] if found else None
+
+
+def another_sources_file(meeting: dict, settings: dict) -> bool:
+    """Whether the meeting has an agenda file from another source (the city's): the district's isn't a revision
+    of it."""
+    return any(not a.get("from_page") and a.get("posted_by") != settings["source_name"] for a in meeting.get("agendas", []))
 
 
 def save_minutes(client, meeting: dict, found: dict, storage, settings: dict, stamp: str, counts: dict,
@@ -106,9 +119,8 @@ def save_minutes(client, meeting: dict, found: dict, storage, settings: dict, st
     latest = docs[-1] if docs else None
     if latest and latest["source_url"] == found["url"] and latest.get("posted") == found["changed"]:
         return
-    content = client.get(found["url"]).content
-    if not content.startswith(b"%PDF"):
-        raise FetchError(f"{found['url']} ({found['name']}): not a PDF")
+    # A Word (.docx) file is saved as a PDF of its text (pipeline/wordfile.py); anything else is an error.
+    content, converted = wordfile.as_pdf(client.get(found["url"]).content, f"{found['url']} ({found['name']})")
     sha = hashlib.sha256(content).hexdigest()
     if latest and latest["sha256"] == sha:
         # Changed in the library, or posted again, with the same content: remember it, so it isn't downloaded again.
@@ -129,6 +141,7 @@ def save_minutes(client, meeting: dict, found: dict, storage, settings: dict, st
         "posted_by": settings["source_name"],
         "posted_on": f"the {settings['source_name']} website",
         "fetched_at": stamp,
+        **({"converted_from": converted} if converted else {}),
     }
     if latest and not latest.get("from_page"):
         record_change(meeting, "minutes" if field == "minutes" else "agenda", latest["id"], doc_id, stamp)
@@ -175,33 +188,43 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         except FetchError as e:
             errors.append(str(e))
 
-    agenda_count = 0
+    agenda_count, not_agendas = 0, []
     if settings.get("agendas_url"):
-        library = read_library(client, {**settings, "page_url": settings["agendas_url"]})
-        agendas, also = sharpschool.agenda_files(library, settings, timezone_name)
-        unrecognized += also
+        # A library that can't be read is an error of the run's, which keeps the minutes it saved.
+        try:
+            library = read_library(client, {**settings, "page_url": settings["agendas_url"]})
+        except FetchError as e:
+            errors.append(f"agendas: {e}")
+            library = []
+        agendas, not_agendas = sharpschool.agenda_files(library, settings, timezone_name)
         agendas = [a for a in agendas if a["date"] >= since]
         agenda_count = len(agendas)
+        town = config.get("town", {}).get("name", "")
+        tried = 0
         for item in sorted(agendas, key=lambda a: a["date"], reverse=True):
-            meeting = board_meeting(store, settings["body"], item["date"])
+            meeting = board_meeting(store, settings["body"], item["date"], item["special"], town)
+            if meeting and (another_sources_file(meeting, settings) or any(
+                    a.get("source_url") == item["url"] and a.get("posted") == item["changed"]
+                    for a in meeting.get("agendas", []))):
+                continue
+            # Downloads, saved or not (a file that isn't a PDF or Word file fails every time), count to the limit.
+            if counts["added"] + counts["changed"] + tried >= limit:
+                waiting.add(item["date"])
+                continue
             if meeting is None:
                 found = {"date": item["date"], "kind": "Special Meeting" if item["special"] else "Meeting",
                          "start_time": None}
                 meeting = new_meeting(store, found, settings, stamp)
                 merge(meeting, {"special": item["special"], "title": title_for(settings["body"], item["special"]),
-                                "listed": True}, stamp, track=False)
+                                "source_url": settings["agendas_url"], "listed": True}, stamp, track=False)
                 meeting["last_seen"] = stamp
                 created += 1
-            if meeting.get("agendas") and meeting["agendas"][-1].get("source_url") == item["url"] \
-                    and meeting["agendas"][-1].get("posted") == item["changed"]:
-                continue
-            if counts["added"] + counts["changed"] >= limit:
-                waiting.add(item["date"])
-                continue
+            before = counts["added"] + counts["changed"]
             try:
                 save_minutes(client, meeting, item, storage, settings, stamp, counts, field="agendas")
             except FetchError as e:
                 errors.append(str(e))
+            tried += counts["added"] + counts["changed"] == before
 
     save_store(data_dir, store, config)
     status_path = meetings_dir(data_dir) / STATUS_FILE
@@ -217,6 +240,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         # Files that aren't a meeting's minutes by their names: a date first, and "Minutes".
         "unrecognized": sorted(set(unrecognized)),
+        # Files in the agendas library that aren't an agenda by their names: a date, and "Agenda".
+        "not_agendas": sorted(set(not_agendas)),
         "new_unrecognized": sorted(set(unrecognized) - set(reported)),
         "errors": errors,
     }

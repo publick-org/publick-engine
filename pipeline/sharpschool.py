@@ -119,23 +119,26 @@ def parse_name(name: str) -> dict | None:
 AGENDA = re.compile(r"\bagenda\b", re.I)
 # The number a clerk puts first to order a folder's files: "0_SC Agenda 7-13-26".
 ORDER_NUMBER = re.compile(r"^\d+_")
+# An agenda's supporting papers, or a closed session's: not the meeting's own agenda.
+NOT_THE_AGENDA = re.compile(r"\b(?:packet|executive session)\b", re.I)
 
 
 def parse_agenda_name(name: str) -> dict | None:
     """An agenda file's meeting from its name, which says "agenda" and gives the date anywhere:
     'November 17, 2026 School Committee Meeting Agenda', 'SC Agenda 7-28-26', '0_SC Agenda 7-13-26',
-    'SC Special Joint Hybrid Meeting Agenda 6-10-25' -> {"date": "2025-06-10", "special": True}. None for a
-    name without both."""
-    name = ORDER_NUMBER.sub("", name)
-    found = dates.find_dates(name) if AGENDA.search(name) else []
+    'SC_Agenda_11-17-26', 'SC Special Joint Hybrid Meeting Agenda 6-10-25' -> {"date": "2025-06-10",
+    "special": True}. With two dates ("Revised 11/14/26 Agenda for November 17, 2026"), the later is the
+    meeting's. None for a name without both, or for a packet's or an executive session's."""
+    name = ORDER_NUMBER.sub("", name).replace("_", " ")
+    found = dates.find_dates(name) if AGENDA.search(name) and not NOT_THE_AGENDA.search(name) else []
     if not found:
         return None
-    return {"date": found[0].day.isoformat(), "special": "special" in words(name).split()}
+    return {"date": max(f.day for f in found).isoformat(), "special": "special" in words(name).split()}
 
 
 def agenda_files(found: list[dict], settings: dict, timezone_name: str) -> tuple[list[dict], list[str]]:
-    """The agendas among a library's items, the newest change for a day posted twice, and the names of
-    files that aren't any meeting's agenda."""
+    """The agendas among a library's items, the newest change for a meeting posted twice (by its day, and
+    whether it's special), and the names of files that aren't any meeting's agenda."""
     exclude = settings.get("exclude_pattern")
     agendas, unrecognized = {}, []
     for item in found:
@@ -150,8 +153,9 @@ def agenda_files(found: list[dict], settings: dict, timezone_name: str) -> tuple
             continue
         entry = {**meeting, "name": name, "item_id": item.get("ItemId"), "url": item["DownloadLink"],
                  "extension": str(item.get("Extension") or "").lower(), "changed": changed(item, timezone_name)}
-        if meeting["date"] not in agendas or entry["changed"] > agendas[meeting["date"]]["changed"]:
-            agendas[meeting["date"]] = entry
+        key = (meeting["date"], meeting["special"])
+        if key not in agendas or entry["changed"] > agendas[key]["changed"]:
+            agendas[key] = entry
     return list(agendas.values()), unrecognized
 
 
