@@ -292,6 +292,28 @@ def is_zoom_link(url: str) -> bool:
 AGENDA_CENTER_LINK = re.compile(r"/AgendaCenter/.*_\d{8}-(\d+)$", re.I)
 
 
+DESCRIPTION = re.compile(r'<div[^>]*itemprop="description"[^>]*>', re.I)
+DIV_TAG = re.compile(r"<(/?)div\b[^>]*>", re.I)
+LINE_BREAK = re.compile(r"<br\s*/?>|</(?:p|li|h\d|tr|div)>", re.I)
+
+
+def description_lines(page: str) -> list[str]:
+    """The text of an event page's description (the older calendar's itemprop="description"), a line for each
+    paragraph, line break or list item, with its markup and spacing taken out: where a town types the meeting's
+    agenda. The block's own divs are matched, so a div inside it doesn't end it early."""
+    opening = DESCRIPTION.search(page)
+    if not opening:
+        return []
+    depth, end = 1, len(page)
+    for tag in DIV_TAG.finditer(page, opening.end()):
+        depth += -1 if tag.group(1) else 1
+        if depth == 0:
+            end = tag.start()
+            break
+    text = html.unescape(re.sub(r"<[^>]+>", " ", LINE_BREAK.sub("\n", page[opening.end():end])))
+    return [line for line in (re.sub(r"\s+", " ", raw).strip() for raw in text.split("\n")) if line]
+
+
 def parse_event_page(page: str, base_url: str) -> dict:
     """Pull structured details from an event's page: Calendar.aspx?EID=..., or the newer calendar's
     /m/calendar/event/detail/..."""
@@ -308,6 +330,10 @@ def parse_event_page(page: str, base_url: str) -> dict:
         center = AGENDA_CENTER_LINK.search(url)
         if center:
             details["agenda_center_id"] = center.group(1)
+
+    text = description_lines(page)
+    if text:
+        details["description"] = text
 
     start = re.search(r'itemprop="startDate"[^>]*>\s*([0-9T:\-]+)\s*<', page)
     if start:

@@ -247,3 +247,86 @@ def test_site_says_where_the_minutes_come_from(springfield_site):
     page = (springfield_site / "meetings" / "2026-09-10-school-committee" / "index.html").read_text()
     assert "Springfield Public Schools website" in page and "GetFile.ashx?key=9UzKDsC9" in page
     assert "Minutes posted on the Springfield Public Schools website" in page
+
+
+# ---- Agendas from a second library (agendas_url) ---------------------------------------
+
+AGENDAS = "https://www.springfieldpublicschools.com/school_committee/agendas"
+
+
+def agenda_item(name: str, item_id: int, millis: int) -> dict:
+    item = copy.deepcopy(items("2026")[0])
+    item.update(Name=name, Title=name, ItemId=item_id, ModifiedDate=f"/Date({millis})/",
+                DownloadLink=f"https://www.springfieldpublicschools.com/common/pages/GetFile.ashx?key=agenda{item_id}")
+    return item
+
+
+class FakeLibraries(FakeLibrary):
+    """The minutes library, and an agendas library of one folder, 5550001."""
+
+    def __init__(self, agendas: list[dict]):
+        super().__init__()
+        self.folders["5550001"] = {"d": {"DataObject": agendas}}
+
+    def get(self, url):
+        if url == AGENDAS:
+            self.urls.append(url)
+            page = (FIXTURES / "sharpschool_page.html").read_text().replace("1099587", "5550001")
+            return FakeResponse(page.encode())
+        return super().get(url)
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("November 17, 2026 School Committee Meeting Agenda", {"date": "2026-11-17", "special": False}),
+    ("SC Agenda 7-28-26", {"date": "2026-07-28", "special": False}),
+    ("0_SC Agenda 7-13-26", {"date": "2026-07-13", "special": False}),
+    ("4_SC Special Joint Hybrid Meeting Agenda 6-10-25", {"date": "2025-06-10", "special": True}),
+    ("2026 Budget Presentation", None),
+    ("SC Agenda", None),
+])
+def test_an_agendas_meeting_from_its_name(name, expected):
+    assert sharpschool.parse_agenda_name(name) == expected
+
+
+def test_agendas_are_saved_with_their_meetings(config, tmp_path):
+    config["sharpschool_meetings"]["agendas_url"] = AGENDAS
+    agendas = [
+        agenda_item("September 10, 2026 School Committee Meeting Agenda", 9001, 1788900000000),
+        # An upcoming meeting, with no minutes yet.
+        agenda_item("SC Agenda 11-5-26", 9002, 1793800000000),
+        # Posted again, changed: the newer is the day's.
+        agenda_item("SC Agenda 11-5-26 revised", 9003, 1793900000000),
+        agenda_item("Budget presentation", 9004, 1793900000000),
+        agenda_item("SC Agenda 6-1-25", 9005, 1748700000000),  # before `since`
+    ]
+    status = fetch_sharpschool_meetings.run(config, FakeLibraries(agendas), tmp_path, now=NOW)
+    assert status["errors"] == [] and status["agendas_listed"] == 2
+    assert "Budget presentation" in status["unrecognized"]
+    store = load(tmp_path)
+    september = next(m for m in store.values() if m["date"] == "2026-09-10")
+    assert september["minutes"] and september["agendas"][0]["original_filename"].startswith("September 10, 2026")
+    upcoming = next(m for m in store.values() if m["date"] == "2026-11-05")
+    assert upcoming["source"] == "sharpschool" and upcoming["listed"] and upcoming["title"] == "School Committee Meeting"
+    assert [a["title"] for a in upcoming["agendas"]] == ["SC Agenda 11-5-26 revised"]
+    assert (tmp_path / "meetings" / "agendas" / upcoming["agendas"][0]["file"]).exists()
+    # A second run downloads nothing again.
+    client = FakeLibraries(agendas)
+    again = fetch_sharpschool_meetings.run(config, client, tmp_path, now=NOW)
+    assert again["documents_added"] == again["documents_changed"] == 0
+    assert not any("agenda90" in u for u in client.urls)
+
+
+def test_a_files_agenda_takes_a_typed_agendas_place(config, tmp_path):
+    """The town calendar's listing with the agenda typed into its page gets the district's file, not as a revision."""
+    config["sharpschool_meetings"]["agendas_url"] = AGENDAS
+    (tmp_path / "meetings").mkdir(parents=True)
+    listing = {"id": "27900", "source": "calendar", "date": "2026-11-05", "body": "School Committee", "title": "School Committee",
+               "slug": "2026-11-05-school-committee", "status": "scheduled", "listed": True, "start_time": "19:00",
+               "agendas": [{"id": "page-27900-aaaa", "from_page": True, "source_url": "https://x/Calendar.aspx?EID=27900",
+                            "file": "page-27900-aaaa.pdf", "sha256": "0", "bytes": 1, "fetched_at": "2026-11-01T00:00:00"}]}
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps({"27900": listing}))
+    fetch_sharpschool_meetings.run(config, FakeLibraries([agenda_item("SC Agenda 11-5-26", 9002, 1793800000000)]),
+                                   tmp_path, now=NOW)
+    meeting = load(tmp_path)["27900"]
+    assert [a.get("from_page", False) for a in meeting["agendas"]] == [True, False]
+    assert not meeting.get("history")

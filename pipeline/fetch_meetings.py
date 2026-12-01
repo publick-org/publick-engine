@@ -360,7 +360,9 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     filename = re.search(r'filename="?([^";]+)', disposition)
     name = f"{doc_id}.pdf"
     storage.put("agendas", name, content)
-    if agendas:
+    # The agenda posted as a file, after the same agenda typed into the meeting's page (save_page_agenda), takes
+    # its place as the latest without being a revision of it.
+    if agendas and not all(a.get("from_page") for a in agendas):
         record_change(meeting, "agenda", agendas[-1]["id"], doc_id, now)
     agendas.append({
         "id": doc_id,
@@ -374,6 +376,41 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
         "fetched_at": now,
         **({"converted_from": converted} if converted else {}),
     })
+
+
+# An event page's description is a meeting's agenda when it says so and has more to it than a line or two.
+AGENDA_WORD = re.compile(r"\bagenda\b", re.I)
+PAGE_AGENDA_LINES = 3
+PAGE_AGENDA_CHARS = 100
+
+
+def page_agenda(lines: list[str]) -> bool:
+    return (len(lines) >= PAGE_AGENDA_LINES and sum(len(line) for line in lines) >= PAGE_AGENDA_CHARS
+            and bool(AGENDA_WORD.search(" ".join(lines))))
+
+
+def save_page_agenda(meeting: dict, lines: list[str], page_url: str, storage, now: str) -> bool:
+    """Save the agenda typed into a CivicPlus calendar event's page (its description) as a PDF of its lines,
+    for a town whose boards post their agendas that way ([meetings.civicplus] agenda_text): when the page links
+    no agenda file, the meeting has no agenda saved from a file,
+    and the text says it's an agenda (page_agenda). Saved again, as a new version recorded in the meeting's
+    history, when the text changes. Returns whether it saved one."""
+    agendas = meeting.setdefault("agendas", [])
+    if not page_agenda(lines) or any(not a.get("from_page") for a in agendas):
+        return False
+    content = wordfile.text_pdf(lines, "Publick (from the agenda on a city web page)")
+    latest = agendas[-1] if agendas else None
+    if wordfile.unchanged(latest, content, "html", storage, "agendas"):
+        return False
+    sha = hashlib.sha256(content).hexdigest()
+    doc_id = f"page-{meeting['id']}-{sha[:8]}"
+    storage.put("agendas", f"{doc_id}.pdf", content)
+    if latest:
+        record_change(meeting, "agenda", latest["id"], doc_id, now)
+    agendas.append({"id": doc_id, "from_page": True, "source_url": page_url, "file": f"{doc_id}.pdf",
+                    "original_filename": None, "sha256": sha, "bytes": len(content), "has_text": pdf_has_text(content),
+                    "fetched_at": now, "converted_from": "html"})
+    return True
 
 
 def adopt_drive_meeting(store: dict, event: dict) -> dict | None:
@@ -555,6 +592,15 @@ def civicplus_list_calendar(config: dict) -> Calendar:
         merge(meeting, {k: found[k] for k in ("remote_url",) if found.get(k)}, stamp, track=True)
         page_address(meeting, found, stamp)
         fetch_agenda(client, meeting, found, storage, stamp, recheck=True)
+        if settings.get("agenda_text") and not found.get("agenda_url"):
+            save_page_agenda(meeting, found.get("description", []), meeting["source_url"], storage, stamp)
+
+    def text_past_link(client, meeting, storage, stamp):
+        """A past meeting's page, read once (PAST_LINK_DAYS) for the agenda typed into it: a meeting recorded
+        before agenda_text was set, or listed only after it was held."""
+        found = civicplus.parse_event_page(client.get(meeting["source_url"]).text, base_url)
+        if not found.get("agenda_url"):
+            save_page_agenda(meeting, found.get("description", []), meeting["source_url"], storage, stamp)
 
     def read_link(client, meeting, stamp):
         """The page of a meeting in a town with an Agenda Center: its address, and the listing its agenda link names."""
@@ -595,7 +641,8 @@ def civicplus_list_calendar(config: dict) -> Calendar:
     if "agenda_center" in source:
         return Calendar("city calendar", events, owns, agenda_link, wants_link, civicplus_title_body,
                         past_link=past_link)
-    return Calendar("city calendar", events, owns, details, title_body=civicplus_title_body)
+    return Calendar("city calendar", events, owns, details, title_body=civicplus_title_body,
+                    past_link=text_past_link if settings.get("agenda_text") else None)
 
 
 def agenda_center_calendar(config: dict) -> Calendar:
