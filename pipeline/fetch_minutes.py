@@ -384,7 +384,7 @@ def main() -> int:
             last = last if isinstance(last, dict) else {}
             waiting = last.get("agendas_waiting") if isinstance(last.get("agendas_waiting"), int) else 0
             summaries.append({"agendas_waiting": waiting, "waiting_newest": last.get("agendas_newest") if waiting else None,
-                              "errors": [f"Archive Center could not be fetched: {e}"]})
+                              "incomplete": True, "errors": [f"Archive Center could not be fetched: {e}"]})
     if linked:
         summaries.append(run_linked(config, client, args.data))
     write_status(args.data, summaries)
@@ -410,6 +410,8 @@ def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = N
         # The agendas' own, kept for a run whose Archive Center can't be fetched.
         "agendas_newest": max((s["waiting_newest"] for s in summaries if s.get("agendas_waiting") and s.get("waiting_newest")),
                               default=None),
+        # False when a source couldn't be read at all: its count is the last run's, not this one's.
+        "complete": not any(s.get("incomplete") for s in summaries),
         "errors": [e for s in summaries for e in s["errors"]],
     }
     save_json(meetings_dir(data_dir) / STATUS_FILE, status)

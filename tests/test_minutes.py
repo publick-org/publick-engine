@@ -365,7 +365,7 @@ def test_a_failed_archive_keeps_its_agendas_waiting_and_still_reads_the_linked_s
     saved = json.loads(status.read_text())
     # The agendas' own newest date, not the minutes' that are no longer waiting.
     assert saved["agendas_waiting"] == 4 and saved["minutes_waiting"] == 0 and saved["waiting_newest"] == "2026-08-01"
-    assert "503" in saved["errors"][0]
+    assert "503" in saved["errors"][0] and saved["complete"] is False
 
     # A status file that can't be read counts nothing, and the run still goes on.
     status.write_text("not json")
