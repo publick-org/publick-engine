@@ -77,3 +77,22 @@ def test_no_list_of_sources_is_kept_by_hand_outside_the_list():
         text = Path(module.__file__).read_text()
         named = set(re.findall(r'"(\w+_meetings)"', text)) & set(meeting_sources.TABLES)
         assert len(named) <= 2, f"{module.__name__} names {sorted(named)}: read them from pipeline/meeting_sources.py"
+
+
+def test_each_source_of_minutes_gives_its_own_note():
+    """The past meetings page's note on where the minutes come from is each source's own (minutes_sources): the
+    city's readers first, then the other sources with documents; a source that only dates meetings has none."""
+    config = {
+        "meetings": {"base_url": "https://city.example/", "legistar": {"client": "examplecity", "since": "2026-01-01"},
+                     "civicplus": {}},
+        "archive": {"index": "Archive.aspx", "minutes_since": "2026-02-01"},
+        "diligent_meetings": {"page_url": "https://schools.example/board", "since": "2026-03-01", "source_name": "Schools"},
+        "ical_meetings": {"page_url": "https://schools.example/calendar", "source_name": "Schools"},
+    }
+    notes = meeting_sources.minutes_sources(config)
+    assert [(n["url"], n["since"]) for n in notes] == [
+        ("https://city.example/Archive.aspx", "2026-02-01"),
+        ("https://examplecity.legistar.com/Calendar.aspx", "2026-01-01"),
+        ("https://schools.example/board", "2026-03-01")]
+    assert notes[2]["listing"] == "school district's meeting portal" and "%(listing)s" in notes[2]["note"]
+    assert meeting_sources.minutes_sources({"meetings": {"civicplus": {}}}) == []

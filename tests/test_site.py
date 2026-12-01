@@ -1324,6 +1324,44 @@ def test_decisions_fold_earlier_months(site_dir):
         assert all(int(n) > 0 for _, n in folded)
 
 
+def test_past_cutoff_keeps_twelve_months():
+    assert build_site.past_cutoff(date(2026, 11, 30)) == "2025-12-01"
+    assert build_site.past_cutoff(date(2027, 1, 1)) == "2026-02-01"
+    assert build_site.past_cutoff(date(2026, 12, 31)) == "2026-01-01"
+
+
+def test_earlier_years_have_their_own_pages(tmp_path):
+    """The past meetings page keeps the last twelve months; each earlier year's meetings are on a page of their own,
+    in the sitemap. Each month moved keeps its old anchor on the main page, as a link to it."""
+    from datetime import datetime
+
+    from conftest import DATA_DIR, SITE_DIR, TZ
+    out = tmp_path / "site"
+    build_site.build("gloucester", out, data_dir=DATA_DIR, now=datetime(2027, 8, 15, 7, 0, tzinfo=TZ))
+    main = (out / "meetings" / "past" / "index.html").read_text()
+    year = (out / "meetings" / "past" / "2026" / "index.html").read_text()
+    on_main = re.findall(r'<(?:h2|details class="expand month-fold") id="m-(\d{4}-\d{2})"', main)
+    on_year = re.findall(r'<details class="expand month-fold" id="m-(\d{4}-\d{2})"', year)
+    assert on_main and all(m >= "2026-09" for m in on_main)
+    assert on_year and all(m < "2026-09" for m in on_year) and on_year == sorted(on_year, reverse=True)
+    for month in on_year:
+        assert f'<a id="m-{month}" href="/meetings/past/2026/#m-{month}">' in main
+    assert "<h1>Past meetings in 2026</h1>" in year and '<a href="/meetings/past/">Latest months</a>' in year
+    assert 'id="m-' not in year.split('id="earlier-years"')[1]
+    assert '<li><a href="/meetings/past/">Past meetings</a></li>' in year.split('class="breadcrumb"')[1]
+    assert "/meetings/past/2026/</loc>" in (out / "sitemap.xml").read_text()
+    # Built at the fixture's own date, nothing has moved.
+    assert not (SITE_DIR / "meetings" / "past" / "2026").exists()
+    assert 'id="earlier-years"' not in (SITE_DIR / "meetings" / "past" / "index.html").read_text()
+
+
+def test_the_source_note_names_each_source_of_minutes(site_dir):
+    """The past meetings page says where the minutes come from, each source in its own words."""
+    page = (site_dir / "meetings" / "past" / "index.html").read_text()
+    notes = re.findall(r'<p class="source-note">(From minutes posted .*?)</p>', page, re.S)
+    assert len(notes) == 1 and notes[0].startswith("From minutes posted on the <a href=")
+
+
 def test_a_long_agenda_shows_its_first_items(tmp_path):
     """An agenda's items past ten are a tap away: the first eight, then "Show N more items"; ten or fewer are all
     shown. After a meeting whose decisions are shown, all of them are a tap away."""
