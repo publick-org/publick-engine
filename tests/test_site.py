@@ -1385,11 +1385,14 @@ def test_a_hearing_continued_to_a_later_meeting_isnt_one_held_at_this_meeting():
     assert not build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"]})
     assert build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"],
                                           "items": ["Public hearing on shopping cart regulations"] + gloucester["items"][1:]})
-    # A sentence of the summary that names a hearing not put off; "Continued public hearings on ..." is put off.
-    assert build_site.has_public_hearing({**gloucester, "summary": "Public hearing on the budget. Snow and ice."})
+    # The summary isn't read where the items say: it names the moved hearings too.
     assert not build_site.has_public_hearing({**gloucester, "summary": "Continued public hearings on shopping carts."})
-    # With items held back by the check, whose actions aren't known: any public hearing named, as before.
-    assert build_site.has_public_hearing({**gloucester, "not_shown": 1})
+    # With items held back by the check, whose actions aren't known: any public hearing named, as before, unless an item
+    # shown is put off (the agenda's own text names it).
+    assert not build_site.has_public_hearing({**gloucester, "not_shown": 1})
+    held_back = {**gloucester, "items": ["Snow and ice amortization"], "item_actions": ["vote"], "not_shown": 1}
+    assert build_site.has_public_hearing(held_back)
+    assert not build_site.has_public_hearing({**held_back, "not_shown": 0})
     assert build_site.has_public_hearing({**gloucester, "items": gloucester["items"][2:] + ["Rezoning 5 Main Street"],
                                           "item_actions": ["vote", "hearing"]})
     # Without the items' actions (an older summary, or none stated), any public hearing it names, as before.
