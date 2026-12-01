@@ -15,7 +15,7 @@ from fakes import FIXTURES
 
 from pipeline import absences, build_site, fetch_laserfiche_meetings, laserfiche
 from pipeline.config import load_config
-from pipeline.http import FetchError
+from pipeline.http import BrowserCheck, FetchError
 
 PORTAL = "https://portal.laserfiche.com/Portal/"
 SEARCH = "https://portal.laserfiche.com/Portal/SearchService.aspx/GetSearchListing"
@@ -502,14 +502,8 @@ def test_after_a_browser_check_the_towns_copies_are_saved_instead(config, tmp_pa
 
 
 def test_a_browser_check_on_the_search_stops_the_run(config, tmp_path):
-    with pytest.raises(fetch_laserfiche_meetings.Blocked, match="browser check"):
+    with pytest.raises(BrowserCheck, match="browser check"):
         fetch_laserfiche_meetings.run(config, FakePortal(search_checks=True), tmp_path, now=NOW)
-
-
-def test_the_clients_hook_stops_at_a_browser_check_before_it_is_taken_for_a_refusal():
-    with pytest.raises(fetch_laserfiche_meetings.Blocked):
-        fetch_laserfiche_meetings.stop_at_browser_check(browser_check(f"{PORTAL}ElectronicFile.aspx?docid=1"))
-    fetch_laserfiche_meetings.stop_at_browser_check(Response(b"%PDF-1.7"))
 
 
 def test_minutes_are_linked_or_awaited_on_the_towns_records_portal(config, tmp_path):

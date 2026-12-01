@@ -62,7 +62,7 @@ from pipeline.fetch_meetings import (
     load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
 )
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, HostLimiter, PoliteClient, is_browser_check
+from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient, is_browser_check
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "laserfiche_status.json"
@@ -85,16 +85,6 @@ REFUSED = (401, 403, 429)
 KINDS = ("agenda", "minutes")
 
 
-class Blocked(FetchError):
-    """The portal answered with a browser check: never read around one."""
-
-
-def stop_at_browser_check(response, *args, **kwargs):
-    """A response hook: a browser check raises Blocked, before the client takes it for a refusal."""
-    if is_browser_check(response):
-        raise Blocked(f"{response.url}: answered with a browser check", response.status_code)
-
-
 # ---- Listing ----------------------------------------------------------------------------
 
 def list_entries(client, settings: dict, name: str, cutoff: str, max_pages: int, start: int = 0
@@ -108,7 +98,7 @@ def list_entries(client, settings: dict, name: str, cutoff: str, max_pages: int,
         response = client.post_json(url, laserfiche.search_body(settings, name, start))
         pages += 1
         if is_browser_check(response):
-            raise Blocked(f"{url}: answered with a browser check", getattr(response, "status_code", None))
+            raise BrowserCheck(f"{url}: answered with a browser check", getattr(response, "status_code", None))
         try:
             page, returned, total = laserfiche.entries(response.json())
         except ValueError as e:
@@ -300,7 +290,7 @@ def save_file(client, meeting: dict, kind: str, entry_id: str, storage, settings
     url = copy or laserfiche.file_url(settings, entry_id)
     response = client.get(url)
     if is_browser_check(response):
-        raise Blocked(f"{url}: answered with a browser check", getattr(response, "status_code", None))
+        raise BrowserCheck(f"{url}: answered with a browser check", getattr(response, "status_code", None))
     content = response.content
     entry = meeting["entries"][entry_id]
     if not content.startswith(b"%PDF"):
@@ -348,7 +338,7 @@ def read_copies(client, settings: dict, errors: list) -> dict | None:
     for url in settings["copies_from"]:
         try:
             page = laserfiche.copies(client.get(url).text, url)
-        except FetchError as e:   # a browser check (Blocked) too: never worked around
+        except FetchError as e:   # a browser check (BrowserCheck) too: never worked around
             errors.append(f"{url}: {e}; its copies aren't read this run")
             continue
         for name, link in page["names"].items():
@@ -386,7 +376,7 @@ def save_documents(client, store: dict, config: dict, data_dir: Path, settings: 
             asked += 1
             try:
                 save_file(client, meeting, kind, entry_id, storage, settings, stamp, counts, copy)
-            except Blocked as e:
+            except BrowserCheck as e:
                 if copy:
                     copies_refused = True
                     errors.append(f"{e}: never worked around; the town's copies aren't read again this run")
@@ -423,9 +413,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     store = load_store(data_dir)
     status_path = meetings_dir(data_dir) / STATUS_FILE
     previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
-    session = getattr(client, "session", None)
-    if session is not None:
-        session.hooks["response"].append(stop_at_browser_check)
 
     seen = previous.get("newest_modified")
     cutoff = ((datetime.fromisoformat(seen) - OVERLAP).isoformat() if seen

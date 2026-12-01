@@ -26,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ from pathlib import Path
 
 from pipeline import cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
+from pipeline.http import BROWSER_CHECKS_ENV
 
 
 @dataclass(frozen=True)
@@ -115,15 +117,29 @@ def step_env(source: Source) -> dict:
     return {k: v for k, v in os.environ.items() if k not in SECRETS or k in source.secrets}
 
 
+# The addresses a step's browser-check error names; the rest are counted (all are in browser_check).
+SHOWN_CHECKS = 3
+
+
 def run_step(source: Source, town: str, timeout: float | None) -> dict:
+    """Run one step. A browser check it met (pipeline/http.py notes each) is its error, whether or not the
+    reader stopped at it: the site is asked to let the project in, never worked around."""
     started = time.monotonic()
-    try:
-        code = subprocess.run(command(source, town), env=step_env(source), timeout=timeout).returncode
-        error = None if code == 0 else f"exited with status {code}"
-    except subprocess.TimeoutExpired:
-        error = f"stopped after {timeout:g} seconds"
-    return {"name": source.name, "ok": error is None, "required": source.required,
-            "error": error, "seconds": round(time.monotonic() - started, 1)}
+    with tempfile.TemporaryDirectory() as folder:
+        noted = Path(folder) / "browser-checks"
+        try:
+            code = subprocess.run(command(source, town), env={**step_env(source), BROWSER_CHECKS_ENV: str(noted)},
+                                  timeout=timeout).returncode
+            error = None if code == 0 else f"exited with status {code}"
+        except subprocess.TimeoutExpired:
+            error = f"stopped after {timeout:g} seconds"
+        checked = sorted(set(noted.read_text(encoding="utf-8").splitlines()) - {""}) if noted.exists() else []
+    if checked:
+        shown = ", ".join(checked[:SHOWN_CHECKS]) + (f" and {len(checked) - SHOWN_CHECKS} more"
+                                                     if len(checked) > SHOWN_CHECKS else "")
+        error = f"answered with a browser check: {shown}" + (f"; {error}" if error else "")
+    return {"name": source.name, "ok": error is None, "required": source.required, "error": error,
+            "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {})}
 
 
 def run(town: str, sources: str = "all", timeout: float | None = None, config: dict | None = None,
