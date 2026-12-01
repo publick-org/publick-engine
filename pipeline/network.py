@@ -437,6 +437,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["fact_checks"] = fact_checks(town_dir / "data")
         result["recordings"] = recording_coverage(root, name)
         result["documents"] = document_coverage(root, name)
+        result["agendas"] = agenda_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
         count_watched(result, town_dir / "data", previous, name)
@@ -518,6 +519,19 @@ def document_coverage(root: Path, name: str) -> dict | None:
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: documents coverage not counted: {e}")
         return None
+
+
+def agenda_coverage(root: Path, name: str) -> dict:
+    """Whether the town's recent meetings have their agendas (pipeline/launch_check.py), for a new town's first
+    fetches (the network's add-town.yml), which read it from the run record. When it can't be counted, the run
+    goes on, and the record says why ("error"), so the first fetches don't take it for an engine without the
+    check."""
+    from pipeline import launch_check
+    try:
+        return launch_check.town_record(root / TOWNS / name / "data", town_config(root, name))
+    except Exception as e:  # a check for the first fetches; never a reason for the town's run to fail
+        print(f"::warning::{name}: agenda coverage not counted: {e}")
+        return {"checked": False, "ok": False, "error": str(e) or type(e).__name__}
 
 
 def officials_leads(data: Path) -> dict | None:

@@ -472,11 +472,12 @@ def test_checks_run_in_a_copy_and_leave_data_empty(tmp_path, network):
 
     new_town.run_checks(town, out, full=False, runner=runner)
     assert [c["name"] for c in town.checks] == ["Build with no data", "Fetch meetings (four weeks)", "Build with meetings",
-                                               "Site checks", "Meetings shown as one", "Share image"]
+                                               "Site checks", "Agendas", "Meetings shown as one", "Share image"]
     assert all(c["ok"] for c in town.checks) and town.site["boards"] == Counter({"City Council": 1})
     site_checks = next(c for c in commands if "pytest" in c[0])
     assert "not test_nothing_left_to_fill_in" in site_checks[0] and site_checks[2]["DOCUMENTS_LOCAL"] == "1"
-    assert all(c[1] != out for c in commands[:5]) and commands[5][2]["PUBLICK_TOWN_DIR"] == str(out.resolve())
+    assert ["pipeline.launch_check" in c[0] for c in commands].index(True) == 4
+    assert all(c[1] != out for c in commands[:6]) and commands[6][2]["PUBLICK_TOWN_DIR"] == str(out.resolve())
     assert sorted(p.name for p in (out / "data").rglob("*") if p.is_file()) == ["beverly-precincts-2022.geojson"]
     assert "2026-01-01" in (out / "config" / "beverly.toml").read_text()
 
@@ -788,3 +789,9 @@ def test_helper_reads_an_archive_centers_agendas(tmp_path, network):
     town, out, code = beverly(tmp_path, network, pages)
     archive = tomllib.loads((out / "config" / "beverly.toml").read_text())["archive"]
     assert archive["index"] == "Archive.aspx" and archive["agendas_since"] == archive["minutes_since"]
+    # Its checks fetch the Archive Center's agendas before checking that meetings have them.
+    commands = []
+    new_town.run_checks(town, out, full=False, runner=lambda command, cwd, env, **kw: commands.append(command) or type(
+        "Done", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    names = [c["name"] for c in town.checks]
+    assert names.index("Fetch Archive Center agendas and minutes") < names.index("Agendas")

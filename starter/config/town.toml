@@ -73,6 +73,10 @@ status = "live"
 # [meetings]
 # base_url = "https://www.example.gov"
 # calendar_feed = "RSSFeed.aspx?ModID=58&CID=All-calendar.xml"
+# The share of the meetings held lately that must have an agenda for the town
+# to launch (pipeline/launch_check.py); lower only where its boards don't post
+# them online, with a comment saying which.
+# min_agenda_share = 0.7
 #
 # [archive]
 # index = "Archive.aspx"

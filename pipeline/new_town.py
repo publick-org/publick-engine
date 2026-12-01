@@ -56,8 +56,9 @@ leaves the rest marked for a person:
    weekly digest at launch, with the network's signup settings.
 6. Checks, in a copy of the folder, so the town's data/ stays empty: build
    with no data, fetch a few weeks of meetings (--full: everything from
-   `since`), build again, run the site checks, and list the meetings shown as
-   one (pipeline.listings).
+   `since`), build again, run the site checks, check that the meetings held
+   lately have their agendas (pipeline.launch_check), and list the meetings
+   shown as one (pipeline.listings).
 
 Everything left for a person is a comment starting "# To fill in:" in the
 config. The report lists each one, with what was found and where each answer
@@ -83,6 +84,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -1603,11 +1605,18 @@ def run_checks(town: NewTown, folder: Path, full: bool, runner=subprocess.run) -
     # Everything but the check that nothing is left to fill in: the report lists what is.
     pytest = [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(ENGINE_DIR / "site_checks"),
               "-k", "not test_nothing_left_to_fill_in"]
+    # An Archive Center's agendas are saved by fetch_minutes, so the agendas are checked after it.
+    archive = tomllib.loads((work / "config" / f"{town.slug}.toml").read_text(encoding="utf-8")).get("archive", {})
     steps = [
         ("Build with no data", [python, "-m", "pipeline.build_site", "--out", site, "--no-share-cards"]),
         ("Fetch meetings" + ("" if full else " (four weeks)"), [python, "-m", "pipeline.fetch_meetings"]),
+        *([("Fetch Archive Center agendas and minutes", [python, "-m", "pipeline.fetch_minutes"])]
+          if archive.get("agendas_since") else []),
         ("Build with meetings", [python, "-m", "pipeline.build_site", "--out", site, "--no-share-cards"]),
         ("Site checks", pytest),
+        # Fails when too few of the meetings held lately have an agenda (pipeline/launch_check.py). A check fetch
+        # of four weeks often has too few meetings to tell (it says so, and passes); the first fetches check again.
+        ("Agendas", [python, "-m", "pipeline.launch_check"]),
         ("Meetings shown as one", [python, "-m", "pipeline.listings"]),
         # The share image is the town's own, so it goes in its folder, not the copy.
         ("Share image", [python, "-m", "pipeline.make_share_image"]),

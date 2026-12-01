@@ -197,6 +197,8 @@ def test_a_fetching_run_records_its_result_for_the_status_page(tmp_path, steps, 
     assert record["fact_checks"]["summaries"] == 0
     # A town with no meetings yet has nothing missing (pipeline/document_gaps.py).
     assert record["documents"]["held"] == 0 and record["documents"]["counts"]["no_documents"] == 0
+    assert record["agendas"]["held"] == 0 and record["agendas"]["ok"] and not record["agendas"]["checked"]
+    assert record["agendas"]["min_share"] == 0.7
     assert not (town / ".freshness-report.json").exists()
 
 
@@ -988,3 +990,16 @@ def test_a_run_records_the_counts_for_the_alert(tmp_path, steps):
     assert record["filed_by_title"]["Agenda Center"]["baseline"] == 2
     assert record["agenda_actions"]["shown"]["vote"] == 2 and record["count_errors"] is None
     assert network.filed_by_title_jumps(record)
+
+
+def test_an_agenda_count_that_fails_is_recorded_as_one(tmp_path, monkeypatch):
+    """A count that raises leaves the run going, and says so in the record, so a new town's first fetches don't take
+    it for an engine without the check."""
+    from pipeline import launch_check
+    root = make_root(tmp_path)
+
+    def broken(data_dir, config, today=None):
+        raise ValueError("[meetings] min_agenda_share is a share from 0 to 1")
+    monkeypatch.setattr(launch_check, "town_record", broken)
+    record = network.agenda_coverage(root, "gloucester-ma")
+    assert record == {"checked": False, "ok": False, "error": "[meetings] min_agenda_share is a share from 0 to 1"}
