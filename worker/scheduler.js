@@ -22,7 +22,8 @@
 // With each daily run's start it submits any new town's sitemap to Google
 // Search Console (search.js).
 //
-// On DIGEST_CRON it sends the towns' weekly digests (digest.js), and if any
+// On DIGEST_CRON it sends the towns' weekly digests, or with DIGEST_QUEUE puts
+// each town on the queue for its consumer to send (digest.js), and if any
 // fails, opens an issue (or comments on the one open) saying which.
 //
 // On RECORDINGS_CRON it starts the network's recordings run (RECORDINGS_WORKFLOW,
@@ -48,10 +49,11 @@
 // account the issues are assigned to (a var or a secret; none, and they're
 // assigned to no one); ENGINE_REPOSITORY, RELEASE_WORKFLOW, ENGINE_WORKFLOW and RECORDINGS_WORKFLOW; and SITES, a
 // service binding to the Worker that serves the sites, which the status page
-// is read through; for the digest, BUTTONDOWN_SEND_KEY and DIGEST_TOWNS (digest.js); and for
+// is read through; for the digest, BUTTONDOWN_SEND_KEY, DIGEST_STORE (which lists its towns), and
+// optionally DIGEST_QUEUE, whose consumer is this Worker too (digest.js); and for
 // Search Console, GSC_SERVICE_ACCOUNT_JSON and SEARCH_CONSOLE_SITE (search.js).
 
-import { DIGEST_CRON, sendDigests } from "./digest.js";
+import { DIGEST_CRON, markReported, sendDigests } from "./digest.js";
 import { submitSitemaps } from "./search.js";
 
 export const STALE_HOURS = 30;
@@ -67,6 +69,8 @@ export const DOWN_LABEL = "site down";
 // How long the uptime check waits before trying a site that didn't load once more.
 export const RETRY_MS = 5000;
 export const DIGEST_LABEL = "digest not sent";
+// The most failures listed one by one in a digest report (each cut to 600 characters, to stay within GitHub's limit).
+const DIGEST_REPORT_LINES = 80;
 const API = "https://api.github.com";
 
 function github(env, path, init = {}) {
@@ -164,7 +168,11 @@ export async function reportDigestFailure(env, error, now = new Date()) {
   const label = encodeURIComponent(DIGEST_LABEL);
   const open = await (await ok(await github(env, `/repos/${env.REPOSITORY}/issues?state=open&labels=${label}`),
     "listing issues")).json();
-  const towns = (error.errors || [error]).map((e) => `- ${e.message}`).join("\n");
+  // GitHub takes at most 65,536 characters in an issue or comment: a long list is cut short, with a count.
+  const all = (error.errors || [error]).map((e) => `- ${e.message.slice(0, 600)}`);
+  const shown = all.slice(0, DIGEST_REPORT_LINES);
+  if (all.length > shown.length) shown.push(`- and ${all.length - shown.length} more (see the Worker's logs)`);
+  const towns = shown.join("\n");
   const body = `The weekly digest's run at ${now.toISOString().slice(0, 16).replace("T", " ")} UTC failed:\n\n${towns}\n\n` +
     "Each failed town's issue is tried again every hour until it's 6 hours past due; after that it isn't sent. " +
     "See the publick-scheduler Worker's logs on Cloudflare, and Buttondown's API log. Close this issue once it's fixed.";
@@ -306,6 +314,7 @@ export async function onSchedule(controller, env) {
       return await sendDigests(env, now);
     } catch (error) {
       await reportDigestFailure(env, error, now);
+      await markReported(env, error.reportedUntil);
       throw error;
     }
   }

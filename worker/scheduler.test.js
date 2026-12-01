@@ -7,7 +7,10 @@ import {
   ALERT_LABEL, DIGEST_LABEL, DOWN_LABEL, ENGINE_CRON, RECORDINGS_CRON, RELEASE_CRON, STALE_HOURS, UPTIME_CRON, downSites,
   lastDailyRun, onSchedule, siteHosts, startRun, watch, watchSites,
 } from "./scheduler.js";
-import { DIGEST_CRON, TEST_PREFIX, deleteTests, newestIssue, sendDigests, sendTest } from "./digest.js";
+import {
+  DIGEST_CRON, DIGEST_DEAD_LETTER_QUEUE, DIGEST_QUEUE_NAME, REPORTED_KEY, markReported, TEST_PREFIX, TOWNS_KEY, deleteTests, digestTowns,
+  newestIssue, reportedFailures as reportedFailuresFor, sendDigests, sendQueued, sendTest,
+} from "./digest.js";
 import { main as digestTest } from "./digest-test.js";
 import { SEARCH_CONSOLE, networkSitemaps, submitSitemaps } from "./search.js";
 
@@ -172,12 +175,27 @@ const BODY = '<p>13 meetings this week.</p>\n<h2>Meetings</h2><p><a href="https:
 // The DIGEST_STORE KV namespace: its values, and each write with its options.
 function fakeStore(values = {}) {
   const data = new Map(Object.entries(values));
+  const metadata = new Map();
   const writes = [];
   return {
     data, writes,
     get: async (key) => (data.has(key) ? data.get(key) : null),
-    put: async (key, value, options = {}) => { data.set(key, value); writes.push({ key, value, options }); },
+    put: async (key, value, options = {}) => {
+      data.set(key, value);
+      if (options.metadata) metadata.set(key, options.metadata);
+      writes.push({ key, value, options });
+    },
     delete: async (key) => { data.delete(key); writes.push({ key, deleted: true }); },
+    // KV's list, in key order, a page of `limit` keys at a time, with each key's metadata.
+    limit: 1000,
+    list: async function ({ prefix = "", cursor } = {}) {
+      const names = [...data.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const start = cursor ? Number(cursor) : 0;
+      const keys = names.slice(start, start + this.limit).map((name) => ({ name, metadata: metadata.get(name) }));
+      const done = start + this.limit >= names.length;
+      return { keys, list_complete: done, ...(done ? {} : { cursor: String(start + this.limit) }) };
+    },
+    metadata,
   };
 }
 
@@ -387,6 +405,179 @@ test("one town failing doesn't stop the next; the run fails naming it, and opens
   assert.match(issue.body.body, /gloucester-ma\.publick\.org: its feed: HTTP 503/);
   // Not a daily run.
   assert.ok(!calls.some((c) => c.path.includes("/dispatches")));
+});
+
+// ---- The digest's towns from DIGEST_STORE, and the send split over a queue ----
+
+// A Queue producer binding: each sendBatch's messages.
+function fakeQueue({ fails = false } = {}) {
+  const batches = [];
+  return { batches, sendBatch: async (messages) => { if (fails) throw new Error("queue unavailable"); batches.push(messages); } };
+}
+
+// A batch as Queues delivers it to the consumer: each message with its tries, and whether it was acknowledged.
+function queueBatch(bodies, queue = DIGEST_QUEUE_NAME, attempts = 1) {
+  const messages = bodies.map((body) => ({ body, attempts, acked: false, ack() { this.acked = true; } }));
+  return { queue, messages };
+}
+
+test("the digest's towns are read from DIGEST_STORE, and from DIGEST_TOWNS only until it has them", async () => {
+  const store = fakeStore();
+  assert.deepEqual(await digestTowns({ DIGEST_TOWNS: "a.publick.org, b.publick.org", DIGEST_STORE: store }),
+    ["a.publick.org", "b.publick.org"]);
+  store.data.set(TOWNS_KEY, "c.publick.org,d.publick.org\nC.publick.org");
+  assert.deepEqual(await digestTowns({ DIGEST_TOWNS: "a.publick.org", DIGEST_STORE: store }), ["c.publick.org", "d.publick.org"]);
+  // An empty list stored is no towns, not a fall back to the variable.
+  store.data.set(TOWNS_KEY, "");
+  assert.deepEqual(await digestTowns({ DIGEST_TOWNS: "a.publick.org", DIGEST_STORE: store }), []);
+  assert.deepEqual(await digestTowns({ DIGEST_TOWNS: "a.publick.org" }), ["a.publick.org"]);
+});
+
+test("a send reads its towns from DIGEST_STORE", async () => {
+  withButtondown({ "GET /tags": [200, TAGS], "POST /emails": [201, {}] });
+  const store = fakeStore({ [TOWNS_KEY]: "malden-ma.publick.org" });
+  const results = await sendDigests(digestEnv("gloucester-ma.publick.org", null, store), at("2026-10-04T21:35:00Z"));
+  assert.deepEqual(results.map((r) => [r.host, r.done]), [["malden-ma.publick.org", "sent"]]);
+});
+
+test("with a queue, the run only puts each town on it, a hundred to a request", async () => {
+  withButtondown({});
+  const hosts = Array.from({ length: 250 }, (_, i) => `town-${i}.publick.org`);
+  const queue = fakeQueue();
+  const store = fakeStore({ [TOWNS_KEY]: hosts.join(",") });
+  const results = await sendDigests({ ...digestEnv("", null, store), DIGEST_QUEUE: queue }, at("2026-10-04T21:35:00Z"));
+  assert.equal(results.length, 250);
+  assert.ok(results.every((r) => r.done === "queued"));
+  assert.deepEqual(queue.batches.map((b) => b.length), [100, 100, 50]);
+  const queued = queue.batches.flat();
+  assert.deepEqual(queued.map((m) => m.body.host).sort(), [...hosts].sort());
+  assert.ok(queued.every((m) => m.body.at === "2026-10-04T21:35:00.000Z"));
+  // In a new order each run.
+  const again = fakeQueue();
+  await sendDigests({ ...digestEnv("", null, store), DIGEST_QUEUE: again }, at("2026-10-04T22:35:00Z"));
+  assert.notDeepEqual(again.batches.flat().map((m) => m.body.host), queued.map((m) => m.body.host));
+  // No feed read, nothing sent: that's the consumer's.
+  assert.equal(calls.length, 0);
+});
+
+test("a queue that refuses the towns fails the run, naming them", async () => {
+  withButtondown({});
+  const env = { ...digestEnv("gloucester-ma.publick.org"), DIGEST_QUEUE: fakeQueue({ fails: true }) };
+  await assert.rejects(sendDigests(env, at("2026-10-04T21:35:00Z")),
+    /gloucester-ma\.publick\.org: not put on the queue: queue unavailable/);
+});
+
+test("the consumer sends each town for its run, and records one that fails for the next run to report", async () => {
+  const feeds = { "https://gloucester-ma.publick.org/digest/feed.xml": [503, ""],
+                  "https://malden-ma.publick.org/digest/feed.xml": [200, digestFeed("Malden Publick", "Week of October 5, 2026",
+                    "https://malden-ma.publick.org/digest/2026-10-05/", DUE, `<p>Malden</p>${FOOTER}`)] };
+  withButtondown({ "GET /tags": [200, TAGS], "POST /emails": [201, {}] });
+  const store = fakeStore();
+  const env = { ...digestEnv("", feeds, store), DIGEST_QUEUE: fakeQueue() };
+  const run = "2026-10-04T21:35:00.000Z";
+  const batch = queueBatch([{ host: "gloucester-ma.publick.org", at: run }, { host: "malden-ma.publick.org", at: run },
+                            { host: "malden-ma.publick.org", at: run }]);
+  await sendQueued(batch, env, at("2026-10-04T21:36:00Z"));
+  assert.ok(batch.messages.every((m) => m.acked));
+  // Malden sent once, though delivered twice.
+  assert.equal(calls.filter((c) => c.method === "POST" && c.path === "/emails").length, 1);
+  const failed = [...store.data.keys()].filter((k) => k.startsWith("failed/"));
+  assert.deepEqual(failed, ["failed/2026-10-04T21:36:00.000Z/gloucester-ma.publick.org"]);
+  assert.equal(store.data.get("failed-hours/2026-10-04T21"), "");
+  assert.equal(store.writes.find((w) => w.key === failed[0]).options.expirationTtl, 14 * 24 * 3600);
+
+  // The next hour's run reports it, once, in one issue, and puts the towns on the queue again.
+  store.data.set(TOWNS_KEY, "gloucester-ma.publick.org,malden-ma.publick.org");
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, []];
+  routes["POST /repos/publick-org/publick.org/labels"] = [201, {}];
+  routes["POST /repos/publick-org/publick.org/issues"] = [201, { number: 9 }];
+  const controller = { cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() };
+  await assert.rejects(onSchedule(controller, env),
+    /gloucester-ma\.publick\.org \(the run at 2026-10-04 21:35 UTC\): its feed: HTTP 503/);
+  assert.equal(env.DIGEST_QUEUE.batches.length, 1);
+  const issues = calls.filter((c) => c.method === "POST" && c.path === "/repos/publick-org/publick.org/issues");
+  assert.equal(issues.length, 1);
+  assert.match(issues[0].body.body, /gloucester-ma\.publick\.org \(the run at 2026-10-04 21:35 UTC\): its feed: HTTP 503/);
+  assert.equal(store.data.get(REPORTED_KEY), "2026-10-04T22:30:00.000Z");
+  assert.deepEqual((await sendDigests(env, at("2026-10-04T23:35:00Z"))).map((r) => r.host).sort(),
+    ["gloucester-ma.publick.org", "malden-ma.publick.org"]);
+});
+
+test("a failure recorded in the last few minutes waits for the next run's report", async () => {
+  withButtondown({});
+  const store = fakeStore({ [TOWNS_KEY]: "gloucester-ma.publick.org" });
+  store.limit = 1;  // one key a page, so the report reads every page
+  await store.put("failed/2026-10-04T22:20:00.000Z/a.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
+  await store.put("failed/2026-10-04T22:33:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T22:35:00.000Z", message: "y" } });
+  await store.put("failed-hours/2026-10-04T22", "");
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  const first = await sendDigests(env, at("2026-10-04T22:35:00Z")).catch((e) => e);
+  assert.ok(first.errors.length === 1 && /a\.publick\.org/.test(first.message));
+  // Not marked reported until the report is made: the next run reads it again.
+  assert.equal(store.data.get(REPORTED_KEY), undefined);
+  await markReported(env, first.reportedUntil);
+  await assert.rejects(sendDigests(env, at("2026-10-04T23:35:00Z")), (e) => e.errors.length === 1 && /b\.publick\.org/.test(e.message));
+  await markReported(env, "2026-10-04T23:30:00.000Z");
+  assert.equal((await sendDigests(env, at("2026-10-05T00:35:00Z"))).length, 1);
+  assert.equal(store.data.get(REPORTED_KEY), "2026-10-05T00:30:00.000Z");
+});
+
+test("a report of many failures is cut short to fit in a GitHub comment, and marked reported once it's made", async () => {
+  withButtondown({});
+  const store = fakeStore({ [TOWNS_KEY]: "a.publick.org" });
+  for (let i = 0; i < 500; i++) {
+    await store.put(`failed/2026-10-04T22:0${i % 10}:00.000Z/town-${i}.publick.org`, "",
+      { metadata: { run: "2026-10-04T21:35:00.000Z", message: `its feed: HTTP 503 ${"x".repeat(900)}` } });
+  }
+  await store.put("failed-hours/2026-10-04T22", "");
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, [{ number: 4 }]];
+  routes["POST /repos/publick-org/publick.org/issues/4/comments"] = [201, {}];
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  await assert.rejects(onSchedule({ cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() }, env));
+  const posted = calls.find((c) => c.path === "/repos/publick-org/publick.org/issues/4/comments");
+  assert.ok(posted.body.body.length < 65_536);
+  assert.match(posted.body.body, /- and 420 more/);
+  assert.equal(store.data.get(REPORTED_KEY), "2026-10-04T22:30:00.000Z");
+});
+
+test("a report GitHub refuses leaves the failures for the next run", async () => {
+  withButtondown({});
+  const store = fakeStore({ [TOWNS_KEY]: "a.publick.org" });
+  await store.put("failed/2026-10-04T22:00:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
+  await store.put("failed-hours/2026-10-04T22", "");
+  routes["GET /repos/publick-org/publick.org/issues"] = [500, {}];
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  await assert.rejects(onSchedule({ cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() }, env));
+  assert.equal(store.data.get(REPORTED_KEY), undefined);
+});
+
+test("a town whose tries all stopped, or whose message came too late, is recorded as not reached", async () => {
+  withButtondown({});
+  const store = fakeStore();
+  const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
+  const dead = queueBatch([{ host: "a.publick.org", at: "2026-10-04T21:35:00.000Z" }], DIGEST_DEAD_LETTER_QUEUE, 4);
+  await sendQueued(dead, env, at("2026-10-04T21:50:00Z"));
+  const late = queueBatch([{ host: "b.publick.org", at: "2026-10-04T21:35:00.000Z" }]);
+  await sendQueued(late, env, at("2026-10-04T22:40:00Z"));
+  const bad = queueBatch([{ nothing: true }]);
+  await sendQueued(bad, env, at("2026-10-04T21:50:00Z"));
+  assert.ok([dead, late, bad].every((b) => b.messages[0].acked));
+  assert.match(store.metadata.get("failed/2026-10-04T21:50:00.000Z/a.publick.org").message, /not reached: its tries in the queue all stopped/);
+  assert.match(store.metadata.get("failed/2026-10-04T22:40:00.000Z/b.publick.org").message, /not reached: its message came 65 minutes/);
+  // Reported together, in one line that counts them.
+  const { errors } = await reportedFailuresFor(env, at("2026-10-04T23:35:00Z"));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /^2 towns weren't reached by the queue's consumer .*: a\.publick\.org, b\.publick\.org\./);
+  assert.equal(calls.length, 0);
+});
+
+test("the scheduler's Worker hands the queue's batches to the digest's consumer", async () => {
+  withButtondown({});
+  const store = fakeStore();
+  const batch = queueBatch([{ host: "a.publick.org", at: "2020-01-01T00:00:00.000Z" }]);
+  await worker.queue(batch, { ...digestEnv("", null, store) });
+  assert.ok(batch.messages[0].acked);
+  assert.equal([...store.data.keys()].filter((k) => k.startsWith("failed/")).length, 1);
 });
 
 test("the newest issue in a feed, with the site's name and its body unescaped", () => {
