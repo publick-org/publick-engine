@@ -139,7 +139,7 @@ ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unst
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
 # that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()).
 ITEM_LABELS = """
-  - item: a short plain-English phrase. For an item the agenda puts off to a later meeting (continued, below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting.
+  - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved.
   - action: what the agenda says happens to the item at this meeting, in one word. Go by the agenda's own markings (an action column, a note beside the item, a section's heading or note), never by what the item is about:
     vote: the board is to vote or act on it at this meeting: the agenda marks it for a vote or for action, gives a motion or a recommended action, or lists it on a consent agenda that the board adopts by one vote. Not an item that is only received, read, or placed on file: that is information, on a consent agenda too.
     hearing: a public hearing is held on it at this meeting, including one continued from an earlier meeting to this one.

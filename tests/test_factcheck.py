@@ -1323,6 +1323,21 @@ def test_a_forms_label_and_its_value_are_found_on_one_page():
     assert not factcheck.in_agenda("Introduced for: vote", "", ["Introduced for:\nThe devoted staff\n"])
 
 
+def test_a_vote_to_put_off_a_public_hearing_is_the_hearing():
+    """Lewiston's City Council, 2026-11-17: "That the public hearing for First Passage on said ordinance be continued to the
+    ______ (November 24 or December 1) City Council meeting" is the hearing, taken up that night. Given for a vote of an
+    item that's a public hearing, the check takes the action away; given for a hearing, it stands; given for a vote on an
+    item that isn't a hearing, it stands."""
+    words = "be continued to the ______ (November 24 or December 1)"
+    agenda = GLOUCESTER_AGENDA + "8. Continuation of Public Hearing on lot rent. That the public hearing " + words + "\n"
+    for action, item, taken in (("vote", "Public hearing on mobile home lot rent increases", True),
+                                ("hearing", "Public hearing on mobile home lot rent increases", False),
+                                ("vote", "Lot rent ordinance amendment", False)):
+        record = agenda_record([action], [words], items=[item])
+        record["fact_check"] = factcheck.check(record, "agenda", [agenda], meeting_date="2026-11-17")
+        assert bool([p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"]) == taken, (action, item)
+
+
 def test_an_items_action_goes_with_its_item():
     """An item held back takes its action with it; with no text to look in, or no check, no item has one."""
     record = agenda_record(["referred", "vote"], ["refer O&A", "FCV"],

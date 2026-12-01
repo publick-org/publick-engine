@@ -173,7 +173,7 @@ RECORDING_VERSION = 1
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
-# characters (page_text()).
+# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
 ITEM_ACTION_VERSION = 2
 
 # What's noted, not failed (see check() and shown()).
@@ -1456,6 +1456,12 @@ def puts_off(words: str, meeting_date: str | None) -> bool:
     return False
 
 
+def proposes_put_off(words: str, meeting_date: str | None) -> bool:
+    """Whether an item's words have the board asked to put it off at this meeting, without putting it off: "That the public
+    hearing ... be continued to the ______" (Lewiston's City Council, 2026-11-17)."""
+    return bool(PUT_OFF.search(words)) and not puts_off(words, meeting_date)
+
+
 def heard_later(words: str, meeting_date: str | None) -> bool:
     """Whether a hearing's words say it's continued from this meeting or a later one: "Cont. from 11/24/2026" in the
     list of upcoming hearings on the agenda of November 24 is heard another time."""
@@ -1511,11 +1517,12 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     summary gives for it are too short to mean anything, aren't in the agenda, or don't say what its action is (a
     referral's, a hearing's, or a continued item's), or say another action (a vote's or information's that say referral,
     hearing or continued, a hearing's that put it off to another meeting or say it's continued from this one, a vote's
-    that say the item is placed on file, or for information). Words are found as in_agenda() finds them, a form's label
+    that say the item is placed on file, or for information, or that propose to put off an item that's a public hearing). Words are found as in_agenda() finds them, a form's label
     and value on one of pages (the agenda's text by page, where it has them). A date in a continued item's or a hearing's words is read
     against the meeting's (meeting_date): "Continued to November 24" on November 24's agenda is a hearing that night. Noted ("action"), never failed:
     the item is shown, without its action (shown())."""
     actions, said = record.get("item_actions") or [], record.get("item_action_words") or []
+    items = record.get("items") or []
     text = letters_only(doc)
     out = []
     for i, action in enumerate(actions):
@@ -1533,7 +1540,11 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
                                              or "continued" in says or heard_later(words, meeting_date)))
                 # Words for a vote or information that say the item is sent on, heard, or put off say another action.
                 or (action in ("vote", "information") and says)
-                or (action == "vote" and NOT_A_VOTE.search(words))):
+                or (action == "vote" and NOT_A_VOTE.search(words))
+                # A vote to put off a public hearing is the hearing, taken up at this meeting ("be continued to the
+                # ______" given for a vote, of an item that's a public hearing).
+                or (action == "vote" and proposes_put_off(words, meeting_date)
+                    and SAYS_ACTION["hearing"].search(items[i] if i < len(items) else ""))):
             out.append({"field": "item_actions", "entry": i + 1, "kind": "action", "what": f"{action}: {words}"})
     return out
 
