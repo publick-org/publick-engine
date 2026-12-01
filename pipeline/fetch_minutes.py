@@ -377,9 +377,13 @@ def main() -> int:
             print(f"::error::Archive Center could not be fetched: {e}")
             failed = True
             # Its agendas still wait as the last run counted them; the linked sources are still read.
-            last = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
-            summaries.append({"agendas_waiting": last.get("agendas_waiting", 0),
-                              "waiting_newest": last.get("waiting_newest") if last.get("agendas_waiting") else None,
+            try:
+                last = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                last = {}
+            last = last if isinstance(last, dict) else {}
+            waiting = last.get("agendas_waiting") if isinstance(last.get("agendas_waiting"), int) else 0
+            summaries.append({"agendas_waiting": waiting, "waiting_newest": last.get("agendas_newest") if waiting else None,
                               "errors": [f"Archive Center could not be fetched: {e}"]})
     if linked:
         summaries.append(run_linked(config, client, args.data))
@@ -402,6 +406,9 @@ def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = N
         "minutes_waiting": sum(s.get("minutes_waiting", 0) for s in summaries),
         "agendas_waiting": sum(s.get("agendas_waiting", 0) for s in summaries),
         "waiting_newest": max(newest) if newest else None,
+        # The agendas' own, kept for a run whose Archive Center can't be fetched.
+        "agendas_newest": max((s["waiting_newest"] for s in summaries if s.get("agendas_waiting") and s.get("waiting_newest")),
+                              default=None),
         "errors": [e for s in summaries for e in s["errors"]],
     }
     save_json(meetings_dir(data_dir) / STATUS_FILE, status)

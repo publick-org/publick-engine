@@ -352,7 +352,8 @@ def run_main(monkeypatch, config, data_dir):
 def test_a_failed_archive_keeps_its_agendas_waiting_and_still_reads_the_linked_sources(config, tmp_path, monkeypatch):
     status = tmp_path / "meetings" / fetch_minutes.STATUS_FILE
     status.parent.mkdir(parents=True)
-    status.write_text(json.dumps({"agendas_waiting": 4, "minutes_waiting": 9, "waiting_newest": "2026-10-01"}))
+    status.write_text(json.dumps({"agendas_waiting": 4, "minutes_waiting": 9, "waiting_newest": "2026-10-01",
+                                  "agendas_newest": "2026-08-01"}))
     config = {**config, "meetings": {**config["meetings"], "agenda_center": {"since": "2026-01-01"}}}
 
     def fail(*args, **kwargs):
@@ -362,8 +363,14 @@ def test_a_failed_archive_keeps_its_agendas_waiting_and_still_reads_the_linked_s
                                                                        "waiting_newest": None, "errors": []})
     assert run_main(monkeypatch, config, tmp_path) == 1
     saved = json.loads(status.read_text())
-    assert saved["agendas_waiting"] == 4 and saved["minutes_waiting"] == 0 and saved["waiting_newest"] == "2026-10-01"
+    # The agendas' own newest date, not the minutes' that are no longer waiting.
+    assert saved["agendas_waiting"] == 4 and saved["minutes_waiting"] == 0 and saved["waiting_newest"] == "2026-08-01"
     assert "503" in saved["errors"][0]
+
+    # A status file that can't be read counts nothing, and the run still goes on.
+    status.write_text("not json")
+    assert run_main(monkeypatch, config, tmp_path) == 1
+    assert json.loads(status.read_text())["agendas_waiting"] == 0
 
 
 def test_a_town_with_nothing_to_collect_has_no_minutes_waiting(config, tmp_path, monkeypatch):
