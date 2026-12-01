@@ -1353,18 +1353,26 @@ def unmapped(font) -> bool:
         and font.get("/Encoding") == "/Identity-H"
 
 
+# What text read in the standard glyph order is, to be taken as read so: mostly letters, a font in another order (Word's
+# Calibri, whose letters are glyph numbers past "~") giving punctuation and digits instead.
+UNMAPPED_LETTERS = 0.6
+
+
 def unshifted(text: str) -> str:
-    """Text read as glyph numbers in the standard glyph order, as characters; text that can't be in that order (a
-    glyph number past "~") is left as it is."""
+    """Text read as glyph numbers in the standard glyph order, as characters. Line breaks, and the spaces pypdf puts
+    between pieces, stay as they are. Text that can't be in that order is left as it is: a glyph number past "~" (a
+    letter with an accent, or a font in another order), or what would read as mostly not letters."""
     out = []
     for c in text:
-        if c in "\n\r":
+        if c in "\n\r ":
             out.append(c)
         elif 0 <= ord(c) + UNMAPPED_OFFSET - 32 <= 126 - 32:
             out.append(chr(ord(c) + UNMAPPED_OFFSET))
         else:
             return text
-    return "".join(out)
+    read = "".join(out)
+    shown = [c for c in read if not c.isspace()]
+    return read if shown and sum(c.isalpha() for c in shown) >= UNMAPPED_LETTERS * len(shown) else text
 
 
 def page_text(page) -> str:
@@ -1475,16 +1483,26 @@ def letters_only(text: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", unicodedata.normalize("NFKC", text).casefold())
 
 
+# Action words written as a form's label and the value filled in beside it: "Introduced for: Consent". The label is words
+# (not a time's "7:00"), of at least ACTION_WORDS_PLAIN letters.
+FORM_FIELD = re.compile(r"^\s*(?P<label>[A-Za-z][A-Za-z ]*[A-Za-z])\s*:\s*(?P<value>\S.*?)\s*$")
+
+
 def in_agenda(words: str, text: str, pages: list[str] | None) -> bool:
     """Whether an item's action words are in the agenda (text: its letters_only()), or, for a form's label and the value
-    filled in beside it ("Introduced for: Consent"), both on one of its pages (pages: each one's letters_only()): a
-    form's text layer can have its labels in one place and its values in another."""
+    filled in beside it ("Introduced for: Consent"), both on one of its pages (pages: the page's text): the label in its
+    words, and the value as a line of its own, as a form's filled-in field is. A form's text layer can have its labels
+    in one place and its values in another."""
     if letters_only(words) in text:
         return True
-    label, colon, value = words.partition(":")
-    label, value = letters_only(label), letters_only(value)
-    return bool(colon and pages and label and len(value) >= ACTION_WORDS_LEAST
-                and any(label in page and value in page for page in pages))
+    field = FORM_FIELD.match(words)
+    if not field or not pages:
+        return False
+    label, value = letters_only(field["label"]), letters_only(field["value"])
+    if len(label) < ACTION_WORDS_PLAIN or len(value) < ACTION_WORDS_LEAST:
+        return False
+    return any(label in letters_only(page) and any(letters_only(line) == value for line in page.splitlines())
+               for page in pages)
 
 
 def item_action_problems(record: dict, doc: str, meeting_date: str | None = None,
@@ -1499,7 +1517,6 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     the item is shown, without its action (shown())."""
     actions, said = record.get("item_actions") or [], record.get("item_action_words") or []
     text = letters_only(doc)
-    by_page = [letters_only(page) for page in pages] if pages else None
     out = []
     for i, action in enumerate(actions):
         if action == "unstated":
@@ -1509,7 +1526,7 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
         # say another action.
         says = {a for a, p in SAYS_ACTION.items() if p.search(words)} | ({"continued"} if puts_off(words, meeting_date) else set())
         short = len(letters_only(words)) < ACTION_WORDS_PLAIN and words != words.upper()
-        if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or not in_agenda(words, text, by_page)
+        if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or not in_agenda(words, text, pages)
                 or (action in ("referred", "continued") and action not in says)
                 # A hearing is said to be one, and not put off to another meeting or continued from this one.
                 or (action == "hearing" and ("hearing" not in says and not PUT_OFF.search(words)

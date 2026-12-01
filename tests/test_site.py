@@ -1378,10 +1378,18 @@ def test_a_hearing_continued_to_a_later_meeting_isnt_one_held_at_this_meeting():
                             "Public hearing on Deacon Farm Lane, moved to January 12, 2026", "Snow and ice amortization"],
                   "item_actions": ["continued", "continued", "vote"]}
     assert not build_site.has_public_hearing(gloucester)
-    # A hearing held: given "hearing", or an item that says it's one with another action or none.
+    # A hearing held: given "hearing", or an item that says it's one, not moved, with another action or none.
     assert build_site.has_public_hearing({**gloucester, "item_actions": ["hearing", "continued", "vote"]})
-    assert build_site.has_public_hearing({**gloucester, "item_actions": ["vote", "continued", "vote"]})
-    assert build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"]})
+    assert not build_site.has_public_hearing({**gloucester, "item_actions": ["vote", "continued", "vote"]})
+    # One whose action the check doubted is read by its phrase: moved, it isn't held; not, it is.
+    assert not build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"]})
+    assert build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"],
+                                          "items": ["Public hearing on shopping cart regulations"] + gloucester["items"][1:]})
+    # A sentence of the summary that names a hearing not put off; "Continued public hearings on ..." is put off.
+    assert build_site.has_public_hearing({**gloucester, "summary": "Public hearing on the budget. Snow and ice."})
+    assert not build_site.has_public_hearing({**gloucester, "summary": "Continued public hearings on shopping carts."})
+    # With items held back by the check, whose actions aren't known: any public hearing named, as before.
+    assert build_site.has_public_hearing({**gloucester, "not_shown": 1})
     assert build_site.has_public_hearing({**gloucester, "items": gloucester["items"][2:] + ["Rezoning 5 Main Street"],
                                           "item_actions": ["vote", "hearing"]})
     # Without the items' actions (an older summary, or none stated), any public hearing it names, as before.

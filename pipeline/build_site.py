@@ -751,18 +751,26 @@ def place_kind(m: dict, town: str = "") -> None:
     m["online_only"] = bool(place) and not m["in_person"] and bool(ONLINE.search(place)) and not IN_PERSON.search(place)
 
 
+# An item or a sentence that says a hearing is put off to another meeting: "moved to December 8, 2026" (the agenda prompt's
+# words, summarize.ITEM_LABELS), "continued to", "postponed until".
+HEARING_PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b|^continued\b")
+
+
 def has_public_hearing(preview: dict | None) -> bool:
     """Whether an agenda (its English summary, as the fact check leaves it) has a public hearing held at the meeting, for
     the page's "How to take part", the digest, and which meetings lead. Where its items say what happens to them
-    (factcheck.shown()'s "item_actions"), an item given "hearing", or one not put off to a later meeting that says it's
-    a public hearing: a hearing the agenda continues to another meeting ("Cont. to 12/8/2026") isn't held at this one,
-    and the summary's and the agenda's own words, which name it all the same, aren't read. Otherwise, a public hearing
-    named in its summary, its text, or its items."""
+    (factcheck.shown()'s "item_actions"), a hearing is an item given "hearing", or an item or a sentence of the summary
+    that names a public hearing and isn't put off to a later meeting (given "continued", or saying it's moved): a hearing
+    the agenda continues to another meeting ("Cont. to 12/8/2026") isn't held at this one, and the agenda's own text,
+    which names it all the same, isn't read. Otherwise, or where the check held items back (whose actions aren't known),
+    a public hearing named in its summary, its text, or its items."""
     if not preview:
         return False
     items, actions = preview.get("items") or [], preview.get("item_actions") or []
-    if items and len(actions) == len(items) and any(a != "unstated" for a in actions):
-        return any(a == "hearing" or (a != "continued" and PUBLIC_HEARING.search(item)) for item, a in zip(items, actions))
+    if items and len(actions) == len(items) and any(a != "unstated" for a in actions) and not preview.get("not_shown"):
+        held = lambda text: bool(PUBLIC_HEARING.search(text)) and not HEARING_PUT_OFF.search(text)
+        return (any(a == "hearing" or (a != "continued" and held(item)) for item, a in zip(items, actions))
+                or any(held(sentence) for sentence in factcheck.sentences(preview.get("summary") or "")))
     return bool(PUBLIC_HEARING.search(" ".join([preview.get("summary") or "", doc_text(preview), *items])))
 
 

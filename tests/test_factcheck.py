@@ -1283,8 +1283,20 @@ def test_text_in_a_font_with_no_map_to_characters_is_read_in_the_standard_glyph_
     text = factcheck.pages(pdf)[0]
     assert "CITY COUNCIL ACTION" in text and "Introduced for:" in text and "Consent" in text
     assert factcheck.unshifted("&,7<\x03&281&,/") == "CITY COUNCIL"
-    # Not text in that order (a glyph number past "~"): left as it is.
+    # A space pypdf puts between pieces stays a space.
+    assert factcheck.unshifted("&,7< &281&,/") == "CITY COUNCIL"
+    # Not text in that order: a glyph number past "~" (an accent, or a font in another order), or what would read as
+    # mostly not letters (Calibri's low glyph numbers are punctuation and digits).
     assert factcheck.unshifted("\u0100abc") == "\u0100abc"
+    assert factcheck.unshifted("\x04\x05\x06\x07\x14\x15") == "\x04\x05\x06\x07\x14\x15"
+    pdf = unmapped_pdf(("F1", "!\"#$ 1234"), ("F2", "Agenda"))
+    assert "Agenda" in factcheck.pages(pdf)[0] and "!\"#$" not in factcheck.pages(pdf)[0]
+    # pypdf itself reads such a font as glyph numbers: if a later version reads it as characters, this is no longer needed
+    # (and would read its text wrong).
+    import io
+
+    from pypdf import PdfReader
+    assert "&,7<" in PdfReader(io.BytesIO(unmapped_pdf(("F1", "CITY")))).pages[0].extract_text()
 
 
 def test_a_forms_label_and_its_value_are_found_on_one_page():
@@ -1301,7 +1313,14 @@ def test_a_forms_label_and_its_value_are_found_on_one_page():
     record["fact_check"] = factcheck.check(record, "agenda", [agenda + "Consent\n", "Introduced for:\nOrder\n" * 3],
                                            meeting_date="2026-11-23")
     assert [p["entry"] for p in record["fact_check"]["problems"] if p["field"] == "item_actions"] == [1, 2]
-    assert not factcheck.in_agenda("Introduced for: X", "", [factcheck.letters_only(form)])
+    # No label; a label too short to mean anything; a time; a value that isn't a line of its own.
+    pages = [form]
+    assert factcheck.in_agenda("Introduced for: Consent", "", pages)
+    assert not factcheck.in_agenda(": Consent", "", pages)
+    assert not factcheck.in_agenda("Item: Consent", "", ["Item 4\nConsent\n"])
+    assert not factcheck.in_agenda("Meeting at 7:00", "", ["Meeting at\n00\n"])
+    assert not factcheck.in_agenda("Introduced for: Consent", "", ["Introduced for:\nCONSENT AGENDA\n"])
+    assert not factcheck.in_agenda("Introduced for: vote", "", ["Introduced for:\nThe devoted staff\n"])
 
 
 def test_an_items_action_goes_with_its_item():
