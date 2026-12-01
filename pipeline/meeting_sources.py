@@ -21,6 +21,7 @@ rank below every source of documents, wherever they're listed here.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -51,6 +52,12 @@ class MeetingSource:
     # False for a city's own website, which posts every board's; the pages then link it as the city's
     # website, at the page its checker module's page_url(table) gives.
     school: bool = True
+    # Where its minutes are posted, for the note on the past meetings page that says where the minutes come
+    # from (minutes_sources): a phrase with the link (%(url)s, the page page_key gives) and the name of who posts
+    # them (%(name)s, the first of note_names its table gives). Without it, the note names its listing ("on the
+    # school district's website").
+    note: str | None = None
+    note_names: tuple[str, ...] = ("source_name",)
 
     @property
     def table(self) -> str:
@@ -59,7 +66,9 @@ class MeetingSource:
 
 SOURCES = (
     MeetingSource("drive", N_("school district's Google Drive"), "Fetch School Committee documents",
-                  "pipeline.fetch_drive_meetings"),
+                  "pipeline.fetch_drive_meetings",
+                  # The board the folders are kept for ("School Committee"), else the district.
+                  note=N_('on the <a href="%(url)s">%(name)s website</a>'), note_names=("body", "source_name")),
     MeetingSource("finalsite", N_("school district's website"), "Fetch school board meetings",
                   "pipeline.fetch_finalsite_meetings", "pipeline.finalsite"),
     MeetingSource("page", N_("school district's website"), "Fetch school board documents",
@@ -119,3 +128,81 @@ def posted_by(config: dict, leave_out: tuple[str, ...] = ()) -> list[dict]:
     them (source_name, and the page to link), in the order they rank."""
     return [{"name": config[s.table]["source_name"], "url": config[s.table][s.page_key]}
             for s in SOURCES if s.table in config and s.source not in leave_out]
+
+
+@dataclass(frozen=True)
+class CitySource:
+    """A reader of the city's own minutes, from a table of [meetings] (pipeline/fetch_meetings.py) or from
+    [archive], for the note on where the minutes come from (minutes_sources)."""
+    # Its table: "meetings.civicclerk", or "archive".
+    key: str
+    # Where its minutes are posted: a phrase with the link (%(url)s).
+    note: str
+    # The page the phrase links, from the town's config.
+    url: Callable[[dict], str | None]
+    # The key in its table of the day it collects minutes from.
+    since_key: str = "since"
+
+    def table(self, config: dict) -> dict | None:
+        found = config
+        for part in self.key.split("."):
+            found = found.get(part) if isinstance(found, dict) else None
+        return found if isinstance(found, dict) else None
+
+
+def _legistar_url(config: dict) -> str:
+    from pipeline import legistar
+    table = config["meetings"]["legistar"]
+    return table.get("site_url") or legistar.site_url(table["client"])
+
+
+def _primegov_url(config: dict) -> str:
+    from pipeline import primegov
+    return primegov.portal_url(config["meetings"]["primegov"]["client"])
+
+
+# The city's own readers whose listings carry minutes, in the order their notes are given: [archive], and each
+# reader pipeline/fetch_minutes.py takes linked minutes from (its LINKED; tests/test_meeting_sources.py checks
+# each has its entry here). A calendar that only lists meetings (CivicPlus's, a calendar feed, a DotNetNuke
+# calendar's agendas) has none. "city's" is worded for a town on a town's site (i18n.TOWN_WORDING).
+CITY_SOURCES = (
+    CitySource("archive", N_('on the <a href="%(url)s">city\'s Archive Center</a>'),
+               lambda c: c.get("meetings", {}).get("base_url", "").rstrip("/") + "/" + c["archive"]["index"]
+               if c.get("meetings", {}).get("base_url") and c["archive"].get("index") else None,
+               since_key="minutes_since"),
+    CitySource("meetings.civicclerk", N_('on the city\'s <a href="%(url)s">meeting portal</a> (CivicClerk)'),
+               lambda c: c["meetings"]["civicclerk"].get("portal_url")),
+    CitySource("meetings.agenda_center", N_('in the <a href="%(url)s">city\'s Agenda Center</a>'),
+               lambda c: c["meetings"]["agenda_center"]["base_url"].rstrip("/") + "/AgendaCenter"),
+    CitySource("meetings.legistar", N_('on the city\'s <a href="%(url)s">Legistar site</a>'), _legistar_url),
+    CitySource("meetings.primegov", N_('on the city\'s <a href="%(url)s">meeting portal</a> (PrimeGov)'), _primegov_url),
+    CitySource("meetings.file_list", N_('on the <a href="%(url)s">city\'s minutes and agendas page</a>'),
+               lambda c: c["meetings"]["file_list"].get("documents_url")),
+)
+
+
+def minutes_sources(config: dict) -> list[dict]:
+    """Where the town's minutes come from, for the note on the past meetings page: each of its sources whose
+    listings carry documents, the city's own first (CITY_SOURCES), then the others in the order they rank,
+    each from its own entry. Each is {"note": its phrase, to be translated and given the url, "url": the page,
+    "listing": its listing's wording, for a source with no note of its own, "name": who posts them, as its table
+    names them, "since": the day it collects minutes from, or None}. A source whose board posts its minutes
+    elsewhere (minutes = false) is left out. A source with no page to link is left out, and one whose page another names."""
+    found = []
+    for source in CITY_SOURCES:
+        table = source.table(config)
+        url = source.url(config) if table is not None else None
+        if url:
+            found.append({"note": source.note, "url": url, "listing": None, "name": None,
+                          "since": table.get(source.since_key)})
+    for source in SOURCES:
+        table = config.get(source.table)
+        # A source whose board posts its minutes elsewhere (minutes = false) carries none (absences.minutes_source).
+        carries = source.documents and isinstance(table, dict) and table.get("minutes", True)
+        url = table.get(source.page_key) if carries else None
+        if url:
+            found.append({"note": source.note or N_('on the <a href="%(url)s">%(listing)s</a>'), "url": url,
+                          "listing": source.listing, "name": next((table[k] for k in source.note_names if table.get(k)), ""),
+                          "since": table.get("since")})
+    linked = set()
+    return [f for f in found if not (f["url"] in linked or linked.add(f["url"]))]

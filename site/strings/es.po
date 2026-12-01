@@ -878,8 +878,13 @@ msgstr "%(town)s, %(state)s: datos abiertos de reuniones, actas y decisiones"
 msgid "%(town)s, %(state)s past meetings and agendas"
 msgstr "%(town)s, %(state)s: reuniones pasadas y agendas"
 
-#. the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation,
-#. such as "MA".
+#. the title in search results of a year's past meetings: %(town)s is the town, %(state)s its state's
+#. abbreviation, such as "MA", and %(year)s the year.
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "%(town)s, %(state)s past meetings in %(year)s"
+msgstr "%(town)s, %(state)s: reuniones pasadas de %(year)s"
+
 #: site/pages/meetings/past/index.html
 #, python-format
 msgid "%(town)s, %(state)s past meetings, votes, and decisions"
@@ -2570,9 +2575,10 @@ msgstr "Calificaciones crediticias"
 
 #: site/pages/311/methodology/index.html site/pages/311/repeat-locations/index.html
 #: site/pages/about/accessibility/index.html site/pages/data/index.html
-#: site/pages/meetings/glossary/index.html site/templates/alerts.html site/templates/board.html
-#: site/templates/category.html site/templates/digest.html site/templates/digest_answer.html
-#: site/templates/meeting.html site/templates/ward.html
+#: site/pages/meetings/glossary/index.html site/pages/meetings/past/index.html
+#: site/templates/alerts.html site/templates/board.html site/templates/category.html
+#: site/templates/digest.html site/templates/digest_answer.html site/templates/meeting.html
+#: site/templates/ward.html
 msgid "Breadcrumb"
 msgstr "Ruta de navegación"
 
@@ -3546,6 +3552,10 @@ msgstr "Versiones anteriores de estas actas:"
 msgid "Earlier versions of this agenda:"
 msgstr "Versiones anteriores de esta agenda:"
 
+#: site/pages/meetings/past/index.html
+msgid "Earlier years"
+msgstr "Años anteriores"
+
 #: pipeline/common_strings.py
 msgid "Economic Development Committee"
 msgstr "Comité de Desarrollo Económico"
@@ -3997,41 +4007,18 @@ msgctxt "weekday"
 msgid "Friday"
 msgstr "viernes"
 
+#. %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center",
+#. and %(since)s a date.
 #: site/pages/meetings/past/index.html
 #, python-format
-msgid ""
-"From minutes posted in the <a href=\"%(url)s\">city's Agenda Center</a>, for meetings since "
-"%(since)s."
-msgstr ""
-"De las actas publicadas en el <a href=\"%(url)s\">Centro de Agendas de la ciudad</a>, para "
-"reuniones desde el %(since)s."
+msgid "From minutes posted %(place)s, for meetings since %(since)s."
+msgstr "De las actas publicadas %(place)s, para reuniones desde el %(since)s."
 
+#. %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center".
 #: site/pages/meetings/past/index.html
 #, python-format
-msgid ""
-"From minutes posted on the <a href=\"%(url)s\">city's Archive Center</a> and the <a "
-"href=\"%(school_url)s\">School Committee website</a>, for meetings since %(since)s."
-msgstr ""
-"De las actas publicadas en el <a href=\"%(url)s\">Centro de Archivos de la ciudad</a> y en el <a "
-"href=\"%(school_url)s\">sitio web del Comité Escolar</a>, para reuniones desde el %(since)s."
-
-#: site/pages/meetings/past/index.html
-#, python-format
-msgid ""
-"From minutes posted on the <a href=\"%(url)s\">city's Archive Center</a>, for meetings since "
-"%(since)s."
-msgstr ""
-"De las actas publicadas en el <a href=\"%(url)s\">Centro de Archivos de la ciudad</a>, para "
-"reuniones desde el %(since)s."
-
-#: site/pages/meetings/past/index.html
-#, python-format
-msgid ""
-"From minutes posted on the city's <a href=\"%(url)s\">meeting portal</a> (CivicClerk), for "
-"meetings since %(since)s."
-msgstr ""
-"De las actas publicadas en el <a href=\"%(url)s\">portal de reuniones</a> de la ciudad "
-"(CivicClerk), para reuniones desde el %(since)s."
+msgid "From minutes posted %(place)s."
+msgstr "De las actas publicadas %(place)s."
 
 #: site/pages/meetings/index.html
 #, python-format
@@ -4527,6 +4514,13 @@ msgstr "En %(year)s"
 msgid "In %(year)s the city's assessed values were %(ratio)s%% of market value."
 msgstr "En %(year)s, los valores tasados de la ciudad eran el %(ratio)s%% del valor de mercado."
 
+#. the start of a year's past meetings page's description in search results; %(year)s is the year and
+#. %(decisions)s the titles of some of its main decisions, separated by semicolons.
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "In %(year)s: %(decisions)s."
+msgstr "En %(year)s: %(decisions)s."
+
 #: site/pages/housing/index.html
 msgid "In buildings of 5+"
 msgstr "En edificios de 5 o más"
@@ -4844,6 +4838,10 @@ msgctxt "data status"
 msgid "Latest"
 msgstr "Últimos datos"
 
+#: site/pages/meetings/past/index.html
+msgid "Latest months"
+msgstr "Últimos meses"
+
 #: pipeline/build_site.py
 msgid "Latest request on SeeClickFix"
 msgstr "Última solicitud en SeeClickFix"
@@ -5025,6 +5023,11 @@ msgstr "Principal"
 #: site/templates/macros.html
 msgid "Main decisions first"
 msgstr "Primero las decisiones principales"
+
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "Main decisions in %(year)s"
+msgstr "Las principales decisiones de %(year)s"
 
 #: site/states/me/budget.html
 msgid ""
@@ -5278,9 +5281,9 @@ msgstr ""
 "href=\"%(url)s\">Cómo se verifican</a>."
 
 #: pipeline/build_site.py pipeline/meeting_calendar.py site/pages/about/index.html
-#: site/pages/meetings/glossary/index.html site/pages/meetings/index.html site/pages/search/index.html
-#: site/templates/board.html site/templates/digest.html site/templates/digest_email.html
-#: site/templates/meeting.html
+#: site/pages/meetings/glossary/index.html site/pages/meetings/index.html
+#: site/pages/meetings/past/index.html site/pages/search/index.html site/templates/board.html
+#: site/templates/digest.html site/templates/digest_email.html site/templates/meeting.html
 msgid "Meetings"
 msgstr "Reuniones"
 
@@ -5751,6 +5754,14 @@ msgstr ""
 msgid "No meetings are listed for this week."
 msgstr ""
 
+#: site/pages/meetings/past/index.html
+msgid ""
+"No meetings have been recorded in the last twelve months. Each earlier year's are on its own "
+"page, below."
+msgstr ""
+"No se han registrado reuniones en los últimos doce meses. Las de cada año anterior están en su "
+"propia página, abajo."
+
 #: site/pages/meetings/boards/index.html
 msgid "No meetings have been recorded yet."
 msgstr "Todavía no hay reuniones registradas."
@@ -6100,6 +6111,10 @@ msgstr "Otros puntos"
 msgid "Other residential"
 msgstr "Otras residenciales"
 
+#: site/pages/meetings/past/index.html
+msgid "Other years"
+msgstr "Otros años"
+
 #: site/pages/data/index.html
 msgid "Our correction of the city's listing, with the reason, the evidence, and the day it was checked."
 msgstr ""
@@ -6225,6 +6240,11 @@ msgstr ""
 #: site/templates/board.html
 msgid "Past meetings"
 msgstr "Reuniones pasadas"
+
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "Past meetings in %(year)s"
+msgstr "Reuniones pasadas de %(year)s"
 
 #. %(town)s is the town's name and %(council)s its governing body, such as "City Council".
 #: site/pages/meetings/past/index.html
@@ -10276,6 +10296,11 @@ msgstr ""
 msgid "headline and summary, in English;"
 msgstr "headline y summary: el titular y el resumen, en inglés;"
 
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "in the <a href=\"%(url)s\">city's Agenda Center</a>"
+msgstr "en el <a href=\"%(url)s\">Centro de Agendas de la ciudad</a>"
+
 #: pipeline/build_site.py site/pages/311/index.html
 msgid "last week"
 msgstr "la semana pasada"
@@ -10364,6 +10389,41 @@ msgstr "not_shown: cuántos puntos o decisiones se omitieron porque no se encont
 #: site/pages/housing/index.html
 msgid "of which seasonal or vacation homes"
 msgstr "de ellas, viviendas de temporada o de vacaciones"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the <a href=\"%(url)s\">%(listing)s</a>"
+msgstr "en el <a href=\"%(url)s\">%(listing)s</a>"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the <a href=\"%(url)s\">%(name)s website</a>"
+msgstr "en el <a href=\"%(url)s\">sitio web de %(name)s</a>"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the <a href=\"%(url)s\">city's Archive Center</a>"
+msgstr "en el <a href=\"%(url)s\">Centro de Archivos de la ciudad</a>"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the <a href=\"%(url)s\">city's minutes and agendas page</a>"
+msgstr "en la <a href=\"%(url)s\">página de actas y agendas de la ciudad</a>"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the city's <a href=\"%(url)s\">Legistar site</a>"
+msgstr "en el <a href=\"%(url)s\">sitio de Legistar</a> de la ciudad"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the city's <a href=\"%(url)s\">meeting portal</a> (CivicClerk)"
+msgstr "en el <a href=\"%(url)s\">portal de reuniones</a> de la ciudad (CivicClerk)"
+
+#: pipeline/meeting_sources.py
+#, python-format
+msgid "on the city's <a href=\"%(url)s\">meeting portal</a> (PrimeGov)"
+msgstr "en el <a href=\"%(url)s\">portal de reuniones</a> de la ciudad (PrimeGov)"
 
 #: site/templates/macros.html
 #, python-format
