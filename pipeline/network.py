@@ -21,7 +21,8 @@ the network's status page reads; one that publishes without fetching (a push,
 a rebuild) records that it did in the same file. report writes one table of every town in the
 run. A run that fetches doesn't fail when a town does: behind lists the towns
 without a good update (published, with fresh data) in the last day or so, and
-those whose figure checks keep failing, for the one daily alert. A run that only builds, as for a pull request, fails if
+those whose figure checks keep failing, or whose run counted many listings filed anew by their
+title or agenda item actions going wrong (filed_by_title(), agenda_actions()), for the one daily alert. A run that only builds, as for a pull request, fails if
 any town does.
 
 run --collect is the end of a daily job: a town whose fetch sent its summaries
@@ -438,6 +439,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["documents"] = document_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
+        count_watched(result, town_dir / "data", previous, name)
         write_atomic(record, json.dumps(result, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
         republished(town_dir / "data" / RUN_RECORD, result)
@@ -546,6 +548,230 @@ def gemini_counts(data: Path) -> dict | None:
             "last_transcribed_at": max(made, default=None)}
 
 
+# The counts a fetching run makes for the daily alert (watched_problems()): its run record's key, what the alert calls
+# it, and the function, count(data, previous record, this run's engine).
+def watched_counts() -> list[tuple[str, str, object]]:
+    return [("filed_by_title", "listings filed by their title", filed_by_title),
+            ("agenda_actions", "agenda item actions", agenda_actions)]
+
+
+def count_watched(result: dict, data: Path, previous: dict, name: str) -> None:
+    """Each of watched_counts() into the run record (result). One that can't be counted keeps the previous run's
+    value, so its baseline isn't lost, and its error is kept under "count_errors" for the alert to name; the run
+    goes on."""
+    errors = {}
+    for key, what, count in watched_counts():
+        try:
+            result[key] = count(data, previous, result.get("engine"))
+        except Exception as e:  # a count for the alert; never a reason for the town's run to fail
+            print(f"::warning::{name}: {what} not counted: {e}")
+            result[key] = previous.get(key)
+            errors[key] = str(e)[:200] or type(e).__name__
+    result["count_errors"] = errors or None
+
+
+# The daily alert names a calendar whose listings filed by their title (filed_by_title()) rose above its baseline by
+# more than FILED_BY_TITLE_JUMP, or by more than FILED_BY_TITLE_SHARE of the calendar's listings and at least
+# FILED_BY_TITLE_LEAST: every listing is counted again each run, so a jump is many filed anew at once (a calendar's
+# name read as a committee's, taking a board's whole history), and a few more is a new meeting or two.
+FILED_BY_TITLE_JUMP = 5
+FILED_BY_TITLE_SHARE = 0.1
+FILED_BY_TITLE_LEAST = 2
+# The rows the alert names for such a calendar.
+FILED_BY_TITLE_LISTED = 3
+
+
+def jumped(count: int, baseline: int | None, listed: int) -> bool:
+    """Whether a calendar's listings filed by their title rose from baseline to count by enough to name it."""
+    if baseline is None:
+        return False
+    rose = count - baseline
+    return rose > FILED_BY_TITLE_JUMP or (rose >= FILED_BY_TITLE_LEAST and rose > FILED_BY_TITLE_SHARE * listed)
+
+
+def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dict | None:
+    """Each calendar's listings filed under a committee their title names, not the board the source files them under
+    (pipeline/fetch_meetings.py, "filed_by_title" in data/meetings/status.json), for the daily alert
+    (filed_by_title_jumps()), which reads only run records: how many there are now, how many the calendar lists, the
+    first rows the status names, and the baseline the count is compared with. The baseline is the count before a
+    jump (jumped()), kept from run to run while the count stays that far above it, so the alert names the calendar
+    until it's fixed; otherwise it's this run's count. None for a town none of whose calendars files listings so.
+    (engine: unused, as every watched count is given it.)"""
+    path = data / "meetings" / "status.json"
+    calendars = (json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}).get("calendars") or {}
+    before = previous.get("filed_by_title") or {}
+    found = {}
+    for name, checked in sorted(calendars.items()):
+        filed = (checked or {}).get("filed_by_title")
+        if filed is None:
+            continue
+        listed = checked.get("listed", 0)
+        last = before.get(name) or {}
+        base = last.get("baseline", last.get("count"))
+        found[name] = {"count": filed["count"], "listed": listed,
+                       "baseline": base if jumped(filed["count"], base, listed) else filed["count"],
+                       "rows": filed.get("rows") or []}
+    return found or None
+
+
+def filed_by_title_jumps(record: dict) -> list[str]:
+    """What the daily alert says about a town's listings filed by their title, from its run record: each calendar
+    whose count is above its baseline by a jump (jumped()), with a few of the rows."""
+    problems = []
+    for name, filed in (record.get("filed_by_title") or {}).items():
+        if jumped(filed["count"], filed.get("baseline"), filed["listed"]):
+            rows = "; ".join(r.replace("|", "\\|") for r in filed["rows"][:FILED_BY_TITLE_LISTED])
+            problems.append(f"{name}: {filed['baseline']} to {filed['count']} listings filed under a committee their "
+                            f"title names, of {filed['listed']}" + (f" ({rows})" if rows else ""))
+    return problems
+
+
+# Agenda summaries made with this prompt version or later give each item's action (pipeline/summarize.py
+# ITEM_ACTIONS). Typed here: summarize.py keeps only each kind's current version (KINDS), not the one items' actions
+# began with.
+ITEM_ACTIONS_SINCE = 7
+# The agendas counted: those summarized in the last ACTIONS_DAYS days, so a count reflects how the town's agendas fare
+# now, and clears as new ones come in after a fix.
+ACTIONS_DAYS = 30
+# An agenda counts as giving every item one action, or nearly so, when it has at least ONE_ACTION_ITEMS items and one
+# action is given for at least ONE_ACTION_SHARE of them.
+ONE_ACTION_ITEMS = 4
+ONE_ACTION_SHARE = 0.9
+# The daily alert names a town whose agendas' item actions go wrong (agenda_actions()), once it has enough of them that
+# a few agendas don't decide it: more than ACTIONS_TAKEN_SHARE of the actions given taken away by the check, of at
+# least ACTIONS_LEAST given (the agenda's words for them aren't being copied, or found); more than ONE_ACTION_TOWN_SHARE
+# of its agendas, of at least ONE_ACTION_AGENDAS, giving nearly every item one action; or the share of the items shown
+# as referred or voted on, in the summaries made the newest way (made_by()), moved by ACTION_MIX_MOVE or more from those
+# made the way before, of at least ACTION_MIX_LEAST items shown each.
+ACTIONS_TAKEN_SHARE = 0.5
+ACTIONS_LEAST = 20
+ONE_ACTION_TOWN_SHARE = 0.8
+ONE_ACTION_AGENDAS = 5
+ACTION_MIX_MOVE = 0.2
+ACTION_MIX_LEAST = 50
+ACTION_MIX_WATCHED = ("referred", "vote")
+
+
+def mix_moved(shown: dict, baseline: dict) -> list[tuple[str, float, float]]:
+    """Each watched action (ACTION_MIX_WATCHED) whose share of the items shown moved from the baseline's by
+    ACTION_MIX_MOVE or more: (action, share before, share now). None counted when either has too few items."""
+    total, total_before = sum(shown.values()), sum(baseline.values())
+    if total < ACTION_MIX_LEAST or total_before < ACTION_MIX_LEAST:
+        return []
+    moved = []
+    for action in ACTION_MIX_WATCHED:
+        share, share_before = shown.get(action, 0) / total, baseline.get(action, 0) / total_before
+        if abs(share - share_before) >= ACTION_MIX_MOVE:
+            moved.append((action, share_before, share))
+    return moved
+
+
+def made_by(record: dict) -> str:
+    """What made an agenda summary's item actions as the page shows them, as specifically as the record says: the
+    prompt's version and the model that answered it, and the fact check's version and its item actions' version
+    (pipeline/factcheck.py VERSION, ITEM_ACTION_VERSION). The record keeps no engine version."""
+    fc = record.get("fact_check") or {}
+    return (f"prompt {record.get('prompt_version')} on {record.get('model') or 'an unnamed model'}, "
+            f"check {fc.get('version')}.{fc.get('item_action_version')}")
+
+
+def agenda_actions(data: Path, previous: dict, engine: str | None = None, at: datetime | None = None) -> dict | None:
+    """How the town's agendas' item actions (pipeline/summarize.py split_items) fare, for the daily alert
+    (agenda_action_problems()), which reads only run records. Of the agendas summarized in the last ACTIONS_DAYS with
+    ITEM_ACTIONS_SINCE's prompt or later: how many there are; how many items have an action given, and how many of
+    those the fact check took away (pipeline/factcheck.py item_action_problems(), kind "action"); how many agendas the
+    meeting page groups by action at all (pipeline/build_site.py agenda_groups()); how many have ONE_ACTION_ITEMS items
+    or more ("counted"), and how many of those give nearly every item one action ("one_action"); and the items the
+    pages show under each action ("shown").
+
+    For a change in that mix to be seen, the items shown are also counted by what made each summary (made_by()):
+    "mix" is the newest such group's (the one with the summary made last), and "baseline" the mix of the group before
+    it, from the previous run's record (previous). The baseline is kept while the newest group is another and has fewer
+    than ACTION_MIX_LEAST items, or has moved from it (mix_moved()), so the alert names the move until it's fixed;
+    otherwise it becomes the newest group's mix. It's never replaced by a mix of fewer than ACTION_MIX_LEAST items.
+    None for a town with no such agenda and no baseline. (engine: unused, as every watched count is given it.)"""
+    # Imported here, as listings is in activity(): the build and the check need the readers' packages.
+    from pipeline import build_site, factcheck, summarize
+    at = at or datetime.now(timezone.utc)
+    since = at - timedelta(days=ACTIONS_DAYS)
+    counts = {"agendas": 0, "given": 0, "taken_away": 0, "grouped": 0, "counted": 0, "one_action": 0,
+              "shown": {a: 0 for a in summarize.ITEM_ACTIONS}}
+    groups_made: dict[str, dict] = {}
+    for path in sorted((data / "summaries").glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        actions = record.get("item_actions") or []
+        made = record.get("generated_at")
+        if (factcheck.kind_of(record) != "agenda" or not actions or not made
+                or (record.get("prompt_version") or 0) < ITEM_ACTIONS_SINCE or datetime.fromisoformat(made) < since):
+            continue
+        counts["agendas"] += 1
+        given = [a for a in actions if a != "unstated"]
+        counts["given"] += len(given)
+        fc = record.get("fact_check") or {}
+        counts["taken_away"] += sum(p["field"] == "item_actions" and p["kind"] == "action" for p in fc.get("problems") or [])
+        if len(actions) >= ONE_ACTION_ITEMS:
+            counts["counted"] += 1
+            counts["one_action"] += max(map(given.count, set(given)), default=0) >= ONE_ACTION_SHARE * len(actions)
+        group = groups_made.setdefault(made_by(record), {"last": made, "shown": {a: 0 for a in summarize.ITEM_ACTIONS}})
+        group["last"] = max(group["last"], made, key=datetime.fromisoformat)
+        groups = build_site.agenda_groups(factcheck.shown(record, record, "agenda"))
+        if groups:
+            counts["grouped"] += 1
+            for action, items in groups:
+                counts["shown"][action] = counts["shown"].get(action, 0) + len(items)
+                group["shown"][action] = group["shown"].get(action, 0) + len(items)
+    before = previous.get("agenda_actions") or {}
+    base = before.get("baseline")
+    newest = max(groups_made.items(), key=lambda g: datetime.fromisoformat(g[1]["last"]), default=None)
+    counts["mix"] = {"made_by": newest[0], "shown": newest[1]["shown"]} if newest else before.get("mix")
+    mix = counts["mix"]
+    enough = mix is not None and sum(mix["shown"].values()) >= ACTION_MIX_LEAST
+    if not base:
+        # The first count: the group before the newest, if it has enough items, else the newest.
+        earlier = [{"made_by": k, "shown": g["shown"]} for k, g in groups_made.items()
+                   if mix and k != mix["made_by"] and sum(g["shown"].values()) >= ACTION_MIX_LEAST]
+        base = max(earlier, key=lambda b: groups_made[b["made_by"]]["last"]) if earlier else (mix if enough else None)
+    elif enough and (mix["made_by"] == base["made_by"] or not mix_moved(mix["shown"], base["shown"])):
+        # The same group, counted again, or a newer one that hasn't moved from it: it's the baseline now.
+        base = mix
+    counts["baseline"] = base
+    return counts if counts["agendas"] or base else None
+
+
+def agenda_action_problems(record: dict) -> list[str]:
+    """What the daily alert says about a town's agenda item actions, from its run record (agenda_actions())."""
+    counts = record.get("agenda_actions")
+    if not counts:
+        return []
+    problems = []
+    if counts["given"] >= ACTIONS_LEAST and counts["taken_away"] > ACTIONS_TAKEN_SHARE * counts["given"]:
+        problems.append(f"agenda item actions: {counts['taken_away']} of {counts['given']} given in the last "
+                        f"{ACTIONS_DAYS} days taken away by the check")
+    if counts["counted"] >= ONE_ACTION_AGENDAS and counts["one_action"] > ONE_ACTION_TOWN_SHARE * counts["counted"]:
+        problems.append(f"agenda item actions: {counts['one_action']} of {counts['counted']} agendas in the last "
+                        f"{ACTIONS_DAYS} days give nearly every item one action")
+    base, mix = counts.get("baseline"), counts.get("mix")
+    if base and mix and base["made_by"] != mix["made_by"]:
+        for action, before, now in mix_moved(mix["shown"], base["shown"]):
+            problems.append(f"agenda item actions: {action} went from {before:.0%} to {now:.0%} of the items shown, "
+                            f"from summaries made with {base['made_by']} to {mix['made_by']}")
+    return problems
+
+
+def watched_problems(record: dict, name: str) -> list[str]:
+    """What the daily alert says about a town's watched counts (watched_counts()), from its run record: what they
+    found, and each that couldn't be counted. A record it can't read is skipped, with a warning, so one town's
+    doesn't stop the alert."""
+    whats = {key: what for key, what, _ in watched_counts()}
+    try:
+        problems = filed_by_title_jumps(record) + agenda_action_problems(record)
+        problems += [f"couldn't count {whats.get(key, key)}: {error}" for key, error in (record.get("count_errors") or {}).items()]
+        return problems
+    except (KeyError, TypeError, AttributeError, ValueError, ZeroDivisionError) as e:
+        print(f"::warning::{name}: its run record's counts couldn't be read: {e!r}")
+        return []
+
+
 def fact_checks(data: Path) -> dict:
     """How the town's summaries fared against their documents (pipeline/factcheck.py), for the
     status page: how many summaries each result has ("not_yet": no check saved), how many of them
@@ -607,8 +833,9 @@ CORRECTIONS_LISTED = 3
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
     """Towns without a good update in the last `hours`, whose figure checks keep failing (not behind
     yet, but worth knowing about), that have run and still have no meetings, or with a correction its
-    build didn't show ([[meetings.corrections]]: its summary made again, its listing changed), with what
-    their last run says went wrong."""
+    build didn't show ([[meetings.corrections]]: its summary made again, its listing changed), or whose last
+    run counted something going wrong in its listings or agendas (filed_by_title_jumps(),
+    agenda_action_problems()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
     for name in town_dirs(root):
@@ -616,8 +843,9 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         record = json.loads(path.read_text()) if path.exists() else {}
         last = last_good(record)
         empty = no_meetings(root, name)
+        watched = watched_problems(record, name)
         if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections")):
+                and not empty and not record.get("corrections") and not watched):
             continue
         problems = ["no meetings: none has ever been fetched"] if empty else []
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
@@ -628,6 +856,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         problems += [f"not shown: {c}" for c in corrections[:CORRECTIONS_LISTED]]
         if len(corrections) > CORRECTIONS_LISTED:
             problems.append(f"and {len(corrections) - CORRECTIONS_LISTED} more corrections not shown")
+        problems += watched
         rows.append({"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"),
                      "problems": problems})
     return rows + failing_states(root) + gemini_refusals(root, hours, at)
@@ -717,8 +946,9 @@ def behind_text(rows: list[dict], hours: float) -> str:
     if not rows:
         return ""
     lines = [f"{len(rows)} of the network's towns need attention: no good update (published, with fresh data) "
-             f"in the last {hours:g} hours, a figure source whose checks keep failing, or a correction that's no longer "
-             f"shown and needs checking again. This issue is updated "
+             f"in the last {hours:g} hours, a figure source whose checks keep failing, a correction that's no longer "
+             f"shown and needs checking again, or a jump in listings filed by their title or a problem with agenda item "
+             f"actions in its last run. This issue is updated "
              f"after each daily run and closed when every town is caught up.", "", "| Town | Last good update | Last run | What went wrong |", "|---|---|---|---|"]
     for r in rows:
         lines.append(f"| {r['folder']} | {r['last_good_at'] or 'never'} | {r['last_run_at'] or 'never'} | "
