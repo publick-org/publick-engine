@@ -2,11 +2,13 @@
 
 import json
 import re
+import sys
 
 import pytest
 
 from conftest import FETCHED_AT, FIXTURES
 from fakes import FakeAnthropic, FakeCityClient, FakeResponse
+from pipeline.http import FetchError
 from pipeline import civicplus, fetch_meetings, fetch_minutes, summarize
 from pipeline.config import load_config
 
@@ -339,3 +341,36 @@ def test_meeting_in_a_collections_name_is_the_boards_when_only_that_is_known():
     assert fetch_minutes.board_name(store, "Planning Board Meeting") == "Planning Board"
     assert fetch_minutes.board_name(store, "Town Meeting") == "Town Meeting"
     assert fetch_minutes.board_name({}, "Planning Board Meeting") == "Planning Board Meeting"
+
+
+def run_main(monkeypatch, config, data_dir):
+    monkeypatch.setattr(fetch_minutes, "load_config", lambda town: config)
+    monkeypatch.setattr(sys, "argv", ["fetch_minutes", "--data", str(data_dir)])
+    return fetch_minutes.main()
+
+
+def test_a_failed_archive_keeps_its_agendas_waiting_and_still_reads_the_linked_sources(config, tmp_path, monkeypatch):
+    status = tmp_path / "meetings" / fetch_minutes.STATUS_FILE
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"agendas_waiting": 4, "minutes_waiting": 9, "waiting_newest": "2026-10-01"}))
+    config = {**config, "meetings": {**config["meetings"], "agenda_center": {"since": "2026-01-01"}}}
+
+    def fail(*args, **kwargs):
+        raise FetchError("https://example.org/Archive.aspx: 503")
+    monkeypatch.setattr(fetch_minutes, "run", fail)
+    monkeypatch.setattr(fetch_minutes, "run_linked", lambda *a, **k: {"minutes_added": 2, "minutes_waiting": 0,
+                                                                       "waiting_newest": None, "errors": []})
+    assert run_main(monkeypatch, config, tmp_path) == 1
+    saved = json.loads(status.read_text())
+    assert saved["agendas_waiting"] == 4 and saved["minutes_waiting"] == 0 and saved["waiting_newest"] == "2026-10-01"
+    assert "503" in saved["errors"][0]
+
+
+def test_a_town_with_nothing_to_collect_has_no_minutes_waiting(config, tmp_path, monkeypatch):
+    status = tmp_path / "meetings" / fetch_minutes.STATUS_FILE
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"minutes_waiting": 9}))
+    config = {k: v for k, v in config.items() if k != "archive"}
+    config["meetings"] = {k: v for k, v in config["meetings"].items() if k not in fetch_minutes.LINKED.values()}
+    assert run_main(monkeypatch, config, tmp_path) == 0
+    assert not status.exists()

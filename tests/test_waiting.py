@@ -81,3 +81,11 @@ def test_the_command_reads_the_town_folders_data_by_default(data_dir, monkeypatc
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
     assert waiting.main([]) == 0
     assert capsys.readouterr().out == "450\n"
+
+
+def test_a_reader_with_two_units_waiting_counts_them_as_documents(tmp_path):
+    # The minutes reader's status: minutes from linked sources, and the Archive Center's agendas.
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "minutes_status.json").write_text(json.dumps(
+        {"agendas_waiting": 3, "minutes_waiting": 5, "waiting_newest": "2026-10-01"}))
+    assert waiting.readers(tmp_path) == {"minutes_status": {"count": 8, "unit": "documents", "newest": "2026-10-01"}}

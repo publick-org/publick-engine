@@ -18,8 +18,9 @@ pipeline.fetch_meetings records the link, and this downloads the minutes of
 meetings since the table's `since` date (a town with [meetings] documents =
 false downloads none).
 
-A run saves at most max_minutes_per_run of each table's minutes (and [archive]
-max_agendas_per_run agendas), newest first. What it leaves for a later run is
+A run saves at most max_minutes_per_run of each linked table's minutes (and
+[archive] max_agendas_per_run agendas; the Archive Center's minutes are all
+saved), newest first. What it leaves for a later run is
 counted in data/meetings/minutes_status.json, as "minutes_waiting" and
 "agendas_waiting" (pipeline.waiting).
 
@@ -362,16 +363,24 @@ def main() -> int:
     config = load_config(args.town)
     meetings = config.get("meetings", {})
     linked = meetings.get("documents", True) and any(table in meetings for table in LINKED.values())
+    status_path = meetings_dir(args.data) / STATUS_FILE
     if not linked and not configured(config, "archive"):
+        # Nothing to collect: a count left from when there was isn't waiting for anything.
+        status_path.unlink(missing_ok=True)
         return 0
     client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
-    summaries = []
+    summaries, failed = [], False
     if "archive" in config:
         try:
             summaries.append(run(config, client, args.data))
         except FetchError as e:
             print(f"::error::Archive Center could not be fetched: {e}")
-            return 1
+            failed = True
+            # Its agendas still wait as the last run counted them; the linked sources are still read.
+            last = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+            summaries.append({"agendas_waiting": last.get("agendas_waiting", 0),
+                              "waiting_newest": last.get("waiting_newest") if last.get("agendas_waiting") else None,
+                              "errors": [f"Archive Center could not be fetched: {e}"]})
     if linked:
         summaries.append(run_linked(config, client, args.data))
     write_status(args.data, summaries)
@@ -379,7 +388,7 @@ def main() -> int:
         print(json.dumps(summary, indent=2))
         for error in summary["errors"]:
             print(f"::warning::{error}")
-    return 0
+    return 1 if failed else 0
 
 
 def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = None) -> dict:
