@@ -505,14 +505,14 @@ def test_a_town_name_with_the_or_of_before_its_board():
     # Part of its name, or another town's, is not its own.
     for title in ("Manchester Select Board 10/22/2026", "Gloucester Select Board 10/22/2026"):
         assert recordings.board_from_listings(title, "2026-10-22", meetings, "Manchester-by-the-Sea") is None, title
-    # "Isle of Y", "Town of X", "X-on-the-Y".
-    for town, title in (("Isle of Wight", "Isle of Wight Select Board 10/22/2026"),
-                        ("Isle of Wight", "Town of Isle of Wight | Select Board 10/22/2026"),
+    # "Isle of Y", "Town of X", "X-on-Y" (Isle of Palms, South Carolina; Hastings-on-Hudson, New York).
+    for town, title in (("Isle of Palms", "Isle of Palms Select Board 10/22/2026"),
+                        ("Isle of Palms", "Town of Isle of Palms | Select Board 10/22/2026"),
                         ("Essex", "Town of Essex Select Board 10/22/2026"),
-                        ("Hastings-on-the-Hudson", "Hastings-on-the-Hudson Select Board 10/22/2026")):
+                        ("Hastings-on-Hudson", "Hastings-on-Hudson Select Board 10/22/2026")):
         assert recordings.board_from_listings(title, "2026-10-22", meetings, town) == "Select Board", title
-    assert recordings.board_from_listings("Isle of Palms Select Board 10/22/2026", "2026-10-22", meetings,
-                                          "Isle of Wight") is None
+    assert recordings.board_from_listings("Sullivan's Island Select Board 10/22/2026", "2026-10-22", meetings,
+                                          "Isle of Palms") is None
 
 
 def test_a_committee_listed_under_its_boards_name_is_titled_by_its_own():

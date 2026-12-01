@@ -209,17 +209,28 @@ def test_a_town_is_found_in_the_inventory_by_its_dor_code(monkeypatch):
     manchester = {"housing": {"shi_url": "x"}, "finance": {"dls_municipality": "Manchester By The Sea",
                                                           "dls_code": "166"}}
     assert housing.town_row(inventory, manchester)["shi_units"] == 115
-    # shi_name, when set, overrides the code.
+    assert housing.town_row(inventory, {**manchester, "finance": {"dls_code": "0166"}})["shi_units"] == 115
+    # shi_name, when the PDF lists it, is taken over the code; when it doesn't, the code is.
     assert housing.town_row(inventory, {**manchester, "housing": {"shi_name": "Gloucester"}})["shi_units"] == 1117
-    with pytest.raises(FetchError, match="DOR code 999 not found"):
-        housing.town_row(inventory, {**manchester, "finance": {"dls_code": "999"}})
-    with pytest.raises(FetchError, match="shi_name 'Manchester' not found"):
-        housing.town_row(inventory, {**manchester, "housing": {"shi_name": "Manchester"}})
+    assert housing.town_row(inventory, {**manchester, "housing": {"shi_name": "Manchester"}})["shi_units"] == 115
+    with pytest.raises(FetchError, match="shi_name 'Manchester' or DOR code 999 not found"):
+        housing.town_row(inventory, {"housing": {"shi_name": "Manchester"}, "finance": {"dls_code": "999"}})
+    with pytest.raises(FetchError, match="dls_code 'x1' isn't a DOR code"):
+        housing.town_row(inventory, {**manchester, "finance": {"dls_code": "x1"}})
     with pytest.raises(FetchError, match="needs \\[finance\\] dls_code or \\[housing\\] shi_name"):
         housing.town_row(inventory, {"housing": {}})
 
 
-def test_an_inventory_saved_without_dor_codes_is_fetched_again(tmp_path, monkeypatch):
+def test_a_code_two_municipalities_have_is_an_error_only_for_the_town_found_by_it():
+    inventory = housing.parse_inventory(shi_pdf_text(b"") + "Gloucester Two 107 1 1 1 1.00%\n")
+    with pytest.raises(FetchError, match="gives DOR code 107 to 2 municipalities"):
+        housing.town_row(inventory, gloucester())
+    assert housing.town_row(inventory, {**gloucester(), "housing": {"shi_name": "Gloucester"}})["shi_units"] == 1117
+    # A name the PDF lists doesn't need the code to be one.
+    assert housing.town_row(inventory, {"housing": {"shi_name": "Gloucester"}, "finance": {"dls_code": "x"}})
+
+
+def test_a_town_found_by_its_code_reads_the_pdf_while_the_saved_copy_has_no_codes(tmp_path, monkeypatch):
     monkeypatch.setattr(housing, "pdf_text", shi_pdf_text)
     monkeypatch.setattr(housing, "client", lambda config: FakeHousing())
     housing.refresh(tmp_path, [gloucester()], NoRequests(), NOW)
@@ -227,8 +238,12 @@ def test_an_inventory_saved_without_dor_codes_is_fetched_again(tmp_path, monkeyp
     saved = json.loads(path.read_text())
     rows = {name: {k: v for k, v in row.items() if k != "dor_code"} for name, row in saved["rows"].items()}
     path.write_text(statewide.dumps({k: v for k, v in saved.items() if k != "rows"}, rows))
-    assert housing.refresh(tmp_path, [gloucester()], NoRequests(), NOW + timedelta(days=1))["fetched"] == 1
-    assert json.loads(path.read_text())["rows"]["Gloucester"]["dor_code"] == "107"
+    monkeypatch.setenv(dls.STORE_ENV, str(tmp_path))
+    client = FakeHousing()
+    assert housing.shi(client, gloucester())["percent"] == 8.04 and len(client.urls) == 1
+    # A town with shi_name still reads the saved copy; the copy is fetched again only when it's due.
+    assert housing.shi(NoRequests(), {**gloucester(), "housing": {**gloucester()["housing"], "shi_name": "Gloucester"}})
+    assert housing.refresh(tmp_path, [gloucester()], NoRequests(), NOW + timedelta(days=1))["fetched"] == 0
 
 
 def test_school_figures_are_fetched_once_for_every_district(tmp_path, monkeypatch):

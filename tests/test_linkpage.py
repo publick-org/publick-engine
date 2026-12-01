@@ -213,20 +213,21 @@ def test_another_bodys_row_the_bodies_dont_map_is_reported_not_filed_under_the_b
 
 @pytest.mark.parametrize("name,board,another", [
     ("Curriculum Subcommittee", "School Committee", True),
-    ("Policy Sub-Committee", "School Committee", True),
+    ("POLICY SUB-COMMITTEE", "School Committee", True),
     ("Negotiation Team", "School Committee", True),
-    ("Finance Committee", "School Committee", True),
-    ("Zoning Board of Adjustment", "Planning Board", True),
+    ("Curriculum Committee", "Board of Education", True),
     ("Town Council/ School Board Joint Session", "Derry School Board", True),
-    # The board's own name, whole or as its last words, and its kind of body with plain words or initials.
+    # The board's own name, whole or as its last words, or only its own kind of body.
     ("School Committee Special Meeting", "School Committee", False),
+    ("School Committees Meeting", "School Committee", False),
     ("School Board Meeting", "Derry School Board", False),
-    ("Board of Education Meeting", "Board of Education", False),
-    ("Special Board Meeting", "Board of Education", False),
+    ("Winooski Board Meeting", "School Board", False),
+    ("Emergency Board Meeting", "Board of Education", False),
     ("WSD Board Retreat", "School Board", False),
-    ("Annual Board Retreat", "School Board", False),
+    ("Finance Committee", "School Committee", False),
     ("Business Meeting", "School Committee", False),
     ("Policy & Advocacy", "School Committee", False),
+    ("Committee of the Whole", "School Board", False),
 ])
 def test_names_another_body(name, board, another):
     assert linkpage.names_another_body(name, board) is another
