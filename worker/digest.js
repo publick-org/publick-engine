@@ -462,9 +462,16 @@ export async function recordFailure(env, host, runAt, message, now = new Date(),
     expirationTtl, metadata: { run: runAt.toISOString(), message: message.slice(0, FAILED_MESSAGE_CHARS) },
   });
   const hour = now.toISOString().slice(0, 13);
+  // Marked once: invocations at once write the same key, which KV takes about once a second (a 429 past that), so
+  // one already there isn't written again, and a write refused is left to the invocation that wrote it.
   if (!hoursMarked.has(hour)) {
-    await env.DIGEST_STORE.put(`${FAILED_HOURS_PREFIX}${hour}`, "", { expirationTtl });
     hoursMarked.add(hour);
+    const marker = `${FAILED_HOURS_PREFIX}${hour}`;
+    try {
+      if ((await env.DIGEST_STORE.get(marker)) === null) await env.DIGEST_STORE.put(marker, "", { expirationTtl });
+    } catch (error) {
+      console.error(`Digest: marking the hour ${hour}'s failures: ${error.message}`);
+    }
   }
 }
 
