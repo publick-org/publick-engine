@@ -380,4 +380,5 @@ def test_a_town_with_nothing_to_collect_has_no_minutes_waiting(config, tmp_path,
     config = {k: v for k, v in config.items() if k != "archive"}
     config["meetings"] = {k: v for k, v in config["meetings"].items() if k not in fetch_minutes.LINKED.values()}
     assert run_main(monkeypatch, config, tmp_path) == 0
-    assert not status.exists()
+    saved = json.loads(status.read_text())
+    assert saved["minutes_waiting"] == 0 and saved["agendas_waiting"] == 0 and saved["updated_at"]

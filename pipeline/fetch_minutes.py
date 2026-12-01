@@ -365,8 +365,8 @@ def main() -> int:
     linked = meetings.get("documents", True) and any(table in meetings for table in LINKED.values())
     status_path = meetings_dir(args.data) / STATUS_FILE
     if not linked and not configured(config, "archive"):
-        # Nothing to collect: a count left from when there was isn't waiting for anything.
-        status_path.unlink(missing_ok=True)
+        # Nothing to collect, and nothing waiting: written all the same, so every run leaves its own status.
+        write_status(args.data, [])
         return 0
     client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
     summaries, failed = [], False
@@ -398,7 +398,8 @@ def main() -> int:
 def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = None) -> dict:
     """meetings/minutes_status.json: what this run saved, and what it left for a later run, as
     "minutes_waiting" and "agendas_waiting" with "waiting_newest" (pipeline.waiting), so a new town's
-    first fetches run again until the backlog is 0."""
+    first fetches run again until the backlog is 0. Every run writes it, with updated_at, so a status
+    older than a run says the run didn't get this far."""
     newest = [s["waiting_newest"] for s in summaries if s.get("waiting_newest")]
     status = {
         "updated_at": (now or datetime.now().astimezone()).isoformat(timespec="seconds"),
