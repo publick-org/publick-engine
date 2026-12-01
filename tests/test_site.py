@@ -1378,7 +1378,7 @@ def test_a_town_with_no_meetings_this_year_keeps_its_notes(tmp_path):
     out = tmp_path / "site"
     build_site.build("gloucester", out, data_dir=DATA_DIR, now=datetime(2028, 3, 1, 7, 0, tzinfo=TZ))
     main = (out / "meetings" / "past" / "index.html").read_text()
-    assert "No meetings were held in the last twelve months." in main and "No past meetings have been" not in main
+    assert "No meetings have been recorded in the last twelve months." in main and "No past meetings have been" not in main
     assert '<a href="/meetings/past/2026/">2026</a>' in main
     assert 'href="/meetings/data/decisions.csv" download' in main and '<h2 id="about">About these decisions</h2>' in main
     assert "/meetings/data/decisions.csv" in main.split('type="application/ld+json"')[1]

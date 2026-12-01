@@ -5754,6 +5754,14 @@ msgstr ""
 msgid "No meetings are listed for this week."
 msgstr ""
 
+#: site/pages/meetings/past/index.html
+msgid ""
+"No meetings have been recorded in the last twelve months. Each earlier year's are on its own "
+"page, below."
+msgstr ""
+"No se han registrado reuniones en los últimos doce meses. Las de cada año anterior están en su "
+"propia página, abajo."
+
 #: site/pages/meetings/boards/index.html
 msgid "No meetings have been recorded yet."
 msgstr "Todavía no hay reuniones registradas."
@@ -5761,12 +5769,6 @@ msgstr "Todavía no hay reuniones registradas."
 #: site/templates/digest_email.html
 msgid "No meetings take place this week"
 msgstr ""
-
-#: site/pages/meetings/past/index.html
-msgid "No meetings were held in the last twelve months. Each earlier year's are on its own page, below."
-msgstr ""
-"No hubo reuniones en los últimos doce meses. Las de cada año anterior están en su propia página, "
-"abajo."
 
 #: site/pages/meetings/past/index.html
 msgid "No past meetings have been recorded yet. This list fills in as meetings take place."
