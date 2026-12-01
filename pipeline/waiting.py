@@ -56,7 +56,9 @@ def readers(data_dir: Path) -> dict[str, dict]:
         counted = [(k.removesuffix("_waiting"), v) for k, v in status.items()
                    if k.endswith("_waiting") and isinstance(v, int) and not isinstance(v, bool) and v > 0]
         if counted:
-            found[path.name.removesuffix(".json")] = {"count": sum(v for _, v in counted), "unit": counted[0][0],
+            # Two units at once (the minutes reader's minutes and agendas) are documents together.
+            unit = counted[0][0] if len({u for u, _ in counted}) == 1 else "documents"
+            found[path.name.removesuffix(".json")] = {"count": sum(v for _, v in counted), "unit": unit,
                                                       "newest": status.get("waiting_newest")}
     return found
 

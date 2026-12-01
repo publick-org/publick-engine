@@ -356,7 +356,7 @@ def test_minutes_are_downloaded_once_from_the_start_date(wallingford, tmp_path):
     fetch_meetings.run(wallingford, FakeTownSite(), tmp_path, now=NOW)
     client = FakeTownSite()
     summary = fetch_minutes.run_linked(wallingford, client, tmp_path, now=NOW)
-    assert summary == {"minutes_added": 14, "minutes_waiting": 0, "errors": []}
+    assert summary == {"minutes_added": 14, "minutes_waiting": 0, "waiting_newest": None, "errors": []}
     assert all("DownloadFile.aspx" in u for u in client.urls)
     store = load_store(tmp_path)
     zoning = next(m for m in store.values() if m["body"] == "Planning & Zoning Commission" and m["date"] == "2026-08-10")
