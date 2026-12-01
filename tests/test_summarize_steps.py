@@ -239,6 +239,69 @@ def test_a_refused_batch_sends_one_at_a_time_only_what_fits_at_full_price(tmp_pa
     run.result()
 
 
+def refused_batch(tmp_path, client, **kwargs):
+    """A run whose batch of the town's sixteen documents can't be sent, before it sends it."""
+    def refused(requests):
+        raise RuntimeError("batches are unavailable")
+    client.messages.batches.create = refused
+    run = steps(tmp_path, with_minutes(tmp_path), client, **kwargs)
+    run.choose(limit=50, batch=True, collecting=False)
+    run.summaries()
+    assert len(run.queued) == 16 and client.calls == [] and run.stopped is None
+    return run
+
+
+def test_a_refused_batch_sends_older_documents_only_within_the_backlogs_share(tmp_path):
+    client = FakeAnthropic()
+    run = refused_batch(tmp_path, client, allowance=100.0, backlog_allowance=100.0)
+    older = [f"{kind} {doc['id']}" for kind, _, doc, _ in run.queued if doc["sha256"] in run.older]
+    assert older and len(older) < 16
+    # The backlog's share holds the older documents at half price, but not at full price.
+    run.backlog_allowance = min(cost for sha, cost in run.queued_cost.items() if sha in run.older)
+    run.send_queued()
+    # The new documents are sent; the older ones wait.
+    assert len(client.calls) == 16 - len(older) and run.spent_backlog == 0
+    assert sorted(run.too_costly) == sorted(older)
+    run.result()
+
+
+def test_a_refused_batch_names_what_didnt_fit_in_the_runs_result(tmp_path):
+    client = FakeAnthropic()
+    run = refused_batch(tmp_path, client, allowance=1.0)
+    run.allowance = min(run.queued_cost.values())
+    run.send_queued()
+    result = run.result()
+    assert result["stopped"].startswith("16 waiting for a run with room for them: ")
+    assert run.too_costly[0] in result["stopped"]
+
+
+def test_whats_left_out_after_choosing_is_added_to_the_runs_stopped_message(tmp_path):
+    run = steps(tmp_path, with_minutes(tmp_path))
+    run.too_costly = ["minutes a"]
+    run.report_too_costly()
+    assert run.stopped == "1 waiting for a run with room for them: minutes a"
+    run.too_costly.append("minutes b")
+    run.report_too_costly()
+    assert run.stopped == "2 waiting for a run with room for them: minutes a, minutes b"
+    run.result()
+
+
+def test_a_refused_batch_names_what_didnt_fit_after_the_reason_the_run_stopped(tmp_path):
+    client = FakeAnthropic()
+    run = refused_batch(tmp_path, client, allowance=1.0)
+    run.stopped = "translations wait: this run's budget for them is spent"
+    run.allowance = min(run.queued_cost.values())
+    run.send_queued()
+    assert run.stopped.startswith("translations wait: this run's budget for them is spent; 16 waiting for a run "
+                                  "with room for them: ")
+    # Named once, however many times more are left out.
+    run.too_costly.append("minutes x")
+    run.report_too_costly()
+    assert run.stopped.count("waiting for a run") == 1 and run.stopped.count("translations wait") == 1
+    assert "17 waiting" in run.stopped
+    run.result()
+
+
 def test_nothing_queued_sends_no_batch(tmp_path):
     client = FakeAnthropic()
     run = steps(tmp_path, with_minutes(tmp_path), client)

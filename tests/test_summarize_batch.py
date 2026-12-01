@@ -369,3 +369,38 @@ def test_a_document_whose_summary_is_made_again_has_no_translation_in_the_batch(
     translated = {d["doc"]["sha256"] for d in documents if d.get("type")}
     assert remade and translated and not remade & translated
     assert {d["kind"] for d in documents if d.get("type")} == {"agenda"}
+
+
+def test_a_batch_sent_under_an_older_prompt_is_saved_as_that_version_and_made_again_in_the_next_batch(tmp_path, monkeypatch):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, LEGISTAR)
+    client = FakeAnthropic()
+    first(config, client, tmp_path)
+    sent = summarize.KINDS["minutes"]["version"]
+    assert json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"][0]["version"] == sent
+    # A new prompt released while the batch is out, for every meeting's minutes.
+    monkeypatch.setitem(summarize.KINDS, "minutes", {**summarize.KINDS["minutes"], "version": sent + 1,
+                                                     "remake_since": None})
+    result = collect(config, client, tmp_path)
+    record = json.loads((tmp_path / "summaries" / f"{sha}.json").read_text())
+    assert result["collected"] == 1 and record["prompt_version"] == sent
+    # Shown as it is until it's made again, in the next run's batch rather than alone at full price now.
+    assert summarize.cached(tmp_path, sha, "minutes") is None
+    assert summarize.cached(tmp_path, sha, "minutes", current=False) == record
+    assert [c for c in client.calls if "transcript" not in c["output_config"]["format"]["schema"]["properties"]] == []
+    assert first(config, client, tmp_path)["queued"] == 1
+
+
+def test_a_batch_file_without_versions_is_saved_as_the_current_version(tmp_path):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, LEGISTAR)
+    client = FakeAnthropic()
+    first(config, client, tmp_path)
+    path = tmp_path / summarize.BATCH_FILE
+    pending = json.loads(path.read_text())
+    for entry in pending["documents"]:
+        del entry["version"]
+    path.write_text(json.dumps(pending))
+    collect(config, client, tmp_path)
+    record = json.loads((tmp_path / "summaries" / f"{sha}.json").read_text())
+    assert record["prompt_version"] == summarize.KINDS["minutes"]["version"]

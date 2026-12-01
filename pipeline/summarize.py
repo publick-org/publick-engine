@@ -32,7 +32,8 @@ summaries it saved, for a later collecting run or the town's next run to collect
 (translate.py's "Translations in a batch"): a translation isn't shown until its
 review passes, so a new document's Spanish comes about a day after its English.
 A translation the batch didn't make waits for the town's next batch.
-The batch's id and documents are kept in data/summary-batch.json, and the job
+The batch's id and documents, with the prompt version each was sent with (its
+summary is saved as that version), are kept in data/summary-batch.json, and the job
 collects its results once its other towns are done (PUBLICK_SUMMARY_COLLECT=1,
 from pipeline.network run --collect), up to BATCH_WAIT after it was sent;
 between its towns, the job collects each batch already ended
@@ -1006,17 +1007,21 @@ def kept_transcription(data_dir: Path, sha256: str) -> dict:
 
 def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: dict, pdf: bytes, result: dict,
                  usage: dict, paid: float, settings: dict, now: datetime, words: set[str], log: cost_log.Log,
-                 key: str) -> bool:
+                 key: str, version: int | None = None) -> bool:
     """Save a summary just made, with the document's own text, its roll calls, and its fact check, once
     its request (key) is in the cost log as a summary. Returns whether the log didn't have it yet. If the
-    record can't be made (its PDF can't be read), it raises before anything is logged or saved."""
+    record can't be made (its PDF can't be read), it raises before anything is logged or saved.
+
+    It's saved as the prompt version its request was sent with (version; the kind's current one by
+    default): a batch sent before a new prompt and collected after it is saved as the older version, and
+    made again as any older summary is."""
     record = {
         **as_saved(result),
         "kind": kind,
         "source_url": doc["source_url"],
         "source_sha256": doc["sha256"],
         "model": settings["model"],
-        "prompt_version": KINDS[kind]["version"],
+        "prompt_version": KINDS[kind]["version"] if version is None else version,
         "generated_at": now.isoformat(timespec="seconds"),
         # A scan's transcription, kept: the document's own text still replaces it where it can be used.
         **kept_transcription(data_dir, doc["sha256"]),
@@ -1161,7 +1166,9 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
         # The prices the batch's model was sent at, so it's priced so when collected, whatever the settings by then.
         "prices": {k: settings[k] for k in PRICES + ("long_prompt_tokens",) if settings.get(k) is not None},
         # A recording's meeting with its agendas, which its summary is checked against (check_recording()).
-        "documents": [{"custom_id": f"doc-{i}", "kind": kind, "older": doc["sha256"] in older,
+        # Each with the prompt version it was sent with, which its summary is saved as (save_summary()).
+        "documents": [{"custom_id": f"doc-{i}", "kind": kind, "version": KINDS[kind]["version"],
+                       "older": doc["sha256"] in older,
                        "meeting": {**{k: meeting[k] for k in ("title", "date", "body") if k in meeting},
                                    **({"agendas": [{"sha256": d["sha256"]} for d in meeting.get("agendas") or []]}
                                       if kind == "recording" else {})},
@@ -1195,7 +1202,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
     "translated"; one it didn't make is left for the town's next batch."""
     pending = load_batch(data_dir)
     out = {"done": 0, "failed": 0, "paid": 0.0, "paid_backlog": 0.0, "translated": 0,
-           "tokens": {"input_tokens": 0, "output_tokens": 0}, "errors": [], "waiting": set()}
+           "tokens": {"input_tokens": 0, "output_tokens": 0}, "errors": [], "waiting": set(), "saved": set()}
     if not pending:
         return out
     batches = client.messages.batches
@@ -1234,6 +1241,8 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         key = cost_log.batch_key(pending["id"], entry["custom_id"])
         if entry.get("type"):
             continue
+        # A batch file from before the version was kept was sent with the version current then: taken as today's.
+        version = entry.get("version", KINDS[kind]["version"])
 
         def paid_for(new: bool, paid: float) -> bool:
             """Count a request this collecting logged (new); one already logged was counted before."""
@@ -1258,10 +1267,12 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         except StoppedEarly as e:
             out["failed"] += 1
             # Counted as a try once, when it's first logged.
-            tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"])
+            tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version)
                      if failed(cost(e.usage, prices), e.usage) else 0)
+            # Given up on only under the current prompt (summary_gave_up()): an older one's is made again anyway.
             out["errors"].append(f"{kind} {doc['id']}: {e}" + (f"; not tried again after {tries} tries"
-                                                               if tries >= MAX_TRIES else ""))
+                                                               if tries >= MAX_TRIES and version == KINDS[kind]["version"]
+                                                               else ""))
             continue
         except Exception as e:
             # A response that can't be read (not JSON): paid for, and sent again one at a time.
@@ -1282,7 +1293,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             continue
         try:
             paid_for(save_summary(config, data_dir, kind, meeting, doc, pdf, made, usage, paid,
-                                  {**settings, "model": model}, now, words, log, key), paid)
+                                  {**settings, "model": model}, now, words, log, key, version), paid)
         except Exception as e:  # one bad document must not stop the rest
             failed(paid, usage)
             out["failed"] += 1
@@ -1291,6 +1302,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         for k in out["tokens"]:
             out["tokens"][k] += usage[k]
         out["done"] += 1
+        out["saved"].add(doc["sha256"])
     collect_translations(config, data_dir, pending, results, now, log, out)
     (data_dir / BATCH_FILE).unlink()
     return out
@@ -1380,10 +1392,12 @@ class SummaryRun:
         self.log = None
         self.done, self.errors, self.tokens = 0, [], {"input_tokens": 0, "output_tokens": 0}
         self.spent, self.spent_backlog = 0.0, 0.0
-        self.stopped, self.too_costly = None, []
+        self.stopped, self.too_costly, self.too_costly_message = None, [], None
         # Documents whose summary, transcription, or translation was tried and failed (for main()'s exit status).
         self.failed = 0
         self.collected, self.waiting, self.collected_translations = 0, set(), 0
+        # The documents whose summary the batch made: one saved as an older prompt's version waits for the next batch.
+        self.saved = set()
         self.translated, self.drafted_texts, self.laid_out, self.transcribed = 0, 0, 0, 0
         # What choose() picks: the documents and translations to make, in order, and the older documents among them.
         self.work, self.older, self.resummarized, self.waiting_count = [], set(), set(), 0
@@ -1433,6 +1447,7 @@ class SummaryRun:
             self.errors += got["errors"]
             return False
         self.collected, self.waiting, self.failed = got["done"], got["waiting"], got["failed"]
+        self.saved = got["saved"]
         self.collected_translations = got.get("translated", 0)
         self.errors += got["errors"]
         for k in self.tokens:
@@ -1464,7 +1479,7 @@ class SummaryRun:
         if collecting:
             # Only what the batch didn't make is sent one at a time; any other document waiting goes in the next
             # run's batch, at half the price, rather than at the full price now.
-            retry = {d["doc"]["sha256"] for d in self.pending["documents"] if not d.get("type")}
+            retry = {d["doc"]["sha256"] for d in self.pending["documents"] if not d.get("type")} - self.saved
             todo = [t for t in todo if doc_key(t) in retry]
         new = [t for t in todo if is_new(t, self.now)]
         backlog = [t for t in todo if not is_new(t, self.now)]
@@ -1521,9 +1536,20 @@ class SummaryRun:
                 continue
             if not self.summarize(*item):
                 break
-        if self.too_costly:
-            self.stopped = self.stopped or (f"{len(self.too_costly)} waiting for a run with room for them: "
-                                            + ", ".join(self.too_costly[:5]) + (", ..." if len(self.too_costly) > 5 else ""))
+        self.report_too_costly()
+
+    def report_too_costly(self) -> None:
+        """Name the documents left for a run with room for them in the run's stopped message, after the reason
+        the run stopped, if it stopped for another; called again when more are left out, it names them all."""
+        if not self.too_costly:
+            return
+        message = (f"{len(self.too_costly)} waiting for a run with room for them: "
+                   + ", ".join(self.too_costly[:5]) + (", ..." if len(self.too_costly) > 5 else ""))
+        other = self.stopped
+        if other and self.too_costly_message:
+            other = other.removesuffix(self.too_costly_message).removesuffix("; ") or None
+        self.stopped = f"{other}; {message}" if other else message
+        self.too_costly_message = message
 
     def summarize(self, kind: str, meeting: dict, doc: dict) -> bool:
         """Summarize one document, now or in the batch, if it fits this run's limits; False when nothing
@@ -1743,12 +1769,14 @@ class SummaryRun:
             self.queued_translations = []
             for kind, meeting, doc, pdf in self.queued:
                 estimate = self.queued_cost[doc["sha256"]] / BATCH_PRICE
-                if estimate > self.room(older=False):
+                # Within the backlog's share for an older document, as when it's chosen (summarize()).
+                if estimate > self.room(older=doc["sha256"] in self.older):
                     self.too_costly.append(f"{kind} {doc['id']}")
                     continue
                 if not self.send_one(kind, meeting, doc, pdf):
                     break
             self.queued = []
+            self.report_too_costly()
 
     def transcribe_scans(self) -> None:
         """The model's transcription of scans, which screen readers can't read, only once every summary
