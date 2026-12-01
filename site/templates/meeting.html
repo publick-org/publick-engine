@@ -448,7 +448,7 @@
   "vote": _("Up for a vote"),
   "hearing": _("Public hearings"),
   "continued": _("Continued to a later meeting"),
-  "referred": _("Sent to committee"),
+  "referred": _("Sent to committee or department"),
   "information": _("For information"),
   "unstated": _("Other items"),
 } %}
@@ -456,7 +456,9 @@
   <summary>{% trans count=m.preview["items"] | length %}Show the agenda's {{ count }} item{% pluralize %}Show the agenda's {{ count }} items{% endtrans %}</summary>{% endif %}
 {% for group, entries in groups %}
 <h3{% if loop.first %} id="agenda-items"{% endif %}>{{ group_names[group] }}</h3>
-{% if group == "referred" %}<p>{{ _("These are sent on, to a committee or where each one says, to be taken up later. They aren't decided at this meeting.") }}</p>{% endif %}
+{# A first reading voted that night and then sent on is grouped here too (Bangor's "First Reading and Referral"): the item isn't
+   finally decided at the meeting, though the first reading is voted. #}
+{% if group == "referred" %}<p>{{ _("These are sent on, to a committee or where each one says, to be taken up later. They aren't finally decided at this meeting.") }}</p>{% endif %}
 {% if group == "continued" %}<p>{{ _("The agenda puts these off to a later meeting. They aren't taken up at this one.") }}</p>{% endif %}
 {% set in_view = entries | length if folded or entries | length <= 10 else 8 %}
 <ul{{ english_attr(m.preview) }}>

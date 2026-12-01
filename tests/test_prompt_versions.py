@@ -47,9 +47,9 @@ PROMPTS = {
 
 # (version, hash of the prompt).
 PINNED = {
-    # Version 8's wording (the note beside an item, not its section's heading; a motion to continue isn't continued)
-    # changed before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (8, "e9b7f14b518713a7"),
+    # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
+    # made with the earlier wording.
+    "summary of an agenda (summarize.KINDS)": (9, "3a88af4992fc8b4f"),
     "summary of minutes (summarize.KINDS)": (6, "39703cc72fdd10b9"),
     "summary of a recording's transcript (summarize.KINDS)": (5, "fd47319bfe6267c8"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),

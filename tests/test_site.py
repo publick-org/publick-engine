@@ -1369,9 +1369,42 @@ def test_agenda_items_are_grouped_by_what_happens_to_them():
     assert build_site.agenda_groups({"items": preview["items"]}) is None and build_site.agenda_groups(None) is None
 
 
+def test_a_hearing_continued_to_a_later_meeting_isnt_one_held_at_this_meeting():
+    """Gloucester's City Council of 2026-11-24 continued both of its hearings ("Cont. to 12/8/2026"): its agenda has no
+    public hearing held that night, for "How to take part" and the digest, though its summary and its text name them."""
+    gloucester = {"summary": "Public hearings on shopping cart rules and Deacon Farm Lane, moved to later meetings.",
+                  "plain_text": "PUBLIC HEARINGS\n1) Shopping cart regulations (Cont. to 12/8/2026)",
+                  "items": ["Public hearing on shopping cart regulations, moved to December 8, 2026",
+                            "Public hearing on Deacon Farm Lane, moved to January 12, 2026", "Snow and ice amortization"],
+                  "item_actions": ["continued", "continued", "vote"]}
+    assert not build_site.has_public_hearing(gloucester)
+    # A hearing held: given "hearing", or an item that says it's one, not moved, with another action or none.
+    assert build_site.has_public_hearing({**gloucester, "item_actions": ["hearing", "continued", "vote"]})
+    assert not build_site.has_public_hearing({**gloucester, "item_actions": ["vote", "continued", "vote"]})
+    # One whose action the check doubted is read by its phrase: moved, it isn't held; not, it is.
+    assert not build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"]})
+    assert build_site.has_public_hearing({**gloucester, "item_actions": ["unstated", "continued", "vote"],
+                                          "items": ["Public hearing on shopping cart regulations"] + gloucester["items"][1:]})
+    # The summary isn't read where the items say: it names the moved hearings too.
+    assert not build_site.has_public_hearing({**gloucester, "summary": "Continued public hearings on shopping carts."})
+    # With items held back by the check, whose actions aren't known: any public hearing named, as before, unless an item
+    # shown is put off (the agenda's own text names it).
+    assert not build_site.has_public_hearing({**gloucester, "not_shown": 1})
+    held_back = {**gloucester, "items": ["Snow and ice amortization"], "item_actions": ["vote"], "not_shown": 1}
+    assert build_site.has_public_hearing(held_back)
+    assert not build_site.has_public_hearing({**held_back, "not_shown": 0})
+    assert build_site.has_public_hearing({**gloucester, "items": gloucester["items"][2:] + ["Rezoning 5 Main Street"],
+                                          "item_actions": ["vote", "hearing"]})
+    # Without the items' actions (an older summary, or none stated), any public hearing it names, as before.
+    assert build_site.has_public_hearing({**gloucester, "item_actions": []})
+    assert build_site.has_public_hearing({**gloucester, "item_actions": ["unstated"] * 3})
+    assert build_site.has_public_hearing({"summary": "", "plain_text": "PUBLIC HEARING", "items": []})
+    assert not build_site.has_public_hearing(None) and not build_site.has_public_hearing({"items": ["Budget"]})
+
+
 def test_a_grouped_agenda_on_its_page(tmp_path):
     """The meeting page shows a grouped agenda under a heading for each group, and says the items sent to committee
-    aren't decided at the meeting, and those continued aren't taken up at it; a group of more than ten shows its first eight, the rest a tap away."""
+    or a department aren't finally decided at the meeting, and those continued aren't taken up at it; a group of more than ten shows its first eight, the rest a tap away."""
     import shutil
     from conftest import BUILT_AT, DATA_DIR
     data = tmp_path / "data"
@@ -1393,15 +1426,16 @@ def test_a_grouped_agenda_on_its_page(tmp_path):
              if "Referred item 12" in p.read_text() and 'class="decision-rows"' not in p.read_text()]
     assert pages
     page = pages[0]
-    assert '<h3 id="agenda-items">Up for a vote</h3>' in page and "<h3>Sent to committee</h3>" in page
-    assert page.index("Snow and ice amortization schedule") < page.index("<h3>Sent to committee</h3>")
-    assert "They aren't decided at this meeting." in page and "Agenda items</h3>" not in page
+    assert '<h3 id="agenda-items">Up for a vote</h3>' in page and "<h3>Sent to committee or department</h3>" in page
+    assert page.index("Snow and ice amortization schedule") < page.index("<h3>Sent to committee or department</h3>")
+    # Not finally decided: a first reading sent on is voted that night.
+    assert "They aren't finally decided at this meeting." in page and "Agenda items</h3>" not in page
     # An item put off to a later meeting is under its own heading, not with the public hearings.
     assert "<h3>Continued to a later meeting</h3>" in page and "They aren't taken up at this one." in page
     assert page.index("<h3>Continued to a later meeting</h3>") < page.index("Public hearing on shopping cart rules")
-    assert page.index("Public hearing on shopping cart rules") < page.index("<h3>Sent to committee</h3>")
+    assert page.index("Public hearing on shopping cart rules") < page.index("<h3>Sent to committee or department</h3>")
     assert "<h3>Public hearings</h3>" not in page
-    referred = page[page.index("<h3>Sent to committee</h3>"):]
+    referred = page[page.index("<h3>Sent to committee or department</h3>"):]
     shown, rest = referred.split('<details class="expand more-items">', 1)
     assert "Referred item 8<" in shown and "Referred item 9<" not in shown
     assert "<summary>Show 4 more items</summary>" in rest and "Referred item 12<" in rest

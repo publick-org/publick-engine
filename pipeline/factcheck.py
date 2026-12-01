@@ -171,8 +171,10 @@ VERSION = 11
 RECORDING_VERSION = 1
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
-# "continued", not a public hearing, and a date in its words is read against the meeting's.
-ITEM_ACTION_VERSION = 1
+# "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
+# value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
+# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
+ITEM_ACTION_VERSION = 2
 
 # What's noted, not failed (see check() and shown()).
 NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action")
@@ -724,7 +726,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             problems += [{"field": "transcript", **p} for p in unlisted(doc, located, [
                 (evidence or {}).get("quote") or "" for evidence in record["decision_evidence"]])]
     if kind == "agenda":
-        problems += item_action_problems(record, doc, meeting_date)
+        problems += item_action_problems(record, doc, meeting_date, pages)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
     hard = [p for p in problems if p["kind"] not in NOTED and p["field"] != "decision_titles"]
@@ -1337,13 +1339,58 @@ def beside_minutes(recording: dict | None, minutes: dict | None) -> dict | None:
     return {**recording, "fact_check": {**fc, "result": "failed", "problems": fc["problems"] + found}}
 
 
+# A font embedded with no map from its glyphs to characters (a Type0 font, Identity-H, without /ToUnicode) has its
+# text read as glyph numbers. A subset of a TrueType font in the standard Macintosh glyph order (Tahoma, Arial) numbers
+# each character 29 below its code: "&,7<" for "CITY", ",QWURGXFHGIRU" for "Introducedfor", and the space as \x03.
+# Bangor's City Council action forms print their labels ("Introduced for:", "Committee Action") so, beside the filled-in
+# values ("Consent"), so an item's action words from the form weren't found in the text.
+UNMAPPED_OFFSET = 29
+
+
+def unmapped(font) -> bool:
+    """Whether a font's text is read as glyph numbers: a Type0 font, Identity-H, with no /ToUnicode."""
+    return bool(font) and font.get("/Subtype") == "/Type0" and "/ToUnicode" not in font \
+        and font.get("/Encoding") == "/Identity-H"
+
+
+# What text read in the standard glyph order is, to be taken as read so: mostly letters, a font in another order (Word's
+# Calibri, whose letters are glyph numbers past "~") giving punctuation and digits instead.
+UNMAPPED_LETTERS = 0.6
+
+
+def unshifted(text: str) -> str:
+    """Text read as glyph numbers in the standard glyph order, as characters. Line breaks, and the spaces pypdf puts
+    between pieces, stay as they are. Text that can't be in that order is left as it is: a glyph number past "~" (a
+    letter with an accent, or a font in another order), or what would read as mostly not letters."""
+    out = []
+    for c in text:
+        if c in "\n\r ":
+            out.append(c)
+        elif 0 <= ord(c) + UNMAPPED_OFFSET - 32 <= 126 - 32:
+            out.append(chr(ord(c) + UNMAPPED_OFFSET))
+        else:
+            return text
+    read = "".join(out)
+    shown = [c for c in read if not c.isspace()]
+    return read if shown and sum(c.isalpha() for c in shown) >= UNMAPPED_LETTERS * len(shown) else text
+
+
+def page_text(page) -> str:
+    """A page's text layer, as pypdf extracts it, with text in a font that has no map to characters read in the standard
+    glyph order (unshifted()). pypdf's text is its pieces as the visitor gets them, joined."""
+    pieces = []
+    page.extract_text(visitor_text=lambda text, cm, tm, font, size: pieces.append(unshifted(text) if unmapped(font) else text))
+    return "".join(pieces)
+
+
 def pages(pdf: bytes) -> list[str] | None:
-    """The text layer of each page of a PDF (None if it can't be read, or has no text at all)."""
+    """The text layer of each page of a PDF (None if it can't be read, or has no text at all), with text in a font with
+    no map to characters read in the standard glyph order (page_text())."""
     import io
 
     from pypdf import PdfReader
     try:
-        texts = [page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf)).pages]
+        texts = [page_text(page) for page in PdfReader(io.BytesIO(pdf)).pages]
     except Exception:
         return None
     return texts if any(t.strip() for t in texts) else None
@@ -1409,6 +1456,12 @@ def puts_off(words: str, meeting_date: str | None) -> bool:
     return False
 
 
+def proposes_put_off(words: str, meeting_date: str | None) -> bool:
+    """Whether an item's words have the board asked to put it off at this meeting, without putting it off: "That the public
+    hearing ... be continued to the ______" (Lewiston's City Council, 2026-11-17)."""
+    return bool(PUT_OFF.search(words)) and not puts_off(words, meeting_date)
+
+
 def heard_later(words: str, meeting_date: str | None) -> bool:
     """Whether a hearing's words say it's continued from this meeting or a later one: "Cont. from 11/24/2026" in the
     list of upcoming hearings on the agenda of November 24 is heard another time."""
@@ -1436,15 +1489,40 @@ def letters_only(text: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", unicodedata.normalize("NFKC", text).casefold())
 
 
-def item_action_problems(record: dict, doc: str, meeting_date: str | None = None) -> list[dict]:
+# Action words written as a form's label and the value filled in beside it: "Introduced for: Consent". The label is words
+# (not a time's "7:00"), of at least ACTION_WORDS_PLAIN letters.
+FORM_FIELD = re.compile(r"^\s*(?P<label>[A-Za-z][A-Za-z ]*[A-Za-z])\s*:\s*(?P<value>\S.*?)\s*$")
+
+
+def in_agenda(words: str, text: str, pages: list[str] | None) -> bool:
+    """Whether an item's action words are in the agenda (text: its letters_only()), or, for a form's label and the value
+    filled in beside it ("Introduced for: Consent"), both on one of its pages (pages: the page's text): the label in its
+    words, and the value as a line of its own, as a form's filled-in field is. A form's text layer can have its labels
+    in one place and its values in another."""
+    if letters_only(words) in text:
+        return True
+    field = FORM_FIELD.match(words)
+    if not field or not pages:
+        return False
+    label, value = letters_only(field["label"]), letters_only(field["value"])
+    if len(label) < ACTION_WORDS_PLAIN or len(value) < ACTION_WORDS_LEAST:
+        return False
+    return any(label in letters_only(page) and any(letters_only(line) == value for line in page.splitlines())
+               for page in pages)
+
+
+def item_action_problems(record: dict, doc: str, meeting_date: str | None = None,
+                         pages: list[str] | None = None) -> list[dict]:
     """Each agenda item whose action (summarize.ITEM_ACTIONS) the agenda's text doesn't bear out: the words the
     summary gives for it are too short to mean anything, aren't in the agenda, or don't say what its action is (a
     referral's, a hearing's, or a continued item's), or say another action (a vote's or information's that say referral,
     hearing or continued, a hearing's that put it off to another meeting or say it's continued from this one, a vote's
-    that say the item is placed on file, or for information). A date in a continued item's or a hearing's words is read
+    that say the item is placed on file, or for information, or that propose to put off an item that's a public hearing). Words are found as in_agenda() finds them, a form's label
+    and value on one of pages (the agenda's text by page, where it has them). A date in a continued item's or a hearing's words is read
     against the meeting's (meeting_date): "Continued to November 24" on November 24's agenda is a hearing that night. Noted ("action"), never failed:
     the item is shown, without its action (shown())."""
     actions, said = record.get("item_actions") or [], record.get("item_action_words") or []
+    items = record.get("items") or []
     text = letters_only(doc)
     out = []
     for i, action in enumerate(actions):
@@ -1455,14 +1533,18 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
         # say another action.
         says = {a for a, p in SAYS_ACTION.items() if p.search(words)} | ({"continued"} if puts_off(words, meeting_date) else set())
         short = len(letters_only(words)) < ACTION_WORDS_PLAIN and words != words.upper()
-        if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or letters_only(words) not in text
+        if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or not in_agenda(words, text, pages)
                 or (action in ("referred", "continued") and action not in says)
                 # A hearing is said to be one, and not put off to another meeting or continued from this one.
                 or (action == "hearing" and ("hearing" not in says and not PUT_OFF.search(words)
                                              or "continued" in says or heard_later(words, meeting_date)))
                 # Words for a vote or information that say the item is sent on, heard, or put off say another action.
                 or (action in ("vote", "information") and says)
-                or (action == "vote" and NOT_A_VOTE.search(words))):
+                or (action == "vote" and NOT_A_VOTE.search(words))
+                # A vote to put off a public hearing is the hearing, taken up at this meeting ("be continued to the
+                # ______" given for a vote, of an item that's a public hearing).
+                or (action == "vote" and proposes_put_off(words, meeting_date)
+                    and SAYS_ACTION["hearing"].search(items[i] if i < len(items) else ""))):
             out.append({"field": "item_actions", "entry": i + 1, "kind": "action", "what": f"{action}: {words}"})
     return out
 

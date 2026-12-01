@@ -751,6 +751,31 @@ def place_kind(m: dict, town: str = "") -> None:
     m["online_only"] = bool(place) and not m["in_person"] and bool(ONLINE.search(place)) and not IN_PERSON.search(place)
 
 
+# An item that says it's put off to another meeting: "moved to December 8, 2026" (the agenda prompt's words,
+# summarize.ITEM_LABELS), "continued to", "postponed until".
+HEARING_PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b")
+
+
+def has_public_hearing(preview: dict | None) -> bool:
+    """Whether an agenda (its English summary, as the fact check leaves it) has a public hearing held at the meeting, for
+    the page's "How to take part", the digest, and which meetings lead. Where its items say what happens to them
+    (factcheck.shown()'s "item_actions"), a hearing is an item given "hearing", or an item that names a public hearing and
+    isn't put off to a later meeting (given "continued", or saying it's moved): a hearing the agenda continues to another
+    meeting ("Cont. to 12/8/2026") isn't held at this one, and the summary's and the agenda's own words, which name it
+    all the same, aren't read. They are where the items don't say (an older summary, or no action stated), and where the
+    check held items back, whose actions aren't known, unless an item shown is put off."""
+    if not preview:
+        return False
+    items, actions = preview.get("items") or [], preview.get("item_actions") or []
+    named = bool(PUBLIC_HEARING.search(" ".join([preview.get("summary") or "", doc_text(preview), *items])))
+    if not (items and len(actions) == len(items) and any(a != "unstated" for a in actions)):
+        return named
+    put_off = [a == "continued" or bool(HEARING_PUT_OFF.search(item)) for item, a in zip(items, actions)]
+    if any(a == "hearing" or (not off and PUBLIC_HEARING.search(item)) for item, a, off in zip(items, actions, put_off)):
+        return True
+    return bool(preview.get("not_shown")) and not any(put_off) and named
+
+
 def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
     """An agenda's items as the meeting page groups them, by what the agenda says happens to each at the meeting
     (factcheck.shown()'s "item_actions", in summarize.ITEM_ACTIONS's order, the items unstated last), each group
@@ -1288,8 +1313,7 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         source = ms if m["decisions_from"] == "minutes" else m["recording_summary"] if m["decisions_from"] else None
         m["decisions_english"] = bool(source and source.get("english"))
         pv_en = english["preview"]
-        m["public_hearing"] = bool(pv_en) and bool(PUBLIC_HEARING.search(
-            " ".join([pv_en.get("summary") or "", doc_text(pv_en), *pv_en.get("items", [])])))
+        m["public_hearing"] = has_public_hearing(pv_en)
         m["preview_line"], m["preview_from"] = line_and_source(m)
         # How the summary that line comes from was checked, said beside it (factcheck.how_checked).
         m["preview_checked"] = factcheck.how_checked(*preview_source(m)) if m["preview_line"] else None

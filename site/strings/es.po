@@ -7005,8 +7005,8 @@ msgid "Select Board"
 msgstr "Junta de Gobierno"
 
 #: site/templates/meeting.html
-msgid "Sent to committee"
-msgstr "Se envían a una comisión"
+msgid "Sent to committee or department"
+msgstr "Se envían a una comisión o un departamento"
 
 #: pipeline/i18n.py
 msgctxt "month, short"
@@ -9020,10 +9020,10 @@ msgstr ""
 #: site/templates/meeting.html
 msgid ""
 "These are sent on, to a committee or where each one says, to be taken up later. They aren't "
-"decided at this meeting."
+"finally decided at this meeting."
 msgstr ""
-"Se envían a una comisión o adonde indica cada uno, para tratarse más adelante. No se deciden en "
-"esta reunión."
+"Se envían a una comisión o adonde indica cada uno, para tratarse más adelante. No se deciden de "
+"forma definitiva en esta reunión."
 
 #: site/templates/digest.html
 msgid ""

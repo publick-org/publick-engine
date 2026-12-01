@@ -1245,6 +1245,99 @@ def test_a_hearing_put_off_to_a_later_meeting_is_continued():
         {**record, "fact_check": {**record["fact_check"], "item_action_version": 0}})
 
 
+def unmapped_pdf(*runs: tuple[str, str]) -> bytes:
+    """A one-page PDF whose runs of text are each in font F1 (a Type0 font, Identity-H, with no /ToUnicode), written as
+    the glyph numbers of the standard glyph order, or in F2 (Helvetica), as they are: (font, text)."""
+    def shown(font, text):
+        if font == "F1":
+            return "<" + "".join(f"{ord(c) - factcheck.UNMAPPED_OFFSET:04X}" for c in text) + "> Tj"
+        return "(" + text + ") Tj"
+    ops = "BT " + " ".join(f"/{font} 12 Tf 72 {700 - 20 * i} Td {shown(font, text)}"
+                           for i, (font, text) in enumerate(runs)) + " ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+        f"<< /Length {len(ops)} >>\nstream\n{ops}\nendstream",
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Tahoma /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Tahoma "
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 500 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{obj}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def test_text_in_a_font_with_no_map_to_characters_is_read_in_the_standard_glyph_order():
+    """Bangor's City Council action forms print their labels in a font with no map to characters, and the values filled
+    in beside them in one with: the labels are read back, the values left as they are."""
+    pdf = unmapped_pdf(("F1", "CITY COUNCIL ACTION"), ("F1", "Introduced for:"), ("F2", "Consent"))
+    text = factcheck.pages(pdf)[0]
+    assert "CITY COUNCIL ACTION" in text and "Introduced for:" in text and "Consent" in text
+    assert factcheck.unshifted("&,7<\x03&281&,/") == "CITY COUNCIL"
+    # A space pypdf puts between pieces stays a space.
+    assert factcheck.unshifted("&,7< &281&,/") == "CITY COUNCIL"
+    # Not text in that order: a glyph number past "~" (an accent, or a font in another order), or what would read as
+    # mostly not letters (Calibri's low glyph numbers are punctuation and digits).
+    assert factcheck.unshifted("\u0100abc") == "\u0100abc"
+    assert factcheck.unshifted("\x04\x05\x06\x07\x14\x15") == "\x04\x05\x06\x07\x14\x15"
+    pdf = unmapped_pdf(("F1", "!\"#$ 1234"), ("F2", "Agenda"))
+    assert "Agenda" in factcheck.pages(pdf)[0] and "!\"#$" not in factcheck.pages(pdf)[0]
+    # pypdf itself reads such a font as glyph numbers: if a later version reads it as characters, this is no longer needed
+    # (and would read its text wrong).
+    import io
+
+    from pypdf import PdfReader
+    assert "&,7<" in PdfReader(io.BytesIO(unmapped_pdf(("F1", "CITY")))).pages[0].extract_text()
+
+
+def test_a_forms_label_and_its_value_are_found_on_one_page():
+    """An item's action words from a form ("Introduced for: Consent", Bangor's City Council, 2026-11-23) are found where
+    the form's text has its label in one place and its value in another, on the same page; not where they're on
+    different pages, or with no label."""
+    form = "CITY COUNCIL ACTION\nIntroduced for:\nCommittee Action\n11/23/2026 27-005\nRecommend for passage\nConsent\n"
+    agenda = "CONSENT AGENDA\nORDER Authorizing the Execution of a Municipal Quitclaim Deed\n"
+    record = agenda_record(["vote", "vote"], ["Introduced for: Consent", "Recommend for passage"],
+                           items=["Hammond Street deed", "Aircraft deicer"])
+    record["fact_check"] = factcheck.check(record, "agenda", [agenda, form], meeting_date="2026-11-23")
+    assert [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"] == []
+    # The label on one page and the value on another.
+    record["fact_check"] = factcheck.check(record, "agenda", [agenda + "Consent\n", "Introduced for:\nOrder\n" * 3],
+                                           meeting_date="2026-11-23")
+    assert [p["entry"] for p in record["fact_check"]["problems"] if p["field"] == "item_actions"] == [1, 2]
+    # No label; a label too short to mean anything; a time; a value that isn't a line of its own.
+    pages = [form]
+    assert factcheck.in_agenda("Introduced for: Consent", "", pages)
+    assert not factcheck.in_agenda(": Consent", "", pages)
+    assert not factcheck.in_agenda("Item: Consent", "", ["Item 4\nConsent\n"])
+    assert not factcheck.in_agenda("Meeting at 7:00", "", ["Meeting at\n00\n"])
+    assert not factcheck.in_agenda("Introduced for: Consent", "", ["Introduced for:\nCONSENT AGENDA\n"])
+    assert not factcheck.in_agenda("Introduced for: vote", "", ["Introduced for:\nThe devoted staff\n"])
+
+
+def test_a_vote_to_put_off_a_public_hearing_is_the_hearing():
+    """Lewiston's City Council, 2026-11-17: "That the public hearing for First Passage on said ordinance be continued to the
+    ______ (November 24 or December 1) City Council meeting" is the hearing, taken up that night. Given for a vote of an
+    item that's a public hearing, the check takes the action away; given for a hearing, it stands; given for a vote on an
+    item that isn't a hearing, it stands."""
+    words = "be continued to the ______ (November 24 or December 1)"
+    agenda = GLOUCESTER_AGENDA + "8. Continuation of Public Hearing on lot rent. That the public hearing " + words + "\n"
+    for action, item, taken in (("vote", "Public hearing on mobile home lot rent increases", True),
+                                ("hearing", "Public hearing on mobile home lot rent increases", False),
+                                ("vote", "Lot rent ordinance amendment", False)):
+        record = agenda_record([action], [words], items=[item])
+        record["fact_check"] = factcheck.check(record, "agenda", [agenda], meeting_date="2026-11-17")
+        assert bool([p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"]) == taken, (action, item)
+
+
 def test_an_items_action_goes_with_its_item():
     """An item held back takes its action with it; with no text to look in, or no check, no item has one."""
     record = agenda_record(["referred", "vote"], ["refer O&A", "FCV"],
