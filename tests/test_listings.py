@@ -1003,6 +1003,15 @@ def test_an_agenda_file_takes_the_typed_agendas_place(malden, tmp_path):
       "Meeting ID: 880 4672 5264", "Passcode: 1234"], False),
     (["CANCELLED", "The Board's meeting of November 12 is cancelled.",
       "Items on the agenda will be taken up at the December 8 meeting.", "Board of Health", "Town Hall"], False),
+    # Dates aren't phone numbers, and "Joint" or "Dialogue" isn't how to join.
+    (["Agenda", "Approval of minutes of 10.14.2026 and of 2026-11-18", "Joint review with Select Board of the FY28 capital plan",
+      "Dialogue with student representatives about the school year"], True),
+    # A legal notice, however long.
+    (["NOTICE OF PUBLIC HEARING"] + ["The Planning Board will hold a public hearing on the petition of 10 Main Street "
+                                     "LLC for site plan approval under Section 7.4 of the Zoning By-Law"] * 6, False),
+    # A meeting moved here from another day.
+    (["POSTPONED from November 3", "Board of Health Agenda", "1. Call to order and roll call of members",
+      "2. Approval of the minutes of October 20", "3. Discussion of the flu clinic schedule"], True),
     # A long agenda that never says so (Needham's Planning Board's).
     (["NEEDHAM PLANNING BOARD", "Tuesday, December 1, 2026 7:00 p.m."]
      + [f"{i}. Public hearing on the site plan for {i}0 Main Street, continued from the last meeting" for i in range(1, 9)],

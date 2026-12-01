@@ -381,12 +381,14 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
 # What an event page's description has to be a meeting's agenda (page_agenda).
 AGENDA_WORD = re.compile(r"\bagenda\b", re.I)
 # How to join the meeting, which a notice has as much as an agenda does: not what the meeting takes up.
-JOINING = re.compile(r"zoom|webinar|meeting id|passcode|password|dial|join|one.tap|https?://|www\.|"
-                     r"\+?\d[\d\s().-]{8,}\d", re.I)
+JOINING = re.compile(r"\b(?:zoom|webinar|meeting id|passcode|password|dial(?:-in)?|join|one.tap)\b|https?://|www\.|"
+                     r"(?:\+1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b|\+\d{10,}", re.I)
+# A notice of a hearing, which can be as long as an agenda.
+NOTICE = re.compile(r"\bnotice of (?:a )?(?:public )?hearing\b|\blegal notice\b|\bhereby given\b", re.I)
 # A page that says the agenda is to come, or that the meeting is off.
 NOT_YET = re.compile(r"\bagenda (?:will be|to be|is to be) (?:posted|published|available)|\bagenda to follow\b|"
                      r"\bagenda forthcoming\b", re.I)
-CANCELLED_LINE = re.compile(r"^\W*(?:cancel+ed|cancellation|postponed)\b", re.I)
+CANCELLED_LINE = re.compile(r"^\W*(?:cancel+ed|cancellation)\b", re.I)
 PAGE_AGENDA_LINES = 3
 PAGE_AGENDA_CHARS = 150
 # A description this long, without how to join, is an agenda whether or not it says so (Needham's Planning
@@ -397,11 +399,12 @@ UNNAMED_AGENDA_CHARS = 600
 def page_agenda(lines: list[str]) -> bool:
     """Whether an event page's description is the meeting's agenda: what the meeting takes up, beyond how to
     join it, at least PAGE_AGENDA_LINES lines and PAGE_AGENDA_CHARS characters of it, and saying "agenda" (or
-    UNNAMED_AGENDA_CHARS of it); not a page saying the agenda is to come, or the meeting is cancelled."""
+    UNNAMED_AGENDA_CHARS of it); not a page saying the agenda is to come, the meeting is cancelled, or a
+    hearing will be held (a legal notice)."""
     substance = [line for line in lines if not JOINING.search(line)]
     size = sum(len(line) for line in substance)
     text = " ".join(lines)
-    if NOT_YET.search(text) or any(CANCELLED_LINE.search(line) for line in lines[:3]):
+    if NOT_YET.search(text) or NOTICE.search(text) or any(CANCELLED_LINE.search(line) for line in lines[:3]):
         return False
     return (len(substance) >= PAGE_AGENDA_LINES and size >= PAGE_AGENDA_CHARS
             and (bool(AGENDA_WORD.search(text)) or size >= UNNAMED_AGENDA_CHARS))

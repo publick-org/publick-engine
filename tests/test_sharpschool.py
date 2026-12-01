@@ -287,6 +287,8 @@ class FakeLibraries(FakeLibrary):
     ("SC Agenda", None),
     ("SC Agenda Packet 11-17-26", None),
     ("SC Executive Session Agenda 11-17-26", None),
+    ("SC Agenda 11-17-26 with Executive Session", {"date": "2026-11-17", "special": False}),
+    ("Agenda and Packet 11-17-26", {"date": "2026-11-17", "special": False}),
 ])
 def test_an_agendas_meeting_from_its_name(name, expected):
     assert sharpschool.parse_agenda_name(name) == expected
@@ -396,3 +398,24 @@ def test_a_district_agenda_isnt_a_revision_of_the_citys_file(config, tmp_path):
                                    tmp_path, now=NOW)
     meeting = load(tmp_path)["archive-1"]
     assert [a["id"] for a in meeting["agendas"]] == ["15000"] and not meeting.get("history")
+
+
+def test_an_agenda_file_that_cant_be_read_isnt_downloaded_again_until_it_changes(config, tmp_path):
+    config["sharpschool_meetings"]["agendas_url"] = AGENDAS
+    old_word = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600  # an old Word .doc
+
+    class Doc(FakeLibraries):
+        def get(self, url):
+            if "key=agenda" in url:
+                self.urls.append(url)
+                return FakeResponse(old_word)
+            return super().get(url)
+    agendas = [agenda_item("SC Agenda 11-5-26", 9002, 1793800000000)]
+    first = fetch_sharpschool_meetings.run(config, Doc(agendas), tmp_path, now=NOW)
+    assert first["unreadable"] and any("isn't read" in e for e in first["errors"])
+    client = Doc(agendas)
+    again = fetch_sharpschool_meetings.run(config, client, tmp_path, now=NOW)
+    assert not any("key=agenda" in u for u in client.urls) and again["unreadable"] == first["unreadable"]
+    changed = Doc([agenda_item("SC Agenda 11-5-26", 9002, 1793900000000)])
+    fetch_sharpschool_meetings.run(config, changed, tmp_path, now=NOW)
+    assert any("key=agenda" in u for u in changed.urls)

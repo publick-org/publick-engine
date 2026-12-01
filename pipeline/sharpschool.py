@@ -120,7 +120,7 @@ AGENDA = re.compile(r"\bagenda\b", re.I)
 # The number a clerk puts first to order a folder's files: "0_SC Agenda 7-13-26".
 ORDER_NUMBER = re.compile(r"^\d+_")
 # An agenda's supporting papers, or a closed session's: not the meeting's own agenda.
-NOT_THE_AGENDA = re.compile(r"\b(?:packet|executive session)\b", re.I)
+NOT_THE_AGENDA = re.compile(r"^(?!.*\bagenda\s*(?:and|&)\s*packet\b).*\bpacket\b|\bexecutive session agenda\b", re.I)
 
 
 def parse_agenda_name(name: str) -> dict | None:

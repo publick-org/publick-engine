@@ -188,7 +188,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         except FetchError as e:
             errors.append(str(e))
 
-    agenda_count, not_agendas = 0, []
+    agenda_count, not_agendas, failed = 0, [], []
     if settings.get("agendas_url"):
         # A library that can't be read is an error of the run's, which keeps the minutes it saved.
         try:
@@ -201,11 +201,18 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         agenda_count = len(agendas)
         town = config.get("town", {}).get("name", "")
         tried = 0
+        # A file that couldn't be read is tried again only once it's changed in the library.
+        previous = json.loads((meetings_dir(data_dir) / STATUS_FILE).read_text(encoding="utf-8")) \
+            if (meetings_dir(data_dir) / STATUS_FILE).exists() else {}
+        unreadable = set(previous.get("unreadable", []))
         for item in sorted(agendas, key=lambda a: a["date"], reverse=True):
             meeting = board_meeting(store, settings["body"], item["date"], item["special"], town)
             if meeting and (another_sources_file(meeting, settings) or any(
                     a.get("source_url") == item["url"] and a.get("posted") == item["changed"]
                     for a in meeting.get("agendas", []))):
+                continue
+            if f"{item['url']} {item['changed']}" in unreadable:
+                failed.append(f"{item['url']} {item['changed']}")
                 continue
             # Downloads, saved or not (a file that isn't a PDF or Word file fails every time), count to the limit.
             if counts["added"] + counts["changed"] + tried >= limit:
@@ -222,6 +229,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             before = counts["added"] + counts["changed"]
             try:
                 save_minutes(client, meeting, item, storage, settings, stamp, counts, field="agendas")
+            except wordfile.Unreadable as e:
+                errors.append(str(e))
+                failed.append(f"{item['url']} {item['changed']}")
             except FetchError as e:
                 errors.append(str(e))
             tried += counts["added"] + counts["changed"] == before
@@ -242,6 +252,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "unrecognized": sorted(set(unrecognized)),
         # Files in the agendas library that aren't an agenda by their names: a date, and "Agenda".
         "not_agendas": sorted(set(not_agendas)),
+        # Agenda files of a kind that isn't read (an old Word .doc), by address and when changed: not downloaded again.
+        "unreadable": sorted(set(failed)),
         "new_unrecognized": sorted(set(unrecognized) - set(reported)),
         "errors": errors,
     }
