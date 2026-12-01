@@ -483,6 +483,7 @@ test("the consumer sends each town for its run, and records one that fails for t
   assert.equal(calls.filter((c) => c.method === "POST" && c.path === "/emails").length, 1);
   const failed = [...store.data.keys()].filter((k) => k.startsWith("failed/"));
   assert.deepEqual(failed, ["failed/2026-10-04T21:36:00.000Z/gloucester-ma.publick.org"]);
+  assert.equal(store.data.get("failed-hours/2026-10-04T21"), "");
   assert.equal(store.writes.find((w) => w.key === failed[0]).options.expirationTtl, 14 * 24 * 3600);
 
   // The next hour's run reports it, once, in one issue, and puts the towns on the queue again.
@@ -508,6 +509,7 @@ test("a failure recorded in the last few minutes waits for the next run's report
   store.limit = 1;  // one key a page, so the report reads every page
   await store.put("failed/2026-10-04T22:20:00.000Z/a.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
   await store.put("failed/2026-10-04T22:33:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T22:35:00.000Z", message: "y" } });
+  await store.put("failed-hours/2026-10-04T22", "");
   const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
   const first = await sendDigests(env, at("2026-10-04T22:35:00Z")).catch((e) => e);
   assert.ok(first.errors.length === 1 && /a\.publick\.org/.test(first.message));
@@ -527,6 +529,7 @@ test("a report of many failures is cut short to fit in a GitHub comment, and mar
     await store.put(`failed/2026-10-04T22:0${i % 10}:00.000Z/town-${i}.publick.org`, "",
       { metadata: { run: "2026-10-04T21:35:00.000Z", message: `its feed: HTTP 503 ${"x".repeat(900)}` } });
   }
+  await store.put("failed-hours/2026-10-04T22", "");
   routes["GET /repos/publick-org/publick.org/issues"] = [200, [{ number: 4 }]];
   routes["POST /repos/publick-org/publick.org/issues/4/comments"] = [201, {}];
   const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
@@ -541,6 +544,7 @@ test("a report GitHub refuses leaves the failures for the next run", async () =>
   withButtondown({});
   const store = fakeStore({ [TOWNS_KEY]: "a.publick.org" });
   await store.put("failed/2026-10-04T22:00:00.000Z/b.publick.org", "", { metadata: { run: "2026-10-04T21:35:00.000Z", message: "x" } });
+  await store.put("failed-hours/2026-10-04T22", "");
   routes["GET /repos/publick-org/publick.org/issues"] = [500, {}];
   const env = { ...digestEnv("", null, store), DIGEST_QUEUE: fakeQueue() };
   await assert.rejects(onSchedule({ cron: DIGEST_CRON, scheduledTime: at("2026-10-04T22:35:00Z").getTime() }, env));

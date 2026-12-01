@@ -39,7 +39,7 @@
 // the same Worker, sends each town's issue (sendQueued), a few towns to an invocation, each with its own limits
 // on subrequests and time. So no single run handles every town, however many there are. A consumer that stops
 // partway has its towns not yet done delivered again; one whose tries all stop goes to DIGEST_DEAD_LETTER_QUEUE,
-// whose messages are recorded as not reached, as is one that comes an hour or more after its run. A town's failure
+// whose messages are recorded as not reached, as is one that comes 45 minutes or more after its run. A town's failure
 // in the consumer is recorded in DIGEST_STORE (FAILED_PREFIX) and reported by the next scheduled run, an hour later,
 // all together in one issue update; the towns not reached are counted in one line. Each run puts the towns on the
 // queue in a new order, so a backlog leaves out different towns each hour, not the same ones.
@@ -90,7 +90,8 @@ const CONFIRM_AGAIN = ["unsubscribed", "unactivated"];
 // which is looked for again after NO_TAG_RECHECK_HOURS; TOWNS_KEY, the digest's towns, comma- or
 // space-separated hostnames, written when the scheduler is deployed (the network's worker.yml); and, with
 // DIGEST_QUEUE, "failed/<when>/<host>", a town the consumer couldn't send (its error in the key's metadata),
-// kept FAILED_KEEP_DAYS, with REPORTED_KEY, the time up to which they've been reported.
+// kept FAILED_KEEP_DAYS, "failed-hours/<hour>" for each hour that has one, and REPORTED_KEY, the time up to which
+// they've been reported.
 const SENT_KEEP_DAYS = 120;
 const NO_TAG_RECHECK_HOURS = 24;
 // Pages of Buttondown's tags read before the run fails rather than miss a town's tag: 100 a page.
@@ -110,12 +111,13 @@ export const DIGEST_QUEUE_NAME = "publick-digest";
 export const DIGEST_DEAD_LETTER_QUEUE = "publick-digest-unsent";
 // The most messages one request puts on a queue (Cloudflare's limit for sendBatch).
 const QUEUE_BATCH = 100;
-// A town's message delivered an hour or more after its run isn't sent from: the next run has put its own.
-const QUEUE_STALE_MINUTES = 60;
+// A town's message delivered this long after its run isn't sent from: the next run puts its own, and well before
+// then, so the two aren't sent from at once.
+const QUEUE_STALE_MINUTES = 45;
 // The most towns named one by one among those not reached in a report; the rest are counted.
 const NOT_REACHED_NAMED = 20;
-// The most hours back a report looks for failures (FAILED_KEEP_DAYS): one list request an hour.
-const REPORT_HOURS = FAILED_KEEP_DAYS * 24;
+// Where the hours with a failure are marked ("failed-hours/<YYYY-MM-DDTHH>"), so a report lists only those hours.
+const FAILED_HOURS_PREFIX = "failed-hours/";
 export const EMAIL = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 
 function buttondown(key, path, init = {}) {
@@ -453,30 +455,40 @@ function sendTownLogged(env, host, now, cache) {
 }
 
 // Records a town the consumer couldn't send, for the next scheduled run to report (reportedFailures).
-export async function recordFailure(env, host, runAt, message, now = new Date()) {
+export async function recordFailure(env, host, runAt, message, now = new Date(), hoursMarked = new Set()) {
   console.error(`Digest ${host}: ${message}`);
+  const expirationTtl = FAILED_KEEP_DAYS * 24 * 3600;
   await env.DIGEST_STORE.put(`${FAILED_PREFIX}${now.toISOString()}/${host}`, "", {
-    expirationTtl: FAILED_KEEP_DAYS * 24 * 3600,
-    metadata: { run: runAt.toISOString(), message: message.slice(0, FAILED_MESSAGE_CHARS) },
+    expirationTtl, metadata: { run: runAt.toISOString(), message: message.slice(0, FAILED_MESSAGE_CHARS) },
   });
+  const hour = now.toISOString().slice(0, 13);
+  if (!hoursMarked.has(hour)) {
+    await env.DIGEST_STORE.put(`${FAILED_HOURS_PREFIX}${hour}`, "", { expirationTtl });
+    hoursMarked.add(hour);
+  }
 }
 
 // The failures recorded since the last report (REPORTED_KEY) and up to a few minutes ago: { errors, until }, the
 // errors naming each town and its run, but for the towns not reached, which are counted in one error, naming a few.
-// Reads the keys an hour at a time (their names start with the hour they were recorded in), from the last report's
-// hour, so a run reads only the hours since, however many failures the days before had. markReported() moves
-// REPORTED_KEY to `until` once they're reported.
+// Lists the hours with a failure (FAILED_HOURS_PREFIX, kept as long as the failures), then the failures of each of
+// those since the last report's hour, so a run reads only the hours that had failures, however many the days before
+// had. markReported() moves REPORTED_KEY to `until` once they're reported.
 export async function reportedFailures(env, now) {
   const until = new Date(now - FAILED_SETTLE_MINUTES * 60_000).toISOString();
-  const oldest = new Date(now - REPORT_HOURS * 3600_000).toISOString();
-  let since = (await env.DIGEST_STORE.get(REPORTED_KEY)) || oldest;
-  if (since < oldest) since = oldest;
+  const since = (await env.DIGEST_STORE.get(REPORTED_KEY)) || "";
+  const hours = [];
+  let cursor;
+  do {
+    const page = await env.DIGEST_STORE.list({ prefix: FAILED_HOURS_PREFIX, cursor });
+    hours.push(...page.keys.map((k) => k.name.slice(FAILED_HOURS_PREFIX.length)));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
   const errors = [];
   const notReached = [];
-  for (let hour = new Date(since.slice(0, 13) + ":00:00Z"); hour.toISOString() <= until; hour = new Date(+hour + 3600_000)) {
+  for (const hour of hours.filter((h) => h >= since.slice(0, 13) && h <= until.slice(0, 13))) {
     let cursor;
     do {
-      const page = await env.DIGEST_STORE.list({ prefix: `${FAILED_PREFIX}${hour.toISOString().slice(0, 13)}`, cursor });
+      const page = await env.DIGEST_STORE.list({ prefix: `${FAILED_PREFIX}${hour}`, cursor });
       for (const { name, metadata } of page.keys) {
         const [when, host] = name.slice(FAILED_PREFIX.length).split("/");
         if (when <= since || when > until) continue;
@@ -495,7 +507,7 @@ export async function reportedFailures(env, now) {
     const towns = [...new Set(notReached)];
     const named = towns.slice(0, NOT_REACHED_NAMED).join(", ");
     errors.push(new Error(`${towns.length} towns weren't reached by the queue's consumer (its tries stopped, or it ` +
-      `came to them an hour or more after their run): ${named}${towns.length > NOT_REACHED_NAMED ? ", and more" : ""}. ` +
+      `came to them 45 minutes or more after their run): ${named}${towns.length > NOT_REACHED_NAMED ? ", and more" : ""}. ` +
       "See the publick-digest queue's backlog and its consumer's errors on Cloudflare."));
   }
   return { errors, until };
@@ -568,7 +580,7 @@ function shuffle(items) {
 // The queue's consumer: each message a town to send for the scheduled run at its time. Each town is acknowledged
 // once it's done or its failure is recorded, so a consumer stopped partway (past a limit) has only the towns not
 // yet done delivered again. A message from DIGEST_DEAD_LETTER_QUEUE, whose tries all stopped, and one delivered
-// an hour or more after its run (the next run has put the town on the queue again), are recorded as not reached.
+// 45 minutes or more after its run (the next run puts the town on the queue again), are recorded as not reached.
 // Queues delivers at least once: a message repeated within a batch is done once, and the sent/ record before each
 // send keeps a repeat in another batch from sending again, but for two run at the same moment in different places
 // (KV's writes take up to a minute to be seen everywhere), which Queues makes rare.
@@ -576,6 +588,7 @@ export async function sendQueued(batch, env, now = new Date()) {
   const dead = batch.queue === DIGEST_DEAD_LETTER_QUEUE;
   const cache = {};
   const seen = new Set();
+  const hoursMarked = new Set();
   for (const message of batch.messages) {
     const host = typeof message.body?.host === "string" ? message.body.host : "";
     const runAt = new Date(message.body?.at);
@@ -599,7 +612,7 @@ export async function sendQueued(batch, env, now = new Date()) {
       }
       await sendTownLogged(env, host, runAt, cache);
     } catch (error) {
-      await recordFailure(env, host, runAt, error.message, now);
+      await recordFailure(env, host, runAt, error.message, now, hoursMarked);
     }
     message.ack();
   }
