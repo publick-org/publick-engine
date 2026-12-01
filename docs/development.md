@@ -43,6 +43,9 @@ pipeline/                   Python package
                             board named once at another board's meeting time (the meetings run's status), and
                             readers' meetings or documents waiting, by unit, those older than the window apart) -> the
                             run record (run.json), which network.py documents adds up
+  launch_check.py           Whether the last 60 days' meetings have their agendas: fails below the town's [meetings]
+                            min_agenda_share (default half), naming the boards with none. Run by the add-a-town helper and
+                            before a town's merge; each fetching run records it in run.json ("agendas") for the first fetches
   waiting.py                What a meetings reader leaves for a later run, and the newest meeting it's for, for its status file.
                             `python -m pipeline.waiting` prints the town's total waiting, every reader's together
   summarize.py              Daily: agenda and minutes PDFs -> summaries (AI), and full text for scans (AI) -> data/summaries/,

@@ -197,6 +197,7 @@ def test_a_fetching_run_records_its_result_for_the_status_page(tmp_path, steps, 
     assert record["fact_checks"]["summaries"] == 0
     # A town with no meetings yet has nothing missing (pipeline/document_gaps.py).
     assert record["documents"]["held"] == 0 and record["documents"]["counts"]["no_documents"] == 0
+    assert record["agendas"]["held"] == 0 and record["agendas"]["ok"] and record["agendas"]["min_share"] == 0.5
     assert not (town / ".freshness-report.json").exists()
 
 

@@ -56,8 +56,9 @@ leaves the rest marked for a person:
    weekly digest at launch, with the network's signup settings.
 6. Checks, in a copy of the folder, so the town's data/ stays empty: build
    with no data, fetch a few weeks of meetings (--full: everything from
-   `since`), build again, run the site checks, and list the meetings shown as
-   one (pipeline.listings).
+   `since`), build again, run the site checks, check that the meetings held
+   lately have their agendas (pipeline.launch_check), and list the meetings
+   shown as one (pipeline.listings).
 
 Everything left for a person is a comment starting "# To fill in:" in the
 config. The report lists each one, with what was found and where each answer
@@ -1608,6 +1609,9 @@ def run_checks(town: NewTown, folder: Path, full: bool, runner=subprocess.run) -
         ("Fetch meetings" + ("" if full else " (four weeks)"), [python, "-m", "pipeline.fetch_meetings"]),
         ("Build with meetings", [python, "-m", "pipeline.build_site", "--out", site, "--no-share-cards"]),
         ("Site checks", pytest),
+        # Fails when too few of the meetings held lately have an agenda (pipeline/launch_check.py): a check
+        # fetch of four weeks often has too few meetings to tell, and the first fetches check it again.
+        ("Agendas", [python, "-m", "pipeline.launch_check"]),
         ("Meetings shown as one", [python, "-m", "pipeline.listings"]),
         # The share image is the town's own, so it goes in its folder, not the copy.
         ("Share image", [python, "-m", "pipeline.make_share_image"]),
