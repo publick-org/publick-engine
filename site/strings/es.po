@@ -3053,6 +3053,11 @@ msgstr "Aplazado"
 msgid "Continued to a later meeting"
 msgstr "Aplazados para una reunión posterior"
 
+#. a link that copies the page's address, to paste in a message or a post.
+#: site/templates/macros.html
+msgid "Copy link"
+msgstr "Copiar enlace"
+
 #. %(old)s is the words an AI summary of a meeting had wrong, %(new)s the words that replace them.
 #: site/templates/meeting.html
 #, python-format
@@ -4477,6 +4482,10 @@ msgstr ""
 "Si busca su dirección en Quién lo representa, se busca en su dispositivo. No se envía a ningún "
 "lugar ni se guarda."
 
+#: site/pages/about/index.html
+msgid "If you share a page, we count that it was shared, but not where or with whom."
+msgstr "Si comparte una página, contamos que se compartió, pero no dónde ni con quién."
+
 #. "Find my district" is the label of the button that finds the reader's district.
 #: site/pages/about/index.html
 msgid ""
@@ -4877,6 +4886,11 @@ msgstr "Junta de Fideicomisarios de la Biblioteca"
 #: pipeline/common_strings.py
 msgid "Licensing Board"
 msgstr "Junta de Licencias"
+
+#. said for a moment after "Copy link" is used: the page's address was copied.
+#: site/templates/macros.html
+msgid "Link copied"
+msgstr "Enlace copiado"
 
 #: site/templates/charts.html
 msgid "Link to this"
@@ -7041,6 +7055,12 @@ msgstr "septiembre"
 #: site/pages/housing/index.html
 msgid "Share"
 msgstr "Porcentaje"
+
+#. a link that opens the phone's menu for sharing the page, such as by text message or email.
+#: site/templates/macros.html
+msgctxt "verb"
+msgid "Share"
+msgstr "Compartir"
 
 #: site/states/ri/schools.html
 msgid ""

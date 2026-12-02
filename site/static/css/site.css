@@ -452,6 +452,23 @@ main .later-list > li { display: grid; grid-template-columns: 5.5rem 5.5rem 1fr;
 .later-list time, .later-time { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 @media (max-width: 30rem) { main .later-list > li { grid-template-columns: 4.5rem 1fr; } .later-time { grid-column: 2; grid-row: 2; font-size: 0.875rem; } }
 .doc-links .sep, .doc-links .runtime { color: var(--muted); }
+/* The link that shares a page (macros.html share_link, share.js): a link's look, with its icon, on the text's
+   baseline. The ::before makes it a full-size tap target without making its line taller or its focus ring bigger. */
+.share[hidden] { display: none; }
+.share { white-space: nowrap; }
+.share-line { margin: 0; font-size: 0.9375rem; }
+.share-button {
+  position: relative; display: inline-block; margin: 0; padding: 0; border: 0;
+  background: none; color: var(--primary); font: inherit; text-decoration: underline; text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px; cursor: pointer;
+}
+.share-button::before { content: ""; position: absolute; inset: -0.7rem -0.3rem; }
+.share-button:hover { text-decoration-thickness: 2px; }
+.share-icon { display: none; margin-right: 0.3rem; vertical-align: -0.15em; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.share[data-mode="share"]:not([data-state]) .share-icon-share,
+.share[data-mode="copy"]:not([data-state]) .share-icon-copy,
+.share[data-state="copied"] .share-icon-copied { display: inline-block; }
+.share[data-state="copied"] .share-button { color: var(--ink-soft); text-decoration: none; }
 /* A summary's opening paragraph, and the debate heard in a recording. */
 p.summary { font-size: 1.125rem; line-height: 1.55; }
 .discussion p { margin: 0 0 0.75rem; }

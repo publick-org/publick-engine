@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import report_button, outcome_word, topic_name %}
+{% from "macros.html" import report_button, outcome_word, topic_name, share_link %}
 {% from "held.html" import held_meeting with context %}
 {# Every meeting held, newest first, each with what it decided: the one page for what happened, where the Past meetings
    and Decisions pages were (the old address sends readers here, build_site.moved_pages). The page keeps the last
@@ -49,7 +49,8 @@
 {% set full = [lead, about_text()] | select | join(" ") | fit(1000) %}
 {{- full if full | length <= 160 else lead or about_text() | fit(160) }}{% endblock %}
 {# The topic filter, where there are decisions to filter; and the download as a dataset for dataset search, once, on the English page. #}
-{% block head %}{% if past.decided %}<script src="{{ "/static/js/decisions.js" | versioned }}" defer></script>{% endif %}{% endblock %}
+{% block head %}{% if past.decided %}<script src="{{ "/static/js/decisions.js" | versioned }}" defer></script>{% endif %}
+{% if past.meetings %}<script src="{{ "/static/js/share.js" | versioned }}" defer></script>{% endif %}{% endblock %}
 {% block structured_data %}{% if past.year %}{{ structured(breadcrumbs([(_("Meetings"), site_url ~ "/meetings/"),
   (_("Past meetings"), site_url ~ "/meetings/past/"), (self.title(), canonical_url)])) }}{% endif %}
 {%- if lang == "en" and not past.year and meetings.decided and meeting_links.documents %}{{ structured(dataset(town.name ~ " decisions from meeting minutes", about_text(),
@@ -67,6 +68,7 @@
   <h1>{{ self.title() }}</h1>
   {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
   {% if meeting_links.documents %}<p class="lede">{% trans council=meeting_links.governing_body %}What the {{ council }}, boards, and committees decided, from their minutes and recordings, newest meeting first.{% endtrans %}</p>{% endif %}
+  {% if past.meetings %}{{ share_link(self.title(), canonical_url, tag="p", class="share-line") }}{% endif %}
 </div>
 
 {% if past.meetings %}

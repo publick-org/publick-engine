@@ -238,6 +238,7 @@
   <li>{{ _("No cookies, no ads, and no tracking across other sites.") }}</li>
   {% endif %}
   <li>{{ _("What you search for, and which street you look up, is never recorded.") }}</li>
+  {% if counting %}<li>{{ _("If you share a page, we count that it was shared, but not where or with whom.") }}</li>{% endif %}
   {% if wards_url %}<li>{% if areas == "precincts" -%}
   {#- Translators: "Find my precinct" is the label of the button that finds the reader's precinct. -#}
   {% trans %}If you use "Find my precinct," your location is checked on your device. It isn't sent anywhere or saved.{% endtrans %}
