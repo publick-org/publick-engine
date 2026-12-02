@@ -68,7 +68,7 @@
   <h1>{{ self.title() }}</h1>
   {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
   {% if meeting_links.documents %}<p class="lede">{% trans council=meeting_links.governing_body %}What the {{ council }}, boards, and committees decided, from their minutes and recordings, newest meeting first.{% endtrans %}</p>{% endif %}
-  {% if past.meetings %}{{ share_link(self.title(), canonical_url, tag="p", class="share-line") }}{% endif %}
+  {% if past.meetings %}{{ share_link(self.head_title(), canonical_url, tag="p", class="share-line") }}{% endif %}
 </div>
 
 {% if past.meetings %}

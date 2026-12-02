@@ -37,10 +37,10 @@
   }
 
   send({ p: named(location.pathname), t: me.getAttribute("data-title") || "", r: referrer(), s: window.screen.width });
-  // Another script's event, such as a share (share.js), by its name alone: what was shared is the page.
+  // Another script's event, such as a share (share.js), by its name alone, as searches are.
   document.addEventListener("publick:count", function (e) {
     var name = e.detail && e.detail.event;
-    if (typeof name === "string" && /^[a-z-]{1,40}$/.test(name)) send({ p: named(name), t: location.pathname, e: "true", s: window.screen.width });
+    if (typeof name === "string" && /^[a-z-]{1,40}$/.test(name)) send({ p: named(name), t: "", e: "true", s: window.screen.width });
   });
   var searched = new URLSearchParams(location.search).get("q");
   if (searched && /^\/(streets|search)\/$/.test(location.pathname)) {

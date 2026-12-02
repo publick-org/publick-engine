@@ -351,9 +351,11 @@
 {%- endmacro %}
 
 {# A link that shares the page (share.js): on a phone, "Share" opens the phone's own share menu; elsewhere, "Copy link"
-   copies the page's address, and says "Link copied" for a moment. title is the page's name, url its canonical address.
-   Hidden until the script, which the page loads in its head, shows it, so a browser that can do neither shows nothing. sep: a dot before it, for a
-   line of links (a meeting's documents). tag and class: the element it's in, for a line of its own. #}
+   copies the page's address, and says "Link copied" for a moment. title is the name it's shared with, the page's
+   fuller title (head_title), which names the town as the preview card does; url its canonical address. The page loads
+   the script in its head. Until the script shows it, it's invisible but keeps its place, so the page doesn't move when
+   it appears; a browser that can neither share nor copy leaves it so. sep: a dot before it, for a line of links (a
+   meeting's documents). tag and class: the element it's in, for a line of its own. #}
 {% macro share_link(title, url, sep=false, tag="span", class="") -%}
 {# Translators: a link that opens the phone's menu for sharing the page, such as by text message or email. #}
 {% set share_label = pgettext("verb", "Share") %}
@@ -361,8 +363,11 @@
 {% set copy_label = _("Copy link") %}
 {# Translators: said for a moment after "Copy link" is used: the page's address was copied. #}
 {% set copied_label = _("Link copied") %}
+{# Translators: said for a moment when "Copy link" didn't work, such as when the browser doesn't allow it. #}
+{% set failed_label = _("Couldn't copy the link") %}
 <{{ tag }} class="share{% if class %} {{ class }}{% endif %}" data-share data-title="{{ title | trim }}" data-url="{{ url }}"
-  data-share-label="{{ share_label }}" data-copy-label="{{ copy_label }}" data-copied-label="{{ copied_label }}" hidden>
+  data-share-label="{{ share_label }}" data-copy-label="{{ copy_label }}" data-copied-label="{{ copied_label }}"
+  data-failed-label="{{ failed_label }}">
 {%- if sep %}<span class="sep" aria-hidden="true"> · </span>{% endif -%}
 <button type="button" class="share-button"><svg class="share-icon share-icon-share" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg><svg class="share-icon share-icon-copy" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg><svg class="share-icon share-icon-copied" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="share-label"></span></button><span class="visually-hidden" role="status"></span></{{ tag }}>
 {%- endmacro %}

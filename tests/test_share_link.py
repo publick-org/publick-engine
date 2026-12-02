@@ -11,10 +11,20 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from pipeline import i18n
+
 SITE = "https://gloucester-ma.publick.org"
 COUNTER = "https://publick.goatcounter.com/count"
 MEETING = "/meetings/2026-07-09-city-council-budget-and-finance-committee/"
 NO_DOCUMENTS = "/meetings/2026-10-14-school-committee/"
+
+
+def meeting_pages(site_dir):
+    return sorted(p for p in site_dir.glob("meetings/*/index.html") if re.match(r"\d{4}-\d\d-\d\d-", p.parent.name))
+
+
+def og_title(html: str) -> str:
+    return re.search(r'<meta property="og:title" content="([^"]*)"', html).group(1)
 
 
 def share_links(html: str) -> list[str]:
@@ -22,13 +32,15 @@ def share_links(html: str) -> list[str]:
 
 
 def test_every_meeting_page_has_one_share_link_to_its_own_address(site_dir):
-    pages = sorted(site_dir.glob("meetings/2026-*/index.html"))
+    """Shared with the page's canonical address and the name its preview card has, which names the town."""
+    pages = meeting_pages(site_dir)
     assert pages
     for page in pages:
         html = page.read_text(encoding="utf-8")
         [link] = share_links(html)
         canonical = re.search(r'<link rel="canonical" href="([^"]+)"', html).group(1)
-        assert f'data-url="{canonical}"' in link and " hidden" in link, page
+        assert f'data-url="{canonical}"' in link and f'data-title="{og_title(html)}"' in link, page
+        assert "Gloucester" in og_title(html), page
         assert html.count("/static/js/share.js") == 1, page
 
 
@@ -45,14 +57,20 @@ def test_share_link_follows_the_documents_or_stands_alone(site_dir):
 def test_past_meetings_page_has_a_share_link(site_dir):
     html = (site_dir / "meetings" / "past" / "index.html").read_text(encoding="utf-8")
     [link] = share_links(html)
-    assert 'data-title="Past meetings"' in link and f'data-url="{SITE}/meetings/past/"' in link
+    assert f'data-title="{og_title(html)}"' in link and f'data-url="{SITE}/meetings/past/"' in link
+    assert html.count("/static/js/share.js") == 1
 
 
-playwright_api = pytest.importorskip("playwright.sync_api")
+def test_spanish_wording():
+    """"Share" the verb has its own context, apart from the housing table's "Share" (a percentage)."""
+    es = i18n.strings("es")
+    assert es[("verb", "Share")] == "Compartir" and es[(None, "Share")] == "Porcentaje"
+    assert es[(None, "Copy link")] and es[(None, "Link copied")] and es[(None, "Couldn't copy the link")]
 
 
 @pytest.fixture(scope="module")
 def browser():
+    playwright_api = pytest.importorskip("playwright.sync_api")
     with playwright_api.sync_playwright() as p:
         b = p.chromium.launch()
         yield b
@@ -94,23 +112,50 @@ def open_page(browser, site_dir):
         context.close()
 
 
-def shares(beacons):
-    return [b for b in beacons if b.get("e") == "true" and b["p"].endswith("/share")]
+def shares(page, beacons, expected):
+    """The share events counted, once the expected number has come (or a second has passed)."""
+    for _ in range(20):
+        found = [b for b in beacons if b.get("e") == "true" and b["p"].endswith("/share")]
+        if len(found) >= expected:
+            break
+        page.wait_for_timeout(50)
+    return found
 
 
 def test_copy_link_copies_the_address_and_says_so(open_page):
+    from playwright.sync_api import expect
+
     opened, beacons = open_page
     page = opened(MEETING)
     button = page.locator(".share-button")
-    assert button.is_visible() and button.inner_text() == "Copy link"
+    expect(button).to_be_visible()
+    expect(button).to_have_text("Copy link")
     button.click()
+    expect(button).to_have_text("Link copied")
     assert page.evaluate("navigator.clipboard.readText()") == SITE + MEETING
-    assert button.inner_text() == "Link copied"
     assert page.text_content("[data-share] [role=status]") == "Link copied"
-    playwright_api.expect(button).to_have_text("Copy link", timeout=5000)
+    expect(button).to_have_text("Copy link", timeout=5000)
     assert page.text_content("[data-share] [role=status]") == ""
-    [share] = shares(beacons)
-    assert share["p"] == "gloucester-ma/share" and share["t"] == MEETING
+    # Counted once a page, without the page or where it went.
+    button.click()
+    expect(button).to_have_text("Link copied")
+    page.wait_for_timeout(200)
+    [share] = shares(page, beacons, 1)
+    assert share["p"] == "gloucester-ma/share" and share["t"] == ""
+
+
+def test_a_copy_that_fails_says_so(open_page):
+    from playwright.sync_api import expect
+
+    opened, beacons = open_page
+    page = opened(MEETING)
+    page.evaluate("() => { navigator.clipboard.writeText = function () { return Promise.reject(new DOMException('no', 'NotAllowedError')); }; }")
+    button = page.locator(".share-button")
+    button.click()
+    expect(button).to_have_text("Couldn't copy the link")
+    assert page.text_content("[data-share] [role=status]") == "Couldn't copy the link"
+    expect(button).to_have_text("Copy link", timeout=5000)
+    assert shares(page, beacons, 0) == []
 
 
 def test_phone_opens_its_share_menu_with_the_pages_name_and_address(open_page):
@@ -119,37 +164,75 @@ def test_phone_opens_its_share_menu_with_the_pages_name_and_address(open_page):
     button = page.locator(".share-button")
     assert button.inner_text() == "Share"
     button.click()
-    page.wait_for_timeout(100)
-    assert page.evaluate("window.shared.length") == 1 and page.evaluate("window.shared[0]") == {
-        "title": "City Council Budget & Finance Committee – Jul 9, 2026", "url": SITE + MEETING}
-    assert len(shares(beacons)) == 1
+    assert len(shares(page, beacons, 1)) == 1
+    title = page.get_attribute('meta[property="og:title"]', "content")
+    assert title.startswith("Gloucester, MA ")
+    assert page.evaluate("window.shared") == [{"title": title, "url": SITE + MEETING}]
 
 
-def test_closing_the_share_menu_is_not_counted(open_page):
+@pytest.mark.parametrize("error, label", [("AbortError", "Share"), ("InvalidStateError", "Share"), ("NotAllowedError", "Copy link")])
+def test_a_share_menu_that_closes_or_fails(open_page, error, label):
+    """Closing the menu, or tapping while it's open, changes nothing and isn't counted; a menu the browser refuses
+    makes the link a Copy link for the next tap."""
     opened, beacons = open_page
     page = opened(MEETING, phone=True)
-    page.evaluate("() => { navigator.share = function () { return Promise.reject(new DOMException('closed', 'AbortError')); }; }")
+    page.evaluate("(name) => { navigator.share = function () { return Promise.reject(new DOMException('', name)); }; }", error)
     page.click(".share-button")
     page.wait_for_timeout(200)
-    assert shares(beacons) == [] and page.locator(".share-label").inner_text() == "Share"
+    assert page.locator(".share-label").inner_text() == label
+    assert shares(page, beacons, 0) == []
 
 
-def test_without_the_script_nothing_shows(open_page):
+def test_without_the_script_nothing_shows_and_nothing_moves(open_page):
+    """Hidden, keeping its place, so the page doesn't move when the script shows it."""
     opened, _ = open_page
-    page = opened(MEETING, javascript=False)
-    assert not page.locator(".share").is_visible()
-    assert page.locator(".doc-links").inner_text().strip().startswith("Minutes (PDF)")
-    assert "·" not in page.locator(".doc-links").inner_text()
+    for path in (MEETING, NO_DOCUMENTS, "/meetings/past/"):
+        page = opened(path, javascript=False)
+        assert not page.locator(".share").is_visible()
+        assert not page.locator(".share-button").is_visible()
+        below = page.locator("main h2").first.bounding_box()["y"]
+        page = opened(path)
+        assert page.locator(".share-button").is_visible()
+        assert page.locator("main h2").first.bounding_box()["y"] == below, path
+    assert opened(MEETING, javascript=False).locator(".doc-links").inner_text().strip().startswith("Minutes (PDF)")
 
 
-def test_tap_target_is_full_size_without_a_taller_line(open_page):
-    """The link is a finger's height to tap (about 44 pixels), and the line of documents is no taller for it."""
+def hits(page, x, y, selector):
+    return page.evaluate(f"!!(document.elementFromPoint({x}, {y}) || document.body).closest({selector!r})")
+
+
+def test_tap_target_on_a_line_of_its_own(open_page):
+    """Alone on its line, a finger's height to tap (about 44 pixels)."""
+    opened, _ = open_page
+    for path in (NO_DOCUMENTS, "/meetings/past/"):
+        page = opened(path, phone=True)
+        box = page.locator(".share-button").bounding_box()
+        for dy in (-21, 21):
+            assert hits(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2 + dy, ".share-button"), path
+
+
+def test_tap_target_in_a_line_of_links_never_takes_anothers(open_page):
+    """In the line of a meeting's documents, the link reaches past its text into the gap between lines, and no
+    further: a tap on a link of the line above still opens that link. The line is no taller for it."""
     opened, _ = open_page
     page = opened(MEETING, phone=True)
-    box = page.locator(".share-button").bounding_box()
-    for dy in (-21, 21):
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2 + dy
-        assert page.evaluate(f"!!document.elementFromPoint({x}, {y}).closest('.share-button')")
     line = page.locator(".doc-links").bounding_box()["height"]
-    page.evaluate("() => { document.querySelector('.share').hidden = true; }")
+    page.evaluate("() => { document.querySelector('.share').style.visibility = 'hidden'; }")
     assert page.locator(".doc-links").bounding_box()["height"] == line
+    page.evaluate("() => { document.querySelector('.share').style.visibility = ''; }")
+    # Recordings and a transcript, so the line wraps and the share link is under other links.
+    page.evaluate("""() => {
+        const line = document.querySelector('.doc-links');
+        line.insertAdjacentHTML('afterbegin', '<a href="#r1">Recording 1</a> <span class="runtime">(2 hr 14 min)</span>'
+            + '<span class="sep"> · </span><a href="#r2">Recording 2</a> <span class="runtime">(48 min)</span><span class="sep"> · </span>');
+        line.querySelector('.share').insertAdjacentHTML('beforebegin', '<span class="sep"> · </span><a href="#t">Machine transcript</a>');
+    }""")
+    box = page.locator(".share-button").bounding_box()
+    centre = box["x"] + box["width"] / 2
+    assert hits(page, centre, box["y"] - 2, ".share-button") and hits(page, centre, box["y"] + box["height"] + 2, ".share-button")
+    above = [a for a in page.locator(".doc-links a").all() if a.bounding_box()["y"] + a.bounding_box()["height"] <= box["y"] + 1]
+    assert above, "the line didn't wrap"
+    for a in above:
+        b = a.bounding_box()
+        for x in range(int(b["x"]) + 1, int(b["x"] + b["width"]), 4):
+            assert hits(page, x, b["y"] + b["height"] - 1, f'a[href="{a.get_attribute("href")}"]'), a.inner_text()

@@ -234,9 +234,9 @@
   {% endif %}
   {# Then the link that shares the page, on the same line, or on its own when there are no documents. #}
   {% if links %}
-  <p class="doc-links">{% for l in links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% if l.get("runtime") %} <span class="runtime">({{ l.runtime }})</span>{% endif %}{% endfor %}{{ share_link(self.title(), canonical_url, sep=true) }}</p>
+  <p class="doc-links">{% for l in links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% if l.get("runtime") %} <span class="runtime">({{ l.runtime }})</span>{% endif %}{% endfor %}{{ share_link(self.head_title(), canonical_url, sep=true) }}</p>
   {% else %}
-  {{ share_link(self.title(), canonical_url, tag="p", class="doc-links") }}
+  {{ share_link(self.head_title(), canonical_url, tag="p", class="doc-links") }}
   {% endif %}
 </div>
 

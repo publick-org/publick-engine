@@ -3077,6 +3077,11 @@ msgstr "Correcciones y contacto"
 msgid "Cost per pupil"
 msgstr "Costo por estudiante"
 
+#. said for a moment when "Copy link" didn't work, such as when the browser doesn't allow it.
+#: site/templates/macros.html
+msgid "Couldn't copy the link"
+msgstr "No se pudo copiar el enlace"
+
 #: pipeline/common_strings.py
 msgid "Council President"
 msgstr "Presidente del Concejo"
