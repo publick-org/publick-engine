@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import meeting_flags, describe_change, ai_credit, full_text, cite, decision_groups, report_button %}
+{% from "macros.html" import meeting_flags, describe_change, ai_credit, full_text, cite, decision_groups, report_button, share_link %}
 {% from "search_text.html" import when_where %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
 {% set m = meeting %}
@@ -173,6 +173,7 @@
 {% set event_name = named(m.board_name) if names_town(m.body_en) else named(m.board_name) ~ ", " ~ town.name %}
 {% block structured_data %}{{ structured(event(m, canonical_url, meeting_name(event_name, m.date | date("mon_day_year")), self.description()),
   breadcrumbs([(_("Meetings"), site_url ~ "/meetings/"), (m.body, site_url ~ m.body_url), (self.title(), canonical_url)])) }}{% endblock %}
+{% block head %}<script src="{{ "/static/js/share.js" | versioned }}" defer></script>{% endblock %}
 {% block footer_signup %}{% endblock %}
 {% block content %}
 {# Notes on how the page's summaries were made, what isn't shown, and where its documents are saved: gathered as the
@@ -231,8 +232,11 @@
   {% set __ = links.append({"url": document_url('transcripts', part.file), "label": _("Machine transcript %(n)s", n=loop.index) if transcripts | length > 1 else _("Machine transcript")}) %}
   {% endfor %}
   {% endif %}
+  {# Then the link that shares the page, on the same line, or on its own when there are no documents. #}
   {% if links %}
-  <p class="doc-links">{% for l in links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% if l.get("runtime") %} <span class="runtime">({{ l.runtime }})</span>{% endif %}{% endfor %}</p>
+  <p class="doc-links">{% for l in links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% if l.get("runtime") %} <span class="runtime">({{ l.runtime }})</span>{% endif %}{% endfor %}{{ share_link(self.head_title(), canonical_url, sep=true) }}</p>
+  {% else %}
+  {{ share_link(self.head_title(), canonical_url, tag="p", class="doc-links") }}
   {% endif %}
 </div>
 
