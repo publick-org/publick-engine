@@ -93,7 +93,7 @@ def test_credit_on_the_meeting_page(record, kind, how):
     said = text(credit.group(2))
     assert LINES[how] in said and said.count("Summary written by AI") == 1
     assert said.startswith("Not checked.") == (how == "none")
-    assert '<a href="/about/#checks">How summaries are checked</a>' in credit.group(2)
+    assert '<a href="/about/details/#checks">How summaries are checked</a>' in credit.group(2)
     assert 'href="/report"' in html
     # The credit names AI once; the About page says the rest.
     assert said.count("AI") == 1 and "Check the original" not in said

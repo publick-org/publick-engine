@@ -261,8 +261,8 @@ def test_about_page_names_the_sections_a_town_lacks(site_dir, config):
     from pipeline import absences, states
     gaps = absences.not_covered(config, states.for_town(config))
     for prefix in PREFIXES.values():
-        html = (site_dir / prefix.lstrip("/") / "about" / "index.html").read_text(encoding="utf-8")
-        assert ('id="not-covered"' in html) == bool(gaps), f"{prefix}/about/"
+        html = (site_dir / prefix.lstrip("/") / "about" / "details" / "index.html").read_text(encoding="utf-8")
+        assert ('id="not-covered"' in html) == bool(gaps), f"{prefix}/about/details/"
 
 
 def test_nothing_left_to_fill_in(config):

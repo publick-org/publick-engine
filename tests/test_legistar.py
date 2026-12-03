@@ -254,7 +254,7 @@ def somerville_site(tmp_path_factory):
 
 
 def test_site_names_the_city_portal(somerville_site):
-    about = (somerville_site / "about" / "index.html").read_text()
+    about = (somerville_site / "about" / "details" / "index.html").read_text()
     assert "meeting portal" in about and "(Legistar)" in about and "January 2026" in about
     assert "Archive Center" not in about
     index = (somerville_site / "meetings" / "index.html").read_text()

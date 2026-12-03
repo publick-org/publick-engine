@@ -224,7 +224,7 @@ def worcester_site(tmp_path_factory):
 
 
 def test_site_names_the_city_portal(worcester_site):
-    about = (worcester_site / "about" / "index.html").read_text()
+    about = (worcester_site / "about" / "details" / "index.html").read_text()
     assert "(PrimeGov)" in about and "January 2026" in about and "Archive Center" not in about
     index = (worcester_site / "meetings" / "index.html").read_text()
     assert f'href="{BASE}/public/portal"' in index

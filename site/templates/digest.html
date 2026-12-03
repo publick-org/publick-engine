@@ -38,7 +38,7 @@
 {# Translators: %(start)s and %(end)s are dates, such as "October 5, 2026". #}
 <p>{% trans start=issue.minutes_from | date("plain"), end=issue.minutes_to | date("plain") %}At the meetings whose minutes this site collected from {{ start }}, to {{ end }}, and those it summarized from their recordings before their minutes came.{% endtrans %}</p>
 <div class="credit">
-  <p>{{ _("Written by AI from each meeting's minutes, or from its recording until the minutes come, and checked against them. The minutes are the official record.") }} <a href="/about/#ai">{{ _("About AI summaries") }}</a></p>
+  <p>{{ _("Written by AI from each meeting's minutes, or from its recording until the minutes come, and checked against them. The minutes are the official record.") }} <a href="/about/details/#ai">{{ _("About AI summaries") }}</a></p>
 </div>
 {% if dz.entries %}
 <ul class="decision-list">

@@ -43,7 +43,7 @@
 <p>{% trans network=site.network, license="https://creativecommons.org/licenses/by/4.0/" %}The summaries, headlines, decision lists, and data that {{ network }} compiles are free to reuse, even commercially, under the <a href="{{ license }}">Creative Commons Attribution 4.0 license</a> (CC BY 4.0). Please credit them like this, with a link to the document the summary came from:{% endtrans %}</p>
 <blockquote class="credit-example"><p>{% if site.get("network_url") %}{% trans network=site.network, domain=site.network_url | replace("https://", "") %}Summary by {{ network }} ({{ domain }}), AI-generated from the city's agenda.{% endtrans %}
   {%- else %}{% trans network=site.network %}Summary by {{ network }}, AI-generated from the city's agenda.{% endtrans %}{% endif %}</p></blockquote>
-<p>{% trans url="/about/#reuse" %}Some of what's here keeps its own terms, such as 311 requests: <a href="{{ url }}">what you can reuse, and how</a>.{% endtrans %}</p>
+<p>{% trans url="/about/details/#reuse" %}Some of what's here keeps its own terms, such as 311 requests: <a href="{{ url }}">what you can reuse, and how</a>.{% endtrans %}</p>
 {% endif %}
 
 {% if config.meetings is defined %}

@@ -255,7 +255,7 @@ def somerville_site(tmp_path_factory):
 
 
 def test_site_says_where_the_meetings_come_from(somerville_site):
-    about = (somerville_site / "about" / "index.html").read_text()
+    about = (somerville_site / "about" / "details" / "index.html").read_text()
     assert "School Committee meetings, agendas, and minutes:" in about and "events calendar" in about
     page = (somerville_site / "meetings" / "2026-10-19-school-committee" / "index.html").read_text()
     assert "This meeting on the city&#39;s events calendar" in page or "This meeting on the city's events calendar" in page

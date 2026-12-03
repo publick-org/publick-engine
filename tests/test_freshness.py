@@ -42,7 +42,7 @@ def test_report_writes_the_rows(tmp_path, monkeypatch):
 
 
 def test_about_page_shows_data_status(site_dir):
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert 'id="data-status"' in about and "Meetings calendar" in about
 
 

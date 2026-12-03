@@ -268,7 +268,7 @@ def test_site_shows_the_districts_meetings(config, data_dir, tmp_path, monkeypat
     assert "This meeting on the Bristol Public Schools meeting portal<" in page and "</a> (BoardBook)." in page
     past = (out / "meetings" / shown["boardbook-766802"]["slug"] / "index.html").read_text()
     assert "This site doesn't collect this board's minutes. They may be on the <a" in past
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert ("<strong>Board of Education meetings and agendas:</strong> Bristol Public Schools, "
             f'from its <a href="{FakeBoardBook.PAGE}"') in about
     board = (out / "meetings" / "boards" / "board-of-education-student-achievement-committee" / "index.html").read_text()

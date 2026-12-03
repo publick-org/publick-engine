@@ -317,7 +317,7 @@ def test_a_portal_towns_311_pages(config, data, tmp_path, monkeypatch):
 
     home = (out / "index.html").read_text()
     assert "Time to close a 311 request" in home and "Time to acknowledge" not in home
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert "<strong>311 requests:</strong> City of Somerville's" in about and "SeeClickFix" not in about
     assert "311 requests keep the city's open data license" in about
     # Not in the street lookup: the portal has no addresses.

@@ -83,7 +83,7 @@
   {%- elif how == "ai" %} {{ _("Checked against a transcription of the scan.") }}
   {%- elif how == "recording" %} {{ _("Checked against the transcript.") }}{% endif %}
   {%- if english_url %} {% trans url=english_url %}Translated automatically from the <a href="{{ url }}" hreflang="en">English summary</a>.{% endtrans %}{% endif %}
-  <a href="/about/#checks">{{ _("How summaries are checked") }}</a></p>
+  <a href="/about/details/#checks">{{ _("How summaries are checked") }}</a></p>
   {% if report_url %}{{ report_button(report_url, _("Report an error in this summary")) }}{% endif %}
 </div>
 {%- endmacro %}

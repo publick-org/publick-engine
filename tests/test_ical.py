@@ -105,7 +105,7 @@ def test_the_about_page_names_the_board(config, beverly, tmp_path):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(build_site, "load_config", lambda slug: town)
         build_site.build("beverly", tmp_path / "site", data_dir=data, now=NOW)
-    about = (tmp_path / "site" / "about" / "index.html").read_text()
+    about = (tmp_path / "site" / "about" / "details" / "index.html").read_text()
     assert "<strong>School Committee meetings:</strong> Beverly Public Schools" in about
 
 

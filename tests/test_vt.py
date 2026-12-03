@@ -320,7 +320,7 @@ def test_vermont_pages(vt_site):
     home = (vt_site / "index.html").read_text()
     assert "Tax year 2025 · Calculated by Publick from state figures" in home and 'href="/budget/#tax-bill"' in home
     assert "Average homestead tax bill" in home and "Average single-family tax bill" not in home
-    about = (vt_site / "about" / "index.html").read_text()
+    about = (vt_site / "about" / "details" / "index.html").read_text()
     assert "Property Valuation and Review" in about and "VCGI" in about and "VTCAP" in about
 
 

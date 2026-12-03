@@ -242,7 +242,7 @@ def springfield_site(tmp_path_factory):
 
 
 def test_site_says_where_the_minutes_come_from(springfield_site):
-    about = (springfield_site / "about" / "index.html").read_text()
+    about = (springfield_site / "about" / "details" / "index.html").read_text()
     assert "School Committee minutes:</strong> Springfield Public Schools, from the library of minutes" in about
     page = (springfield_site / "meetings" / "2026-09-10-school-committee" / "index.html").read_text()
     assert "Springfield Public Schools website" in page and "GetFile.ashx?key=9UzKDsC9" in page

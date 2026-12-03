@@ -287,7 +287,7 @@ def test_site_shows_the_districts_meetings(config, data_dir, tmp_path, monkeypat
     assert "This meeting on the Burlington School District meeting portal" in page and "</a> (Diligent Community)." in page
     assert "Hunt Middle School - Library 1364 North Avenue" in page
     assert "Not listed on the city calendar" not in page
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert ("<strong>School Board meetings, agendas, and minutes:</strong> Burlington School District, "
             f'from its <a href="{BASE}/Portal/"') in about
     board = (out / "meetings" / "boards" / "school-board" / "index.html").read_text()

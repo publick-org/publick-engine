@@ -350,7 +350,7 @@ def test_connecticut_schools_page(ct_site):
     assert "Connecticut State Department of Education" in schools and "Smarter Balanced" in schools
     assert "54.7%" in schools and "$24,427" in schools and "2024–25" in schools and "DESE" not in schools
     assert parse(ct_site / "schools" / "index.html").tags.count("h1") == 1
-    about = (ct_site / "about" / "index.html").read_text()
+    about = (ct_site / "about" / "details" / "index.html").read_text()
     assert "EdSight" in about and "Elementary and Secondary Education" not in about
 
 
@@ -369,7 +369,7 @@ def test_connecticut_budget_page(ct_site):
         assert (ct_site / "budget" / "data" / f"{name}.csv").read_text().startswith(("fiscal_year,", "grand_list_year,"))
     home = (ct_site / "index.html").read_text()
     assert "Fiscal year 2027 · Calculated by Publick from state figures" in home and 'href="/budget/#tax-bill"' in home
-    about = (ct_site / "about" / "index.html").read_text()
+    about = (ct_site / "about" / "details" / "index.html").read_text()
     assert "Office of Policy and Management" in about and "Parcel and CAMA" in about
 
 
@@ -417,7 +417,7 @@ def test_a_town_is_called_a_town(ct_site):
     for page in ("about/index.html", "meetings/index.html"):
         text = re.sub(r"<[^>]+>", " ", (ct_site / page).read_text())
         assert not re.search(r"\bCity of\b|\bcity calendar\b|\bcity's\b|\bla ciudad\b|\bCiudad de\b", text), page
-    about = (ct_site / "about" / "index.html").read_text()
+    about = (ct_site / "about" / "details" / "index.html").read_text()
     assert "the Town of Wallingford" in about
 
 

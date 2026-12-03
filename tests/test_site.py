@@ -503,7 +503,7 @@ def test_data_page(site_dir):
     assert "can be wrong" in page
     count = len(json.loads((site_dir / "data" / "meetings.json").read_text())["meetings"])
     assert f"({count} meetings)" in page
-    assert 'href="/data/"' in (site_dir / "about" / "index.html").read_text()
+    assert 'href="/data/"' in (site_dir / "about" / "details" / "index.html").read_text()
 
 
 def test_decisions_are_sorted_for_residents():
@@ -531,7 +531,7 @@ def test_summaries_in_lists_say_they_are_ai(site_dir):
     assert not any("AI summary" in r for r in rows)
     assert any("Agenda posted" in r for r in rows) and any("Minutes posted" in r for r in rows)
     footer = home[home.index('<footer class="site-footer">'):]
-    assert footer.count("Meeting summaries are written by AI") == 1 and 'href="/about/#ai"' in footer
+    assert footer.count("Meeting summaries are written by AI") == 1 and 'href="/about/details/#ai"' in footer
     feed = (site_dir / "feed.xml").read_text()
     for item in re.findall(r"<description>(.*?)</description>", feed)[1:]:
         assert item in ("Agenda posted.", "Minutes posted.") or re.search(
@@ -597,7 +597,7 @@ def test_public_hearings_leave_out_a_cancelled_meeting(tmp_path):
 def test_about_page_says_how_to_reuse(site_dir, config):
     """The data license: CC BY 4.0, the credit line to copy, what keeps its own terms, and the full
     terms in the network repository; every page's footer links to it."""
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     reuse = about[about.index('id="reuse"'):about.index('id="privacy"')]
     assert "https://creativecommons.org/licenses/by/4.0/" in reuse and "(CC BY 4.0)" in reuse
     # The test town's network has no website yet, so the credit line names it alone.
@@ -605,7 +605,7 @@ def test_about_page_says_how_to_reuse(site_dir, config):
     assert "CC BY-NC-SA 3.0" in reuse and "public records" in reuse
     assert f'href="{config["site"]["repo_url"]}/blob/main/LICENSE"' in reuse
     home = (site_dir / "index.html").read_text()
-    assert 'href="/about/#reuse">reuse with credit</a>' in home[home.index("site-footer"):]
+    assert 'href="/about/details/#reuse">reuse with credit</a>' in home[home.index("site-footer"):]
 
 
 def test_311_pages_say_when_seeclickfix_was_last_read(site_dir, data_dir):
@@ -696,7 +696,7 @@ def test_officials_page(site_dir, config):
     assert strings["found_precinct"] == "You're in Ward {ward}, Precinct {precinct}."
     address = json.loads(html.unescape(re.search(r"id=\"address\"[^>]*data-strings='([^']*)'", page).group(1)))
     assert address["area_precinct"] == "Ward {ward}, Precinct {precinct}" and address["precinct"] == "Precinct {ward}"
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "<strong>Elected officials:</strong> listed by hand" in about
     assert 'If you use "Find my ward," your location is checked on your device.' in about
 
@@ -1155,7 +1155,7 @@ def test_officials_page_says_a_list_may_be_out_of_date(config, data_dir, tmp_pat
     build_site.build("gloucester", out, data_dir=data_dir, now=datetime(2028, 1, 8, 7, 0, tzinfo=TZ))
     page = (out / "officials" / "index.html").read_text()
     assert "That was before new terms began in January 2028, so some members may have changed." in page
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert re.search(r'<th scope="row">Elected officials</th>.*?not checked since new terms began in January 2028', about, re.S)
 
 
@@ -1563,6 +1563,6 @@ def test_about_page_for_a_calendar_without_an_archive_center(tmp_path, monkeypat
         town.pop(table, None)
     monkeypatch.setattr(build_site, "load_config", lambda slug: town)
     build_site.build("gloucester", tmp_path / "site", data_dir=tmp_path / "data", now=BUILT_AT)
-    about = (tmp_path / "site" / "about" / "index.html").read_text()
+    about = (tmp_path / "site" / "about" / "details" / "index.html").read_text()
     assert "<strong>Meetings:</strong> the city's" in about
     assert "Archive Center" not in about

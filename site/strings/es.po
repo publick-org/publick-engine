@@ -172,6 +172,13 @@ msgstr "Solicitudes de la categoría %(category)s en los últimos 12 meses."
 msgid "%(category)s: 311 requests"
 msgstr "%(category)s: solicitudes al 311"
 
+#. %(contact)s is how to reach the site, written to start a sentence, such as "Open an issue on the
+#. project's public issue tracker".
+#: site/pages/about/index.html
+#, python-format
+msgid "%(contact)s."
+msgstr "%(contact)s."
+
 #. %(council)s is the town's governing body, such as "City Council".
 #: site/pages/meetings/index.html
 #, python-format
@@ -368,6 +375,13 @@ msgstr ""
 msgid "%(field)s changed."
 msgstr "Cambió: %(field)s."
 
+#. two things in a list, such as "school figures and who represents you".
+#: pipeline/build_site.py
+#, python-format
+msgctxt "list"
+msgid "%(first)s and %(last)s"
+msgstr "%(first)s y %(last)s"
+
 #. two names in a list, such as "City Council and School Committee".
 #: site/templates/macros.html
 #, python-format
@@ -431,7 +445,7 @@ msgstr[1] "%(body)s: %(num)s miembros"
 msgid "%(num)s closed"
 msgstr "%(num)s cerradas"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "%(num)s document waiting"
 msgid_plural "%(num)s documents waiting"
@@ -557,6 +571,13 @@ msgstr ""
 "%(provider)s, el servicio que envía el resumen, guarda su dirección hasta que cancele la "
 "suscripción. <a href=\"%(url)s\">Qué se guarda</a>."
 
+#. the end of a list of three or more things: %(rest)s is all but the last, with commas between them.
+#: pipeline/build_site.py
+#, python-format
+msgctxt "list"
+msgid "%(rest)s, and %(last)s"
+msgstr "%(rest)s y %(last)s"
+
 #: site/pages/about/accessibility/index.html
 #, python-format
 msgid ""
@@ -566,19 +587,6 @@ msgstr ""
 "%(site)s busca cumplir el nivel AA de <a href=\"%(url)s\">WCAG 2.2</a>. Eso incluye el estándar "
 "WCAG 2.1 AA que la norma de la ADA de 2024 exige a los sitios web de los gobiernos estatales y "
 "locales."
-
-#: site/pages/about/index.html
-#, python-format
-msgid ""
-"%(site)s is one of the %(network)s sites, which publish the public record of towns and cities "
-"every day. The name comes from <cite>Publick Occurrences Both Forreign and Domestick</cite>, the "
-"first newspaper in the American colonies. It was printed in Boston in 1690 and shut down after "
-"one issue for printing without permission."
-msgstr ""
-"%(site)s es uno de los sitios de %(network)s, que publican cada día el registro público de "
-"pueblos y ciudades. El nombre viene de <cite>Publick Occurrences Both Forreign and "
-"Domestick</cite>, el primer periódico de las colonias americanas. Se imprimió en Boston en 1690 y"
-" lo cerraron después de un solo número por imprimirse sin permiso."
 
 #. %(source)s is a data source, such as "School figures (DESE)", and %(why)s why it's behind.
 #: site/templates/base.html
@@ -1099,7 +1107,7 @@ msgstr "311"
 msgid "311 Requests"
 msgstr "Solicitudes al 311"
 
-#: pipeline/build_site.py
+#: pipeline/build_site.py site/pages/about/index.html
 msgid "311 requests"
 msgstr "solicitudes al 311"
 
@@ -1133,7 +1141,7 @@ msgstr ""
 "Solicitudes al 311 en el Distrito %(ward)s de %(town)s: cuántas hay, qué tan rápido responde la "
 "ciudad y de qué tipo son."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "311 requests keep SeeClickFix's <a href=\"%(license)s\">CC BY-NC-SA 3.0</a> license, which "
@@ -1142,7 +1150,7 @@ msgstr ""
 "Las solicitudes al 311 mantienen la licencia <a href=\"%(license)s\">CC BY-NC-SA 3.0</a> de "
 "SeeClickFix, que no permite el uso comercial."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "311 requests keep the city's open data license, the <a href=\"%(url)s\">%(license)s</a>."
 msgstr ""
@@ -1172,7 +1180,7 @@ msgstr "Solicitudes al 311, últimos 12 meses"
 msgid "311 scorecard"
 msgstr "Cómo responde la ciudad al 311"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "311 service requests"
 msgstr "Solicitudes de servicio 311"
 
@@ -1282,7 +1290,7 @@ msgstr "<a href=\"/311/methodology/\">Cómo funcionan los números del 311</a>."
 
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings and agendas:</strong> %(source)s, from its <a "
@@ -1293,7 +1301,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings, agendas, and minutes:</strong> %(source)s, from its <a "
@@ -1304,7 +1312,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Board". %(source)s is the district, such as "Burlington
 #. School District". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings, agendas, and minutes:</strong> %(source)s, from its <a "
@@ -1315,7 +1323,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as
 #. "Methuen Public Schools". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings, agendas, and minutes:</strong> %(source)s, from the documents linked "
@@ -1326,7 +1334,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Committee". %(source)s names where the meetings are
 #. posted, such as "the school district's website". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings, agendas, and minutes:</strong> %(source)s, from the meetings posted "
@@ -1337,7 +1345,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Committee". %(since)s is a month, such as "January
 #. 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings, agendas, and minutes:</strong> the city's <a href=\"%(url)s\">events "
@@ -1348,7 +1356,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Committee". %(source)s is who keeps the calendar, such
 #. as "Beverly Public Schools". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s meetings:</strong> %(source)s, from the <a href=\"%(url)s\">district's "
@@ -1359,7 +1367,7 @@ msgstr ""
 
 #. %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as
 #. "Springfield Public Schools". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(board)s minutes:</strong> %(source)s, from the library of minutes on its <a "
@@ -1369,7 +1377,7 @@ msgstr ""
 "href=\"%(url)s\">sitio web</a>, desde %(since)s."
 
 #. %(boards)s lists boards, such as "School Committee". %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>%(boards)s meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State's"
@@ -1380,7 +1388,7 @@ msgstr ""
 "Reuniones Abiertas</a> de la Secretaría de Estado de Rhode Island, donde cada organismo público "
 "del estado presenta sus avisos y actas, desde %(since)s."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>311 requests:</strong> %(name)s's <a href=\"%(url)s\">open data portal</a>. <a "
@@ -1389,7 +1397,7 @@ msgstr ""
 "<strong>Solicitudes al 311:</strong> el <a href=\"%(url)s\">portal de datos abiertos</a> de la "
 "ciudad (%(name)s). <a href=\"%(methodology)s\">Cómo funcionan los números del 311</a>."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>311 requests:</strong> <a href=\"%(scf)s\">SeeClickFix</a>, public requests only, under a"
@@ -1409,7 +1417,7 @@ msgstr ""
 "href=\"https://seeclickfix.com\">SeeClickFix</a> de los últimos 12 meses."
 
 #. %(year)s is the year of the Census Bureau's address ranges.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Address lookup:</strong> U.S. Census Bureau <a href=\"%(url)s\">TIGER/Line address "
@@ -1441,7 +1449,7 @@ msgstr ""
 "Administración</a> de Connecticut, en el portal de datos abiertos del estado, <a "
 "href=\"%(portal)s\">data.ct.gov</a>."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Building and demolition permits:</strong> the city's <a href=\"%(url)s\">Inspectional "
@@ -1472,7 +1480,7 @@ msgstr ""
 "<strong>Permisos de construcción y demolición:</strong> los <a href=\"%(url)s\">datos de permisos"
 " del departamento de Inspectional Services</a> de la ciudad."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "<strong>Checked against a transcription of the scan</strong>: the PDF is a scanned image, so the "
 "summary is compared with AI's reading of it. Both come from AI and can share a mistake, so "
@@ -1482,16 +1490,16 @@ msgstr ""
 "así que el resumen se compara con una lectura hecha con IA. Las dos vienen de la IA y pueden "
 "tener el mismo error, así que no se omite nada."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "<strong>Checked against the city's PDF</strong>: against the document's own text."
 msgstr "<strong>Verificado con el PDF de la ciudad</strong>: con el texto del propio documento."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "<strong>District maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
 msgstr "<strong>Mapas de distritos:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites de %(year)s."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Elected officials:</strong> listed by hand from official city and school websites, last "
@@ -1512,7 +1520,7 @@ msgstr ""
 
 #. %(state_sources)s is the state's own housing sources, if any, each after a comma, such as ", the
 #. state's Subsidized Housing Inventory".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Housing:</strong> U.S. Census Bureau <a href=\"%(bps)s\">Building Permits Survey</a> and "
@@ -1525,7 +1533,7 @@ msgstr ""
 
 #. %(archive)s is the name of the city's archive of documents, such as "Document Center". %(since)s is
 #. a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the <a href=\"%(calendar)s\">meetings "
@@ -1537,7 +1545,7 @@ msgstr ""
 " se publica. Las actas se recopilan desde %(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State's <a "
@@ -1549,7 +1557,7 @@ msgstr ""
 "presenta sus avisos y actas, desde %(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(calendar)s\">calendar</a>"
@@ -1561,7 +1569,7 @@ msgstr ""
 "publican. Las actas se recopilan desde %(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(calendar)s\">calendar</a>"
@@ -1575,7 +1583,7 @@ msgstr ""
 "enlazan a sus agendas donde la ciudad las publica."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a "
@@ -1590,7 +1598,7 @@ msgstr ""
 
 #. %(since)s is a month, such as "January 2024". Legistar is the name of the city's system for its
 #. council's agendas and minutes.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(portal)s\">meeting "
@@ -1601,7 +1609,7 @@ msgstr ""
 
 #. %(since)s is a month, such as "January 2024". PrimeGov is the name of the city's system for its
 #. boards' agendas and minutes.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(portal)s\">meeting "
@@ -1611,7 +1619,7 @@ msgstr ""
 " la ciudad (PrimeGov). Las agendas y actas se guardan cuando se publican, desde %(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(url)s\">Agenda "
@@ -1622,7 +1630,7 @@ msgstr ""
 "%(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings, agendas, and minutes:</strong> the city's <a href=\"%(url)s\">website</a>, "
@@ -1632,7 +1640,7 @@ msgstr ""
 "donde sus juntas las publican, desde %(since)s."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings:</strong> the city's <a href=\"%(calendar)s\">calendar</a> and its <a "
@@ -1643,7 +1651,7 @@ msgstr ""
 "href=\"%(portal)s\">portal de reuniones</a> (CivicClerk), desde %(since)s. La página de cada "
 "reunión enlaza a su agenda y a sus actas donde la ciudad las publica."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings:</strong> the city's <a href=\"%(calendar)s\">calendar</a> and its <a "
@@ -1655,7 +1663,7 @@ msgstr ""
 "agenda y a sus actas donde la ciudad las publica."
 
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings:</strong> the city's <a href=\"%(calendar)s\">calendar</a>, from %(since)s on. "
@@ -1665,7 +1673,7 @@ msgstr ""
 "%(since)s. La página de cada reunión enlaza a su agenda y a sus actas donde la ciudad las "
 "publica."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Meetings:</strong> the city's <a href=\"%(calendar)s\">calendar</a>. Each meeting page "
@@ -1674,7 +1682,7 @@ msgstr ""
 "<strong>Reuniones:</strong> el <a href=\"%(calendar)s\">calendario</a> de la ciudad. La página de"
 " cada reunión enlaza a su agenda y a sus actas donde la ciudad las publica."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "<strong>Not checked</strong>: there was no text to check against, or the summary is older than "
 "the check that matches decisions to the minutes' own words."
@@ -1682,7 +1690,7 @@ msgstr ""
 "<strong>Sin verificar</strong>: no había texto con qué comparar, o el resumen es anterior a la "
 "verificación que compara las decisiones con las palabras de las actas."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "<strong>Partly checked</strong>: some pages are scanned images, and only the pages with text "
 "could be checked, so nothing is held back."
@@ -1711,7 +1719,7 @@ msgstr ""
 "recaudado y listas de propiedades gravables (grand lists)."
 
 #. %(source)s is who publishes the schedule, such as "Malden Public Schools".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Scheduled meetings:</strong> the dates %(source)s lists on <a href=\"%(url)s\">its "
@@ -1722,7 +1730,7 @@ msgstr ""
 
 #. %(source)s names where the documents are kept, such as "the School Committee's Google Drive".
 #. %(since)s is a month, such as "January 2024".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>School Committee agendas and minutes:</strong> %(source)s, from the public folders linked"
@@ -1794,7 +1802,7 @@ msgstr ""
 "crónico y gasto por estudiante) y su <a href=\"%(adp)s\">portal de datos de evaluación</a> "
 "(resultados de los exámenes RICAS)."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Street maps:</strong> <a href=\"%(osm)s\">OpenStreetMap</a>, drawn with <a "
@@ -1843,7 +1851,7 @@ msgstr ""
 "<strong>Esta agenda incluye una audiencia pública.</strong> En una audiencia pública, los "
 "residentes pueden hablar sobre el asunto antes de que la junta decida."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "<strong>Unemployment:</strong> U.S. <a href=\"%(url)s\">Bureau of Labor Statistics</a>. City "
@@ -1855,17 +1863,35 @@ msgstr ""
 
 #. %(publisher)s is who publishes the ward, precinct or district map, such as "City of Malden";
 #. %(year)s is a year.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "<strong>Voting precinct maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
 msgstr ""
 "<strong>Mapas de precintos electorales:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites "
 "de %(year)s."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "<strong>Ward maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
 msgstr "<strong>Mapas de distritos:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites de %(year)s."
+
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"A <a href=\"%(url)s\">weekly digest</a> on Sundays: the week's meetings, and the decisions in the"
+" minutes posted that week."
+msgstr ""
+"Un <a href=\"%(url)s\">resumen semanal</a> los domingos: las reuniones de la semana y las "
+"decisiones de las actas publicadas esa semana."
+
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"A <a href=\"%(url)s\">weekly email</a> on Sundays: the week's meetings, and the decisions in the "
+"minutes posted that week."
+msgstr ""
+"Un <a href=\"%(url)s\">correo semanal</a> los domingos: las reuniones de la semana y las "
+"decisiones de las actas publicadas esa semana."
 
 #: site/pages/311/methodology/index.html
 msgid ""
@@ -1979,12 +2005,23 @@ msgstr ""
 msgid "ACS {year} 5-year estimates"
 msgstr "Estimaciones de 5 años de la ACS {year}"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "AI summaries"
 msgstr "Resúmenes hechos con IA"
 
-#: pipeline/build_site.py site/pages/about/accessibility/index.html site/pages/about/index.html
-#: site/pages/data/index.html site/templates/base.html
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"AI writes the meeting summaries. A program, not AI, then checks their numbers, dates, and names "
+"against the city's documents where it can. A line under each summary says <a href=\"%(url)s\">how"
+" it was checked</a>."
+msgstr ""
+"Los resúmenes de las reuniones los escribe la inteligencia artificial (IA). Después, un programa "
+"sin IA compara sus números, fechas y nombres con los documentos de la ciudad, cuando puede. Una "
+"línea debajo de cada resumen dice <a href=\"%(url)s\">cómo se verificó</a>."
+
+#: pipeline/build_site.py site/pages/about/accessibility/index.html site/pages/about/details/index.html
+#: site/pages/about/index.html site/pages/data/index.html site/templates/base.html
 msgid "About"
 msgstr "Acerca de"
 
@@ -2265,6 +2302,11 @@ msgstr ""
 msgid "Amounts are not adjusted for inflation."
 msgstr "Las cantidades no están ajustadas por inflación."
 
+#: site/pages/about/index.html
+#, python-format
+msgid "An <a href=\"%(url)s\">RSS feed</a> of new agendas and minutes."
+msgstr "Un <a href=\"%(url)s\">canal RSS</a> con las agendas y actas nuevas."
+
 #: pipeline/build_site.py
 msgid "An address alert"
 msgstr ""
@@ -2272,6 +2314,13 @@ msgstr ""
 #: site/templates/alerts.html
 msgid "An alert that wasn't about the address"
 msgstr ""
+
+#: site/pages/about/index.html
+#, python-format
+msgid "An email when an address you follow comes up, from the <a href=\"%(url)s\">street lookup</a>."
+msgstr ""
+"Un correo cuando aparece una dirección que usted sigue, desde la <a href=\"%(url)s\">búsqueda por"
+" calle</a>."
 
 #: site/pages/data/index.html
 msgid "An identifier that doesn't change, and the meeting's page on this site."
@@ -2288,12 +2337,8 @@ msgstr ""
 
 #: site/pages/about/index.html
 #, python-format
-msgid ""
-"An independent site tracking public data about the City of %(town)s. Not run by or affiliated "
-"with the city."
-msgstr ""
-"Un sitio independiente que sigue los datos públicos de la Ciudad de %(town)s. La ciudad no lo "
-"administra y el sitio no está afiliado al gobierno municipal."
+msgid "An independent site about city government in %(town)s. The city doesn't run it."
+msgstr "Un sitio independiente sobre el gobierno municipal de %(town)s. La ciudad no lo dirige."
 
 #: site/templates/base.html
 #, python-format
@@ -2326,7 +2371,7 @@ msgid "Another %(num)s were closed without being acknowledged first."
 msgstr "Otras %(num)s se cerraron sin haberse confirmado antes."
 
 #. %(provider)s is the email service that sends the alerts, such as "Postmark".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "Another exception is an email alert for an address, if you ask for one on the street lookup: your"
@@ -2495,7 +2540,7 @@ msgstr ""
 msgid "Before you use it"
 msgstr "Antes de usarlos"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgctxt "data status"
 msgid "Behind"
 msgstr "Atrasado"
@@ -2574,11 +2619,11 @@ msgid "Bond ratings"
 msgstr "Calificaciones crediticias"
 
 #: site/pages/311/methodology/index.html site/pages/311/repeat-locations/index.html
-#: site/pages/about/accessibility/index.html site/pages/data/index.html
-#: site/pages/meetings/glossary/index.html site/pages/meetings/past/index.html
-#: site/templates/alerts.html site/templates/board.html site/templates/category.html
-#: site/templates/digest.html site/templates/digest_answer.html site/templates/meeting.html
-#: site/templates/ward.html
+#: site/pages/about/accessibility/index.html site/pages/about/details/index.html
+#: site/pages/data/index.html site/pages/meetings/glossary/index.html
+#: site/pages/meetings/past/index.html site/templates/alerts.html site/templates/board.html
+#: site/templates/category.html site/templates/digest.html site/templates/digest_answer.html
+#: site/templates/meeting.html site/templates/ward.html
 msgid "Breadcrumb"
 msgstr "Ruta de navegación"
 
@@ -2590,7 +2635,7 @@ msgstr "Presupuesto"
 msgid "Budget & taxes"
 msgstr "Presupuesto e impuestos"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Budget and tax figures"
 msgstr "Cifras de presupuesto e impuestos"
 
@@ -2695,7 +2740,7 @@ msgstr "Categoría"
 msgid "Cemetery Commission"
 msgstr "Comisión de Cementerios"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Census Bureau and Bureau of Labor Statistics figures are in the public domain."
 msgstr ""
 "Las cifras de la Oficina del Censo de EE. UU. y de la Oficina de Estadísticas Laborales (BLS) son"
@@ -3069,10 +3114,6 @@ msgstr "Se corrigió “%(old)s” a “%(new)s”."
 msgid "Correction: {page}"
 msgstr "Corrección: {page}"
 
-#: site/pages/about/index.html
-msgid "Corrections and contact"
-msgstr "Correcciones y contacto"
-
 #: site/states/nh/schools.html
 msgid "Cost per pupil"
 msgstr "Costo por estudiante"
@@ -3094,17 +3135,17 @@ msgstr "Vicepresidente del Concejo"
 msgid "Council on Aging"
 msgstr "Consejo de Personas Mayores"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "Counting is done by <a href=\"%(url)s\">GoatCounter</a>, a privacy-friendly service. It notes the"
 " page, the site that linked here, and your screen size, along with the browser type and rough "
-"location (such as the country or state) that every website can see. We only look at the totals."
+"location (such as the country or state) that every website can see. I only look at the totals."
 msgstr ""
 "El conteo lo hace <a href=\"%(url)s\">GoatCounter</a>, un servicio que respeta la privacidad. "
 "Anota la página, el sitio desde el que usted llegó y el tamaño de su pantalla, junto con el tipo "
 "de navegador y la ubicación aproximada (como el país o el estado) que cualquier sitio web puede "
-"ver. Solo miramos los totales."
+"ver. Solo miro los totales."
 
 #: site/states/nh/budget.html
 msgid "County"
@@ -3173,7 +3214,7 @@ msgstr ""
 msgid "Data sources, update schedule, metric definitions, and corrections."
 msgstr "Fuentes de los datos, cuándo se actualizan, qué significa cada medida y correcciones."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Data status"
 msgstr "Estado de los datos"
 
@@ -3352,13 +3393,6 @@ msgid ""
 " unsubscribe."
 msgstr ""
 
-#: site/pages/about/index.html
-#, python-format
-msgid ""
-"Each Sunday, a <a href=\"%(url)s\">weekly digest</a> lists the week's meetings and what was "
-"decided at those whose minutes were posted."
-msgstr ""
-
 #: site/pages/data/index.html
 msgid "Each agenda and minutes"
 msgstr "Cada agenda y acta"
@@ -3444,7 +3478,7 @@ msgstr ""
 "oración, no aparece aquí miembro por miembro."
 
 #. "Behind" is the status the table below shows for such a source.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "Each source, the latest figures this site has, and when it last checked. Meetings and requests "
 "are checked every day. Figures that are published monthly or yearly are checked weekly or "
@@ -3590,7 +3624,7 @@ msgstr "Impuesto de educación sobre otras propiedades"
 msgid "Elected citywide for four years."
 msgstr "Elegido por toda la ciudad por cuatro años."
 
-#: pipeline/freshness.py site/pages/about/index.html
+#: pipeline/freshness.py site/pages/about/details/index.html
 msgid "Elected officials"
 msgstr "Funcionarios electos"
 
@@ -3639,6 +3673,15 @@ msgstr ""
 #: site/pages/streets/index.html
 msgid "Email me about"
 msgstr ""
+
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"Email me at <a href=\"mailto:%(email)s\">%(email)s</a>, or open an issue on the project's <a "
+"href=\"%(issues)s\">public issue tracker</a>."
+msgstr ""
+"Escríbame a <a href=\"mailto:%(email)s\">%(email)s</a>, o abra un reporte en el <a "
+"href=\"%(issues)s\">registro público de problemas</a> del proyecto."
 
 #: site/pages/index.html
 msgid "Email me when my street is on an agenda"
@@ -3723,10 +3766,6 @@ msgstr[1] ""
 msgid "Every meeting, oldest first."
 msgstr "Todas las reuniones, de la más antigua a la más reciente."
 
-#: site/pages/about/index.html
-msgid "Every number links to where it came from."
-msgstr "Cada número enlaza a su fuente."
-
 #: site/pages/311/methodology/index.html
 #, python-format
 msgid "Every public request since %(since)s, plus older ones still open, checked daily."
@@ -3739,7 +3778,7 @@ msgstr ""
 msgid "Every request since %(since)s, checked daily."
 msgstr "Todas las solicitudes desde %(since)s, revisadas a diario."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "Every summary is then checked against the city's document by a program, without AI: each number, "
 "date, and name in it must be in the document, and in minutes, each decision must match the "
@@ -4166,6 +4205,10 @@ msgstr "Reciba la semana que viene por correo electrónico"
 msgid "Get the weekly digest by email"
 msgstr ""
 
+#: site/pages/about/index.html
+msgid "Get updates"
+msgstr "Reciba novedades"
+
 #: site/pages/meetings/glossary/index.html
 msgid "Glossary"
 msgstr "Glosario"
@@ -4212,6 +4255,12 @@ msgid "Half took less time, half took more. Unlike an average, a few very old re
 msgstr ""
 "La mitad tardó menos y la otra mitad tardó más. A diferencia de un promedio, unas pocas "
 "solicitudes muy antiguas no lo distorsionan."
+
+#. %(things)s lists what the site has, such as "311 requests, school figures, and who represents you".
+#: site/pages/about/index.html
+#, python-format
+msgid "Here you'll find %(things)s."
+msgstr "Aquí encontrará %(things)s."
 
 #: site/states/ct/schools.html
 msgid ""
@@ -4292,7 +4341,7 @@ msgstr "Tasa de vivienda principal"
 msgid "House number, or empty for the whole street"
 msgstr ""
 
-#: pipeline/build_site.py site/pages/about/index.html site/pages/housing/index.html
+#: pipeline/build_site.py site/pages/about/details/index.html site/pages/housing/index.html
 msgid "Housing"
 msgstr "Vivienda"
 
@@ -4447,6 +4496,36 @@ msgstr "Comisión de Derechos Humanos"
 msgid "Human services"
 msgstr "Servicios humanos"
 
+#: site/pages/about/details/index.html site/pages/about/index.html
+msgid "I count page visits to see which pages people use."
+msgstr "Cuento las visitas para saber qué páginas usa la gente."
+
+#. %(maker)s is a person's name.
+#: site/pages/about/index.html
+#, python-format
+msgid "I'm %(maker)s, and I make this site."
+msgstr "Soy %(maker)s y hago este sitio."
+
+#. %(maker)s is a person's name. %(network)s is the network of sites, such as "Publick".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"I'm %(maker)s. I make <a href=\"%(url)s\">%(network)s</a>, which runs this site and ones like it "
+"for %(num)s towns and cities."
+msgstr ""
+"Soy %(maker)s. Hago <a href=\"%(url)s\">%(network)s</a>, que publica este sitio y otros como él "
+"para %(num)s pueblos y ciudades."
+
+#. %(maker)s is a person's name. %(network)s is the network of sites, such as "Publick".
+#: site/pages/about/index.html
+#, python-format
+msgid "I'm %(maker)s. I make <a href=\"%(url)s\">%(network)s</a>, which runs this site."
+msgstr "Soy %(maker)s. Hago <a href=\"%(url)s\">%(network)s</a>, que publica este sitio."
+
+#: site/pages/about/index.html
+msgid "I'm not a reporter. Everything here comes from public records."
+msgstr "No soy periodista. Todo lo que hay aquí viene de documentos públicos."
+
 #: site/templates/alerts.html
 msgid ""
 "If it isn't there in a few minutes, check your spam folder. If you already follow the address, "
@@ -4479,7 +4558,7 @@ msgstr ""
 "Si algo es difícil de usar, %(contact)s, e incluya la dirección de la página. Si necesita la "
 "información en otro formato, pídanosla."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "If you look up your address on Who represents you, it's looked up on your device. It isn't sent "
 "anywhere or saved."
@@ -4487,12 +4566,12 @@ msgstr ""
 "Si busca su dirección en Quién lo representa, se busca en su dispositivo. No se envía a ningún "
 "lugar ni se guarda."
 
-#: site/pages/about/index.html
-msgid "If you share a page, we count that it was shared, but not where or with whom."
-msgstr "Si comparte una página, contamos que se compartió, pero no dónde ni con quién."
+#: site/pages/about/details/index.html
+msgid "If you share a page, I count that it was shared, but not where or with whom."
+msgstr "Si comparte una página, cuento que se compartió, pero no dónde ni con quién."
 
 #. "Find my district" is the label of the button that finds the reader's district.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "If you use \"Find my district,\" your location is checked on your device. It isn't sent anywhere "
 "or saved."
@@ -4501,7 +4580,7 @@ msgstr ""
 "ningún lugar ni se guarda."
 
 #. "Find my precinct" is the label of the button that finds the reader's precinct.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "If you use \"Find my precinct,\" your location is checked on your device. It isn't sent anywhere "
 "or saved."
@@ -4510,7 +4589,7 @@ msgstr ""
 "ningún lugar ni se guarda."
 
 #. "Find my ward" is the label of the button that finds the reader's ward.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "If you use \"Find my ward,\" your location is checked on your device. It isn't sent anywhere or "
 "saved."
@@ -4823,7 +4902,7 @@ msgstr "Tenga en cuenta"
 msgid "Known issue"
 msgstr "Problema conocido"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Last checked"
 msgstr "Última revisión"
 
@@ -4847,7 +4926,7 @@ msgstr "Revisado por última vez el <time datetime=\"%(iso)s\">%(when)s</time>."
 msgid "Later, no agenda yet"
 msgstr "Más adelante, sin agenda todavía"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgctxt "data status"
 msgid "Latest"
 msgstr "Últimos datos"
@@ -5280,7 +5359,7 @@ msgid "Meeting summaries"
 msgstr "Resúmenes de reuniones"
 
 #. %(model)s is an AI model's name, such as "Claude Sonnet 5", or several, separated by commas.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "Meeting summaries are written by AI (%(model)s, by Anthropic). They aren't checked by a person "
@@ -5299,7 +5378,7 @@ msgstr ""
 "Los resúmenes de las reuniones están hechos con IA a partir de los documentos de la ciudad. <a "
 "href=\"%(url)s\">Cómo se verifican</a>."
 
-#: pipeline/build_site.py pipeline/meeting_calendar.py site/pages/about/index.html
+#: pipeline/build_site.py pipeline/meeting_calendar.py site/pages/about/details/index.html
 #: site/pages/meetings/glossary/index.html site/pages/meetings/index.html
 #: site/pages/meetings/past/index.html site/pages/search/index.html site/templates/board.html
 #: site/templates/digest.html site/templates/digest_email.html site/templates/meeting.html
@@ -5536,8 +5615,8 @@ msgid "Minutes usually come out after the board approves them at a later meeting
 msgstr "Las actas suelen publicarse después de que la junta las aprueba en una reunión posterior."
 
 #: site/pages/about/index.html
-msgid "Mistakes are corrected openly, with a note on the page."
-msgstr "Los errores se corrigen abiertamente, con una nota en la página."
+msgid "Mistakes and questions"
+msgstr "Errores y preguntas"
 
 #: pipeline/i18n.py
 msgctxt "weekday, short"
@@ -5605,11 +5684,6 @@ msgid ""
 msgstr ""
 "New Hampshire fija sus propios niveles de competencia, así que estos resultados no se pueden "
 "comparar con los exámenes de otros estados. En la primavera de 2020 no hubo exámenes."
-
-#: site/pages/about/index.html
-#, python-format
-msgid "New agendas and minutes are in an <a href=\"%(url)s\">RSS feed</a>."
-msgstr "Las agendas y actas nuevas están en un <a href=\"%(url)s\">canal RSS</a>."
 
 #: site/templates/board.html
 #, python-format
@@ -5722,7 +5796,7 @@ msgstr ""
 "más cortos y participaron menos estudiantes, así que los resultados de 2021 no se pueden comparar"
 " directamente con los de otros años."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "No ads, and no tracking across other sites."
 msgstr "Sin anuncios y sin rastreo en otros sitios."
 
@@ -5749,7 +5823,7 @@ msgstr "Todavía no se ha publicado la agenda."
 msgid "No change from {since}"
 msgstr "Sin cambios desde {since}"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "No cookies, no ads, and no tracking across other sites."
 msgstr "Sin cookies, sin anuncios y sin rastreo en otros sitios."
 
@@ -5788,6 +5862,14 @@ msgstr "Todavía no hay reuniones registradas."
 #: site/templates/digest_email.html
 msgid "No meetings take place this week"
 msgstr ""
+
+#: site/pages/about/index.html
+msgid ""
+"No one reads the summaries before they're posted. The city's document is the official record, and"
+" each summary links to it."
+msgstr ""
+"Nadie lee los resúmenes antes de publicarlos. El documento de la ciudad es el registro oficial, y"
+" cada resumen enlaza a él."
 
 #: site/pages/meetings/past/index.html
 msgid "No past meetings have been recorded yet. This list fills in as meetings take place."
@@ -5941,7 +6023,7 @@ msgstr "Nada más en el sitio coincide con {query}."
 msgid "Nothing on the site matches {query}. Try fewer or different words."
 msgstr "Nada en el sitio coincide con {query}. Pruebe con menos palabras o con otras."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html site/pages/about/index.html
 msgid "Nothing that identifies you is kept, not even your IP address."
 msgstr "No se guarda nada que lo identifique, ni siquiera su dirección IP."
 
@@ -6012,7 +6094,7 @@ msgid "On agendas and minutes"
 msgstr "En agendas y actas"
 
 #. %(model)s is an AI model's name, such as "Claude Haiku 4.5", or several, separated by commas.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "On the pages in other languages, each summary is translated automatically by AI (%(model)s, by "
@@ -6043,7 +6125,7 @@ msgstr ""
 "versión cambia. Las fechas son <code>AAAA-MM-DD</code>, las horas <code>HH:MM</code> en la zona "
 "horaria de la ciudad, y un campo sin dato es <code>null</code>."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "One cookie, only if you use the language switch: it remembers the language you chose, and nothing"
 " else."
@@ -6207,12 +6289,6 @@ msgstr "Comisión de Parques y Recreación"
 msgctxt "decision topic"
 msgid "Parks and environment"
 msgstr "Parques y medio ambiente"
-
-#. %(network)s is the name of the network of sites, such as "Publick".
-#: site/pages/about/index.html
-#, python-format
-msgid "Part of %(network)s"
-msgstr "Parte de %(network)s"
 
 #: site/templates/base.html
 #, python-format
@@ -6417,9 +6493,13 @@ msgstr "Presente"
 msgid "President"
 msgstr "Presidente"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html site/pages/about/index.html
 msgid "Privacy"
 msgstr "Privacidad"
+
+#: site/pages/about/index.html
+msgid "Privacy details"
+msgstr "Detalles de privacidad"
 
 #: site/pages/311/methodology/index.html
 msgid ""
@@ -6529,6 +6609,17 @@ msgstr[1] "Audiencias públicas: los residentes pueden hablar"
 #: site/templates/meeting.html
 msgid "Public hearings"
 msgstr "Audiencias públicas"
+
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"Public records about %(town)s are spread across the city's website and those of state and federal"
+" agencies. This site brings them together and links each one back to where it came from. It "
+"checks for new ones every morning."
+msgstr ""
+"Los documentos públicos sobre %(town)s están repartidos entre el sitio web de la ciudad y los de "
+"agencias estatales y federales. Este sitio los reúne y enlaza cada uno a su fuente. Cada mañana "
+"busca los nuevos."
 
 #: site/pages/311/index.html
 #, python-format
@@ -6827,7 +6918,7 @@ msgstr "Tasa residencial"
 msgid "Retirement Board"
 msgstr "Junta de Retiro"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Reusing what's here"
 msgstr "Cómo reutilizar este contenido"
 
@@ -6875,7 +6966,7 @@ msgstr "sábado"
 msgid "Savings (fund balance)"
 msgstr "Ahorros (saldo del fondo)"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid ""
 "Scanned agendas and minutes, which screen readers can't read, get a readable version of their "
 "full text, transcribed by AI and labeled that way. Where a document's own text can be laid out, "
@@ -6901,7 +6992,7 @@ msgid "School board meetings from the <a href=\"%(url)s\">%(name)s website</a>."
 msgstr "Reuniones de la junta escolar: <a href=\"%(url)s\">sitio web de %(name)s</a>."
 
 #: pipeline/states/me/schools.py pipeline/states/nh/schools.py pipeline/states/ri/schools.py
-#: pipeline/states/vt/schools.py site/pages/about/index.html
+#: pipeline/states/vt/schools.py site/pages/about/details/index.html
 msgid "School figures"
 msgstr "Cifras escolares"
 
@@ -7261,7 +7352,7 @@ msgstr ""
 "Parte de este contenido tiene sus propias condiciones, como las solicitudes al 311: <a "
 "href=\"%(url)s\">qué puede reutilizar y cómo</a>."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Some of what's here keeps its own terms:"
 msgstr "Parte de este contenido tiene sus propias condiciones:"
 
@@ -7271,7 +7362,7 @@ msgstr ""
 "Ordenados por las solicitudes enviadas después de que se cerró una solicitud anterior en el mismo"
 " lugar."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgctxt "data status"
 msgid "Source"
 msgstr "Fuente"
@@ -7577,9 +7668,13 @@ msgstr "Fuente: <a href=\"%(url)s\">Vermont Education Dashboard, evaluación gen
 msgid "Source: <a href=\"%(url)s\">Vermont Education Dashboard, student information</a>."
 msgstr "Fuente: <a href=\"%(url)s\">Vermont Education Dashboard, información de los estudiantes</a>."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "Sources"
 msgstr "Fuentes"
+
+#: site/pages/about/details/index.html site/pages/about/index.html
+msgid "Sources and methods"
+msgstr "Fuentes y métodos"
 
 #: site/states/ma/budget.html
 #, python-format
@@ -7686,15 +7781,6 @@ msgid ""
 msgstr ""
 "El gasto por residente depende de qué servicios presta cada comunidad por su cuenta, como su "
 "propio sistema escolar, la recogida de basura o un puerto, y de su población de temporada."
-
-#. %(contact)s is how to reach the site, written to start a sentence, such as "Email news@example.org
-#. or open an issue on the project's public issue tracker".
-#: site/pages/about/index.html
-#, python-format
-msgid "Spot a mistake or have a question? %(contact)s. Fixes are noted on the page they affect."
-msgstr ""
-"¿Encontró un error o tiene una pregunta? %(contact)s. Las correcciones se anotan en la página "
-"afectada."
 
 #: site/pages/officials/index.html
 msgid ""
@@ -7901,7 +7987,7 @@ msgstr "Examen estatal de matemáticas, grados 3–8"
 msgid "State test, math, grades 3–9"
 msgstr "Examen estatal de matemáticas, grados 3–9"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgctxt "data status"
 msgid "Status"
 msgstr "Estado"
@@ -8004,10 +8090,10 @@ msgstr ""
 "del Censo, y no se envía a ningún lugar ni se guarda."
 
 #: site/pages/about/index.html
-msgid "Summaries written by AI are labeled on each meeting page."
+msgid "Summaries in other languages are translated from the English by AI, and each links to the English."
 msgstr ""
-"Los resúmenes escritos con inteligencia artificial (IA) están señalados en la página de cada "
-"reunión."
+"Los resúmenes en otros idiomas los traduce la IA del inglés, y cada uno enlaza al original en "
+"inglés."
 
 #: site/pages/311/index.html site/pages/housing/index.html site/states/ct/budget.html
 #: site/states/ct/schools.html site/states/ma/budget.html site/states/ma/schools.html
@@ -8019,12 +8105,12 @@ msgstr "Resumen"
 
 #. the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its
 #. website, such as "publick.org".
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/details/index.html site/pages/data/index.html
 #, python-format
 msgid "Summary by %(network)s (%(domain)s), AI-generated from the city's agenda."
 msgstr "Resumen de %(network)s (%(domain)s), hecho con IA a partir de la agenda de la ciudad."
 
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/details/index.html site/pages/data/index.html
 #, python-format
 msgid "Summary by %(network)s, AI-generated from the city's agenda."
 msgstr "Resumen de %(network)s, hecho con IA a partir de la agenda de la ciudad."
@@ -8514,7 +8600,7 @@ msgstr ""
 "Las agendas y actas de la ciudad son el registro oficial. Cada resumen del archivo enlaza el "
 "documento del que salió y la copia guardada aquí."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "The city's agendas and minutes, and their full text on this site, are public records."
 msgstr "Las agendas y actas de la ciudad, y su texto completo en este sitio, son documentos públicos."
 
@@ -8744,7 +8830,7 @@ msgstr ""
 "Todo el Concejo Municipal reunido como comité, para discutir un asunto antes de votarlo en una "
 "reunión regular."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "The full terms are in the <a href=\"%(url)s\">network's license</a>."
 msgstr "Las condiciones completas están en la <a href=\"%(url)s\">licencia de la red</a>."
@@ -8807,7 +8893,7 @@ msgstr ""
 "El alcalde, el Concejo Municipal y el Comité Escolar, por cargo y por distrito, y cómo "
 "comunicarse con ellos."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "The meetings, summaries, and decisions can be downloaded together from the <a "
@@ -8933,7 +9019,7 @@ msgstr ""
 "El valor tasado neto de todo lo que gravó la ciudad en el año fiscal %(year)s fue de %(total)s, "
 "después de exenciones como las de personas mayores y veteranos."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "The one exception is an email alert for an address, if you ask for one on the street lookup: your"
@@ -8945,7 +9031,7 @@ msgid ""
 msgstr ""
 
 #. %(provider)s is the email service that sends the digest, such as "Buttondown".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid ""
 "The one exception is the weekly digest by email, if you sign up: your email address, the town and"
@@ -8989,6 +9075,10 @@ msgstr ""
 "la de la ciudad, la del condado, el impuesto estatal de educación y la de las escuelas locales. "
 "New Hampshire nombra cada tasa por su año tributario, que va del 1 de abril al 31 de marzo; el "
 "DRA fija la tasa de cada pueblo en el otoño."
+
+#: site/pages/about/index.html
+msgid "The site updates every morning. Every number links to its source."
+msgstr "El sitio se actualiza cada mañana. Cada cifra enlaza a su fuente."
 
 #: site/states/ma/budget.html
 msgid "The state adds each year's figures after the city files them."
@@ -9040,7 +9130,7 @@ msgstr ""
 "revisa antes de publicarlos."
 
 #. %(network)s is the network's name, such as "Publick".
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/details/index.html site/pages/data/index.html
 #, python-format
 msgid ""
 "The summaries, headlines, decision lists, and data that %(network)s compiles are free to reuse, "
@@ -9062,6 +9152,12 @@ msgstr ""
 "El mapa de distritos todavía no está disponible. El cargo de cada miembro aparece abajo, bajo su "
 "oficina."
 
+#: site/pages/about/index.html
+msgid ""
+"There are no ads and no tracking across other sites. What you search for or look up isn't "
+"recorded."
+msgstr "No hay anuncios ni rastreo en otros sitios. Lo que usted busca o consulta no se registra."
+
 #: site/templates/meeting.html
 msgid ""
 "These are sent on, to a committee or where each one says, to be taken up later. They aren't "
@@ -9077,7 +9173,7 @@ msgid ""
 msgstr ""
 
 #. "They" are the visit totals of the sentence before.
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "They're <a href=\"%(url)s\">public</a>."
 msgstr "Son <a href=\"%(url)s\">públicos</a>."
@@ -9471,6 +9567,12 @@ msgstr "Tasa de desempleo"
 msgid "Unemployment rate (BLS)"
 msgstr "Tasa de desempleo (BLS)"
 
+#: site/pages/about/index.html
+msgid "Unless you sign up for an email, nothing that identifies you is kept, not even your IP address."
+msgstr ""
+"A menos que se suscriba a un correo, no se guarda nada que lo identifique, ni siquiera su "
+"dirección IP."
+
 #: site/states/ma/budget.html
 msgid "Unused"
 msgstr "Sin usar"
@@ -9483,14 +9585,14 @@ msgstr "Capacidad de recaudación sin usar"
 msgid "Up for a vote"
 msgstr "Se someten a votación"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgctxt "data status"
 msgid "Up to date"
 msgstr "Al día"
 
 #. %(next)s says when newer figures are expected, such as "August 2026 rate usually by October 10,
 #. 2026".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "Up to date. Next: %(next)s."
 msgstr "Al día. Próximos datos: %(next)s."
@@ -9514,10 +9616,6 @@ msgid ""
 msgstr ""
 "Próximas reuniones públicas en %(town)s, %(state)s, con horarios, lugares, cómo asistir, agendas "
 "y lo que se decidió."
-
-#: site/pages/about/index.html
-msgid "Updated every morning from public sources."
-msgstr "Se actualiza cada mañana con datos de fuentes públicas."
 
 #: site/pages/index.html
 msgid "Updated every morning."
@@ -9670,10 +9768,6 @@ msgstr "Vea o participe en línea: <a href=\"%(url)s\">únase por Zoom</a>."
 msgid "Watch the recording"
 msgstr "Ver la grabación"
 
-#: site/pages/about/index.html
-msgid "We count visits so we know which pages are useful. That's all."
-msgstr "Contamos las visitas para saber qué páginas son útiles. Nada más."
-
 #: site/templates/digest_answer.html
 msgid ""
 "We've sent you an email. Open the link in it to confirm your address, and the digest will start "
@@ -9739,8 +9833,8 @@ msgstr ""
 
 #: site/pages/about/index.html
 #, python-format
-msgid "What %(site)s is, where its data comes from, and how to report a mistake."
-msgstr "Qué es %(site)s, de dónde vienen sus datos y cómo informar un error."
+msgid "What %(site)s is, who makes it, and how to report a mistake."
+msgstr "Qué es %(site)s, quién lo hace y cómo reportar un error."
 
 #: site/pages/data/index.html
 msgid "What it holds"
@@ -9848,7 +9942,7 @@ msgstr ""
 "Qué quieren decir, en palabras sencillas, los términos de las agendas, las actas y los resúmenes "
 "de las reuniones de %(town)s."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "What this site doesn't cover"
 msgstr "Lo que este sitio no incluye"
 
@@ -9860,7 +9954,7 @@ msgstr "Qué se decidió"
 msgid "What was discussed"
 msgstr "Qué se habló"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "What you search for, and which street you look up, is never recorded."
 msgstr "Nunca se registra lo que usted busca ni qué calle consulta."
 
@@ -9921,6 +10015,10 @@ msgstr "Cuándo es la próxima reunión de cada junta y comité."
 msgid "When it meets. A start time that isn't likely, such as 3:00 AM, is left out."
 msgstr "Cuándo se reúne. Una hora de inicio poco probable, como las 3:00 a. m., se omite."
 
+#: site/pages/about/index.html
+msgid "When something's wrong, it gets fixed with a note on the page."
+msgstr "Cuando algo está mal, se corrige con una nota en la página."
+
 #: site/states/vt/budget.html
 #, python-format
 msgid ""
@@ -9942,6 +10040,15 @@ msgstr "Cuándo se creó el archivo."
 msgid "Where"
 msgstr "Dónde"
 
+#: site/pages/about/details/index.html
+#, python-format
+msgid ""
+"Where %(site)s's figures come from, when each source was last checked, how its summaries are "
+"checked, and how to reuse them."
+msgstr ""
+"De dónde vienen las cifras de %(site)s, cuándo se revisó cada fuente por última vez, cómo se "
+"verifican sus resúmenes y cómo reutilizarlos."
+
 #: site/states/ma/budget.html
 #, python-format
 msgid ""
@@ -9950,6 +10057,23 @@ msgid ""
 msgstr ""
 "De dónde viene el dinero del fondo general de %(town)s y cómo se gasta, según los informes de la "
 "ciudad al estado."
+
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"Where each figure comes from, when each source was last checked, how summaries are checked, and "
+"how to reuse what's here: <a href=\"%(url)s\">Sources and methods</a>."
+msgstr ""
+"De dónde viene cada cifra, cuándo se revisó cada fuente por última vez, cómo se verifican los "
+"resúmenes y cómo reutilizar lo que hay aquí: <a href=\"%(url)s\">Fuentes y métodos</a>."
+
+#: site/pages/about/details/index.html
+msgid ""
+"Where each figure on this site comes from, when it was last checked, and how the meeting "
+"summaries are checked."
+msgstr ""
+"De dónde viene cada cifra de este sitio, cuándo se revisó por última vez y cómo se verifican los "
+"resúmenes de las reuniones."
 
 #: site/states/ma/budget.html
 #, python-format
@@ -10009,6 +10133,10 @@ msgstr "¿En qué distrito está {street}?"
 #, python-brace-format
 msgid "Which ward is {street} in?"
 msgstr "¿En qué distrito está {street}?"
+
+#: site/pages/about/index.html
+msgid "Who makes it"
+msgstr "Quién lo hace"
 
 #: pipeline/build_site.py site/pages/officials/index.html
 msgid "Who represents you"
@@ -10225,7 +10353,17 @@ msgstr "una revisión cuando empiecen los nuevos mandatos en {month}"
 msgid "agenda items"
 msgstr "puntos de la agenda"
 
-#: pipeline/build_site.py
+#. %(council)s is the town's governing body, such as "City Council".
+#: site/pages/about/index.html
+#, python-format
+msgid "agendas and minutes for the %(council)s and other boards"
+msgstr "agendas y actas de las juntas, entre ellas %(council)s"
+
+#: site/pages/about/index.html
+msgid "budget and tax figures"
+msgstr "cifras de presupuesto e impuestos"
+
+#: pipeline/build_site.py site/pages/about/index.html
 msgid "building permits"
 msgstr "permisos de construcción"
 
@@ -10330,6 +10468,10 @@ msgstr ""
 msgid "headline and summary, in English;"
 msgstr "headline y summary: el titular y el resumen, en inglés;"
 
+#: site/pages/about/index.html
+msgid "housing data"
+msgstr "datos de vivienda"
+
 #: pipeline/meeting_sources.py
 #, python-format
 msgid "in the <a href=\"%(url)s\">city's Agenda Center</a>"
@@ -10395,19 +10537,19 @@ msgctxt "start time"
 msgid "not listed"
 msgstr "no indicada"
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "not on this site yet."
 msgstr "este sitio todavía no incluye esta información."
 
 #. %(state)s is a state, such as "Connecticut".
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 #, python-format
 msgid "not on this site yet. It doesn't collect %(state)s's figures of this kind yet."
 msgstr ""
 "este sitio todavía no incluye esta información: todavía no recopila este tipo de cifras de "
 "%(state)s."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "not on this site. The city's service requests aren't in a public system this site reads."
 msgstr ""
 "este sitio no incluye esta información. Las solicitudes de servicio de la ciudad no están en un "
@@ -10497,6 +10639,10 @@ msgstr "portal de reuniones del distrito escolar"
 msgid "school district's website"
 msgstr "sitio web del distrito escolar"
 
+#: site/pages/about/index.html
+msgid "school results"
+msgstr "resultados de las escuelas"
+
 #: pipeline/meeting_sources.py site/templates/meeting.html
 msgid "state's Open Meetings portal"
 msgstr "portal de Reuniones Abiertas del estado"
@@ -10508,6 +10654,10 @@ msgstr "tasa de impuestos"
 #: site/templates/meeting.html
 msgid "the city website"
 msgstr "el sitio web de la ciudad"
+
+#: site/pages/about/index.html
+msgid "who represents you"
+msgstr "quién lo representa"
 
 #: site/pages/officials/index.html
 #, python-brace-format
@@ -10816,7 +10966,7 @@ msgstr ""
 "– significa que ninguna fuente oficial lo da: el fin de un mandato, o un correo electrónico o "
 "teléfono de oficina oficial de la ciudad o del distrito escolar."
 
-#: site/pages/about/index.html
+#: site/pages/about/details/index.html
 msgid "– means none yet: no figures collected, or not checked yet."
 msgstr "– significa que todavía no hay nada: no se han recopilado cifras o todavía no se ha revisado."
 

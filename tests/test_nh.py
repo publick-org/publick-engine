@@ -224,7 +224,7 @@ def test_new_hampshire_pages(nh_site):
     assert "Statewide Assessment System" in schools and "MCAS" not in schools and "75.7%" in schools
     home = (nh_site / "index.html").read_text()
     assert "Tax year 2025 · Calculated by Publick from state figures" in home and 'href="/budget/#tax-bill"' in home
-    about = (nh_site / "about" / "index.html").read_text()
+    about = (nh_site / "about" / "details" / "index.html").read_text()
     assert "Department of Revenue Administration" in about and "Division of Local Services" not in about
 
 

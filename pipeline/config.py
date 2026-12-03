@@ -96,7 +96,7 @@ TERM = "term"
 TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str}
 # What a layer may set, and each value's type. A table nests; ANY stands for any key (a term, a language).
 LAYER_KEYS = {
-    "site": {"network": str, "network_url": str, "repo_url": str, "name_suffix": str, "timezone": str,
+    "site": {"network": str, "network_url": str, "repo_url": str, "name_suffix": str, "timezone": str, "maker": str,
              "languages": [str]},
     "town": {"state": str},
     "analytics": {"goatcounter": str, "public_stats": str},

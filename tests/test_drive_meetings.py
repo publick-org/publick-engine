@@ -175,7 +175,7 @@ def test_site_shows_school_committee_documents(site_dir):
     assert "known from the <a" in page and "Gloucester Public Schools website" in page
     assert "minutes posted by Gloucester Public Schools<span" in page and "city&#39;s minutes" not in page
     assert "Not listed on the city calendar" not in page
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "School Committee agendas and minutes:" in about
     board = (site_dir / "meetings" / "boards" / "school-committee" / "index.html").read_text()
     assert "Gloucester Public Schools website" in board

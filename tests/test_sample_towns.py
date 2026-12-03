@@ -253,7 +253,7 @@ def test_malden_meetings_come_from_the_agenda_center(malden_site):
     past = page(malden_site, "/meetings/past/")
     assert "/meetings/2026-09-29-city-council-finance-committee/" in past
     assert "City Council Finance Committee" in page(malden_site, "/meetings/boards/")
-    assert f'href="{BASE}/AgendaCenter"' in page(malden_site, "/about/")
+    assert f'href="{BASE}/AgendaCenter"' in page(malden_site, "/about/details/")
     finance = meeting_page(malden_site, "agendacenter-4453")
     assert "City Council Finance Committee" in finance
     assert f"{BASE}/AgendaCenter/ViewFile/Agenda/_09292026-4453" in finance
@@ -312,7 +312,7 @@ def test_wallingford_meeting_from_its_documents_has_its_minutes(wallingford_site
 
 def test_wallingford_cancellations_and_sources(wallingford_site):
     assert "Cancelled" in meeting_page(wallingford_site, "filelist-personnel-and-pension-appeals-board-5")
-    about = page(wallingford_site, "/about/")
+    about = page(wallingford_site, "/about/details/")
     assert f'href="{DOCUMENTS_URL}"' in about and "Minutes are collected from January 2026 on." in about
     assert not (wallingford_site.dir / "budget").exists() and not (wallingford_site.dir / "schools").exists()
 
@@ -330,6 +330,6 @@ def test_wallingford_board_of_education_from_the_district_website(wallingford_si
     assert "Cancelled" in cancelled and "Agenda not recorded here." in cancelled
     board = page(wallingford_site, "/meetings/boards/board-of-education/")
     assert "Earlier meetings are on the <a" in board and "Wallingford Public Schools website" in board
-    about = page(wallingford_site, "/about/")
+    about = page(wallingford_site, "/about/details/")
     assert "Board of Education meetings, agendas, and minutes:</strong> Wallingford Public Schools" in about
     assert f'href="{FakeFinalsite.PAGE_URL}"' in about and "from July 2026 on." in about

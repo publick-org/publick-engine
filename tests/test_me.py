@@ -394,7 +394,7 @@ def test_maine_pages(me_site):
     assert "67.0%" in schools and "34.0%" in schools and "$19,304" in schools and "Class of 2025" in schools
     home = (me_site / "index.html").read_text()
     assert "Tax year 2024 · Calculated by Publick from state figures" in home and 'href="/budget/#tax-bill"' in home
-    about = (me_site / "about" / "index.html").read_text()
+    about = (me_site / "about" / "details" / "index.html").read_text()
     assert "Municipal Valuation Return Statistical Summary" in about and "ESSA Dashboard" in about
     assert "Division of Local Services" not in about
 
@@ -415,7 +415,7 @@ def test_a_maine_town_without_a_tax_bill(me_figures, tmp_path, data_dir, monkeyp
     # The page says why there's no bill, and doesn't promise one.
     assert "Maine doesn't publish an average tax bill." in budget and "Lewiston's can't" in budget
     assert "what it comes to for each resident" in budget and "for a home" not in budget
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert "Property tax per resident, and the state's median rate, are calculated by Publick" in about
     assert "parcel table" not in about
 

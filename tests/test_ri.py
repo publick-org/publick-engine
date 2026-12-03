@@ -343,7 +343,7 @@ def test_rhode_island_budget_page(ri_site):
     # No tax bill on the home page: Rhode Island has none.
     home = (ri_site / "index.html").read_text()
     assert 'href="/budget/#tax-bill"' not in home
-    about = (ri_site / "about" / "index.html").read_text()
+    about = (ri_site / "about" / "details" / "index.html").read_text()
     assert "Division of Municipal Finance" in about and "Department of Revenue Administration" not in about
 
 
@@ -353,7 +353,7 @@ def test_rhode_island_schools_page(ri_site):
     assert "92.5%" in schools and "53.3%" in schools and "$28,444" in schools and "15.6%" in schools
     assert "2024–25" in schools and "DESE" not in schools and "EdSight" not in schools
     assert "only loosely" in schools
-    about = (ri_site / "about" / "index.html").read_text()
+    about = (ri_site / "about" / "details" / "index.html").read_text()
     assert "assessment data portal" in about and "Elementary and Secondary Education" not in about
 
 

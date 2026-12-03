@@ -263,7 +263,7 @@ def test_page_has_the_address_box(site_dir, ranges):
     assert "Avery Example" not in template
     data = json.loads((site_dir / "officials" / "addresses.json").read_text())
     assert data["streets"] == ranges["streets"] and data["words"]["STREET"] == "ST" and "AVE" in data["types"]
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "TIGER/Line address ranges<span" in about and ", 2026, each matched by Publick to the boundaries above" in about
     assert "If you look up your address on Who represents you, it's looked up on your device." in about
     streets = (site_dir / "streets" / "index.html").read_text()

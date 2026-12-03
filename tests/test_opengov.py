@@ -285,7 +285,7 @@ def test_site_shows_the_portals_meetings(config, data_dir, tmp_path, monkeypatch
     page = (out / "meetings" / shown["opengov-1093108"]["slug"] / "index.html").read_text()
     assert "Minutes posted on the Open Meetings portal" in page and "Agenda posted on the Open Meetings portal" in page
     assert "This meeting on the state's Open Meetings portal" in page
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert "<strong>School Committee meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State" in about
     board = (out / "meetings" / "boards" / "school-committee" / "index.html").read_text()
     assert "Earlier meetings are on the" in board and "Open Meetings portal" in board
@@ -315,7 +315,7 @@ def test_site_with_every_meeting_from_the_portal(config, data_dir, tmp_path, mon
     out = tmp_path / "site"
     build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
 
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert "<strong>Meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State" in about
     assert "Archive Center" not in about and "Town Council, School Committee meetings" not in about
     meetings = (out / "meetings" / "index.html").read_text()

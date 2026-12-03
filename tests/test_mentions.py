@@ -138,7 +138,7 @@ def test_alerts_pages_and_privacy_for_a_town_with_alerts(site_dir):
     # In English for now: no Spanish alerts pages, and the follow form only on the English street lookup.
     assert not (site_dir / "es" / "alerts").exists()
     assert 'data-follow="/alerts/follow"' in (site_dir / "streets" / "index.html").read_text()
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "Another exception is an email alert for an address" in about and "https://postmarkapp.com/privacy-policy" in about
 
 

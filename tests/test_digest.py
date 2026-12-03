@@ -330,7 +330,7 @@ def test_recently_decided_says_what_was_decided_not_when(site_dir):
 
 
 def test_the_about_page_says_what_the_signup_keeps(site_dir):
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "The one exception is the weekly digest by email, if you sign up" in about
     assert "the IP address you signed up from go to Buttondown" in about
     assert 'href="https://buttondown.com/legal/privacy"' in about

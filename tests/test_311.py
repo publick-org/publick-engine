@@ -683,7 +683,7 @@ def test_ward_source_and_scope_note_are_shown(config, data, tmp_path, monkeypatc
     assert 'href="https://example.org/wards"' in methodology and "2022 NH GRANIT ward boundaries" in methodology
     assert "<li>Public Works requests only.</li>" in methodology
     assert "<p>Public Works requests only.</p>" in (out / "311" / "index.html").read_text()
-    about = (out / "about" / "index.html").read_text()
+    about = (out / "about" / "details" / "index.html").read_text()
     assert 'href="https://example.org/wards"' in about and ", 2022 boundaries." in about and "MassGIS" not in about
 
 
@@ -704,7 +704,7 @@ def test_a_town_without_wards_places_requests_in_precincts(config, data, tmp_pat
     assert "Ward 1" not in ward
     methodology = (out / "311" / "methodology" / "index.html").read_text()
     assert "2022 RIGIS voting precinct boundaries" in methodology and "ward boundaries" not in methodology
-    assert "<strong>Voting precinct maps:</strong>" in (out / "about" / "index.html").read_text()
+    assert "<strong>Voting precinct maps:</strong>" in (out / "about" / "details" / "index.html").read_text()
     assert "Find your ward" not in (out / "officials" / "index.html").read_text()
     spanish = (out / "es" / "311" / "ward" / "1" / "index.html")
     if spanish.exists():
@@ -742,7 +742,7 @@ def test_a_town_with_no_areas(config, data, tmp_path, monkeypatch):
     assert 'id="wards"' not in category and "By ward" not in category
     methodology = (out / "311" / "methodology" / "index.html").read_text()
     assert "ward boundaries" not in methodology and "Ward differences" not in methodology
-    assert "Ward maps:" not in (out / "about" / "index.html").read_text()
+    assert "Ward maps:" not in (out / "about" / "details" / "index.html").read_text()
     officials_page = (out / "officials" / "index.html").read_text()
     assert "Find your ward" not in officials_page and "data-gap=" not in officials_page
 
@@ -826,7 +826,7 @@ def test_a_town_whose_areas_are_districts(config, tmp_path, monkeypatch):
     assert (out / "311" / "data" / "by-ward.csv").exists()
     methodology = page("/311/methodology/")
     assert "2022 MassGIS district boundaries" in methodology and "District differences reflect" in methodology
-    about = page("/about/")
+    about = page("/about/details/")
     assert "<strong>District maps:</strong>" in about and 'If you use "Find my district,"' in about
     officials_page = page("/officials/")
     assert "<h2 id=\"wards\">Find your district</h2>" in officials_page and "<h3>District 1</h3>" in officials_page
@@ -836,7 +836,7 @@ def test_a_town_whose_areas_are_districts(config, tmp_path, monkeypatch):
     assert 're in District {ward}, Precinct {precinct}."' in officials_page
     assert '"area_precinct": "District {ward}, Precinct {precinct}"' in officials_page
     assert '(Districts <a href="#ward-1">1</a> and <a href="#ward-2">2</a>)' in officials_page
-    for url in ("/311/ward/1/", "/311/", "/311/methodology/", "/about/", "/officials/"):
+    for url in ("/311/ward/1/", "/311/", "/311/methodology/", "/about/details/", "/officials/"):
         said = reader_text(page(url))
         assert "District" in said and not re.search(r"\b(?:wards?|precincts?)\b", said, re.I), url
 
@@ -845,12 +845,12 @@ def test_a_town_whose_areas_are_districts(config, tmp_path, monkeypatch):
     assert "<h1>Distrito 1</h1>" in ward and "Los distritos usan los límites de 2022 de MassGIS." in ward
     assert '<a href="/es/311/ward/1/">Distrito 1</a>' in page("/es/311/")
     assert "límites de distritos de 2022 de MassGIS" in page("/es/311/methodology/")
-    assert "<strong>Mapas de distritos:</strong>" in page("/es/about/") and "Buscar mi distrito" in page("/es/about/")
+    assert "<strong>Mapas de distritos:</strong>" in page("/es/about/details/") and "Buscar mi distrito" in page("/es/about/details/")
     officials_page = page("/es/officials/")
     assert "Busque su distrito" in officials_page and "<h3>Distrito 1</h3>" in officials_page
     assert '"ward": "Distrito {ward}"' in officials_page
     assert '(Distritos <a href="#ward-1">1</a> y <a href="#ward-2">2</a>)' in officials_page
-    for url in ("/es/311/ward/1/", "/es/311/", "/es/311/methodology/", "/es/about/", "/es/officials/"):
+    for url in ("/es/311/ward/1/", "/es/311/", "/es/311/methodology/", "/es/about/details/", "/es/officials/"):
         said = reader_text(page(url))
         assert "distrito" in said.lower() and not re.search(r"\b(?:wards?|districts?|precincts?|precintos?|barrios?)\b", said, re.I), url
 
@@ -864,9 +864,9 @@ def test_a_town_with_wards_says_ward(site_dir, config):
     officials_page = (site_dir / "officials" / "index.html").read_text()
     assert "Find your ward" in officials_page and '"ward": "Ward {ward}"' in officials_page
     assert "<h3>Ward 1</h3>" in officials_page and "(Wards <a" in officials_page
-    about = (site_dir / "about" / "index.html").read_text()
+    about = (site_dir / "about" / "details" / "index.html").read_text()
     assert "<strong>Ward maps:</strong>" in about and 'If you use "Find my ward,"' in about
-    for path in ("311/ward/1", "311", "311/methodology", "about", "officials"):
+    for path in ("311/ward/1", "311", "311/methodology", "about/details", "officials"):
         said = reader_text((site_dir / path / "index.html").read_text())
         assert not re.search(r"\b(?:Districts?|Precincts?) (?:\d|\{ward\})|Find (?:your|my) (?:district|precinct)", said), path
 

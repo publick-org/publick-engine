@@ -34,7 +34,7 @@ import markdown
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
+from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, NETWORK_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
 from pipeline.documents import open_documents
 from pipeline import absences
 from pipeline import bucket_data
@@ -53,6 +53,7 @@ from pipeline import factcheck
 from pipeline import listings
 from pipeline import meeting_calendar
 from pipeline import meeting_names
+from pipeline import network
 from pipeline import mentions as mentions_mod
 from pipeline.meeting_names import words
 from pipeline import i18n
@@ -311,6 +312,24 @@ def render_markdown(text: str) -> Markup:
 def capitalize_first(text) -> Markup:
     """The text with its first letter capitalized, escaped unless it's already safe HTML (a macro's)."""
     return escape(text[:1].upper() + text[1:])
+
+
+def in_words(items) -> str:
+    """Things listed in a sentence, in the page's language: "a", "a and b", "a, b, and c"."""
+    items = [str(item) for item in items]
+    if len(items) < 2:
+        return "".join(items)
+    if len(items) == 2:
+        # Translators: two things in a list, such as "school figures and who represents you".
+        return pgettext("list", "%(first)s and %(last)s") % {"first": items[0], "last": items[1]}
+    # Translators: the end of a list of three or more things: %(rest)s is all but the last, with commas between them.
+    return pgettext("list", "%(rest)s, and %(last)s") % {"rest": ", ".join(items[:-1]), "last": items[-1]}
+
+
+def network_towns() -> int | None:
+    """How many towns the network has (every town folder in its repository), for the About page; None for a
+    town outside a network repository."""
+    return len(network.town_dirs(NETWORK_DIR)) or None if NETWORK_DIR else None
 
 
 def in_english(value):
@@ -2019,7 +2038,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   # The address box's file, its ranges' year, and its page, which the street lookup links.
                   addresses=officials.addresses and {"year": officials.addresses["year"], "url": officials.addresses_url, "page": f"{prefix}/officials/"},
                   streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at),
-                  not_covered=absences.not_covered(config, state), digest_signup=digest.signup(config),
+                  not_covered=absences.not_covered(config, state), digest_signup=digest.signup(config), network_towns=network_towns(),
                   # Address alerts' follow form, on the street lookup's English pages for now (worker/alerts.js).
                   alerts=documents and mentions_mod.alerts(config),
                   built_at=built_at, meetings=meetings, scorecard=figures["scorecard"], schools=figures["schools"], budget=figures["budget"], tax_bill=figures["tax_bill"], housing=figures["housing"],
@@ -2172,7 +2191,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
                        duration=format_duration, runtime=format_length, number=format_number, money=format_money, month=format_month, month_long=format_month_long,
                        markdown=lambda t: in_english_block(render_markdown(t)), duration_cell=format_duration_cell,
                        street=lambda a: short_address(a, config["town"]["name"]),
-                       model_name=model_name, capitalize_first=capitalize_first,
+                       model_name=model_name, capitalize_first=capitalize_first, in_words=in_words,
                        school_year=school_year, money_bold=emphasize_money, decision=decision_text,
                        recommendation=lambda t: decision_text(tidy_recommendation(t, governing_body)))
     env.globals["english_attr"] = english_attr
@@ -2952,7 +2971,7 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
         "format": EXPORT_FORMAT, "version": EXPORT_VERSION, "documentation": f"{base_url}/data/",
         "town": {"name": town["name"], "state": town["state"], "state_abbr": town.get("state_abbr"), "site": base_url + "/"},
         "built_at": built_at.isoformat(timespec="seconds"),
-        "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "terms": f"{base_url}/about/#reuse"},
+        "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "terms": f"{base_url}/about/details/#reuse"},
         "meetings": rows,
     }
 

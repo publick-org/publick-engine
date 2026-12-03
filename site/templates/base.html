@@ -117,7 +117,7 @@
           {%- else %}{% trans source=r.label %}{{ source }}: not collected yet.{% endtrans %}{% endif %}</li>
           {% endfor %}
         </ul>
-        <p>{% trans url="/about/#data-status" %}See <a href="{{ url }}">Data status</a> for every source.{% endtrans %}</p>
+        <p>{% trans url="/about/details/#data-status" %}See <a href="{{ url }}">Data status</a> for every source.{% endtrans %}</p>
       </div>
       {% endif %}
       {% block content %}{% endblock %}
@@ -134,9 +134,9 @@
          said here (pipeline/freshness.py). #}
       {% set network = ('<a href="%s">%s</a>' | safe) % (site.network_url, site.network) if site.get("network_url") else site.get("network") %}
       <p>{% trans town=town.name %}An independent site, not affiliated with or endorsed by the City of {{ town }}.{% endtrans %}
-      {%- if network %} {% trans url="/about/#reuse" %}Part of {{ network }}, a network of independent sites publishing the public record of towns and cities, free to <a href="{{ url }}">reuse with credit</a>.{% endtrans %}{% endif %}
-      {%- if config.summaries is defined %} {% trans url="/about/#ai" %}Meeting summaries are written by AI from the city's documents. <a href="{{ url }}">How they're checked</a>.{% endtrans %}{% endif %}
-      {%- if data_status | selectattr("stale") | list %} {% trans url="/about/#data-status" %}Some of this site's data is behind: see <a href="{{ url }}">Data status</a>.{% endtrans %}{% endif %}</p>
+      {%- if network %} {% trans url="/about/details/#reuse" %}Part of {{ network }}, a network of independent sites publishing the public record of towns and cities, free to <a href="{{ url }}">reuse with credit</a>.{% endtrans %}{% endif %}
+      {%- if config.summaries is defined %} {% trans url="/about/details/#ai" %}Meeting summaries are written by AI from the city's documents. <a href="{{ url }}">How they're checked</a>.{% endtrans %}{% endif %}
+      {%- if data_status | selectattr("stale") | list %} {% trans url="/about/details/#data-status" %}Some of this site's data is behind: see <a href="{{ url }}">Data status</a>.{% endtrans %}{% endif %}</p>
       {% if lang != "en" and versions %}
       {# On a page in another language: no person checks its translation. #}
       <p>{% trans url=versions[0].path %}This page was translated from English automatically with AI and may have errors. <a href="{{ url }}" hreflang="en">Read it in English</a>.{% endtrans %}</p>

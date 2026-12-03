@@ -89,14 +89,15 @@ def test_the_signup_in_another_language(built):
 
 
 def test_english_pages_are_unchanged(built, site_dir):
-    """A town's English pages gain only the links to their Spanish versions, and the About page
-    says how the other language's summaries are made and what the language switch's cookie is."""
+    """A town's English pages gain only the links to their Spanish versions, and the About pages
+    say how the other language's summaries are made and what the language switch's cookie is."""
     out, _, _ = built
     extra = re.compile(r'\s*<link rel="alternate" hreflang="[^"]+" href="[^"]+">'
                        r'|\s*<a class="language-switch"[^>]*>[^<]*</a>'
-                       r'|\s*<p>On the pages in other languages, each summary is translated[^<]*</p>')
+                       r'|\s*<p>On the pages in other languages, each summary is translated[^<]*</p>'
+                       r'|\s*<li>Summaries in other languages are translated from the English by AI[^<]*</li>')
     cookie = re.compile(r'<li>No ads, and no tracking across other sites.</li>\s*<li>One cookie, only if you use the language switch[^<]*</li>')
-    about = (out / "about" / "index.html").read_text(encoding="utf-8")
+    about = (out / "about" / "details" / "index.html").read_text(encoding="utf-8")
     assert "translated automatically by AI (Claude Sonnet 5.5, by Anthropic)" in about and cookie.search(about)
     for path in sorted(site_dir.rglob("*.html")):
         rel = path.relative_to(site_dir)

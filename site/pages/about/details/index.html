@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Sources and methods") }}{% endblock %}
+{% block description %}{% trans site=site.name %}Where {{ site }}'s figures come from, when each source was last checked, how its summaries are checked, and how to reuse them.{% endtrans %}{% endblock %}
+{% block content %}
+<nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb"><ol><li><a href="/about/">{{ _("About") }}</a></li></ol></nav>
+<h1>{{ _("Sources and methods") }}</h1>
+<p class="lede">{{ _("Where each figure on this site comes from, when it was last checked, and how the meeting summaries are checked.") }}</p>
+
+<h2 id="sources">{{ _("Sources") }}</h2>
+<ul>
+  {% if config.seeclickfix is defined %}
+  <li>{% trans scf="https://seeclickfix.com", license="https://creativecommons.org/licenses/by-nc-sa/3.0/", methodology="/311/methodology/" %}<strong>311 requests:</strong> <a href="{{ scf }}">SeeClickFix</a>, public requests only, under a <a href="{{ license }}">CC BY-NC-SA 3.0</a> license. <a href="{{ methodology }}">How the 311 numbers work</a>.{% endtrans %}</li>
+  {% elif config.socrata_311 is defined %}
+  <li>{% trans name=source_311.name, url=source_311.url, methodology="/311/methodology/" %}<strong>311 requests:</strong> {{ name }}'s <a href="{{ url }}">open data portal</a>. <a href="{{ methodology }}">How the 311 numbers work</a>.{% endtrans %}</li>
+  {% endif %}
+  {% if config.meetings is defined and config.meetings.agenda_center is defined and meeting_links.has_calendar %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, url=meeting_links.agenda_center, since=config.meetings.agenda_center.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ calendar }}">calendar</a>, for every meeting it lists, and its <a href="{{ url }}">Agenda Center</a>, for agendas and minutes. A meeting listed in both is shown once. Copies of agendas are saved when posted. Minutes are collected from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined and config.meetings.agenda_center is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans url=config.meetings.agenda_center.base_url ~ "/AgendaCenter", since=config.meetings.agenda_center.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">Agenda Center</a>. Copies of agendas are saved when posted. Minutes are collected from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined and meeting_links.documents and config.meetings.file_list is defined %}
+  {# Translators: %(archive)s is the name of the city's archive of documents, such as "Document Center". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, url=meeting_links.archive, archive=meeting_links.archive_name, since=config.meetings.file_list.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the <a href="{{ calendar }}">meetings calendar</a> and the <a href="{{ url }}">{{ archive }}</a>. Copies of agendas are saved when posted. Minutes are collected from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined and meeting_links.documents and config.archive is not defined and config.meetings.civicclerk is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, portal=meeting_links.portal, since=config.meetings.civicclerk.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ calendar }}">calendar</a> and its <a href="{{ portal }}">meeting portal</a> (CivicClerk). Agendas and minutes of the meetings on the portal are saved when posted, from {{ since }} on; other meetings link to their agendas where the city posts them.{% endtrans %}</li>
+  {% elif config.meetings is defined and meeting_links.documents and config.archive is not defined and config.meetings.legistar is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". Legistar is the name of the city's system for its council's agendas and minutes. #}
+  <li>{% trans portal=meeting_links.portal, since=config.meetings.legistar.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ portal }}">meeting portal</a> (Legistar). Agendas and minutes are saved when posted, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined and meeting_links.documents and config.archive is not defined and config.meetings.primegov is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". PrimeGov is the name of the city's system for its boards' agendas and minutes. #}
+  <li>{% trans portal=meeting_links.portal, since=config.meetings.primegov.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ portal }}">meeting portal</a> (PrimeGov). Agendas and minutes are saved when posted, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined and (meeting_links.opengov_only or meeting_links.website_only) %}
+  {#- Every meeting is from the Open Meetings portal or the city's website, said below with the other boards' sources. #}
+  {% elif config.meetings is defined and meeting_links.documents and config.archive is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, archive=meeting_links.archive, since=config.archive.minutes_since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ calendar }}">calendar</a> and <a href="{{ archive }}">Archive Center</a>. Copies are saved when posted. Minutes are collected from {{ since }} on.{% endtrans %}</li>
+  {% elif config.meetings is defined %}
+  {% if meeting_links.portal and meetings.all %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, portal=meeting_links.portal, since=meetings.all[0].date | date("month") %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a> and its <a href="{{ portal }}">meeting portal</a> (CivicClerk), from {{ since }} on. Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
+  {% elif meeting_links.portal %}
+  <li>{% trans calendar=meeting_links.calendar, portal=meeting_links.portal %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a> and its <a href="{{ portal }}">meeting portal</a> (CivicClerk). Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
+  {% elif meetings.all %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans calendar=meeting_links.calendar, since=meetings.all[0].date | date("month") %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a>, from {{ since }} on. Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
+  {% else %}
+  <li>{% trans calendar=meeting_links.calendar %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a>. Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
+  {% endif %}
+  {% endif %}
+  {% if config.drive_meetings is defined %}
+  {# Translators: %(source)s names where the documents are kept, such as "the School Committee's Google Drive". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans source=config.drive_meetings.source_name, url=config.drive_meetings.page_url, since=config.drive_meetings.since | date("month") %}<strong>School Committee agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">School Committee website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.finalsite_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s names where the meetings are posted, such as "the school district's website". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=(config.finalsite_meetings.bodies.values() | list)[0], source=config.finalsite_meetings.source_name, url=config.finalsite_meetings.page_url, since=config.finalsite_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from the meetings posted on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.page_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as "Methuen Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=config.page_meetings.body, source=config.page_meetings.source_name, url=config.page_meetings.page_url, since=config.page_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from the documents linked on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.diligent_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Board". %(source)s is the district, such as "Burlington School District". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=config.diligent_meetings.get("body") or (config.diligent_meetings.bodies.values() | list)[0], source=config.diligent_meetings.source_name, url=config.diligent_meetings.page_url, since=config.diligent_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from its <a href="{{ url }}">Diligent Community portal</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.boardbook_meetings is defined %}
+  {% set bb = config.boardbook_meetings %}
+  {% if bb.get("minutes", true) %}
+  {# Translators: %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as "Bristol Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=bb.get("body") or (bb.bodies.values() | list)[0], source=bb.source_name, url=bb.page_url, since=bb.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from its <a href="{{ url }}">BoardBook page</a>, from {{ since }} on.{% endtrans %}</li>
+  {% else %}
+  {# Translators: %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as "Bristol Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=bb.get("body") or (bb.bodies.values() | list)[0], source=bb.source_name, url=bb.page_url, since=bb.since | date("month") %}<strong>{{ board }} meetings and agendas:</strong> {{ source }}, from its <a href="{{ url }}">BoardBook page</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% endif %}
+  {% if config.meetingdocs_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Committee". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=config.meetingdocs_meetings.get("body") or (config.meetingdocs_meetings.bodies.values() | list)[0], url=config.meetingdocs_meetings.page_url, since=config.meetingdocs_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">events calendar</a>, where they're posted, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.proudcity_meetings is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans url=meeting_links.website, since=config.proudcity_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.sharpschool_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as "Springfield Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=config.sharpschool_meetings.body, source=config.sharpschool_meetings.source_name, url=config.sharpschool_meetings.page_url, since=config.sharpschool_meetings.since | date("month") %}<strong>{{ board }} minutes:</strong> {{ source }}, from the library of minutes on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.opengov_meetings is defined and meeting_links.opengov_only %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans url=config.opengov_meetings.page_url, since=config.opengov_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State's <a href="{{ url }}">Open Meetings portal</a>, where every public body in the state files its notices and minutes, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.opengov_meetings is defined %}
+  {# Translators: %(boards)s lists boards, such as "School Committee". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans boards=config.opengov_meetings.bodies.values() | join(", "), url="https://opengov.sos.ri.gov/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201", since=config.opengov_meetings.since | date("month") %}<strong>{{ boards }} meetings, agendas, and minutes:</strong> the Rhode Island Secretary of State's <a href="{{ url }}">Open Meetings portal</a>, where every public body in the state files its notices and minutes, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.ical_meetings is defined %}
+  {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s is who keeps the calendar, such as "Beverly Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=(config.ical_meetings.get("board") or (config.ical_meetings.bodies.values() | list)[0]), source=config.ical_meetings.source_name, url=config.ical_meetings.page_url, since=config.ical_meetings.since | date("month") %}<strong>{{ board }} meetings:</strong> {{ source }}, from the <a href="{{ url }}">district's calendar</a>, from {{ since }} on. Agendas are on its website.{% endtrans %}</li>
+  {% endif %}
+  {% if config.schedule_meetings is defined %}
+  {# Translators: %(source)s is who publishes the schedule, such as "Malden Public Schools". #}
+  <li>{% trans source=config.schedule_meetings.source_name, url=config.schedule_meetings.url %}<strong>Scheduled meetings:</strong> the dates {{ source }} lists on <a href="{{ url }}">its schedule</a>, shown before their agendas are posted.{% endtrans %}</li>
+  {% endif %}
+  {% include state_template("about_finance.html") ignore missing %}
+  {% if config.labor is defined %}
+  <li>{% trans url="https://www.bls.gov/lau/" %}<strong>Unemployment:</strong> U.S. <a href="{{ url }}">Bureau of Labor Statistics</a>. City rates aren't seasonally adjusted, so each month is compared with the same month last year.{% endtrans %}</li>
+  {% endif %}
+  {% include state_template("about_schools.html") ignore missing %}
+  {% if config.housing is defined %}
+  {% set state_sources %}{% include state_template("about_housing.html") ignore missing %}{% endset %}
+  {# Translators: %(state_sources)s is the state's own housing sources, if any, each after a comma, such as ", the state's Subsidized Housing Inventory". #}
+  <li>{% trans bps="https://www.census.gov/construction/bps/", acs="https://www.census.gov/programs-surveys/acs", reporter="https://censusreporter.org", state_sources=state_sources %}<strong>Housing:</strong> U.S. Census Bureau <a href="{{ bps }}">Building Permits Survey</a> and <a href="{{ acs }}">American Community Survey</a> (through <a href="{{ reporter }}">Census Reporter</a>){{ state_sources }}.{% endtrans %}</li>
+  {% endif %}
+  {% if config.permits is defined %}
+  <li>{% trans url=config.permits.page_url, streets="/streets/" %}<strong>Building and demolition permits:</strong> the city's <a href="{{ url }}">Inspectional Services permit data</a> on its Data Hub, used for the <a href="{{ streets }}">street lookup</a>.{% endtrans %}</li>
+  {% endif %}
+  {% if officials %}
+  <li>{% trans checked=officials.checked | date("plain"), url="/officials/" %}<strong>Elected officials:</strong> listed by hand from official city and school websites, last checked {{ checked }}. See <a href="{{ url }}">Who represents you</a>.{% endtrans %}</li>
+  {% endif %}
+  {% if config.seeclickfix is defined or wards_url %}
+  {# Translators: %(publisher)s is who publishes the ward, precinct or district map, such as "City of Malden"; %(year)s is a year. #}
+  {% if has_areas or wards_url %}<li>{% if areas == "precincts" %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>Voting precinct maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% elif areas == "districts" %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>District maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% else %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>Ward maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% endif %}</li>{% endif %}
+  {# Translators: %(year)s is the year of the Census Bureau's address ranges. #}
+  {% if addresses %}<li>{% trans url="https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html", year=addresses.year, page="/officials/" %}<strong>Address lookup:</strong> U.S. Census Bureau <a href="{{ url }}">TIGER/Line address ranges</a>, {{ year }}, each matched by Publick to the boundaries above, for the address box on <a href="{{ page }}">Who represents you</a>.{% endtrans %}</li>{% endif %}
+  <li>{% trans osm="https://www.openstreetmap.org/copyright", leaflet="https://leafletjs.com" %}<strong>Street maps:</strong> <a href="{{ osm }}">OpenStreetMap</a>, drawn with <a href="{{ leaflet }}">Leaflet</a>. Map images load from OpenStreetMap's servers.{% endtrans %}</li>
+  {% endif %}
+</ul>
+
+{% if not_covered %}
+{# The sections this town's site doesn't have, and why (pipeline/absences.py not_covered). #}
+<h2 id="not-covered">{{ _("What this site doesn't cover") }}</h2>
+{% set names = {"meetings": _("Meetings"), "311": _("311 service requests"), "budget": _("Budget and tax figures"),
+                "schools": _("School figures"), "housing": _("Housing"), "officials": _("Elected officials")} %}
+<ul>
+  {% for g in not_covered %}
+  <li><strong>{{ names[g.section] }}:</strong> {% if g.note %}{{ g.note }}
+  {%- elif g.reason == "no_311" %}{{ _("not on this site. The city's service requests aren't in a public system this site reads.") }}
+  {#- Translators: %(state)s is a state, such as "Connecticut". #}
+  {%- elif g.reason == "state" %}{% trans state=state.name %}not on this site yet. It doesn't collect {{ state }}'s figures of this kind yet.{% endtrans %}
+  {%- else %}{{ _("not on this site yet.") }}{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<h2 id="data-status">{{ _("Data status") }}</h2>
+{# Translators: "Behind" is the status the table below shows for such a source. #}
+<p>{% trans %}Each source, the latest figures this site has, and when it last checked. Meetings and requests are checked every day. Figures that are published monthly or yearly are checked weekly or monthly, and are marked "Behind" only when newer figures should have been published by now; an alert goes out automatically.{% endtrans %}</p>
+<div class="table-wrap" role="region" aria-labelledby="data-status" tabindex="0">
+<table class="data-table">
+  <thead><tr><th scope="col">{{ pgettext("data status", "Source") }}</th><th scope="col">{{ pgettext("data status", "Latest") }}</th><th scope="col">{{ _("Last checked") }}</th><th scope="col">{{ pgettext("data status", "Status") }}</th></tr></thead>
+  <tbody>
+  {% for r in data_status %}
+    <tr><th scope="row">{{ r.label }}</th><td>{{ r.get("latest") or "–" }}</td><td>{% if r.updated_at %}<time datetime="{{ r.updated_at }}">{{ r.updated_at | timestamp }}</time>{% else %}–{% endif %}</td><td>{% if r.stale %}<strong class="flag">{{ pgettext("data status", "Behind") }}</strong>{% if r.get("waiting") %} ({% trans count=r.waiting | length, num=r.waiting | length | number %}{{ num }} document waiting{% pluralize %}{{ num }} documents waiting{% endtrans %}){% elif r.get("behind") %}: {{ r.behind }}{% endif %}{% else %}{% if r.get("next") %}
+      {#- Translators: %(next)s says when newer figures are expected, such as "August 2026 rate usually by October 10, 2026". #}
+      {%- trans next=r.next %}Up to date. Next: {{ next }}.{% endtrans %}{% else %}{{ pgettext("data status", "Up to date") }}{% endif %}{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="small dash-legend">{{ _("– means none yet: no figures collected, or not checked yet.") }}</p>
+
+{% if config.summaries is defined %}
+<h2 id="ai">{{ _("AI summaries") }}</h2>
+{# Translators: %(model)s is an AI model's name, such as "Claude Sonnet 5", or several, separated by commas. #}
+<p>{% trans model=summary_models | map("model_name") | join(", ") %}Meeting summaries are written by AI ({{ model }}, by Anthropic). They aren't checked by a person before posting. The city's document is the official record, and every summary links to it.{% endtrans %}</p>
+{% if config.site.get("languages", ["en"]) | length > 1 %}
+{# Translators: %(model)s is an AI model's name, such as "Claude Haiku 4.5", or several, separated by commas. #}
+<p>{% trans model=translation_models | map("model_name") | join(", ") %}On the pages in other languages, each summary is translated automatically by AI ({{ model }}, by Anthropic) from the English summary, and may have errors. Translations aren't checked by a person either. Two checks stand in: one without AI compares each translation's names, numbers, amounts, times, and decisions with the English, and a second pass by AI reviews its meaning. A translation that fails either is replaced by the English summary. Every translated summary links to the English.{% endtrans %}</p>
+{% endif %}
+{# How each summary was checked (pipeline/factcheck.py), which the credit under it says (macros.html ai_credit). #}
+<p id="checks">{% trans %}Every summary is then checked against the city's document by a program, without AI: each number, date, and name in it must be in the document, and in minutes, each decision must match the minutes' own words. Against the document's full text, what isn't found isn't shown. A line under each summary says how it was checked:{% endtrans %}</p>
+<ul>
+  <li>{% trans %}<strong>Checked against the city's PDF</strong>: against the document's own text.{% endtrans %}</li>
+  <li>{% trans %}<strong>Partly checked</strong>: some pages are scanned images, and only the pages with text could be checked, so nothing is held back.{% endtrans %}</li>
+  <li>{% trans %}<strong>Checked against a transcription of the scan</strong>: the PDF is a scanned image, so the summary is compared with AI's reading of it. Both come from AI and can share a mistake, so nothing is held back.{% endtrans %}</li>
+  <li>{% trans %}<strong>Not checked</strong>: there was no text to check against, or the summary is older than the check that matches decisions to the minutes' own words.{% endtrans %}</li>
+</ul>
+<p>{% trans %}Scanned agendas and minutes, which screen readers can't read, get a readable version of their full text, transcribed by AI and labeled that way. Where a document's own text can be laid out, the full text is the city's own words instead. Every page links the city's PDF.{% endtrans %}</p>
+{% endif %}
+
+{% if site.get("network") %}
+{# The data license; the full terms are in the network repository's LICENSE. #}
+<h2 id="reuse">{{ _("Reusing what's here") }}</h2>
+{# Translators: %(network)s is the network's name, such as "Publick". #}
+<p>{% trans network=site.network, license="https://creativecommons.org/licenses/by/4.0/" %}The summaries, headlines, decision lists, and data that {{ network }} compiles are free to reuse, even commercially, under the <a href="{{ license }}">Creative Commons Attribution 4.0 license</a> (CC BY 4.0). Please credit them like this, with a link to the document the summary came from:{% endtrans %}</p>
+{# Translators: the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its website, such as "publick.org". #}
+<blockquote class="credit-example"><p>{% if site.get("network_url") %}{% trans network=site.network, domain=site.network_url | replace("https://", "") %}Summary by {{ network }} ({{ domain }}), AI-generated from the city's agenda.{% endtrans %}
+  {%- else %}{% trans network=site.network %}Summary by {{ network }}, AI-generated from the city's agenda.{% endtrans %}{% endif %}</p></blockquote>
+<p>{{ _("Some of what's here keeps its own terms:") }}</p>
+<ul>
+  {% if config.seeclickfix is defined %}
+  <li>{% trans license="https://creativecommons.org/licenses/by-nc-sa/3.0/" %}311 requests keep SeeClickFix's <a href="{{ license }}">CC BY-NC-SA 3.0</a> license, which doesn't allow commercial use.{% endtrans %}</li>
+  {% elif config.socrata_311 is defined and source_311.license %}
+  <li>{% trans license=source_311.license, url=source_311.license_url %}311 requests keep the city's open data license, the <a href="{{ url }}">{{ license }}</a>.{% endtrans %}</li>
+  {% endif %}
+  {% if config.meetings is defined %}
+  <li>{{ _("The city's agendas and minutes, and their full text on this site, are public records.") }}</li>
+  {% endif %}
+  <li>{{ _("Census Bureau and Bureau of Labor Statistics figures are in the public domain.") }}</li>
+</ul>
+{% if config.meetings is defined %}<p>{% trans url="/data/" %}The meetings, summaries, and decisions can be downloaded together from the <a href="{{ url }}">Data page</a>.{% endtrans %}</p>{% endif %}
+<p>{% trans url=site.repo_url ~ "/blob/main/LICENSE" %}The full terms are in the <a href="{{ url }}">network's license</a>.{% endtrans %}</p>
+{% endif %}
+
+{% set counting = config.get("analytics", {}).get("goatcounter") %}
+{% if counting or digest_signup %}
+<h2 id="privacy">{{ _("Privacy") }}</h2>
+{% if counting %}<p>{{ _("I count page visits to see which pages people use.") }}</p>{% endif %}
+<ul>
+  {% if config.site.get("languages", ["en"]) | length > 1 %}
+  <li>{{ _("No ads, and no tracking across other sites.") }}</li>
+  <li>{{ _("One cookie, only if you use the language switch: it remembers the language you chose, and nothing else.") }}</li>
+  {% else %}
+  <li>{{ _("No cookies, no ads, and no tracking across other sites.") }}</li>
+  {% endif %}
+  <li>{{ _("What you search for, and which street you look up, is never recorded.") }}</li>
+  {% if counting %}<li>{{ _("If you share a page, I count that it was shared, but not where or with whom.") }}</li>{% endif %}
+  {% if wards_url %}<li>{% if areas == "precincts" -%}
+  {#- Translators: "Find my precinct" is the label of the button that finds the reader's precinct. -#}
+  {% trans %}If you use "Find my precinct," your location is checked on your device. It isn't sent anywhere or saved.{% endtrans %}
+  {%- elif areas == "districts" -%}
+  {#- Translators: "Find my district" is the label of the button that finds the reader's district. -#}
+  {% trans %}If you use "Find my district," your location is checked on your device. It isn't sent anywhere or saved.{% endtrans %}
+  {%- else -%}
+  {#- Translators: "Find my ward" is the label of the button that finds the reader's ward. -#}
+  {% trans %}If you use "Find my ward," your location is checked on your device. It isn't sent anywhere or saved.{% endtrans %}
+  {%- endif %}</li>{% endif %}
+  {% if addresses %}<li>{{ _("If you look up your address on Who represents you, it's looked up on your device. It isn't sent anywhere or saved.") }}</li>{% endif %}
+  <li>{{ _("Nothing that identifies you is kept, not even your IP address.") }}</li>
+  {# The weekly digest's email ([digest] signup; worker/digest.js). #}
+  {# Translators: %(provider)s is the email service that sends the digest, such as "Buttondown". #}
+  {% if digest_signup %}<li>{% trans provider=digest_signup.provider, url=digest_signup.privacy_url %}The one exception is the weekly digest by email, if you sign up: your email address, the town and language you chose, and the IP address you signed up from go to {{ provider }}, the service that sends it, which keeps them until you unsubscribe (<a href="{{ url }}">its privacy policy</a>). The emails don't record whether you open them or which links you click, and this site keeps none of it.{% endtrans %}</li>{% endif %}
+  {# Address alerts ([alerts] follow; worker/alerts.js). #}
+  {# Translators: %(provider)s is the email service that sends the alerts, such as "Postmark". #}
+  {% if alerts %}<li>{% if digest_signup %}{% trans provider=alerts.provider, url=alerts.privacy_url, unconfirmed=7 %}Another exception is an email alert for an address, if you ask for one on the street lookup: your email address, the town, the addresses you follow and the language are kept in this site's own database until you stop them all, which every email links. An alert you don't confirm is deleted after {{ unconfirmed }} days. The emails are sent by {{ provider }} (<a href="{{ url }}">its privacy policy</a>), and don't record whether you open them or which links you click. Your IP address isn't kept.{% endtrans %}{% else %}{% trans provider=alerts.provider, url=alerts.privacy_url, unconfirmed=7 %}The one exception is an email alert for an address, if you ask for one on the street lookup: your email address, the town, the addresses you follow and the language are kept in this site's own database until you stop them all, which every email links. An alert you don't confirm is deleted after {{ unconfirmed }} days. The emails are sent by {{ provider }} (<a href="{{ url }}">its privacy policy</a>), and don't record whether you open them or which links you click. Your IP address isn't kept.{% endtrans %}{% endif %}</li>{% endif %}
+</ul>
+{% if counting %}
+<p class="small">{% trans url="https://www.goatcounter.com" %}Counting is done by <a href="{{ url }}">GoatCounter</a>, a privacy-friendly service. It notes the page, the site that linked here, and your screen size, along with the browser type and rough location (such as the country or state) that every website can see. I only look at the totals.{% endtrans %}
+{#- Translators: "They" are the visit totals of the sentence before. #}
+{% if config.analytics.public_stats %} {% trans url=config.analytics.public_stats %}They're <a href="{{ url }}">public</a>.{% endtrans %}{% endif %}</p>
+{% endif %}
+{% endif %}
+{% endblock %}

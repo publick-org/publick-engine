@@ -14,5 +14,5 @@
     <input id="{{ form_id }}-website" name="website" type="text" tabindex="-1" autocomplete="off">
   </div>
   {# Translators: %(provider)s is the email service that sends the digest, such as "Buttondown". #}
-  <p class="small" id="{{ form_id }}-note">{% trans provider=digest_signup.provider, url="/about/#privacy" %}{{ provider }}, the service that sends the digest, keeps your address until you unsubscribe. <a href="{{ url }}">What's kept</a>.{% endtrans %}</p>
+  <p class="small" id="{{ form_id }}-note">{% trans provider=digest_signup.provider, url="/about/details/#privacy" %}{{ provider }}, the service that sends the digest, keeps your address until you unsubscribe. <a href="{{ url }}">What's kept</a>.{% endtrans %}</p>
 </form>
