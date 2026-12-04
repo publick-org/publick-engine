@@ -11,7 +11,10 @@ cloud.castus.tv/vod/<channel>. Its page is an app over a JSON API:
 
 A recording's title names the board and the meeting's date: "10/20/26 Board
 of Mayor and Aldermen" in Manchester, "City Council 10/27/26" in Medford
-(some have only a file name, the same). The recording's own date is when it
+(some have only a file name, the same). Westford's (WestfordCAT) titles name
+only the board ("Select Board Meeting"), and its file names the board and the
+date ("Select Board Meeting - 11/24/2026"), so a title without a date gives way
+to its file name. The recording's own date is when it
 was posted, usually the next day but sometimes weeks later, so the title's
 date is the meeting's. Every stream has video; the smallest (360p) is read
 for its audio, where the channel has one, to keep what the station's
@@ -62,8 +65,17 @@ def owner(client, channel: str) -> str:
 
 
 def title(video: dict) -> str:
+    """The recording's title, or its file name where only that gives the meeting's date.
+
+    The file name stands in only when it has every word of the title (but "meeting"), so a file named for
+    another meeting ("07/09/26 Zoning Board" for "Planning and Community Development") isn't read as this one.
+    """
     meta = video.get("metadata") or {}
-    return " ".join((meta.get("title") or meta.get("filename") or "").split())
+    name, filename = (" ".join((meta.get(k) or "").split()) for k in ("title", "filename"))
+    if (filename and not recordings.title_date(name) and recordings.title_date(filename)
+            and set(recordings.words(name)) - {"meeting"} <= set(recordings.words(filename))):
+        return filename
+    return name or filename
 
 
 def parse(data: dict | None, source: dict) -> list[dict]:
