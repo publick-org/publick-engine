@@ -557,6 +557,20 @@ def main_and_routine(items: list) -> tuple[list, list]:
     return [d for d in items if getattr(d, "main", None) is not False], routine
 
 
+def labeled(m: dict) -> bool:
+    """Whether a meeting's summary says which of its decisions are main (Decision.main): any of them is."""
+    ds = m.get("decisions") or {}
+    return any(getattr(d, "main", None) is True for d in ds.get("decided", []) + ds.get("recommended", []))
+
+
+def key_decisions(m: dict, kind: str = "decided") -> list:
+    """A meeting's decisions of one kind ("decided" or "recommended") that a list of many meetings shows: its main ones
+    where its summary says which are main (labeled), and none of its routine ones; otherwise every one, since a
+    summary from before decisions were marked main can't tell them apart."""
+    items = (m.get("decisions") or {}).get(kind, [])
+    return [d for d in items if getattr(d, "main", None) is True] if labeled(m) else list(items)
+
+
 def place_taken(items: list, decision) -> int:
     """A decision's place, from 1, in the order its meeting voted (items, as its summary lists them). Found by
     identity: two decisions with the same words are still two votes."""
@@ -1495,10 +1509,8 @@ def page_sources(config: dict) -> list[dict]:
 
 
 # Pages that have moved, each to where it is now, with the name of the page it's now part of, and whether only a
-# town that collects agendas and minutes had it: the meetings' search became the site's (SEARCH_PAGE); the
-# decisions page became part of the past meetings'.
-MOVED_PAGES = {"/meetings/search/": ("/search/", N_("Search"), False),
-               "/meetings/decisions/": ("/meetings/past/", N_("Past meetings"), True)}
+# town that collects agendas and minutes had it: the meetings' search became the site's (SEARCH_PAGE).
+MOVED_PAGES = {"/meetings/search/": ("/search/", N_("Search"), False)}
 # The glossary's page, for a town whose glossary has terms (pipeline/glossary.py).
 GLOSSARY_PAGE = "meetings/glossary/index.html"
 # The repeat locations' page and map, for a 311 source with map points (pipeline/source_311.py).
@@ -1592,9 +1604,10 @@ def line_and_source(meeting: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
-def site_nav(page_url: str, sections: list[dict], street_sources: str) -> dict:
+def site_nav(page_url: str, sections: list[dict], street_sources: str, documents: bool = False) -> dict:
     """The menu and the tabs of the group a page is in. The menu is Home, three groups, each named for what a reader
-    comes for: City Hall (meetings, past meetings and their decisions, boards, officials), Neighborhood (the street lookup, 311), and Data
+    comes for: City Hall (meetings, past meetings, their decisions where the town collects agendas and minutes
+    (documents), boards, officials), Neighborhood (the street lookup, 311), and Data
     (budget, schools, housing, and the downloads), with only the pages the town has, and Search. A group's menu item
     goes to its first page. The tabs show on each of a group's own pages; a page under one (a meeting, a board, a 311
     category) has a breadcrumb instead. Each entry is (href, label, current), current being an aria-current
@@ -1604,6 +1617,7 @@ def site_nav(page_url: str, sections: list[dict], street_sources: str) -> dict:
     groups = [
         (_("City Hall"), [("/meetings/", _("Meetings"))] * ("meetings" in slugs)
          + [("/meetings/past/", _("Past meetings"))] * ("meetings" in slugs)
+         + [(DECISIONS_URL, _("Decisions"))] * ("meetings" in slugs and documents)
          + [("/meetings/boards/", _("Boards"))] * ("meetings" in slugs)
          + [("/officials/", _("Officials"))] * ("officials" in slugs)),
         (pgettext("menu", "Neighborhood"), [("/streets/", _("Look up a street"))] * bool(street_sources)
@@ -2024,7 +2038,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   alerts=documents and mentions_mod.alerts(config),
                   built_at=built_at, meetings=meetings, scorecard=figures["scorecard"], schools=figures["schools"], budget=figures["budget"], tax_bill=figures["tax_bill"], housing=figures["housing"],
                   headline=headline_numbers(config, data_dir, figures["scorecard"]), map_points=map_points(figures["scorecard"]),
-                  site_nav=lambda url: site_nav(url, sections, street_sources),
+                  site_nav=lambda url: site_nav(url, sections, street_sources, documents),
                   # This language's feed and calendar file, which localize_links leaves as they are (they're files).
                   feed_url=f"{prefix}/feed.xml", calendar_url=f"{prefix}/meetings/calendar.ics")
     pages = LanguagePages(config=config, lang=lang, langs=langs, out_dir=out_dir, data_dir=data_dir, built_at=built_at, env=env,
@@ -2034,6 +2048,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     section_pages(pages)
     if "meetings" in built_folders:
         past_year_pages(pages)
+        if documents:
+            decisions_year_pages(pages)
     if documents:
         moved_pages(pages)
     if english and share_cards and "meetings" in config:
@@ -2180,6 +2196,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["split_tally"] = split_tally
     env.globals["without_outcome_verb"] = without_outcome_verb
     env.globals["main_and_routine"] = main_and_routine
+    env.globals["key_decisions"] = key_decisions
     env.globals["place_taken"] = place_taken
     env.globals["meeting_name"] = digest.meeting_name
     env.globals["short_place"] = digest.short_place
@@ -2431,12 +2448,16 @@ class LanguagePages:
 # Each other page has no date in the sitemap: what's on it (an explanation, yearly figures) can't say when it
 # changed, except the lists of meetings, which change with their newest meeting.
 DAILY_PAGES = {"/", "/meetings/", "/311/", "/311/repeat-locations/"}
-MEETING_LISTS = {"/meetings/past/", "/meetings/boards/"}
+MEETING_LISTS = {"/meetings/past/", "/meetings/boards/", "/meetings/decisions/"}
 # The past meetings page, which keeps the meetings of the last PAST_MONTHS months (this one and those before it);
 # each earlier year's are on a page of their own (/meetings/past/2025/, past_year_pages), so the page stays about a
 # year long however many years of meetings the town has, and a year's page stops changing once its meetings do.
 PAST_PAGE = "meetings/past/index.html"
 PAST_MONTHS = 12
+# The decisions page: the decisions of the same months as the past meetings page, by month, and each earlier year's on
+# a page of its own (/meetings/decisions/2025/, decisions_year_pages), for a town that collects agendas and minutes.
+DECISIONS_PAGE = "meetings/decisions/index.html"
+DECISIONS_URL = "/meetings/decisions/"
 
 
 def recorded_decisions(meetings: list[dict]) -> list[dict]:
@@ -2482,6 +2503,31 @@ def past_context(split: dict, year: str | None) -> dict:
             "years": [(y, [month for month, _items in group_by(items, "month")]) for y, items in split["years"]]}
 
 
+def decision_entries(meetings: list[dict]) -> list[tuple[dict, object]]:
+    """The decisions a list of meetings shows, as (meeting, decision), newest meeting first and each meeting's in
+    its order: each meeting's final ones that matter (key_decisions). A committee's recommendations aren't final
+    until the governing body votes, so they're left to the meeting's own page."""
+    return [(m, d) for m in meetings for d in key_decisions(m)]
+
+
+def decisions_context(split: dict, year: str | None) -> dict:
+    """What the decisions template shows on one of its pages: the main page (year None) or an earlier year's, of
+    the same months as the past meetings page's (past_pages). {"year", "months": [(month (YYYY-MM-01), its
+    (meeting, decision) entries)] newest first, only those with any, "meetings": the page's meetings that recorded
+    decisions, "years": each earlier year with decisions, newest first, for the links to their pages, "newest": the
+    date of the newest meeting with decisions shown on the main page, and "waiting": how many meetings were held since
+    it (on the main page; None on a year's)}."""
+    shown = dict(split["years"]).get(year, []) if year else split["recent"]
+    decided = recorded_decisions(shown)
+    months = [(month, entries) for month, items in group_by(decided, "month")
+              if (entries := decision_entries(items))]
+    newest = months[0][1][0][0]["date"] if months and not year else None
+    waiting = (sum(1 for m in shown if m["date"] > newest and m["status"] not in ("cancelled", "postponed")
+                   and m.get("listed", True)) if newest else None)
+    return {"year": year, "months": months, "meetings": decided, "newest": newest, "waiting": waiting,
+            "years": [y for y, items in split["years"] if any(decision_entries(recorded_decisions(items)))]}
+
+
 def section_pages(pages: LanguagePages) -> None:
     """Each page under site/pages/ the town has: a section's only where the town lists the section, the
     glossary where it has terms, and the 311 requests' repeat locations where their source records places."""
@@ -2495,8 +2541,12 @@ def section_pages(pages: LanguagePages) -> None:
             continue
         if rel.as_posix() == REPEATS_PAGE and not (pages.common["source_311"] or {}).get("locations"):
             continue
+        if rel.as_posix() == DECISIONS_PAGE and not pages.documents:
+            continue
         url = url_for(rel)
-        extra = {"past": past_context(past_pages(pages.meetings, pages.today), None)} if rel.as_posix() == PAST_PAGE else {}
+        extra = ({"past": past_context(past_pages(pages.meetings, pages.today), None)} if rel.as_posix() == PAST_PAGE
+                 else {"decisions": decisions_context(past_pages(pages.meetings, pages.today), None)}
+                 if rel.as_posix() == DECISIONS_PAGE else {})
         pages.render(rel.as_posix(), url, lastmod=today if url in DAILY_PAGES else newest if url in MEETING_LISTS else None,
                      **extra)
 
@@ -2514,6 +2564,22 @@ def past_year_pages(pages: LanguagePages) -> None:
         # the list of years does.
         lastmod = max(max(pages.changed[id(m)] for m in items), moved_off(items[0]["date"]), years_listed)
         pages.render(PAST_PAGE, f"/meetings/past/{year}/", lastmod=lastmod, past=past_context(split, year))
+
+
+def decisions_year_pages(pages: LanguagePages) -> None:
+    """Each earlier year's decisions, on a page of its own (DECISIONS_PAGE), for the years past_year_pages has a page
+    for that have any, where the town collects agendas and minutes."""
+    split = past_pages(pages.meetings, pages.today)
+    years = dict(split["years"])
+    with_decisions = decisions_context(split, None)["years"]
+    if not with_decisions:
+        return
+    # The list of years, on every year's page, last changed when the newest year's first month moved.
+    years_listed = moved_off(years[with_decisions[0]][-1]["date"])
+    for year in with_decisions:
+        items = years[year]
+        lastmod = max(max(pages.changed[id(m)] for m in items), moved_off(items[0]["date"]), years_listed)
+        pages.render(DECISIONS_PAGE, f"{DECISIONS_URL}{year}/", lastmod=lastmod, decisions=decisions_context(split, year))
 
 
 def moved_pages(pages: LanguagePages) -> None:

@@ -229,11 +229,14 @@ def test_the_meeting_page_cites_the_page_in_both_languages(cited_site):
         assert 'lang="es"' in found[0]
 
 
-def test_the_decisions_page_and_the_digest_cite_it(cited_site):
+def test_a_boards_page_and_the_digest_cite_it(cited_site):
     for lang, short in (("", "p. 3"), ("es", "pág. 3")):
-        page = (cited_site / lang / "meetings" / "past" / "index.html").read_text(encoding="utf-8")
+        page = (cited_site / lang / "meetings" / "boards" / "city-council" / "index.html").read_text(encoding="utf-8")
         found = cites(page)
         assert found and all(f'<span aria-hidden="true">{short}</span>' in c for c in found)
+        # The lists of every meeting's decisions show them by their titles alone: the meeting's page cites them.
+        for listing in ("past", "decisions"):
+            assert not cites((cited_site / lang / "meetings" / listing / "index.html").read_text(encoding="utf-8"))
     # The digest, in English.
     issue = (cited_site / "digest" / "2026-10-05" / "index.html").read_text(encoding="utf-8")
     found = cites(issue[issue.index('id="decided"'):])
@@ -243,8 +246,8 @@ def test_the_decisions_page_and_the_digest_cite_it(cited_site):
     assert "#page=3" not in feed
 
 
-CITED_PATHS = ["/meetings/2026-08-25-city-council/", "/es/meetings/2026-08-25-city-council/", "/meetings/past/",
-               "/es/meetings/past/", "/digest/2026-10-05/"]
+CITED_PATHS = ["/meetings/2026-08-25-city-council/", "/es/meetings/2026-08-25-city-council/",
+               "/meetings/boards/city-council/", "/es/meetings/boards/city-council/", "/digest/2026-10-05/"]
 
 
 @pytest.mark.parametrize("path", CITED_PATHS)

@@ -1,6 +1,6 @@
 {# Meetings that were held, as the Past meetings page and a board's page list them: each with what it decided, from its
    minutes, or from its recording until they come (build_site: decisions_from). Import it with context. #}
-{% from "macros.html" import checked_short, unchecked_note, decision_rows, meeting_flags %}
+{% from "macros.html" import checked_short, unchecked_note, decision_rows, meeting_flags, outcome_word %}
 
 {# A meeting's decisions: those residents look for, by their titles, and the routine ones folded, where the summary
    says which are which (main_and_routine); otherwise the first few, and the rest folded. #}
@@ -32,11 +32,17 @@
    page doesn't grow by every decision a board has made. The line shown is labeled with the document it's from
    whenever that isn't the one already named: a line from the agenda is what was planned, not what happened. Where
    the minutes are waited for, it says they haven't come (pipeline/absences.py). #}
-{% macro held_meeting(m, show_body=true, decisions=true) -%}
+{#- With brief=true (the Past meetings page, a list of every meeting), a meeting shows at most rows of the
+   decisions that matter (build_site.key_decisions), or a committee's recommendations where it made no final ones, and
+   links its page for the rest; one that has none to show has its line instead. -#}
+{% macro held_meeting(m, show_body=true, decisions=true, brief=false, rows=3) -%}
 {% set ds = m.decisions %}
 {% set n = ds.decided | length + ds.recommended | length + ds.procedural | length %}
 {% set labeled = (ds.decided + ds.recommended) | selectattr("main", "sameas", true) | list %}
-{% set show_line = m.preview_line and (labeled or not n or not decisions) %}
+{% set brief_items = key_decisions(m) if brief else [] %}
+{% set brief_fmt = "decision" %}
+{% if brief and not brief_items %}{% set brief_items = key_decisions(m, "recommended") %}{% set brief_fmt = "recommendation" %}{% endif %}
+{% set show_line = m.preview_line and ((not brief_items) if brief else (labeled or not n or not decisions)) %}
 <li class="decision-meeting">
   <h3><a href="{{ m.url }}{% if n %}#minutes{% endif %}">
     {%- if not show_body %}{{ m.date | date }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}
@@ -66,14 +72,32 @@
   {# The line's own document, where it isn't the one named. #}
   {% if show_line and m.preview_from != named %}
   {% if m.preview_from == "recording" %}{% set __ = detail.append(recording_link) %}
-  {% elif m.preview_from == "agenda" %}{% set __ = detail.append(_("From the agenda")) %}{% endif %}
+  {% elif m.preview_from == "agenda" and not brief %}{% set __ = detail.append(_("From the agenda")) %}{% endif %}
   {% if unchecked_note(m.preview_checked) %}{% set __ = detail.append(unchecked_note(m.preview_checked)) %}{% endif %}
   {% elif not m.preview_line and not named and not m.minutes_doc and (m.agenda or m.get("documents_url")) %}{% set __ = detail.append(_("Agenda posted")) %}{% endif %}
   {% if not m.minutes_doc and not named and (m.minutes_gap or {}).get("reason") == "not_posted" %}{% set __ = detail.append(_("Minutes not posted yet")) %}{% endif %}
   {% set detail = detail | map("trim") | select | list %}
   {% if detail %}<p class="item-detail">{{ detail | join(" · ") }}</p>{% endif %}
-  {% if show_line %}<p class="meeting-headline">{{ m.preview_line }}</p>{% endif %}
-  {% if n and decisions %}
+  {#- In a brief list, a line from the agenda says so in its own words, so what was planned isn't read as what happened. #}
+  {% if show_line and brief and m.preview_from == "agenda" %}<p class="meeting-headline agenda-line"><span class="line-label">{{ _("On the agenda:") }}</span> {{ m.preview_line }}</p>
+  {% elif show_line %}<p class="meeting-headline">{{ m.preview_line }}</p>{% endif %}
+  {% if brief and brief_items %}
+  {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
+  {% if brief_fmt == "recommendation" %}<p class="decision-label">{% trans council=meeting_links.governing_body %}Committee recommendations to the {{ council }}{% endtrans %}</p>{% endif %}
+  {# Each by its title alone, or its text from a summary that gives none: its details and page are on the meeting's page. #}
+  <ul class="decision-rows brief-rows">
+    {% for d in brief_items[:rows] %}
+    {% set parts = split_tally(tidy_recommendation(d) if brief_fmt == "recommendation" else d) %}
+    <li{% if d.topic %} data-topic="{{ d.topic }}"{% endif %}><span class="outcome">{{ outcome_word(d.outcome) }}{% if parts[1] %} <span class="tally">{{ parts[1] }}</span>{% endif %}</span>
+      <span class="decision-text"{% if m.decisions_english %} lang="en"{% endif %}>{% if d.title %}<strong class="decision-title">{{ d.title }}</strong>{% else %}<span class="decision-plain">{{ without_outcome_verb(parts[0], d.outcome, m.decisions_english) | decision }}</span>{% endif %}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if brief and n and (n > brief_items[:rows] | length) %}
+  {# Translators: the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is how many, 1 or more. #}
+  <p class="more-decisions"><a href="{{ m.url }}#minutes">{% trans count=n, num=n | number %}See its decision{% pluralize %}See all {{ num }} decisions{% endtrans %}</a></p>
+  {% endif %}
+  {% if n and decisions and not brief %}
   {% if labeled and m.preview_line %}
   <details class="expand meeting-decisions">
     <summary>{% trans count=n, num=n | number %}Show its {{ num }} decision{% pluralize %}Show its {{ num }} decisions{% endtrans %}</summary>
