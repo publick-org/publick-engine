@@ -187,6 +187,24 @@ def test_castus_reads_a_playlist_by_name():
     assert found[0]["url"] == "https://cloud.castus.tv/vod/#/medford/video/6ae2605584f38f000225131c"
 
 
+def test_castus_takes_the_file_name_when_the_title_has_no_date():
+    source = {"channel": "westfordcat", "boards": {"Select Board": r"^Select Board"}}
+    video = {"_id": "6b0db32ff881120002247743", "access": "open",
+             "metadata": {"title": "Select Board Meeting", "filename": "Select Board Meeting - 11/24/2026"}}
+    found = castus.parse({"videos": [video]}, source)
+    assert [(f["board"], f["date"], f["title"]) for f in found] == [
+        ("Select Board", "2026-11-24", "Select Board Meeting - 11/24/2026")]
+    # A title with its own date is kept, whatever the file is named.
+    video["metadata"] = {"title": "Select Board 11/10/26", "filename": "SB_final.mp4"}
+    assert castus.title(video) == "Select Board 11/10/26"
+    # A file named for another meeting doesn't stand in for the title.
+    video["metadata"] = {"title": "Planning and Community Development", "filename": "07/09/26 Zoning Board"}
+    assert castus.title(video) == "Planning and Community Development"
+    # With no title, the file name is the title.
+    video["metadata"] = {"title": "  ", "filename": "Select Board Meeting - 11/24/2026"}
+    assert castus.title(video) == "Select Board Meeting - 11/24/2026"
+
+
 def test_castus_reads_the_smallest_stream():
     client = FakeCastus()
     got = castus.media(client, MEDFORD, {"video_id": "6ad8d491b2610c0002277ecf"})
