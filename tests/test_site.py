@@ -434,12 +434,16 @@ def test_glossary_matches_terms_and_boards():
 def test_decisions_page_and_csv(site_dir):
     import csv
     page = (site_dir / "meetings" / "past" / "index.html").read_text()
-    assert "<h1>Past meetings</h1>" in page
+    assert "<h1>Past meetings</h1>" in page and 'href="/meetings/decisions/">Decisions</a> lists' in page
+    decisions = (site_dir / "meetings" / "decisions" / "index.html").read_text()
+    assert "<h1>Decisions</h1>" in decisions
     rows = list(csv.reader((site_dir / "meetings" / "data" / "decisions.csv").open()))
     assert rows[0] == ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source", "recording_url"]
     assert {r[2] for r in rows[1:]} <= {"decided", "recommended", "procedural"}
+    # The download is on the Decisions page, not the Past meetings page.
+    assert 'href="/meetings/data/decisions.csv" download' in decisions and "decisions.csv" not in page
     home = (site_dir / "index.html").read_text()
-    assert ('href="/meetings/past/">All decisions' in home) == (len(rows) > 1)
+    assert ('href="/meetings/decisions/">All decisions' in home) == (len(rows) > 1)
 
 
 def test_saved_pdfs_pages(site_dir):
@@ -1028,6 +1032,8 @@ def test_home_and_downloads_for_search_engines(site_dir):
         meetings / "boards" / "gloucester-retirement-board" / "index.html").read_text()
     decided = (meetings / "past" / "index.html").read_text()
     assert "<title>Gloucester, MA past meetings, votes, and decisions</title>" in decided
+    assert "<title>Gloucester, MA votes and decisions from meeting minutes</title>" in (
+        meetings / "decisions" / "index.html").read_text()
     assert "<title>Gloucester, MA 311 requests and response times</title>" in (site_dir / "311" / "index.html").read_text()
     assert "<title>Search Gloucester Publick</title>" in (site_dir / "search" / "index.html").read_text()
     # A page that isn't one people search for by topic keeps the site's name after its own.
@@ -1035,7 +1041,9 @@ def test_home_and_downloads_for_search_engines(site_dir):
     [site] = structured_data(site_dir / "index.html")
     assert site["@type"] == "WebSite" and site["name"] == "Gloucester Publick"
     assert site["url"] == "https://gloucester-ma.publick.org/"
-    [decisions] = structured_data(site_dir / "meetings" / "past" / "index.html")
+    # The dataset is described on the Decisions page, which links its download; the Past meetings page has none.
+    assert structured_data(site_dir / "meetings" / "past" / "index.html") == []
+    [decisions] = structured_data(site_dir / "meetings" / "decisions" / "index.html")
     assert decisions["@type"] == "Dataset"
     assert decisions["distribution"][0]["contentUrl"] == "https://gloucester-ma.publick.org/meetings/data/decisions.csv"
     assert decisions["license"] == "https://creativecommons.org/licenses/by/4.0/"
@@ -1274,8 +1282,10 @@ def test_the_menu_and_its_tabs(site_dir):
     menu, tabs = menu_and_tabs(read("/meetings/past/"))
     assert ("/meetings/", "City Hall", "true") in menu
     assert tabs == [("/meetings/", "Meetings", None), ("/meetings/past/", "Past meetings", "page"),
-                    ("/meetings/boards/", "Boards", None), ("/officials/", "Officials", None)]
+                    ("/meetings/decisions/", "Decisions", None), ("/meetings/boards/", "Boards", None),
+                    ("/officials/", "Officials", None)]
     assert [t[0] for t in menu_and_tabs(read("/officials/"))[1]] == [t[0] for t in tabs]
+    assert ("/meetings/decisions/", "Decisions", "page") in menu_and_tabs(read("/meetings/decisions/"))[1]
     menu, tabs = menu_and_tabs(read("/311/"))
     assert ("/streets/", "Neighborhood", "true") in menu
     assert tabs == [("/streets/", "Look up a street", None), ("/311/", "311 requests", "page")]
@@ -1303,6 +1313,9 @@ def test_the_menu_has_only_the_towns_pages():
     assert nav["tabs"] == [("/housing/", "Housing", "page"), ("/data/", "Downloads", None)]
     assert build_site.site_nav("/meetings/", sections, "")["tabs"] == [
         ("/meetings/", "Meetings", "page"), ("/meetings/past/", "Past meetings", None), ("/meetings/boards/", "Boards", None)]
+    # A town that collects agendas and minutes has the Decisions page, after Past meetings.
+    assert [t[0] for t in build_site.site_nav("/meetings/", sections, "", documents=True)["tabs"]] == [
+        "/meetings/", "/meetings/past/", "/meetings/decisions/", "/meetings/boards/"]
     nav = build_site.site_nav("/311/", [{"slug": "311"}], "")
     assert nav["menu"][1] == ("/311/", "Neighborhood", "page")
     # A town's site says Town Hall.
@@ -1351,13 +1364,25 @@ def test_earlier_years_have_their_own_pages(tmp_path):
     assert '<li><a href="/meetings/past/">Past meetings</a></li>' in year.split('class="breadcrumb"')[1]
     assert "/meetings/past/2026/</loc>" in (out / "sitemap.xml").read_text()
     assert '<h2 id="earlier-years">Other years</h2>' in year and '<h2 id="earlier-years">Earlier years</h2>' in main
-    if "main-decisions" in year:
-        assert '<h2 id="main-decisions">Main decisions in 2026</h2>' in year
-        assert '<meta name="description" content="In 2026: ' in year
-    assert "Latest:" not in year
+    assert "main-decisions" not in year and "topic-filter" not in year
+    # The Decisions page keeps the same months, and each earlier year's decisions are on a page of their own.
+    decisions = (out / "meetings" / "decisions" / "index.html").read_text()
+    decisions_year = (out / "meetings" / "decisions" / "2026" / "index.html").read_text()
+    on_main = re.findall(r'<(?:h2|details class="expand month-fold") id="m-(\d{4}-\d{2})"', decisions)
+    on_year = re.findall(r'<details class="expand month-fold" id="m-(\d{4}-\d{2})"', decisions_year)
+    assert all(m >= "2026-09" for m in on_main)
+    assert on_year and all(m < "2026-09" for m in on_year) and on_year == sorted(on_year, reverse=True)
+    assert "<h1>Decisions in 2026</h1>" in decisions_year and '<a href="/meetings/decisions/">Latest months</a>' in decisions_year
+    assert '<li><a href="/meetings/decisions/">Decisions</a></li>' in decisions_year.split('class="breadcrumb"')[1]
+    assert '<a href="/meetings/decisions/2026/">2026</a>' in decisions
+    assert "/meetings/decisions/2026/</loc>" in (out / "sitemap.xml").read_text()
+    # Only the main page says how far back its newest decisions are.
+    assert 'class="lag-note"' not in decisions_year
+    assert "Latest:" not in year and "Latest:" not in decisions_year
     # Built at the fixture's own date, nothing has moved.
     assert not (SITE_DIR / "meetings" / "past" / "2026").exists()
     assert 'id="earlier-years"' not in (SITE_DIR / "meetings" / "past" / "index.html").read_text()
+    assert not (SITE_DIR / "meetings" / "decisions" / "2026").exists()
 
 
 def test_a_year_pages_lastmod_follows_what_moves_onto_it():
@@ -1371,7 +1396,7 @@ def test_a_year_pages_lastmod_follows_what_moves_onto_it():
 
 def test_a_town_with_no_meetings_this_year_keeps_its_notes(tmp_path):
     """A town whose meetings are all more than twelve months old: its main page says so, links each year's page,
-    and keeps the download and the notes its dataset describes."""
+    and keeps the notes; the Decisions page does too, with the download its dataset describes."""
     from datetime import datetime
 
     from conftest import DATA_DIR, TZ
@@ -1380,9 +1405,13 @@ def test_a_town_with_no_meetings_this_year_keeps_its_notes(tmp_path):
     main = (out / "meetings" / "past" / "index.html").read_text()
     assert "No meetings have been recorded in the last twelve months." in main and "No past meetings have been" not in main
     assert '<a href="/meetings/past/2026/">2026</a>' in main
-    assert 'href="/meetings/data/decisions.csv" download' in main and '<h2 id="about">About these decisions</h2>' in main
-    assert "/meetings/data/decisions.csv" in main.split('type="application/ld+json"')[1]
-    assert 'class="topic-filter"' not in main
+    assert '<h2 id="about">About these decisions</h2>' in main and 'class="topic-filter"' not in main
+    decisions = (out / "meetings" / "decisions" / "index.html").read_text()
+    assert "No decisions have been recorded in the last twelve months." in decisions
+    assert '<a href="/meetings/decisions/2026/">2026</a>' in decisions and 'class="lag-note"' not in decisions
+    assert 'href="/meetings/data/decisions.csv" download' in decisions and '<h2 id="about">About these decisions</h2>' in decisions
+    assert "/meetings/data/decisions.csv" in decisions.split('type="application/ld+json"')[1]
+    assert 'class="topic-filter"' not in decisions
     sitemap = (out / "sitemap.xml").read_text()
     lastmod = re.search(r"/meetings/past/2026/</loc>\s*<lastmod>([\d-]+)", sitemap)
     # Its newest month moved off the main page later than any of its meetings changed.

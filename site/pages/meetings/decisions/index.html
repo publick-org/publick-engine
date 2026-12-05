@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% from "macros.html" import report_button, outcome_word, topic_name, share_link %}
+{# What the City Council, boards, and committees decided, newest first, by month: each meeting's final decisions that
+   matter (build_site.key_decisions), one row each, linking its meeting. The Past meetings page lists the meetings
+   themselves; this page is for a reader who comes for a topic or a street, across meetings. It keeps the same months as
+   the Past meetings page; each earlier year's decisions are on a page of their own, made from this one
+   (decisions.year, build_site.decisions_context). #}
+{% block title %}{% if decisions.year %}{% trans year=decisions.year %}Decisions in {{ year }}{% endtrans %}{% else %}{{ _("Decisions") }}{% endif %}{% endblock %}
+{% block head_title %}{% if decisions.year %}
+{#- Translators: the title in search results of a year's decisions: %(town)s is the town, %(state)s its state's abbreviation, such as "MA", and %(year)s the year. -#}
+{% trans town=town.name, state=town.state_abbr, year=decisions.year %}{{ town }}, {{ state }} votes and decisions in {{ year }}{% endtrans %}
+{%- else %}
+{#- Translators: the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation, such as "MA". -#}
+{% trans town=town.name, state=town.state_abbr %}{{ town }}, {{ state }} votes and decisions from meeting minutes{% endtrans %}{% endif %}{% endblock %}
+{# What the page holds, for search results and dataset search, with the governing body's name as the town's config gives it. #}
+{% macro about_text() -%}
+{#- Translators: %(town)s is the town's name and %(council)s its governing body, such as "City Council". -#}
+{% trans town=town.name, council=meeting_links.governing_body %}Votes and other decisions recorded in the minutes of {{ town }}'s {{ council }}, boards, and committees, newest meeting first.{% endtrans %}
+{%- endmacro %}
+{# What a search result shows under the title, in at most about 160 characters: the titles of the newest decisions,
+   then what the page holds when there's room for all of it. Only those the page shows in its own language: none in
+   English on another language's page. #}
+{% block description %}
+{% set latest = [] %}
+{% for month, entries in decisions.months %}{% for m, d in entries if d.title and not m.decisions_english and latest | length < 3 %}{% set __ = latest.append(d.title.rstrip(".")) %}{% endfor %}{% endfor %}
+{% macro latest_text(titles) %}{% if decisions.year %}
+{#- Translators: the start of a year's Decisions page's description in search results; %(year)s is the year and %(decisions)s the titles of some of its decisions, separated by semicolons. -#}
+{% trans year=decisions.year, decisions=titles | join("; ") %}In {{ year }}: {{ decisions }}.{% endtrans %}
+{%- else %}
+{#- Translators: the start of the Decisions page's description in search results; %(decisions)s is the titles of the newest decisions, separated by semicolons. -#}
+{% trans decisions=titles | join("; ") %}Latest: {{ decisions }}.{% endtrans %}{% endif %}{% endmacro %}
+{# As many whole titles as fit, or the newest one cut to fit. #}
+{% set ns = namespace(lead=latest_text(latest[:1]) | fit(160) if latest else "") %}
+{% for n in range(2, latest | length + 1) %}{% set more = latest_text(latest[:n]) | fit(1000) %}{% if more | length <= 160 %}{% set ns.lead = more %}{% endif %}{% endfor %}
+{% set lead = ns.lead %}
+{% set full = [lead, about_text()] | select | join(" ") | fit(1000) %}
+{{- full if full | length <= 160 else lead or about_text() | fit(160) }}{% endblock %}
+{# The topic filter, where there are decisions to filter; and the download as a dataset for dataset search, once, on the English page. #}
+{% block head %}{% if decisions.months %}<script src="{{ "/static/js/decisions.js" | versioned }}" defer></script>
+<script src="{{ "/static/js/share.js" | versioned }}" defer></script>{% endif %}{% endblock %}
+{% block structured_data %}{% if decisions.year %}{{ structured(breadcrumbs([(_("Meetings"), site_url ~ "/meetings/"),
+  (_("Decisions"), site_url ~ "/meetings/decisions/"), (self.title(), canonical_url)])) }}{% endif %}
+{%- if lang == "en" and not decisions.year and meetings.decided %}{{ structured(dataset(town.name ~ " decisions from meeting minutes", about_text(),
+  canonical_url, ["/meetings/data/decisions.csv"], start=meetings.decided[-1].date, end=meetings.decided[0].date)) }}{% endif %}{% endblock %}
+
+{# One decision as a row: its outcome and vote count, then its title (or, from a summary that gives none, its own text),
+   and the meeting it was made at, linked. #}
+{% macro decision_row(m, d) -%}
+{% set parts = split_tally(d) %}
+{% set text = without_outcome_verb(parts[0], d.outcome, m.decisions_english) | decision %}
+<li{% if d.topic %} data-topic="{{ d.topic }}"{% endif %}><span class="outcome">{{ outcome_word(d.outcome) }}{% if parts[1] %} <span class="tally">{{ parts[1] }}</span>{% endif %}</span>
+  <span class="decision-text"{% if m.decisions_english %} lang="en"{% endif %}>{% if d.title %}<strong class="decision-title">{{ d.title }}</strong>{% else %}<span class="decision-plain">{{ text }}</span>{% endif %}
+  <span class="decision-detail"{% if m.decisions_english %} lang="{{ lang }}"{% endif %}><a href="{{ m.url }}#minutes">{{ m.body if not m.get("same_day") else m.title }}</a>, <time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span></span></li>
+{%- endmacro %}
+
+{% block content %}
+{% if decisions.year %}
+<nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
+  <ol>
+    <li><a href="/meetings/">{{ _("Meetings") }}</a></li>
+    <li><a href="/meetings/decisions/">{{ _("Decisions") }}</a></li>
+  </ol>
+</nav>
+{% endif %}
+<div class="page-head">
+  <h1>{{ self.title() }}</h1>
+  {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
+  <p class="lede">{% trans council=meeting_links.governing_body %}What the {{ council }}, boards, and committees voted on, from their minutes and recordings, newest first.{% endtrans %}</p>
+  {% if decisions.months %}{{ share_link(self.head_title(), canonical_url, tag="p", class="share-line") }}{% endif %}
+</div>
+
+{% if decisions.newest %}
+{# Minutes come weeks after a meeting, so the newest decisions are always some way back: said first, with where the
+   meetings since are, so the page doesn't read as out of date. #}
+<p class="lag-note">{% if decisions.waiting == 1 %}
+{#- Translators: %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026". -#}
+{% trans date=decisions.newest | date("plain") %}Minutes usually come a few weeks after a meeting, so the newest decisions here are from {{ date }}. The meeting held since then is on <a href="/meetings/past/">Past meetings</a>.{% endtrans %}
+{%- elif decisions.waiting %}
+{#- Translators: %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026"; %(num)s is how many meetings were held since, 2 or more. -#}
+{% trans date=decisions.newest | date("plain"), num=decisions.waiting | number %}Minutes usually come a few weeks after a meeting, so the newest decisions here are from {{ date }}. The {{ num }} meetings held since are on <a href="/meetings/past/">Past meetings</a>.{% endtrans %}
+{%- else %}
+{#- Translators: %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026". -#}
+{% trans date=decisions.newest | date("plain") %}Minutes usually come a few weeks after a meeting. The newest decisions here are from {{ date }}.{% endtrans %}
+{%- endif %}</p>
+{% endif %}
+
+{% if decisions.months %}
+{# The topics the decisions are on (Decision.topic), for the filter (decisions.js), in summarize.TOPICS's order. #}
+{% set topics = [] %}
+{% set ns = namespace(untopiced=false) %}
+{% for month, entries in decisions.months %}{% for m, d in entries %}{% if d.topic and d.topic not in topics %}{% set __ = topics.append(d.topic) %}{% elif not d.topic %}{% set ns.untopiced = true %}{% endif %}{% endfor %}{% endfor %}
+{% if topics | length > 1 %}
+<div class="topic-filter" role="group" aria-label="{{ _("Decisions on") }}" hidden>
+  <button type="button" data-topic="" aria-pressed="true">{{ _("All topics") }}</button>
+  {% for t in decision_topics if t in topics %}<button type="button" data-topic="{{ t }}" aria-pressed="false">{{ topic_name(t) }}</button>{% endfor %}
+</div>
+{# Said while a topic is picked (decisions.js), where some decisions have none: an older summary gives no topics. #}
+{% if ns.untopiced %}<p class="small topic-note" hidden>{{ _("Decisions without a topic are shown only under All topics.") }}</p>{% endif %}
+<p class="small topic-none" hidden>{{ _("No decisions on this topic in these months.") }}</p>
+{% endif %}
+{# The latest two months in full; each earlier one folded under its name, with how many decisions it has, so the page
+   stays short however many months it has. A year's page folds every month. #}
+{% for month, entries in decisions.months %}
+{% if loop.index == 3 and not decisions.year %}<h2 id="earlier">{{ _("Earlier months") }}</h2>{% endif %}
+{% set open = loop.index <= 2 and not decisions.year %}
+<section class="decision-month" aria-labelledby="m-{{ month[:7] }}{% if not open %}-name{% endif %}">
+{% if open %}
+<h2 id="m-{{ month[:7] }}">{{ month | date("month") }}</h2>
+{% else %}
+<details class="expand month-fold" id="m-{{ month[:7] }}">
+<summary><span class="month-name" id="m-{{ month[:7] }}-name">{{ month | date("month") }}</span> <span class="item-detail">{% trans count=entries | length, num=entries | length | number %}{{ num }} decision{% pluralize %}{{ num }} decisions{% endtrans %}</span></summary>
+{% endif %}
+<ul class="decision-rows decision-feed">
+  {% for m, d in entries %}{{ decision_row(m, d) }}{% endfor %}
+</ul>
+{% if not open %}</details>{% endif %}
+</section>
+{% endfor %}
+{% elif decisions.years and not decisions.year %}
+<p>{{ _("No decisions have been recorded in the last twelve months. Each earlier year's are on its own page, below.") }}</p>
+{% else %}
+<p>{{ _("No decisions have been recorded yet. This page fills in as minutes are posted.") }}</p>
+{% endif %}
+
+{% if decisions.years %}
+{% if decisions.year %}
+<h2 id="earlier-years">{{ _("Other years") }}</h2>
+<ul class="link-row">
+  <li><a href="/meetings/decisions/">{{ _("Latest months") }}</a></li>
+  {% for year in decisions.years if year != decisions.year %}<li><a href="/meetings/decisions/{{ year }}/">{{ year }}</a></li>{% endfor %}
+</ul>
+{% else %}
+<h2 id="earlier-years">{{ _("Earlier years") }}</h2>
+<ul class="link-row">
+  {% for year in decisions.years %}<li><a href="/meetings/decisions/{{ year }}/">{{ year }}</a></li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+
+{# The download, and the notes on how decisions are found: on the main page for every decision the town has (as the
+   dataset above), on a year's page for its own; none before there are any. #}
+{% set noted = decisions.meetings if decisions.year else meetings.decided %}
+{% if noted %}
+<ul class="link-row">
+  <li><a href="/meetings/data/decisions.csv" download>{{ _("Download all decisions (CSV)") }}</a></li>
+</ul>
+<h2 id="about">{{ _("About these decisions") }}</h2>
+<div class="about-notes">
+  <p>{{ _("Decisions are pulled from each meeting's minutes by AI.") }} <a href="/about/#ai">{{ _("About AI summaries") }}</a></p>
+  {% if noted | selectattr("decisions_from", "equalto", "recording") | list %}
+  <p>{{ _("A meeting whose minutes haven't come yet may be listed with the decisions heard in its recording, until its minutes replace them.") }}</p>
+  {% endif %}
+  {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
+  <p>{% trans council=meeting_links.governing_body %}Each meeting's routine votes and its committee recommendations are on its own page: a recommendation becomes final only when the {{ council }} votes on it.{% endtrans %}</p>
+  <p>{{ report_button(report_link(page_url, "Decisions page" if not decisions.year else "Decisions page, " ~ decisions.year), _("Report an error in a decision")) }}</p>
+</div>
+{% endif %}
+{# Where the minutes come from: each source's note, from its own entry (meeting_sources.minutes_sources). #}
+{% if meeting_links.minutes_sources %}
+<p class="source-note">{% for n in meeting_links.minutes_sources %}
+{%- set place = _(n.note, url=n.url, listing=_(n.listing) if n.listing else "", name=n.name or "") %}
+{%- if n.since %}
+{#- Translators: %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center", and %(since)s a date. -#}
+{{ _("From minutes posted %(place)s, for meetings since %(since)s.", place=place, since=n.since | date) }}
+{%- else %}
+{#- Translators: %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center". -#}
+{{ _("From minutes posted %(place)s.", place=place) }}
+{%- endif %}{{ " " if not loop.last }}{% endfor %}</p>
+{% endif %}
+{% endblock %}

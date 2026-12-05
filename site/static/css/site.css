@@ -135,7 +135,8 @@ a.external::after { content: "\2009\2197"; font-size: 0.85em; }
 /* A group's pages, as tabs above the page's heading (base.html): smaller than the menu, marked in the same color */
 .tabs { margin: 0 0 0.9rem; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.tabs ul { display: flex; gap: 1.25rem; margin: 0; padding: 0; list-style: none; white-space: nowrap; }
+/* Tabs that don't fit on one line (a phone, a longer language) go on to a second, rather than off the screen. */
+.tabs ul { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: 0; padding: 0; list-style: none; white-space: nowrap; }
 main .tabs li + li { margin-top: 0; }
 .tabs a {
   display: flex; align-items: center; min-height: 2.5rem; margin-bottom: -1px;
@@ -414,7 +415,20 @@ details.all-votes { margin: 0 0 0.5rem; max-width: 46rem; }
 details.all-votes > summary { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--primary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; list-style: none; font-size: 0.9375rem; }
 details.all-votes > summary::-webkit-details-marker { display: none; }
 details.all-votes[open] { margin-bottom: 1.25rem; }
-.main-decisions > li[hidden] { display: none; }
+/* The Decisions page (meetings/decisions/): a note on how far back its newest decisions are, then its months, each
+   decision a row whose text, where its summary gives no title, is in the title's place. */
+.lag-note { max-width: var(--measure); margin: 0 0 1rem; padding: 0.1rem 0 0.1rem 0.75rem; border-left: 3px solid var(--line); color: var(--ink-soft); }
+.decision-month[hidden] { display: none; }
+.decision-month > .decision-feed { margin-bottom: 1.75rem; }
+.month-fold .decision-feed { margin: 0.25rem 0 1.25rem; }
+.decision-plain { display: block; line-height: 1.4; }
+.topic-note, .topic-none { margin: 0.25rem 0 0; }
+/* On the Past meetings page: a meeting's decisions by title, closer together than a meeting page's; the link to all of
+   them on its page; and a line from the agenda, labeled, in the muted color of what's planned. */
+.brief-rows { gap: 0.5rem; margin-top: 0.5rem; }
+.more-decisions { margin: 0.6rem 0 0; font-size: 0.9375rem; }
+.agenda-line { color: var(--ink-soft); }
+.agenda-line .line-label { font-weight: 600; }
 .decision-detail a { font-weight: 600; }
 .meeting-headline { margin: 0.25rem 0 0; }
 details.meeting-decisions { margin-top: 0.4rem; }

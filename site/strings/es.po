@@ -431,6 +431,13 @@ msgstr[1] "%(body)s: %(num)s miembros"
 msgid "%(num)s closed"
 msgstr "%(num)s cerradas"
 
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid "%(num)s decision"
+msgid_plural "%(num)s decisions"
+msgstr[0] "%(num)s decisión"
+msgstr[1] "%(num)s decisiones"
+
 #: site/pages/about/index.html
 #, python-format
 msgid "%(num)s document waiting"
@@ -524,6 +531,13 @@ msgid "%(num)s request, %(again)s after a close"
 msgid_plural "%(num)s requests, %(again)s after a close"
 msgstr[0] "%(num)s solicitud, %(again)s después de un cierre"
 msgstr[1] "%(num)s solicitudes, %(again)s después de un cierre"
+
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid "%(num)s with decisions"
+msgid_plural "%(num)s with decisions"
+msgstr[0] "%(num)s con decisiones"
+msgstr[1] "%(num)s con decisiones"
 
 #: site/pages/311/index.html
 #, python-format
@@ -918,6 +932,20 @@ msgstr "%(town)s, %(state)s: registros públicos por calle"
 #, python-format
 msgid "%(town)s, %(state)s public schools: test scores and graduation"
 msgstr "%(town)s, %(state)s: escuelas públicas, exámenes y graduación"
+
+#. the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation,
+#. such as "MA".
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid "%(town)s, %(state)s votes and decisions from meeting minutes"
+msgstr "%(town)s, %(state)s: votaciones y decisiones de las reuniones"
+
+#. the title in search results of a year's decisions: %(town)s is the town, %(state)s its state's
+#. abbreviation, such as "MA", and %(year)s the year.
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid "%(town)s, %(state)s votes and decisions in %(year)s"
+msgstr "%(town)s, %(state)s: votaciones y decisiones en %(year)s"
 
 #. the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation,
 #. such as "MA".
@@ -1897,7 +1925,7 @@ msgstr ""
 msgid "A correction from %(site)s"
 msgstr "Una corrección de %(site)s"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid ""
 "A meeting whose minutes haven't come yet may be listed with the decisions heard in its recording,"
 " until its minutes replace them."
@@ -1988,11 +2016,12 @@ msgstr "Resúmenes hechos con IA"
 msgid "About"
 msgstr "Acerca de"
 
-#: site/pages/meetings/past/index.html site/templates/digest.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
+#: site/templates/digest.html
 msgid "About AI summaries"
 msgstr "Sobre los resúmenes hechos con IA"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "About these decisions"
 msgstr "Sobre estas decisiones"
 
@@ -2231,6 +2260,10 @@ msgstr "Todas las reuniones"
 msgid "All of {street}"
 msgstr ""
 
+#: site/pages/meetings/index.html
+msgid "All past meetings"
+msgstr "Todas las reuniones pasadas"
+
 #: site/pages/311/index.html
 msgid "All repeat locations"
 msgstr "Todos los lugares con solicitudes repetidas"
@@ -2239,7 +2272,7 @@ msgstr "Todos los lugares con solicitudes repetidas"
 msgid "All the terms in the glossary"
 msgstr "Todos los términos del glosario"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html
 msgid "All topics"
 msgstr "Todos los temas"
 
@@ -2575,10 +2608,10 @@ msgstr "Calificaciones crediticias"
 
 #: site/pages/311/methodology/index.html site/pages/311/repeat-locations/index.html
 #: site/pages/about/accessibility/index.html site/pages/data/index.html
-#: site/pages/meetings/glossary/index.html site/pages/meetings/past/index.html
-#: site/templates/alerts.html site/templates/board.html site/templates/category.html
-#: site/templates/digest.html site/templates/digest_answer.html site/templates/meeting.html
-#: site/templates/ward.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
+#: site/pages/meetings/past/index.html site/templates/alerts.html site/templates/board.html
+#: site/templates/category.html site/templates/digest.html site/templates/digest_answer.html
+#: site/templates/meeting.html site/templates/ward.html
 msgid "Breadcrumb"
 msgstr "Ruta de navegación"
 
@@ -2647,10 +2680,6 @@ msgstr "Por categoría y distrito"
 #: site/templates/category.html
 msgid "By district"
 msgstr "Por distrito"
-
-#: site/pages/meetings/past/index.html
-msgid "By meeting"
-msgstr "Por reunión"
 
 #: site/templates/category.html
 msgid "By precinct"
@@ -3204,11 +3233,12 @@ msgstr "diciembre"
 msgid "Decided"
 msgstr ""
 
+#: pipeline/build_site.py site/pages/meetings/decisions/index.html site/pages/meetings/index.html
 #: site/pages/search/index.html
 msgid "Decisions"
 msgstr "Decisiones"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Decisions are pulled from each meeting's minutes by AI."
 msgstr "Las decisiones se sacan de las actas de cada reunión con IA."
 
@@ -3220,9 +3250,18 @@ msgid_plural "Decisions from %(count)s meetings"
 msgstr[0] ""
 msgstr[1] ""
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid "Decisions in %(year)s"
+msgstr "Decisiones en %(year)s"
+
+#: site/pages/meetings/decisions/index.html
 msgid "Decisions on"
 msgstr "Decisiones sobre"
+
+#: site/pages/meetings/decisions/index.html
+msgid "Decisions without a topic are shown only under All topics."
+msgstr "Las decisiones sin tema solo aparecen en Todos los temas."
 
 #: site/templates/macros.html
 msgctxt "decision outcome"
@@ -3304,7 +3343,7 @@ msgstr ""
 msgid "Download CSV"
 msgstr "Descargar CSV"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html
 msgid "Download all decisions (CSV)"
 msgstr "Descargar todas las decisiones (CSV)"
 
@@ -3390,6 +3429,16 @@ msgstr "Cada reunión"
 #: site/templates/digest_email.html
 msgid "Each meeting's page has its agenda, its minutes, and any correction."
 msgstr ""
+
+#. %(council)s is the town's governing body, such as "City Council".
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid ""
+"Each meeting's routine votes and its committee recommendations are on its own page: a "
+"recommendation becomes final only when the %(council)s votes on it."
+msgstr ""
+"Las votaciones de trámite y las recomendaciones de comités de cada reunión están en su propia "
+"página. Una recomendación solo es definitiva cuando la vota el órgano de gobierno (%(council)s)."
 
 #: site/states/me/budget.html
 #, python-format
@@ -3550,7 +3599,7 @@ msgstr ""
 "Las reuniones anteriores están en el <a href=\"%(url)s\">portal de Reuniones Abiertas del "
 "estado</a>."
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Earlier months"
 msgstr "Meses anteriores"
 
@@ -3562,7 +3611,7 @@ msgstr "Versiones anteriores de estas actas:"
 msgid "Earlier versions of this agenda:"
 msgstr "Versiones anteriores de esta agenda:"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Earlier years"
 msgstr "Años anteriores"
 
@@ -3700,6 +3749,16 @@ msgstr ""
 #: site/templates/digest_email.html
 msgid "Every decision, on the meeting's page"
 msgstr ""
+
+#. %(council)s is the town's governing body, such as "City Council".
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid ""
+"Every meeting of the %(council)s, boards, and committees, newest first, with what each decided "
+"once its minutes are posted."
+msgstr ""
+"%(council)s, juntas y comités: todas sus reuniones, empezando por la más reciente, con lo que "
+"decidió cada una cuando se publican sus actas."
 
 #. %(num)s is a number of meetings.
 #: site/pages/data/index.html
@@ -4019,13 +4078,13 @@ msgstr "viernes"
 
 #. %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center",
 #. and %(since)s a date.
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 #, python-format
 msgid "From minutes posted %(place)s, for meetings since %(since)s."
 msgstr "De las actas publicadas %(place)s, para reuniones desde el %(since)s."
 
 #. %(place)s is where the minutes are posted, with its link, such as "on the city's Archive Center".
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 #, python-format
 msgid "From minutes posted %(place)s."
 msgstr "De las actas publicadas %(place)s."
@@ -4528,9 +4587,9 @@ msgstr "En %(year)s"
 msgid "In %(year)s the city's assessed values were %(ratio)s%% of market value."
 msgstr "En %(year)s, los valores tasados de la ciudad eran el %(ratio)s%% del valor de mercado."
 
-#. the start of a year's past meetings page's description in search results; %(year)s is the year and
-#. %(decisions)s the titles of some of its main decisions, separated by semicolons.
-#: site/pages/meetings/past/index.html
+#. the start of a year's Decisions page's description in search results; %(year)s is the year and
+#. %(decisions)s the titles of some of its decisions, separated by semicolons.
+#: site/pages/meetings/decisions/index.html
 #, python-format
 msgid "In %(year)s: %(decisions)s."
 msgstr "En %(year)s: %(decisions)s."
@@ -4852,7 +4911,7 @@ msgctxt "data status"
 msgid "Latest"
 msgstr "Últimos datos"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Latest months"
 msgstr "Últimos meses"
 
@@ -4860,9 +4919,9 @@ msgstr "Últimos meses"
 msgid "Latest request on SeeClickFix"
 msgstr "Última solicitud en SeeClickFix"
 
-#. the start of the Past meetings page's description in search results; %(decisions)s is the titles of
-#. the newest main decisions, separated by semicolons.
-#: site/pages/meetings/past/index.html
+#. the start of the Decisions page's description in search results; %(decisions)s is the titles of the
+#. newest decisions, separated by semicolons.
+#: site/pages/meetings/decisions/index.html
 #, python-format
 msgid "Latest: %(decisions)s."
 msgstr "Lo más reciente: %(decisions)s."
@@ -4996,6 +5055,16 @@ msgstr "Buscar"
 msgid "Look up a street"
 msgstr "Buscar una calle"
 
+#. the link from the Past meetings page to the Decisions page.
+#: site/pages/meetings/past/index.html
+#, python-format
+msgid ""
+"Looking for a topic or a street? <a href=\"%(url)s\">Decisions</a> lists what was decided across "
+"meetings."
+msgstr ""
+"¿Busca un tema o una calle? <a href=\"%(url)s\">Decisiones</a> reúne lo que se decidió en todas "
+"las reuniones."
+
 #. the address box's messages; keep each {name} as it is. {area} is a ward, precinct or district, such
 #. as "Ward 3" or "Ward 3, Precinct 2", and {areas} several, such as "Ward 2 and Ward 3"; {precincts}
 #. is two or more voting precincts, such as "Precinct 1 or Precinct 2"; {address} is a street address,
@@ -5042,11 +5111,6 @@ msgstr "Principal"
 #: site/templates/macros.html
 msgid "Main decisions first"
 msgstr "Primero las decisiones principales"
-
-#: site/pages/meetings/past/index.html
-#, python-format
-msgid "Main decisions in %(year)s"
-msgstr "Las principales decisiones de %(year)s"
 
 #: site/states/me/budget.html
 msgid ""
@@ -5300,9 +5364,10 @@ msgstr ""
 "href=\"%(url)s\">Cómo se verifican</a>."
 
 #: pipeline/build_site.py pipeline/meeting_calendar.py site/pages/about/index.html
-#: site/pages/meetings/glossary/index.html site/pages/meetings/index.html
-#: site/pages/meetings/past/index.html site/pages/search/index.html site/templates/board.html
-#: site/templates/digest.html site/templates/digest_email.html site/templates/meeting.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
+#: site/pages/meetings/index.html site/pages/meetings/past/index.html site/pages/search/index.html
+#: site/templates/board.html site/templates/digest.html site/templates/digest_email.html
+#: site/templates/meeting.html
 msgid "Meetings"
 msgstr "Reuniones"
 
@@ -5500,7 +5565,7 @@ msgstr[1] ""
 "Las actas todavía no se han publicado, %(num)s días después de la reunión. Dónde se publicarán: "
 "<a href=\"%(url)s\">%(where)s</a>."
 
-#: site/templates/held.html
+#: site/templates/held.html site/templates/macros.html
 msgid "Minutes not posted yet"
 msgstr "Actas aún no publicadas"
 
@@ -5530,6 +5595,37 @@ msgstr "Actas publicadas en %(where)s (PDF, %(size)s, en inglés)."
 #: pipeline/build_site.py
 msgid "Minutes posted."
 msgstr "Actas publicadas."
+
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026";
+#. %(num)s is how many meetings were held since, 2 or more.
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid ""
+"Minutes usually come a few weeks after a meeting, so the newest decisions here are from %(date)s."
+" The %(num)s meetings held since are on <a href=\"/meetings/past/\">Past meetings</a>."
+msgstr ""
+"Las actas suelen llegar unas semanas después de una reunión, así que las decisiones más recientes"
+" aquí son del %(date)s. Las %(num)s reuniones celebradas desde entonces están en <a "
+"href=\"/meetings/past/\">Reuniones pasadas</a>."
+
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026".
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid ""
+"Minutes usually come a few weeks after a meeting, so the newest decisions here are from %(date)s."
+" The meeting held since then is on <a href=\"/meetings/past/\">Past meetings</a>."
+msgstr ""
+"Las actas suelen llegar unas semanas después de una reunión, así que las decisiones más recientes"
+" aquí son del %(date)s. La reunión celebrada desde entonces está en <a "
+"href=\"/meetings/past/\">Reuniones pasadas</a>."
+
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026".
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid "Minutes usually come a few weeks after a meeting. The newest decisions here are from %(date)s."
+msgstr ""
+"Las actas suelen llegar unas semanas después de una reunión. Las decisiones más recientes aquí "
+"son del %(date)s."
 
 #: site/templates/meeting.html
 msgid "Minutes usually come out after the board approves them at a later meeting."
@@ -5752,6 +5848,24 @@ msgstr "Sin cambios desde {since}"
 #: site/pages/about/index.html
 msgid "No cookies, no ads, and no tracking across other sites."
 msgstr "Sin cookies, sin anuncios y sin rastreo en otros sitios."
+
+#: site/pages/meetings/decisions/index.html
+msgid ""
+"No decisions have been recorded in the last twelve months. Each earlier year's are on its own "
+"page, below."
+msgstr ""
+"No hay decisiones registradas en los últimos doce meses. Las de cada año anterior están en su "
+"propia página, más abajo."
+
+#: site/pages/meetings/decisions/index.html
+msgid "No decisions have been recorded yet. This page fills in as minutes are posted."
+msgstr ""
+"Todavía no hay decisiones registradas. Esta página se irá llenando a medida que se publiquen "
+"actas."
+
+#: site/pages/meetings/decisions/index.html
+msgid "No decisions on this topic in these months."
+msgstr "No hay decisiones sobre este tema en estos meses."
 
 #: site/templates/digest.html
 msgid "No decisions recorded"
@@ -6011,6 +6125,10 @@ msgstr "Funcionarios"
 msgid "On agendas and minutes"
 msgstr "En agendas y actas"
 
+#: site/templates/held.html
+msgid "On the agenda:"
+msgstr "En la agenda:"
+
 #. %(model)s is an AI model's name, such as "Claude Haiku 4.5", or several, separated by commas.
 #: site/pages/about/index.html
 #, python-format
@@ -6130,7 +6248,7 @@ msgstr "Otros puntos"
 msgid "Other residential"
 msgstr "Otras residenciales"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Other years"
 msgstr "Otros años"
 
@@ -6255,8 +6373,7 @@ msgstr ""
 "Últimos 12 meses. Las diferencias reflejan en parte con qué frecuencia la gente de cada distrito "
 "informa problemas."
 
-#: pipeline/build_site.py site/pages/meetings/index.html site/pages/meetings/past/index.html
-#: site/templates/board.html
+#: pipeline/build_site.py site/pages/meetings/past/index.html site/templates/board.html
 msgid "Past meetings"
 msgstr "Reuniones pasadas"
 
@@ -6687,7 +6804,7 @@ msgstr "Informar un problema a la ciudad"
 msgid "Report a problem with this page"
 msgstr "Informar un problema con esta página"
 
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Report an error in a decision"
 msgstr "Informar un error en una decisión"
 
@@ -7027,6 +7144,13 @@ msgstr "Secretario"
 msgid "See <a href=\"%(url)s\">Data status</a> for every source."
 msgstr "Vea el <a href=\"%(url)s\">Estado de los datos</a> de cada fuente."
 
+#. the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is
+#. how many, 2 or more.
+#: site/templates/held.html
+#, python-format
+msgid "See all %(num)s decisions"
+msgstr "Ver sus %(num)s decisiones"
+
 #: site/pages/311/index.html
 msgid "See as a list"
 msgstr "Ver como lista"
@@ -7038,6 +7162,10 @@ msgstr "Ver como tabla"
 #: site/pages/officials/index.html
 msgid "See it on the map"
 msgstr "Véalo en el mapa"
+
+#: site/templates/held.html
+msgid "See its decision"
+msgstr "Ver su decisión"
 
 #: pipeline/common_strings.py
 msgid "Select Board"
@@ -8791,10 +8919,6 @@ msgstr ""
 msgid "The license, and where its terms are."
 msgstr "La licencia, y dónde están sus condiciones."
 
-#: site/pages/meetings/past/index.html
-msgid "The main decisions"
-msgstr "Las decisiones principales"
-
 #: site/states/ma/budget.html
 msgid "The maximum allowable levy is the Proposition 2½ levy limit plus voter-approved debt exclusions."
 msgstr ""
@@ -9583,6 +9707,16 @@ msgstr "Ver en SeeClickFix"
 msgid "Vote %(n)s of %(count)s"
 msgstr "Votación %(n)s de %(count)s"
 
+#. %(town)s is the town's name and %(council)s its governing body, such as "City Council".
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid ""
+"Votes and other decisions recorded in the minutes of %(town)s's %(council)s, boards, and "
+"committees, newest meeting first."
+msgstr ""
+"%(council)s, juntas y comités de %(town)s: votaciones y otras decisiones registradas en sus "
+"actas, empezando por la reunión más reciente."
+
 #: site/templates/ward.html
 #, python-format
 msgid ""
@@ -9755,14 +9889,14 @@ msgid "What it should say, and where you saw it (if you know):"
 msgstr "Qué debería decir y dónde lo vio (si lo sabe):"
 
 #. %(council)s is the town's governing body, such as "City Council".
-#: site/pages/meetings/past/index.html
+#: site/pages/meetings/decisions/index.html
 #, python-format
 msgid ""
-"What the %(council)s, boards, and committees decided, from their minutes and recordings, newest "
-"meeting first."
+"What the %(council)s, boards, and committees voted on, from their minutes and recordings, newest "
+"first."
 msgstr ""
-"%(council)s, juntas y comités: lo que decidieron, según sus actas y grabaciones, empezando por la"
-" reunión más reciente."
+"%(council)s, juntas y comités: lo que votaron, según sus actas y grabaciones, empezando por lo "
+"más reciente."
 
 #: site/states/nh/budget.html
 #, python-format

@@ -166,8 +166,9 @@ def test_main_decisions_come_first_and_routine_ones_after():
 
 
 def test_pages_show_main_decisions_by_title_and_filter_by_topic(tmp_path):
-    """A meeting page shows its main decisions by their titles, then "Also voted on"; the Decisions page folds the
-    routine ones and has a topic filter for its script."""
+    """A meeting page shows its main decisions by their titles, then "Also voted on"; the Decisions page lists only
+    the main ones, by title, with a topic filter for its script; the Past meetings page shows the meeting's main
+    decisions by title and links its page for every one."""
     import json
     import shutil
     from conftest import BUILT_AT, DATA_DIR
@@ -180,10 +181,10 @@ def test_pages_show_main_decisions_by_title_and_filter_by_topic(tmp_path):
             for field in ("fact_check", "decision_evidence", "decision_pages"):
                 rec.pop(field, None)
             rec["decisions"] = ["Approved the site plan for 12 Elm Street, 5-0.", "Approved the minutes of May 1, 2026.",
-                                "Approved two appointments to the Library Board."]
-            rec["decision_main"] = [True, False, False]
-            rec["decision_topics"] = ["housing", "government", "government"]
-            rec["decision_titles"] = ["Main decision title", "Minutes", "Library Board appointments"]
+                                "Approved two appointments to the Library Board.", "Approved $50,000 for a school roof."]
+            rec["decision_main"] = [True, False, False, True]
+            rec["decision_topics"] = ["housing", "government", "government", "schools"]
+            rec["decision_titles"] = ["Main decision title", "Minutes", "Library Board appointments", "School roof"]
             path.write_text(json.dumps(rec))
             labeled_one = rec
     assert labeled_one
@@ -194,7 +195,7 @@ def test_pages_show_main_decisions_by_title_and_filter_by_topic(tmp_path):
     page = pages[0]
     assert page.index("Main decision title") < page.index('<h3 class="decision-group">Also voted on</h3>')
     # Each vote once, with the choice to put them in the order taken above them; and where it met after them.
-    assert page.count('data-topic="government"') == len(labeled_one["decisions"]) - 1
+    assert page.count('data-topic="government"') == 2
     assert '<details class="all-votes">' not in page and "/static/js/votes.js" in page
     assert page.index('<fieldset class="vote-order">') < page.index('<strong class="decision-title">')
     assert 'id="minutes-votes-as-taken" value="taken">' in page
@@ -203,19 +204,27 @@ def test_pages_show_main_decisions_by_title_and_filter_by_topic(tmp_path):
     assert ('<h2 id="details">Meeting details</h2>' in page) == ('<dl class="facts">' in page)
     if '<dl class="facts">' in page:
         assert page.index('class="decision-rows"') < page.index('<h2 id="details">') < page.index('<dl class="facts">')
-    decisions = (tmp_path / "site" / "meetings" / "past" / "index.html").read_text()
-    # The main decisions first, by title; the meeting below is one line, its decisions folded.
-    main = decisions[decisions.index('<h2 id="main-decisions">The main decisions</h2>'):decisions.index('<h2 id="by-meeting">')]
-    assert "Main decision title" in main and "Library Board" not in main
-    assert '<summary>Show its 3 decisions</summary>' in decisions
+    decisions = (tmp_path / "site" / "meetings" / "decisions" / "index.html").read_text()
+    # The main decision by its title, linking its meeting; the routine ones are left to the meeting's page.
+    feed = decisions[decisions.index('<ul class="decision-rows decision-feed">'):decisions.index('<h2 id="about">')]
+    assert '<strong class="decision-title">Main decision title</strong>' in feed
+    assert "Library Board" not in feed and ">Minutes<" not in feed
     assert '<div class="topic-filter" role="group"' in decisions and "decisions.js" in decisions
     assert 'data-topic="housing" aria-pressed="false">Housing and zoning</button>' in decisions
-    assert 'data-topic="government" aria-pressed="false">City government</button>' in decisions
+    assert 'data-topic="schools" aria-pressed="false">Schools</button>' in decisions
+    assert 'data-topic="government"' not in decisions
+    assert 'class="lag-note"' in decisions
+    # The Past meetings page: the meeting with its main decision by title, and a link to all three on its page.
+    past = (tmp_path / "site" / "meetings" / "past" / "index.html").read_text()
+    [meeting] = [li for li in past.split('<li class="decision-meeting">') if "Main decision title" in li]
+    assert '<ul class="decision-rows brief-rows">' in meeting and "Library Board" not in meeting
+    assert '#minutes">See all 4 decisions</a>' in meeting
+    assert "topic-filter" not in past and "decisions.js" not in past and "main-decisions" not in past
     # A search result leads with the newest main decisions' titles, then what the page holds when it fits.
     import html
     import re
     description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', decisions).group(1))
-    assert description.startswith("Latest: Main decision title. Past meetings of") and len(description) <= 160
+    assert description.startswith("Latest: Main decision title; School roof.") and len(description) <= 160
 
 
 def test_the_decisions_page_names_the_towns_governing_body(tmp_path):
@@ -247,17 +256,24 @@ def test_the_decisions_page_names_the_towns_governing_body(tmp_path):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(build_site, "load_config", lambda slug: config)
         build_site.build("gloucester", site, data_dir=data, now=datetime(2026, 10, 4, 7, 0, tzinfo=TZ))
-    decisions = (site / "meetings" / "past" / "index.html").read_text()
+    decisions = (site / "meetings" / "decisions" / "index.html").read_text()
     assert "Gloucester&#39;s Board of Aldermen, boards, and committees" in decisions
-    assert '<p class="lede">What the Board of Aldermen, boards, and committees decided' in decisions
-    assert '<p class="decision-label">Committee recommendations to the Board of Aldermen</p>' in decisions
-    assert "Approve the sidewalk plan." in decisions and "The Board of Aldermen approve" not in decisions
-    assert "They become final only when the Board of Aldermen votes." in decisions
+    assert '<p class="lede">What the Board of Aldermen, boards, and committees voted on' in decisions
+    assert "a recommendation becomes final only when the Board of Aldermen votes on it." in decisions
+    past = (site / "meetings" / "past" / "index.html").read_text()
+    assert '<p class="lede">Every meeting of the Board of Aldermen, boards, and committees' in past
+    assert "They become final only when the Board of Aldermen votes." in past
+    # A board's page lists each meeting's recommendations under the governing body's name, leading with the action.
+    boards = [p.read_text() for p in (site / "meetings" / "boards").glob("*/index.html")]
+    assert [b for b in boards if '<p class="decision-label">Committee recommendations to the Board of Aldermen</p>' in b
+            and "Approve the sidewalk plan." in b]
+    assert not [b for b in boards if "The Board of Aldermen approve" in b]
     issue = (site / "digest" / "2026-10-05" / "index.html").read_text()
     assert '<h4 class="decision-group">Committee recommendations to the Board of Aldermen</h4>' in issue
-    spanish = (site / "es" / "meetings" / "past" / "index.html").read_text()
-    assert "Junta de Concejales (Board of Aldermen): recomendaciones de los comités" in spanish
-    assert "Junta de Concejales (Board of Aldermen), juntas y comités: lo que decidieron" in spanish
+    spanish = [p.read_text() for p in (site / "es" / "meetings" / "boards").glob("*/index.html")]
+    assert [b for b in spanish if "Junta de Concejales (Board of Aldermen): recomendaciones de los comités" in b]
+    assert "Junta de Concejales (Board of Aldermen), juntas y comités: lo que votaron" in (
+        site / "es" / "meetings" / "decisions" / "index.html").read_text()
     assert not [p for p in site.rglob("*.html") if "recommendations to the City Council" in p.read_text()
                 or "Concejo Municipal (City Council): recomendaciones" in p.read_text()]
 
@@ -359,7 +375,7 @@ def test_the_meetings_page_lists_the_last_two_weeks(site_dir):
     """Under "Recent", the meetings of the last two weeks that were held, newest first, with what each decided."""
     import re
     page = (site_dir / "meetings" / "index.html").read_text()
-    recent = page[page.index('<h2 id="recent">Recent</h2>'):page.index('<p><a href="/meetings/past/">')]
+    recent = page[page.index('<h2 id="recent">Recent</h2>'):page.index('<li><a href="/meetings/past/">All past meetings</a>')]
     days = re.findall(r'<time datetime="(2026-\d\d-\d\d)">', recent)
     assert days and days == sorted(days, reverse=True) and min(days) >= "2026-09-18" and max(days) < "2026-10-02"
 
@@ -469,3 +485,45 @@ def test_meetings_with_nothing_posted_are_listed_a_month_ahead(data_dir):
     shown = {m["id"] for b in built["boards"] for m in b["meetings"]}
     assert not {m["id"] for m in far} & shown
     assert any(m["date"] < until for m in built["upcoming"])
+
+
+def test_a_list_of_meetings_shows_their_main_decisions_or_all_from_an_older_summary():
+    """A meeting whose summary says which decisions are main shows those alone in a list of many meetings; one from
+    before decisions were marked shows every one, since nothing says which are routine."""
+    D = build_site.Decision
+    labeled_meeting = {"decisions": {"decided": [D("Approved A.", main=True, title="A"), D("Approved B.", main=False)],
+                                     "recommended": [D("Recommended C.", main=True, title="C"), D("Recommended D.", main=False)],
+                                     "procedural": []}}
+    assert [str(d) for d in build_site.key_decisions(labeled_meeting)] == ["Approved A."]
+    assert [str(d) for d in build_site.key_decisions(labeled_meeting, "recommended")] == ["Recommended C."]
+    older = {"decisions": {"decided": [D("Approved A."), D("Approved B.")], "recommended": [], "procedural": []}}
+    assert [str(d) for d in build_site.key_decisions(older)] == ["Approved A.", "Approved B."]
+    # Only routine decisions of its own, in a meeting whose recommendations are main: none to list.
+    committee = {"decisions": {"decided": [D("Approved minutes.", main=False)],
+                               "recommended": [D("Recommended C.", main=True, title="C")], "procedural": []}}
+    assert build_site.key_decisions(committee) == []
+    # A summary that marks every decision routine (minutes, license renewals) lists none of them.
+    routine = {"decisions": {"decided": [D("Approved the minutes.", main=False), D("Renewed 12 licenses.", main=False)],
+                             "recommended": [], "procedural": []}}
+    assert build_site.key_decisions(routine) == []
+
+
+def test_the_decisions_page_says_how_far_back_its_newest_decision_is():
+    """The newest decision shown is the newest meeting with a final decision that matters, not a committee's
+    recommendation; the meetings held since it are counted, but not those cancelled."""
+    D = build_site.Decision
+
+    def meeting(day, decided=(), recommended=(), status="scheduled"):
+        return {"date": day, "status": status, "listed": True,
+                "decisions": {"decided": list(decided), "recommended": list(recommended), "procedural": []}}
+    meetings = [meeting("2026-11-21", status="cancelled"), meeting("2026-11-20"),
+                meeting("2026-11-19", recommended=[D("Recommended C.", main=True, title="C")]),
+                meeting("2026-11-18", decided=[D("Approved A.", main=True, title="A"), D("Approved B.", main=False)]),
+                meeting("2026-10-07", decided=[D("Approved E.")])]
+    context = build_site.decisions_context({"recent": meetings, "years": []}, None)
+    assert context["newest"] == "2026-11-18" and context["waiting"] == 2
+    assert [(month, [str(d) for _m, d in entries]) for month, entries in context["months"]] == [
+        ("2026-11-01", ["Approved A."]), ("2026-10-01", ["Approved E."])]
+    # A year's page says neither.
+    year = build_site.decisions_context({"recent": [], "years": [("2025", meetings)]}, "2025")
+    assert year["newest"] is None and year["waiting"] is None and year["months"]
