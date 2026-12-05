@@ -3438,7 +3438,7 @@ msgid ""
 "recommendation becomes final only when the %(council)s votes on it."
 msgstr ""
 "Las votaciones de trámite y las recomendaciones de comités de cada reunión están en su propia "
-"página: una recomendación solo es definitiva cuando la vota el órgano de gobierno: %(council)s."
+"página. Una recomendación solo es definitiva cuando la vota el órgano de gobierno (%(council)s)."
 
 #: site/states/me/budget.html
 #, python-format
@@ -3758,7 +3758,7 @@ msgid ""
 "once its minutes are posted."
 msgstr ""
 "%(council)s, juntas y comités: todas sus reuniones, empezando por la más reciente, con lo que "
-"decidió cada una una vez publicadas sus actas."
+"decidió cada una cuando se publican sus actas."
 
 #. %(num)s is a number of meetings.
 #: site/pages/data/index.html
@@ -5596,26 +5596,30 @@ msgstr "Actas publicadas en %(where)s (PDF, %(size)s, en inglés)."
 msgid "Minutes posted."
 msgstr "Actas publicadas."
 
-#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18";
-#. %(num)s is how many meetings were held since, 1 or more (the first form, for one, doesn't say it).
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026";
+#. %(num)s is how many meetings were held since, 2 or more.
+#: site/pages/meetings/decisions/index.html
+#, python-format
+msgid ""
+"Minutes usually come a few weeks after a meeting, so the newest decisions here are from %(date)s."
+" The %(num)s meetings held since are on <a href=\"/meetings/past/\">Past meetings</a>."
+msgstr ""
+"Las actas suelen llegar unas semanas después de una reunión, así que las decisiones más recientes"
+" aquí son del %(date)s. Las %(num)s reuniones celebradas desde entonces están en <a "
+"href=\"/meetings/past/\">Reuniones pasadas</a>."
+
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026".
 #: site/pages/meetings/decisions/index.html
 #, python-format
 msgid ""
 "Minutes usually come a few weeks after a meeting, so the newest decisions here are from %(date)s."
 " The meeting held since then is on <a href=\"/meetings/past/\">Past meetings</a>."
-msgid_plural ""
-"Minutes usually come a few weeks after a meeting, so the newest decisions here are from %(date)s."
-" The %(num)s meetings held since are on <a href=\"/meetings/past/\">Past meetings</a>."
-msgstr[0] ""
+msgstr ""
 "Las actas suelen llegar unas semanas después de una reunión, así que las decisiones más recientes"
 " aquí son del %(date)s. La reunión celebrada desde entonces está en <a "
 "href=\"/meetings/past/\">Reuniones pasadas</a>."
-msgstr[1] ""
-"Las actas suelen llegar unas semanas después de una reunión, así que las decisiones más recientes"
-" aquí son del %(date)s. Las %(num)s reuniones celebradas desde entonces están en <a "
-"href=\"/meetings/past/\">Reuniones pasadas</a>."
 
-#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18".
+#. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026".
 #: site/pages/meetings/decisions/index.html
 #, python-format
 msgid "Minutes usually come a few weeks after a meeting. The newest decisions here are from %(date)s."
@@ -7140,6 +7144,13 @@ msgstr "Secretario"
 msgid "See <a href=\"%(url)s\">Data status</a> for every source."
 msgstr "Vea el <a href=\"%(url)s\">Estado de los datos</a> de cada fuente."
 
+#. the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is
+#. how many, 2 or more.
+#: site/templates/held.html
+#, python-format
+msgid "See all %(num)s decisions"
+msgstr "Ver sus %(num)s decisiones"
+
 #: site/pages/311/index.html
 msgid "See as a list"
 msgstr "Ver como lista"
@@ -7152,14 +7163,9 @@ msgstr "Ver como tabla"
 msgid "See it on the map"
 msgstr "Véalo en el mapa"
 
-#. the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is
-#. how many, 1 or more.
 #: site/templates/held.html
-#, python-format
 msgid "See its decision"
-msgid_plural "See all %(num)s decisions"
-msgstr[0] "Ver su decisión"
-msgstr[1] "Ver sus %(num)s decisiones"
+msgstr "Ver su decisión"
 
 #: pipeline/common_strings.py
 msgid "Select Board"

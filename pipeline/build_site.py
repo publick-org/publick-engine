@@ -558,9 +558,10 @@ def main_and_routine(items: list) -> tuple[list, list]:
 
 
 def labeled(m: dict) -> bool:
-    """Whether a meeting's summary says which of its decisions are main (Decision.main): any of them is."""
+    """Whether a meeting's summary says which of its decisions are main (Decision.main True or False): one from
+    before decisions were marked leaves it None on every one. A summary that marks every one routine says so too."""
     ds = m.get("decisions") or {}
-    return any(getattr(d, "main", None) is True for d in ds.get("decided", []) + ds.get("recommended", []))
+    return any(getattr(d, "main", None) is not None for d in ds.get("decided", []) + ds.get("recommended", []))
 
 
 def key_decisions(m: dict, kind: str = "decided") -> list:
@@ -2574,8 +2575,8 @@ def decisions_year_pages(pages: LanguagePages) -> None:
     with_decisions = decisions_context(split, None)["years"]
     if not with_decisions:
         return
-    # The list of years, on every year's page, last changed when the newest year's first month moved.
-    years_listed = moved_off(years[with_decisions[0]][-1]["date"])
+    # The list of years, on every year's page, last changed when the newest year's first month with decisions moved.
+    years_listed = moved_off(decision_entries(recorded_decisions(years[with_decisions[0]]))[-1][0]["date"])
     for year in with_decisions:
         items = years[year]
         lastmod = max(max(pages.changed[id(m)] for m in items), moved_off(items[0]["date"]), years_listed)

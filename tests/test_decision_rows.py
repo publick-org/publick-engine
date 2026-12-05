@@ -502,6 +502,10 @@ def test_a_list_of_meetings_shows_their_main_decisions_or_all_from_an_older_summ
     committee = {"decisions": {"decided": [D("Approved minutes.", main=False)],
                                "recommended": [D("Recommended C.", main=True, title="C")], "procedural": []}}
     assert build_site.key_decisions(committee) == []
+    # A summary that marks every decision routine (minutes, license renewals) lists none of them.
+    routine = {"decisions": {"decided": [D("Approved the minutes.", main=False), D("Renewed 12 licenses.", main=False)],
+                             "recommended": [], "procedural": []}}
+    assert build_site.key_decisions(routine) == []
 
 
 def test_the_decisions_page_says_how_far_back_its_newest_decision_is():

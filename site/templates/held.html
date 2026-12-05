@@ -94,8 +94,9 @@
   </ul>
   {% endif %}
   {% if brief and n and (n > brief_items[:rows] | length) %}
-  {# Translators: the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is how many, 1 or more. #}
-  <p class="more-decisions"><a href="{{ m.url }}#minutes">{% trans count=n, num=n | number %}See its decision{% pluralize %}See all {{ num }} decisions{% endtrans %}</a></p>
+  <p class="more-decisions"><a href="{{ m.url }}#minutes">{% if n == 1 %}{{ _("See its decision") }}{% else %}
+  {#- Translators: the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is how many, 2 or more. -#}
+  {% trans num=n | number %}See all {{ num }} decisions{% endtrans %}{% endif %}</a></p>
   {% endif %}
   {% if n and decisions and not brief %}
   {% if labeled and m.preview_line %}
