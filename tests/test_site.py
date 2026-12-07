@@ -1581,13 +1581,14 @@ def test_day_headings_say_the_year_only_for_another_year(site_dir):
 
 def test_the_footer(site_dir, config):
     """The footer says what the site is in one paragraph and links the city's own website; the date is in the strip
-    at the top."""
+    at the top, written there by today.js in the town's time zone, not into the page."""
     home = (site_dir / "index.html").read_text()
     footer = home[home.index("<footer"):]
     assert "An independent site, not affiliated with or endorsed by the City of Gloucester." in footer
     assert f'href="{config["town"]["official_site"]}"' in footer and "City of Gloucester website" in footer
     assert "Updated <time" not in footer
-    assert '<time class="topline-date"' in home[:home.index("<main")]
+    assert '<span class="topline-date" data-timezone="America/New_York"></span>' in home[:home.index("<main")]
+    assert '/static/js/today.' in home
 
 
 def test_fonts_are_linked_by_content_version(site_dir):

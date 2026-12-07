@@ -62,13 +62,14 @@
 
   <header class="site-header">
     {# A strip above the name: the day's date, and the same page in the site's other languages, each named in its own
-       language. The date is written by today.js, in the town's time zone, not into the page: so a page's bytes change
-       only when what it says does, and the deploy uploads only the pages that did. Without script the strip has none. ?lang has the network's Worker remember the choice over the browser's language (worker/sites.js).
+       language. The date is written by today.js, in the town's time zone, not into the page: so a page's bytes
+       change only when what it says does, and the deploy uploads only the pages that did. Without script the strip
+       has none. ?lang has the network's Worker remember the choice over the browser's language (worker/sites.js).
        Search engines aren't sent through it: its redirect is temporary, so they would keep the ?lang address as the
        page's, and the hreflang links in the head already name each language's page. #}
     <div class="topline">
       <div class="wrap">
-        <time class="topline-date" data-timezone="{{ config.site.timezone }}"></time>
+        <span class="topline-date" data-timezone="{{ config.site.timezone }}"></span>
         {% for v in versions if v.lang != lang %}
         <a class="language-switch" href="{{ v.path }}?lang={{ v.lang }}" hreflang="{{ v.lang }}" lang="{{ v.lang }}" rel="nofollow">{{ v.name }}</a>
         {% endfor %}
