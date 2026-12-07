@@ -516,7 +516,7 @@ def test_minutes_are_linked_or_awaited_on_the_towns_records_portal(config, tmp_p
     assert "copies" not in absences.minutes_gap(rockport(config, download=True), linked, today)
     agenda_only = {**store["laserfiche-2026-11-17-select-board"], "listings": [store["laserfiche-2026-11-17-select-board"]]}
     assert absences.minutes_gap(config, agenda_only, today) == {
-        "reason": "not_posted", "days": 12, "source": "laserfiche", "url": "https://www.rockportma.gov/129/Agendas",
+        "reason": "not_posted", "source": "laserfiche", "url": "https://www.rockportma.gov/129/Agendas",
         "name": "Town of Rockport"}
 
 

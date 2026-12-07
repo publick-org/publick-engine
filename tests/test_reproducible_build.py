@@ -83,8 +83,10 @@ def test_the_same_site_whatever_the_hash_seed(tmp_path):
 
 
 def test_the_same_pages_the_next_day(tmp_path):
-    """Built a day later from the same data, with no meeting on either day (the fixture has none on 2026-10-02 or
-    10-03), every page is the same. The files that say when they were built (the feeds, the calendars, and the
+    """Built a day later from the same data, every page is the same, where nothing enters or leaves a listing on
+    that day: the fixture has no meeting on 2026-10-02 or 10-03, and none at the edge of a window counted from the
+    day (the home page's recent meetings, the meetings listed ahead). A fixture meeting added at such an edge
+    changes its pages, and this test with them. The files that say when they were built (the feeds, the calendars, and the
     meetings export) aren't pages, and are left out."""
     data_dir = tmp_path / "data"
     shutil.copytree(DATA_DIR, data_dir)
