@@ -1,6 +1,7 @@
 """Structural checks on the built HTML: every page is well-formed for assistive
 technology and every internal link resolves."""
 
+import asyncio
 import csv
 import html
 import json
@@ -355,6 +356,28 @@ def test_search_index(site_dir):
     for url in meetings:
         page = (site_dir / url.strip("/") / "index.html").read_text()
         assert re.search(r'data-pagefind-sort="date">\d{4}-\d\d-\d\dT\d\d:\d\d /meetings/', page), url
+
+
+def test_search_index_reads_each_reply_without_waiting(tmp_path, monkeypatch):
+    """Each record added to the index is a reply from Pagefind's indexer, read as soon as it comes: Pagefind's package
+    waits 0.1 s before reading each one, which at a big town's thousands of decisions was most of its build."""
+    waits = []
+    sleep = asyncio.sleep
+
+    async def counted(delay, *args, **kwargs):
+        waits.append(delay)
+        return await sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", counted)
+    (tmp_path / "index.html").write_text('<html lang="en"><body><main><p>The meetings.</p></main></body></html>')
+    meeting = {"date": "2026-10-07", "start_time": "18:00", "url": "/meetings/2026-10-07-city-council/"}
+    taken = set()
+    records = [site_search.decision_record(text, site_search.decision_url(meeting["url"], text, taken), "City Council",
+                                           "October 7, 2026", "en", site_search.sort_key(meeting, n))
+               for n, text in enumerate(f"Approved item {n} of the agenda, 9-0." for n in range(200))]
+    site_search.write(tmp_path, records)
+    assert sum(r["filters"].get("kind") == ["decision"] for r in site_search.results(tmp_path, "en")) == 200
+    assert len(waits) < 10
 
 
 def test_search_sort_keys():

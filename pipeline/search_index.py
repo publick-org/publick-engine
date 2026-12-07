@@ -28,13 +28,16 @@ feel slow.
 from __future__ import annotations
 
 import asyncio
+import base64
 import gzip
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from pagefind.index import IndexConfig, PagefindIndex
+from pagefind.index import IndexConfig
+from pagefind.service import PagefindService
+from pagefind.service.types import InternalResponseType
 
 # The folder the index is written to, at the site's root; the search page loads /pagefind/pagefind.js.
 FOLDER = "pagefind"
@@ -96,12 +99,47 @@ def decision_record(text: str, url: str, board: str, when: str, lang: str, sort:
             "meta": {"title": board, "date": when}, "filters": {"kind": ["decision"]}, "sort": {"date": sort}}
 
 
+class _Service(PagefindService):
+    """Pagefind's indexer, as its Python package runs it, but reading each reply as soon as it comes. The package's
+    own loop (pagefind 1.6.0, PagefindService._wait_for_responses) sleeps 0.1 s before reading each reply, and each
+    record added is a reply: at Nashua's 1,750 decisions, 177 s of a 205 s build. Reading the pipe already waits for
+    the next reply, so this loop doesn't sleep. A reply is matched to its request by its message_id, which a reply
+    to a request the indexer couldn't read carries in the request it sends back; an error raises at that request.
+    If the indexer stops (its output ends), every request still waiting raises, where the package's would wait
+    forever."""
+
+    async def _wait_for_responses(self) -> None:
+        assert self._backend.stdout is not None
+        try:
+            while True:
+                reply = json.loads(base64.b64decode((await self._backend.stdout.readuntil(b","))[:-1]))
+                if reply is None:
+                    continue
+                payload = reply["payload"]
+                message_id = reply.get("message_id")
+                if message_id is None and payload.get("original_message"):
+                    message_id = json.loads(payload["original_message"]).get("message_id")
+                future = self._responses.get(message_id)
+                if future is None or future.done():
+                    continue
+                if payload["type"] == InternalResponseType.ERROR.value:
+                    future.set_exception(Exception(payload["message"], payload.get("original_message")))
+                else:
+                    future.set_result(payload)
+        except Exception as error:
+            for future in self._responses.values():
+                if not future.done():
+                    future.set_exception(error)
+
+
 async def _write(site_dir: Path, records: list[dict]) -> None:
     config = IndexConfig(exclude_selectors=EXCLUDED, output_path=str(site_dir / FOLDER))
-    async with PagefindIndex(config=config) as index:
+    async with _Service() as service:
+        index = await service.create_index(config)
         await index.add_directory(path=str(site_dir))
         for record in records:
             await index.add_custom_record(**record)
+        await index.write_files()
 
 
 def write(site_dir: Path, records: list[dict]) -> None:
