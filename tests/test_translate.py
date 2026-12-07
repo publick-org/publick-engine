@@ -1121,6 +1121,9 @@ def test_a_translation_that_stops_early_twice_isnt_sent_a_third_time(tmp_path):
         assert len(summary_translation_calls(cut)) == 16 and result["translated"] == 0 and not translations(tmp_path)
         failed = json.loads((tmp_path / translate.FAILED_TRIES).read_text())["es"]
         assert len(failed) == 16 and {f["tries"] for f in failed.values()} == {tries}
+    # The run says so: of each translation, and of the batch of the town's text.
+    assert sum("not tried again after 2 tries" in e for e in result["errors"]) == 16
+    assert any("drafts of" in e and "stopped early (max_tokens)" in e for e in result["errors"])
     drafts = translate.saved_drafts(tmp_path, "es")["drafts"]
     assert drafts and all(d["attempts"] == 2 and d["check"].startswith("failed: stopped early") for d in drafts.values())
     assert translate.drafts(tmp_path, "es") == {} and translate.review(config, tmp_path, "es").count("\n") == 2
@@ -1129,12 +1132,27 @@ def test_a_translation_that_stops_early_twice_isnt_sent_a_third_time(tmp_path):
     assert translation_calls(third) == []
     documents = {doc["sha256"]: (kind, record) for kind, _, doc, record in summarize.summarized_documents(tmp_path)}
     assert all(translate.failed(tmp_path, "es", sha, record, kind) for sha, (kind, record) in documents.items())
-    # A new glossary is a new translation, with tries of its own.
+    # A new glossary is a new translation, with tries of its own; one saved clears its tries.
     config["terms"] = {"abatement": {"en": {"definition": "A reduction of a tax."},
                                      "es": {"term": "reducción", "definition": "Una reducción de un impuesto."}}}
     fourth = FakeAnthropic()
     summarize.run(config, fourth, tmp_path, limit=50, now=FETCHED_AT)
     assert len(summary_translation_calls(fourth)) == 16 and len(translations(tmp_path)) == 16
+    assert not (tmp_path / translate.FAILED_TRIES).exists()
+
+
+def test_a_translation_given_up_on_is_tried_again_with_another_model(tmp_path):
+    """Tries that stopped early are counted for the model they were asked of: another (or more room for its
+    answer) may finish, so it's sent the translations, and the town's text, again."""
+    config = spanish_town(tmp_path)
+    for _ in range(translate.ATTEMPTS):
+        summarize.run(config, FakeAnthropic(translation_stop_reason="max_tokens"), tmp_path, limit=50, now=FETCHED_AT)
+    config["summaries"] = {**config.get("summaries", {}), "translation_model": "claude-haiku-5-5",
+                           "translation_input_price": 1.0, "translation_output_price": 5.0}
+    other = FakeAnthropic()
+    summarize.run(config, other, tmp_path, limit=50, now=FETCHED_AT)
+    assert len(summary_translation_calls(other)) == 16 and len(translations(tmp_path)) == 16
+    assert len(translation_calls(other)) > 16 and translate.drafts(tmp_path, "es")
 
 
 def test_a_translation_that_cant_be_read_counts_as_a_try(tmp_path, monkeypatch):

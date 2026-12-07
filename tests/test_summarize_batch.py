@@ -419,9 +419,13 @@ def test_a_translation_that_stops_early_in_the_batch_counts_as_a_try(tmp_path):
     config["site"]["languages"] = ["en", "es"]
     client = FakeAnthropic(translation_stop_reason="max_tokens")
     first(config, client, tmp_path)
+    # Counted as asked when sent, whatever changes before the batch is collected.
+    sent = json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"]
+    assert all(d["tries_as"]["how"] == translate.asked_how(config) for d in sent if d.get("type"))
     for tries in range(1, translate.ATTEMPTS + 1):
         result = collect(config, client, tmp_path)
         assert result["translated"] == 0 and not translations(tmp_path)
+        assert sum("not tried again" in e for e in result["errors"]) == (16 if tries == translate.ATTEMPTS else 0)
         failed = json.loads((tmp_path / translate.FAILED_TRIES).read_text())["es"]
         assert len(failed) == 16 and {f["tries"] for f in failed.values()} == {tries}
     batch = tmp_path / summarize.BATCH_FILE
