@@ -60,6 +60,9 @@ def fake_steps(monkeypatch, tmp_path):
             "env": f"import json, os; open({str(tmp_path / 'env.json')!r}, 'w').write(json.dumps(dict(os.environ)))",
             # A reader that meets a browser check and, as some do with a page's error, goes on and exits 0.
             "check": "from pipeline import http; http.note_browser_check('https://example.org/meetings')",
+            # Writes a file into the data folder it was given.
+            "write": "import os, pathlib; p = pathlib.Path(os.environ['PUBLICK_TOWN_DIR']) / 'data' / 'written'; "
+                     "p.write_text('x')",
             "checks": "import sys; from pipeline import http; "
                       "[http.note_browser_check(f'https://example.org/Town Meeting {n}.pdf') for n in range(5)]; "
                       "sys.exit(1)",
@@ -117,7 +120,7 @@ def test_hung_step_is_stopped(fake_steps):
 def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_steps, monkeypatch):
     started = []
     real = update.run_step
-    monkeypatch.setattr(update, "run_step", lambda source, town, timeout: started.append(source.name) or real(source, town, timeout))
+    monkeypatch.setattr(update, "run_step", lambda source, town, timeout, dry_run=None: started.append(source.name) or real(source, town, timeout, dry_run))
     from pipeline.config import load_config
     config = load_config("gloucester")
     for table in ("archive", "drive_meetings", "permits", "seeclickfix"):
@@ -197,3 +200,103 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
 def test_command_runs_the_module_for_the_town():
     upload = next(s for s in update.SOURCES if s.module == "pipeline.documents")
     assert update.command(upload, "gloucester")[1:] == ["-m", "pipeline.documents", "upload", "--town", "gloucester"]
+
+
+# The steps a dry run leaves out: they use the model, write to the bucket, or read in a browser.
+NOT_DRY = {"Summarize agendas", "Write digest subject", "Check officials", "Move saved documents to storage",
+           "Compute 311 scorecard"}
+
+
+def test_each_step_is_named_for_the_request_log(fake_steps, tmp_path):
+    fake_steps["Fetch tax bill"] = "env"
+    update.run("gloucester", sources="figures")
+    assert json.loads((tmp_path / "env.json").read_text())["PUBLICK_STEP"] == "Fetch tax bill"
+
+
+def test_a_dry_run_leaves_out_the_steps_that_dont_only_fetch(fake_steps, tmp_path):
+    result = update.run("gloucester", dry_run=update.dry_run_env(tmp_path, tmp_path / "copy"))
+    assert result["ok"] and result["dry_run"] is True
+    assert [s["name"] for s in result["steps"]] == [s.name for s in update.SOURCES if s.name not in NOT_DRY]
+    assert {s.name for s in update.SOURCES if not s.dry_run} == NOT_DRY
+    assert "dry_run" not in update.run("gloucester", sources="figures")
+
+
+def test_a_dry_runs_steps_get_no_key_that_writes(fake_steps, monkeypatch, tmp_path):
+    for key in ("ANTHROPIC_API_KEY", "BLS_API_KEY", *update.STORAGE, *update.COSTS, *update.SITES,
+                "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(key, "x")
+    copy = tmp_path / "copy" / "gloucester"
+    fake_steps["Fetch meetings"] = "env"
+    update.run("gloucester", dry_run=update.dry_run_env(tmp_path / "gloucester", copy))
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert not update.SECRETS & set(env)
+    assert not {"GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "GEMINI_API_KEY"} & set(env)
+    assert env["PUBLICK_DRY_RUN"] == "1" and env["PUBLICK_TOWN_DIR"] == str(copy)
+    assert env["PUBLICK_STEP"] == "Fetch meetings" and env["TOWN"] == "gloucester"
+    # The keys that only read still go to their own step.
+    fake_steps.clear()
+    fake_steps["Fetch unemployment"] = "env"
+    update.run("gloucester", dry_run=update.dry_run_env(tmp_path / "gloucester", copy))
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert set(env) & update.SECRETS == {"BLS_API_KEY"}
+
+
+def test_a_dry_run_works_on_a_copy_in_the_towns_network(tmp_path):
+    town = tmp_path / "network" / "towns" / "gloucester-ma"
+    for part in ("config", "data", "site"):
+        (town / part).mkdir(parents=True)
+        (town / part / "file").write_text(part)
+    copy = update.copy_town(town, tmp_path / "copy")
+    assert copy == tmp_path / "copy" / "gloucester-ma"
+    assert sorted(p.name for p in copy.iterdir()) == ["config", "data"]
+    assert (copy / "data" / "file").read_text() == "data"
+    env = update.dry_run_env(town, copy)
+    assert env["PUBLICK_NETWORK_DIR"] == str((tmp_path / "network").resolve())
+    assert "PUBLICK_STATE_DIR" not in env
+    # The network's statewide sources, read as a network run reads them, not asked for again.
+    (tmp_path / "network" / "states").mkdir()
+    assert update.dry_run_env(town, copy)["PUBLICK_STATE_DIR"] == str((tmp_path / "network" / "states").resolve())
+    assert "PUBLICK_NETWORK_DIR" not in update.dry_run_env(tmp_path / "gloucester", copy)
+
+
+def test_a_dry_run_copies_what_links_point_to(tmp_path):
+    town, elsewhere = tmp_path / "gloucester", tmp_path / "elsewhere"
+    (town / "data").mkdir(parents=True)
+    elsewhere.mkdir()
+    (town / "data" / "linked").symlink_to(elsewhere)
+    copy = update.copy_town(town, tmp_path / "copy")
+    assert not (copy / "data" / "linked").is_symlink() and (copy / "data" / "linked").is_dir()
+
+
+def test_a_dry_run_fails_when_any_step_does(fake_steps, tmp_path):
+    fake_steps["Fetch tax bill"] = "fail"
+    dry = update.dry_run_env(tmp_path, tmp_path / "copy")
+    assert not update.run("gloucester", sources="figures", dry_run=dry)["ok"]
+    assert update.run("gloucester", sources="figures")["ok"], "outside a dry run, only required steps fail it"
+
+
+def test_the_command_dry_runs_on_a_copy_and_keeps_it_when_asked(fake_steps, monkeypatch, tmp_path):
+    fake_steps["Fetch meetings"] = "write"
+    real = update.TOWN_DIR / "data"
+    before = sorted(p.name for p in real.iterdir())
+    report = tmp_path / "report.json"
+    argv = ["update", "--town", "gloucester", "--sources", "meetings", "--dry-run", "--report", str(report)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--keep-copy", str(tmp_path / "kept")])
+    assert update.main() == 0
+    assert (tmp_path / "kept" / update.TOWN_DIR.name / "data" / "written").read_text() == "x"
+    assert json.loads(report.read_text())["dry_run"] is True
+    assert sorted(p.name for p in real.iterdir()) == before
+    # Without --keep-copy, the copy is thrown away.
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(update.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    assert update.main() == 0
+    assert sorted(p.name for p in real.iterdir()) == before and not list((tmp_path / "tmp").iterdir())
+
+
+def test_a_dry_run_asks_for_no_data_folder_of_its_own(monkeypatch):
+    for argv, message in ((["--dry-run", "--data", "elsewhere"], "leave out --data"),
+                          (["--keep-copy", "elsewhere"], "goes with --dry-run")):
+        monkeypatch.setattr(sys, "argv", ["update", "--town", "gloucester", *argv])
+        with pytest.raises(SystemExit, match=message):
+            update.main()

@@ -17,7 +17,9 @@ each PDF (its text, summary and SHA-256 hash).
 The keys come from the STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY
 environment variables. Building the site needs no keys, only public_url.
 Setting DOCUMENTS_LOCAL=1 keeps PDFs under data/meetings even for a town with
-a bucket: the tests do this, and so can a local run without keys.
+a bucket: the tests do this, and so can a local run without keys. A dry run
+(pipeline.update --dry-run) reads the bucket from its public address and keeps
+what it would save there under data/meetings, in its copy of the data.
 
 A PDF still in data/meetings (saved before the town had a bucket) is read and
 linked from there, so a site builds correctly before, during and after the
@@ -39,7 +41,7 @@ from pathlib import Path
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import write_atomic
-from pipeline.http import FetchError
+from pipeline.http import FetchError, dry_run
 
 FOLDERS = ("agendas", "minutes")
 # What each kind of file is served as: the documents are PDFs; a meeting's recording is kept as its audio
@@ -117,11 +119,44 @@ class BucketDocuments(LocalDocuments):
             return None
 
 
+class DryRunDocuments(BucketDocuments):
+    """A dry run's view of the town's bucket: read from its public address, with what would be saved there
+    kept under data/meetings instead (a copy, which the dry run throws away). It never reaches the bucket's
+    own API, with or without keys."""
+
+    @property
+    def client(self):
+        raise FetchError("storage: a dry run doesn't use the bucket's keys")
+
+    def put(self, folder: str, name: str, content: bytes) -> None:
+        LocalDocuments.put(self, folder, name, content)
+
+    def get(self, folder: str, name: str) -> bytes:
+        local = self.local_path(folder, name)
+        if local.exists():
+            return local.read_bytes()
+        import requests
+
+        try:
+            response = requests.get(self.url(folder, name), timeout=60)
+        except requests.RequestException as e:
+            raise FetchError(f"storage: could not read {folder}/{name}: {e}") from e
+        if response.status_code != 200:
+            raise FetchError(f"storage: could not read {folder}/{name}: HTTP {response.status_code}",
+                             response.status_code)
+        return response.content
+
+    def stored_size(self, folder: str, name: str) -> int | None:
+        return None
+
+
 def content_type(name: str) -> str:
     return CONTENT_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
 
 
 def make_client(settings: dict):
+    if dry_run():
+        raise FetchError("storage: a dry run doesn't use the bucket's keys")
     key_id, secret = os.environ.get("STORAGE_ACCESS_KEY_ID"), os.environ.get("STORAGE_SECRET_ACCESS_KEY")
     if not key_id or not secret:
         raise FetchError("storage: STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY must be set")
@@ -134,7 +169,8 @@ def make_client(settings: dict):
 def open_documents(config: dict, data_dir: Path) -> LocalDocuments:
     """The town's document store: its bucket if it has a [storage] table, else data/meetings."""
     if "storage" in config and not os.environ.get("DOCUMENTS_LOCAL"):
-        return BucketDocuments(config["storage"], config["slug"], data_dir)
+        kind = DryRunDocuments if dry_run() else BucketDocuments
+        return kind(config["storage"], config["slug"], data_dir)
     return LocalDocuments(data_dir)
 
 

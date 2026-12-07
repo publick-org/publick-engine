@@ -215,6 +215,8 @@ To look at a change on a town's own data at an address other than the town's, bu
 
 A town with a `[storage]` table keeps agenda and minutes PDFs in a bucket (see [Document storage](storage.md#document-storage)). A local fetch then needs the bucket's keys (`STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`), or set `DOCUMENTS_LOCAL=1` to keep PDFs under `data/meetings/` instead. Building the site needs no keys.
 
+To see what a town's sources answer without keeping anything, run `python -m pipeline.update --town <town> --dry-run`. It runs only the steps that fetch from a source (no summaries, document uploads, 311 scorecard, or officials check), and only the figure sources that are due unless given `--force`, on a copy of the town's `config/` and `data/` in a temporary folder, with no keys that write; it fails if any step did; what it would save to the document bucket stays in the copy. `--keep-copy <folder>` makes the copy there and keeps it, to compare with the town's own data. Set `PUBLICK_REQUEST_LOG=<file>` on any run to log every HTTP request its steps make, one JSON line each: the town, step, host and path (never the query), status or error, size, and whether it was a browser check (`pipeline/request_log.py`).
+
 The engine's own tests run from this repository, offline, against saved Gloucester data in `tests/fixtures/`, with whole sites for Manchester, Malden and Wallingford built from their meeting systems' saved pages (`tests/test_sample_towns.py`):
 
 ```sh

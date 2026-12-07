@@ -155,3 +155,33 @@ def test_site_links_to_bucket_copies(tmp_path, bucket, monkeypatch):
     assert f'href="{PUBLIC_URL}/gloucester/agendas/20124.pdf"' in pages
     assert f'href="{PUBLIC_URL}/gloucester/minutes/' in pages
     assert 'href="/meetings/agendas/' not in pages and 'href="/meetings/minutes/' not in pages
+
+
+def test_a_dry_run_reads_the_bucket_publicly_and_keeps_what_it_saves(tmp_path, monkeypatch, bucket):
+    """pipeline.update --dry-run: nothing reaches the bucket, whose saves go to the copy of data/ it works in."""
+    monkeypatch.setenv("PUBLICK_DRY_RUN", "1")
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    store = documents.open_documents(with_storage(load_config("gloucester")), tmp_path)
+    assert type(store) is documents.DryRunDocuments
+    store.put("agendas", "a.pdf", b"%PDF-1.7")
+    assert (tmp_path / "meetings" / "agendas" / "a.pdf").read_bytes() == b"%PDF-1.7" and not bucket.objects
+    assert store.get("agendas", "a.pdf") == b"%PDF-1.7" and store.stored_size("agendas", "a.pdf") is None
+    with pytest.raises(FetchError, match="dry run"):
+        store.client
+    asked = []
+
+    class Response:
+        status_code, content = 200, b"%PDF-1.4"
+
+    monkeypatch.setattr("requests.get", lambda url, timeout: asked.append(url) or Response())
+    assert store.get("minutes", "m.pdf") == b"%PDF-1.4"
+    assert asked == [f"{PUBLIC_URL}/{store.key('minutes', 'm.pdf')}"]
+
+
+def test_a_dry_run_never_makes_a_bucket_client(monkeypatch):
+    monkeypatch.setenv("PUBLICK_DRY_RUN", "1")
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    with pytest.raises(FetchError, match="dry run"):
+        documents.make_client(with_storage(load_config("gloucester"))["storage"])

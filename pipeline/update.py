@@ -14,9 +14,23 @@ school figures, unemployment, housing) is checked only when it's due, weekly
 or monthly by how often it publishes; --force checks everything. Each step's
 run of failures is kept in data/checks.json.
 
+--dry-run reads the town's sources and keeps nothing (with --force, every
+figure source, due or not): the steps that fetch run on a copy of the town's
+config and data folders, made in a temporary folder (or in
+--keep-copy's, which is kept), with none of the keys that write (the document
+bucket's, the model's, the private store's, or anything named like a
+credential). What they would save to the
+document bucket stays in the copy. The steps that don't fetch from a source
+are left out: the summaries and the digest's subject (the model), moving
+documents to the bucket, the 311 scorecard, and the officials check (a
+browser, whose requests a request log can't see). With PUBLICK_REQUEST_LOG
+set, every request is logged (pipeline/request_log.py). A dry run fails if
+any of its steps did.
+
 Usage:
     python -m pipeline.update [--town gloucester] [--sources all|meetings|figures|311]
                               [--step-timeout SECONDS] [--report report.json] [--force]
+                              [--dry-run [--keep-copy FOLDER]]
 """
 
 from __future__ import annotations
@@ -24,6 +38,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,8 +49,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from pipeline import cost_log, meeting_sources, rhythms, source_311
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
-from pipeline.http import BROWSER_CHECKS_ENV
+from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
+from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV
+from pipeline.network import STATE_DIR_ENV, STATES
+from pipeline.request_log import STEP_ENV
 
 
 @dataclass(frozen=True)
@@ -53,6 +71,9 @@ class Source:
     # The config table the step reads, or the tables of which it reads whichever the town has. A town
     # without it skips the step without starting it.
     table: str | tuple[str, ...] | None = None
+    # Whether --dry-run runs it: a step that only reads the town's sources and writes only its data folder.
+    # A new step is left out of dry runs until it's checked to be one.
+    dry_run: bool = False
 
     def tables(self) -> tuple[str, ...]:
         return (self.table,) if isinstance(self.table, str) else self.table or ()
@@ -68,12 +89,13 @@ COSTS = (*cost_log.PRIVATE_KEYS, *cost_log.BUDGET_KEYS)
 SITES = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
 
 SOURCES = [
-    Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=STORAGE, table="meetings"),
+    Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
     # Minutes from the Archive Center ([archive]), or linked from Agenda Center, CivicClerk, Legistar, PrimeGov and file list
     # meetings ([meetings]); the step does nothing for a town with none of them.
-    Source("Fetch minutes", "pipeline.fetch_minutes", "meetings", secrets=STORAGE, table="meetings"),
+    Source("Fetch minutes", "pipeline.fetch_minutes", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
     # Each meeting source with a reader of its own (pipeline/meeting_sources.py), in its order there.
-    *(Source(s.step, s.module, "meetings", secrets=STORAGE, table=s.table) for s in meeting_sources.READERS),
+    *(Source(s.step, s.module, "meetings", secrets=STORAGE, table=s.table, dry_run=True)
+      for s in meeting_sources.READERS),
     Source("Summarize agendas", "pipeline.summarize", "meetings", secrets=("ANTHROPIC_API_KEY", *STORAGE, *COSTS),
            table="summaries"),
     # The weekly digest's subject and top story, from the summaries just made (pipeline/digest_subject.py): only
@@ -81,24 +103,24 @@ SOURCES = [
     Source("Write digest subject", "pipeline.digest_subject", "meetings",
            secrets=("ANTHROPIC_API_KEY", *cost_log.PRIVATE_KEYS),
            table="digest"),
-    Source("Fetch tax bill", "pipeline.fetch_finance", "figures", table="finance"),
-    Source("Fetch unemployment", "pipeline.fetch_labor", "figures", secrets=("BLS_API_KEY",), table="labor"),
-    Source("Fetch school figures", "pipeline.fetch_schools", "figures", table="schools"),
-    Source("Fetch budget figures", "pipeline.fetch_budget", "figures", table="finance"),
-    Source("Fetch housing figures", "pipeline.fetch_housing", "figures", table="housing"),
+    Source("Fetch tax bill", "pipeline.fetch_finance", "figures", table="finance", dry_run=True),
+    Source("Fetch unemployment", "pipeline.fetch_labor", "figures", secrets=("BLS_API_KEY",), table="labor", dry_run=True),
+    Source("Fetch school figures", "pipeline.fetch_schools", "figures", table="schools", dry_run=True),
+    Source("Fetch budget figures", "pipeline.fetch_budget", "figures", table="finance", dry_run=True),
+    Source("Fetch housing figures", "pipeline.fetch_housing", "figures", table="housing", dry_run=True),
     # Whether the town is a city or a town, from the place [housing] names: once, when not yet recorded.
-    Source("Fetch place", "pipeline.fetch_place", "figures", table="housing"),
+    Source("Fetch place", "pipeline.fetch_place", "figures", table="housing", dry_run=True),
     # The address box's house number ranges, each given its ward: when the Census Bureau publishes a
     # new year, or the ward file changes; a town without ward seats skips it.
-    Source("Fetch address ranges", "pipeline.fetch_addresses", "figures", table="officials"),
-    Source("Fetch building permits", "pipeline.fetch_permits", "figures", table="permits"),
+    Source("Fetch address ranges", "pipeline.fetch_addresses", "figures", table="officials", dry_run=True),
+    Source("Fetch building permits", "pipeline.fetch_permits", "figures", table="permits", dry_run=True),
     # Each body's members looked for on its own page, weekly: what doesn't match goes to the network's issue.
     Source("Check officials", "pipeline.check_officials", "meetings", table="officials"),
     Source("Move saved documents to storage", "pipeline.documents", "meetings", args=("upload",), secrets=STORAGE),
-    Source("Fetch 311 requests", "pipeline.fetch_311", "311", secrets=STORAGE, table="seeclickfix"),
+    Source("Fetch 311 requests", "pipeline.fetch_311", "311", secrets=STORAGE, table="seeclickfix", dry_run=True),
     # A town's 311 requests from its Socrata open data portal, instead of SeeClickFix.
     Source("Fetch 311 requests from an open data portal", "pipeline.fetch_socrata_311", "311", secrets=STORAGE,
-           table="socrata_311"),
+           table="socrata_311", dry_run=True),
     Source("Compute 311 scorecard", "pipeline.compute_311", "311", required=True, secrets=STORAGE,
            table=source_311.TABLES),
 ]
@@ -106,30 +128,41 @@ SOURCES = [
 GROUPS = {"all": ("meetings", "figures", "311"), "meetings": ("meetings", "figures"), "figures": ("figures",),
           "311": ("311",)}
 SECRETS = {key for source in SOURCES for key in source.secrets} | set(SITES)
+# The only keys a dry run's steps are given, each still only to its own step: they read, and write nowhere.
+DRY_RUN_KEYS = ("BLS_API_KEY",)
+# In a dry run, any other variable named like a credential is left out too, whoever set it (a token, a cloud
+# provider's keys), not only the steps' own keys.
+CREDENTIAL = re.compile(r"(^AWS_|_KEY$|_KEY_ID$|_TOKEN$|_SECRET$|_PASSWORD$)")
 
 
 def command(source: Source, town: str) -> list[str]:
     return [sys.executable, "-m", source.module, *source.args, "--town", town]
 
 
-def step_env(source: Source) -> dict:
-    """The environment for one step: everything but the keys other steps are given."""
-    return {k: v for k, v in os.environ.items() if k not in SECRETS or k in source.secrets}
+def step_env(source: Source, dry_run: bool = False) -> dict:
+    """The environment for one step: everything but the keys other steps are given, and in a dry run
+    only those that read."""
+    if not dry_run:
+        return {k: v for k, v in os.environ.items() if k not in SECRETS or k in source.secrets}
+    given = [k for k in source.secrets if k in DRY_RUN_KEYS]
+    return {k: v for k, v in os.environ.items() if (k not in SECRETS and not CREDENTIAL.search(k)) or k in given}
 
 
 # The addresses a step's browser-check error names; the rest are counted (all are in browser_check).
 SHOWN_CHECKS = 3
 
 
-def run_step(source: Source, town: str, timeout: float | None) -> dict:
+def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None) -> dict:
     """Run one step. A browser check it met (pipeline/http.py notes each) is its error, whether or not the
-    reader stopped at it: the site is asked to let the project in, never worked around."""
+    reader stopped at it: the site is asked to let the project in, never worked around. In a dry run, dry_run
+    is what the step's environment adds (dry_run_env())."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as folder:
         noted = Path(folder) / "browser-checks"
+        env = {**step_env(source, dry_run is not None), **(dry_run or {}), "TOWN": town, STEP_ENV: source.name,
+               BROWSER_CHECKS_ENV: str(noted)}
         try:
-            code = subprocess.run(command(source, town), env={**step_env(source), BROWSER_CHECKS_ENV: str(noted)},
-                                  timeout=timeout).returncode
+            code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
             error = None if code == 0 else f"exited with status {code}"
         except subprocess.TimeoutExpired:
             error = f"stopped after {timeout:g} seconds"
@@ -142,15 +175,40 @@ def run_step(source: Source, town: str, timeout: float | None) -> dict:
             "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {})}
 
 
+def copy_town(town_dir: Path, into: Path) -> Path:
+    """The town's config and data folders, copied into a folder of the same name for a dry run to work in."""
+    copy = into / town_dir.name
+    for part in ("config", "data"):
+        if (town_dir / part).is_dir():
+            # Links copied as what they point to, so no write in the copy can reach the town's own files.
+            shutil.copytree(town_dir / part, copy / part)
+    return copy
+
+
+def dry_run_env(town_dir: Path, copy: Path) -> dict:
+    """What a dry run's steps add to their environment: the copy as the town's folder, still in the town's
+    network (its shared settings and statewide sources, as pipeline.network gives a town), and the dry run's
+    flag, so nothing is saved to the document bucket."""
+    network = network_dir(town_dir)
+    env = {"PUBLICK_TOWN_DIR": str(copy), DRY_RUN_ENV: "1"}
+    if network:
+        env[NETWORK_ENV] = str(network)
+        if (network / STATES).is_dir():
+            env[STATE_DIR_ENV] = str(network / STATES)
+    return env
+
+
 def run(town: str, sources: str = "all", timeout: float | None = None, config: dict | None = None,
-        data_dir: Path | None = None, force: bool = False, now: datetime | None = None) -> dict:
+        data_dir: Path | None = None, force: bool = False, now: datetime | None = None,
+        dry_run: dict | None = None) -> dict:
     """Run the town's update steps. With its config and data folder, figure steps that aren't due are
-    skipped, and each step's result is added to data/checks.json."""
+    skipped, and each step's result is added to data/checks.json. In a dry run, dry_run is what each step's
+    environment adds (dry_run_env()), data_dir is the copy's, and the steps a dry run leaves out aren't run."""
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     now = now or datetime.now(timezone.utc)
     by_step = {r.step: r for r in rhythms.for_town(config)} if config is not None else {}
     steps = []
-    for source in (s for s in SOURCES if s.group in GROUPS[sources]):
+    for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)):
         rhythm = by_step.get(source.name)
         cadence = rhythm.cadence if rhythm else "continuous"
         if config is not None and source.tables() and not any(t in config for t in source.tables()):
@@ -166,7 +224,7 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
                               "seconds": 0, "cadence": cadence, "skipped": why})
                 continue
         print(f"::group::{source.name}", flush=True)
-        step = {**run_step(source, town, timeout), "cadence": cadence}
+        step = {**run_step(source, town, timeout, dry_run), "cadence": cadence}
         print("::endgroup::", flush=True)
         if not step["ok"]:
             level = "error" if source.required else "warning"
@@ -174,8 +232,10 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
         steps.append(step)
     if data_dir is not None:
         rhythms.record_checks(data_dir, steps, started)
-    return {"town": town, "sources": sources, "started_at": started,
-            "ok": all(s["ok"] for s in steps if s["required"]), "steps": steps}
+    # A dry run is for seeing what each source answers, and none of its steps is required: it fails if any did.
+    ok = all(s["ok"] for s in steps if s["required"] or dry_run is not None)
+    return {"town": town, "sources": sources, "started_at": started, "ok": ok, "steps": steps,
+            **({"dry_run": True} if dry_run is not None else {})}
 
 
 def main() -> int:
@@ -185,12 +245,29 @@ def main() -> int:
     parser.add_argument("--step-timeout", type=float, help="seconds before a step is stopped (default: no limit)")
     parser.add_argument("--report", type=Path, help="write each step's result to this JSON file")
     parser.add_argument("--force", action="store_true", help="check every figure source, due or not")
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
+    parser.add_argument("--data", type=Path, help="the town's data folder (default: data/ in the town's folder)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="fetch on a copy of the town's folder, saving nothing (see above)")
+    parser.add_argument("--keep-copy", type=Path, metavar="FOLDER",
+                        help="with --dry-run, make the copy in this folder and keep it")
     args = parser.parse_args()
     if not args.town:
         raise SystemExit("Pass --town or set TOWN.")
-    result = run(args.town, args.sources, args.step_timeout, config=load_config(args.town), data_dir=args.data,
-                 force=args.force)
+    if args.dry_run and args.data:
+        raise SystemExit("--dry-run copies the town's own data folder: leave out --data.")
+    if args.keep_copy and not args.dry_run:
+        raise SystemExit("--keep-copy goes with --dry-run.")
+    config = load_config(args.town)
+    if args.dry_run:
+        if args.keep_copy and (args.keep_copy / TOWN_DIR.name).exists():
+            raise SystemExit(f"{args.keep_copy / TOWN_DIR.name} already exists.")
+        with tempfile.TemporaryDirectory() as folder:
+            copy = copy_town(TOWN_DIR, args.keep_copy or Path(folder))
+            result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=copy / "data",
+                         force=args.force, dry_run=dry_run_env(TOWN_DIR, copy))
+    else:
+        result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=args.data or DATA_DIR,
+                     force=args.force)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
