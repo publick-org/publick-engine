@@ -2,6 +2,7 @@
 with a stand-in model client (no API calls)."""
 
 import json
+import shutil
 
 import pytest
 
@@ -912,16 +913,60 @@ def test_right_translations_the_check_failed_in_october_2026():
     assert headline("Approved FY26 Deferred Maintenance.", "Aprobó el mantenimiento diferido del año fiscal 2026.") == "ok"
 
 
-def test_a_town_s_ordinary_words_are_whole_words_from_every_town(tmp_path):
-    """"Bryan" doesn't make "ryan" an ordinary word, so a Ryan is still checked; a word another town
-    of the network writes in lowercase is ordinary everywhere."""
-    for town, text in (("a-ma", "Bryan Lee spoke about wastewater."), ("b-ma", "Ryan spoke.")):
-        folder = tmp_path / "towns" / town / "data" / "summaries"
-        folder.mkdir(parents=True)
-        (folder / "x.json").write_text(json.dumps({"summary": text}))
-    words = translate.town_words(tmp_path / "towns" / "b-ma" / "data")
+def summaries_of(root, town, text):
+    folder = root / "towns" / town / "data" / "summaries"
+    folder.mkdir(parents=True)
+    (folder / "x.json").write_text(json.dumps({"summary": text}))
+    return folder.parent
+
+
+def test_a_town_s_ordinary_words_are_whole_words_its_own_and_the_network_s(tmp_path):
+    """"Bryan" doesn't make "ryan" an ordinary word, so a Ryan is still checked; a word another town of the
+    network writes in lowercase is ordinary everywhere, once the network's list has it."""
+    a = summaries_of(tmp_path, "a-ma", "Bryan Lee spoke about wastewater.")
+    b = summaries_of(tmp_path, "b-ma", "Ryan spoke.")
+    assert "wastewater" not in translate.town_words(b)
+    assert translate.write_town_words(a) and translate.write_town_words(b)
+    assert translate.write_network_words(tmp_path) == {"towns": 2, "words": 3, "changed": True}
+    translate.town_words.cache_clear()
+    words = translate.town_words(b)
     assert "wastewater" in words and "ryan" not in words
     assert translate.names("Ryan reviewed the Wastewater Plan.", words) == {"Ryan"}
+
+
+def test_a_town_s_words_are_the_same_whichever_towns_are_beside_it(tmp_path):
+    """A network's job checks out only its own towns: a town's words, and so what its checks find, are the same
+    with any of them beside it, or none. Its own summaries and the network's list, never another town's."""
+    network = tmp_path / "network"
+    (network / translate.NETWORK_WORDS).parent.mkdir(parents=True)
+    translate.write_words(network / translate.NETWORK_WORDS, {"wastewater", "coordinator"})
+    found = []
+    for beside in ((), ("b-ma",), ("b-ma", "c-ma")):
+        checkout = tmp_path / f"checkout-{len(beside)}"
+        shutil.copytree(network, checkout)
+        a = summaries_of(checkout, "a-ma", "The pickleball courts.")
+        for town in beside:
+            summaries_of(checkout, town, f"The {town[0]}-town's microenterprise and riverfront.")
+        translate.town_words.cache_clear()
+        found.append(translate.town_words(a))
+    assert found[0] == found[1] == found[2] == {"pickleball", "courts", "wastewater", "coordinator"}
+
+
+def test_words_files_are_written_only_when_their_words_change(tmp_path):
+    """A town's words file and the network's change only with their words, so they make no data commit a day
+    nothing new is said; the network's joins every town's file, and a town without one adds nothing."""
+    a = summaries_of(tmp_path, "a-ma", "The wastewater and pickleball.")
+    summaries_of(tmp_path, "b-ma", "Nothing written yet.")
+    assert translate.write_town_words(a) and not translate.write_town_words(a)
+    assert (a / "words.txt").read_text().splitlines() == [translate.WORDS_HEADER.strip(), "and", "pickleball", "wastewater"]
+    assert translate.write_network_words(tmp_path) == {"towns": 1, "words": 3, "changed": True}
+    assert translate.write_network_words(tmp_path)["changed"] is False
+    assert translate.read_words(tmp_path / translate.NETWORK_WORDS) == {"and", "pickleball", "wastewater"}
+    # A town of its own has no network list: its own words alone.
+    alone = tmp_path / "alone" / "data"
+    (alone / "summaries").mkdir(parents=True)
+    (alone / "summaries" / "x.json").write_text(json.dumps({"summary": "A daycare."}))
+    assert translate.network_words_file(alone) is None and translate.town_words(alone) == {"daycare"}
 
 
 def test_cached_input_is_counted_at_its_own_price():

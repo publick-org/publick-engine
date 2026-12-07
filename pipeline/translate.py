@@ -422,25 +422,70 @@ WEEKDAYS_MONTHS = {"monday", "tuesday", "wednesday", "thursday", "friday", "satu
                    "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun"}
 
 
-def summary_dirs(data_dir: Path) -> list[Path]:
-    """The folders of English summaries whose words count: the town's, and in a network
-    (towns/<town>/data), every town's, so a word one town writes in lowercase ("wastewater",
-    "coordinator") is ordinary in all of them."""
+# A town's own ordinary words (own_words()), data/words.txt, which its summary step writes (write_town_words()); and
+# the network's, every town's joined once a day (write_network_words()), defaults/words.txt, which every town reads.
+TOWN_WORDS = "words.txt"
+NETWORK_WORDS = Path("defaults") / "words.txt"
+WORDS_HEADER = "# Ordinary words, one a line: written by pipeline.translate (town_words()); not edited by hand.\n"
+
+
+def network_words_file(data_dir: Path) -> Path | None:
+    """Where a town in a network (towns/<town>/data) finds the network's ordinary words; None for a town of its own."""
     towns = data_dir.parent.parent
-    if towns.name == "towns":
-        return sorted(t / "data" / "summaries" for t in towns.iterdir() if (t / "data" / "summaries").is_dir())
-    return [data_dir / "summaries"]
+    return towns.parent / NETWORK_WORDS if towns.name == "towns" else None
+
+
+def read_words(path: Path | None) -> set[str]:
+    """The words of a words file (TOWN_WORDS, NETWORK_WORDS); none where there's no file."""
+    if path is None or not path.is_file():
+        return set()
+    return {line for line in path.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")}
+
+
+def write_words(path: Path, words: set[str]) -> bool:
+    """Write a words file, sorted, if its words changed; whether it did (a file unchanged makes no data commit)."""
+    if path.is_file() and read_words(path) == words:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(WORDS_HEADER + "".join(f"{w}\n" for w in sorted(words)), encoding="utf-8")
+    return True
+
+
+def own_words(data_dir: Path) -> set[str]:
+    """The words the town's own English summaries use in lowercase (summary_words())."""
+    words: set[str] = set()
+    for file in sorted((data_dir / "summaries").glob("*.json")):
+        words |= summary_words(json.loads(file.read_text(encoding="utf-8")))
+    return words
 
 
 @lru_cache(maxsize=32)
 def town_words(data_dir: Path | None) -> frozenset:
     """The words English summaries use in lowercase, which are no one's name: newer words the
-    dictionary lacks ("input", "tourism"). Whole words only: "Bryan" doesn't make "ryan" a word."""
+    dictionary lacks ("input", "tourism"). Whole words only: "Bryan" doesn't make "ryan" a word.
+    The town's own summaries' words and, in a network, the network's (NETWORK_WORDS, every town's, joined
+    once a day), so a word one town writes in lowercase ("wastewater", "coordinator") is ordinary in all of
+    them. Never other towns' summaries: what a town's checks find doesn't depend on which towns are beside it
+    (a network's job has only its own towns), and a town's run reads only its own."""
+    if not data_dir:
+        return frozenset()
+    return frozenset(own_words(data_dir) | read_words(network_words_file(data_dir)))
+
+
+def write_town_words(data_dir: Path) -> bool:
+    """Write the town's own words (own_words()) to data/words.txt, for the network's list; whether they changed."""
+    return write_words(data_dir / TOWN_WORDS, own_words(data_dir))
+
+
+def write_network_words(root: Path) -> dict:
+    """Join every town's words file (towns/*/data/words.txt) into the network's (NETWORK_WORDS): once a day,
+    before the towns run, so every town's checks that day read the same words. A town that has never written
+    its file adds nothing until it does."""
+    files = sorted((root / "towns").glob(f"*/data/{TOWN_WORDS}"))
     words: set[str] = set()
-    for folder in summary_dirs(data_dir) if data_dir else []:
-        for file in sorted(folder.glob("*.json")):
-            words |= summary_words(json.loads(file.read_text(encoding="utf-8")))
-    return frozenset(words)
+    for path in files:
+        words |= read_words(path)
+    return {"towns": len(files), "words": len(words), "changed": write_words(root / NETWORK_WORDS, words)}
 
 
 def summary_words(record: dict) -> set[str]:

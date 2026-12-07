@@ -64,6 +64,11 @@ Subsidized Housing Inventory, and DESE's school figures: see
 pipeline/states/ma/statewide.py); each town's steps read their rows from there. A
 state's statewide checks that keep failing are listed by behind.
 
+words joins every town's ordinary words (towns/*/data/words.txt, which each
+town's summary step writes) into the network's, defaults/words.txt, once a day
+before the towns run: every town's translation and fact checks read that one
+file beside their own summaries, never another town's (translate.town_words()).
+
     python -m pipeline.network plan   [--root .] [--due-hours 12 | --slots 4 --slot N] [--towns a,b] [--changed FILE]
                                       [--batch-size 4]
     python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--force] | --collect [--ready]]
@@ -73,6 +78,7 @@ state's statewide checks that keep failing are listed by behind.
     python -m pipeline.network budget [--root .] [--monthly 50] --towns-in-run N
     python -m pipeline.network ledgers [--root .] [--towns a,b]
     python -m pipeline.network canaries [--root .]
+    python -m pipeline.network words    [--root .]
     python -m pipeline.network states [--root .]
 
 A daily run takes the towns that are due (--due-hours): those whose last run
@@ -1358,6 +1364,9 @@ def main() -> int:
     oc.add_argument("--root", type=Path, default=Path.cwd())
     st = sub.add_parser("states")
     st.add_argument("--root", type=Path, default=Path.cwd())
+    wd = sub.add_parser("words", help="join every town's ordinary words (towns/*/data/words.txt) into the network's "
+                                      "(defaults/words.txt), which every town's checks read")
+    wd.add_argument("--root", type=Path, default=Path.cwd())
     m = sub.add_parser("budget")
     m.add_argument("--root", type=Path, default=Path.cwd())
     m.add_argument("--monthly", type=float,
@@ -1417,6 +1426,10 @@ def main() -> int:
         return 0
     if args.command == "states":
         print(json.dumps(refresh_states(args.root.resolve()), indent=2))
+        return 0
+    if args.command == "words":
+        from pipeline import translate
+        print(json.dumps(translate.write_network_words(args.root.resolve()), indent=2))
         return 0
     if args.command == "budget":
         month = datetime.now(NETWORK_TZ).strftime("%Y-%m")

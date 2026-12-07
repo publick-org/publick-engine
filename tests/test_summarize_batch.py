@@ -312,14 +312,19 @@ def test_collecting_sends_alone_only_what_the_batch_didnt_make(tmp_path, monkeyp
     assert len(pending) == 11
 
 
-def test_a_batch_not_ended_yet_is_left_for_later_when_collecting_only_what_is_ready(tmp_path):
+def test_a_batch_not_ended_yet_is_left_for_later_when_collecting_only_what_is_ready(tmp_path, monkeypatch):
     config = with_minutes(tmp_path)
     # Ended the second time it's looked at.
     client = FakeAnthropic(batch_polls=2)
     first(config, client, tmp_path)
-    # Between the job's towns: still running, so nothing is done, nothing is cancelled or sent alone.
+    # Between the job's towns: still running, so nothing is done, nothing is cancelled or sent alone, and the town's
+    # words (read for the checks) aren't read either.
+    read = []
+    town_words = summarize.translate.town_words
+    monkeypatch.setattr(summarize.translate, "town_words", lambda data_dir: read.append(data_dir) or town_words(data_dir))
     result = collect(config, client, tmp_path, ready_only=True)
     assert result["collected"] == 0 and result["summarized"] == 0 and client.cancelled == [] and client.calls == []
+    assert read == []
     assert (tmp_path / summarize.BATCH_FILE).exists() and result["stopped"] == "the batch isn't done yet"
     # The next look finds it ended, and collects it as at the end of the job.
     result = collect(config, client, tmp_path, ready_only=True)
