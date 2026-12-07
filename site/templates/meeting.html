@@ -416,8 +416,8 @@
 {# After a recording's summary, which says the minutes come later, why there are none is a note under "About this page". #}
 {% set gap %}
 {% if g.reason == "not_posted" %}
-{# Translators: %(where)s is where the minutes would be posted, such as "city's Agenda Center"; %(num)s is a number of days. #}
-<p data-gap="not_posted">{% trans count=g.days, num=g.days | number, url=where_url, where=where %}Minutes haven't been posted on the <a href="{{ url }}">{{ where }}</a> yet, {{ num }} day after the meeting.{% pluralize %}Minutes haven't been posted on the <a href="{{ url }}">{{ where }}</a> yet, {{ num }} days after the meeting.{% endtrans %} {{ _("Minutes usually come out after the board approves them at a later meeting.") }}</p>
+{# Translators: %(where)s is where the minutes would be posted, such as "city's Agenda Center". #}
+<p data-gap="not_posted">{% trans url=where_url, where=where %}Minutes haven't been posted on the <a href="{{ url }}">{{ where }}</a> yet.{% endtrans %} {{ _("Minutes usually come out after the board approves them at a later meeting.") }}</p>
 {% elif g.reason == "linked" and g.get("copies") == false %}
 <p>{% trans url=g.url %}The minutes are <a href="{{ url }}">posted on the city's records portal</a>. The portal doesn't let this site download a copy, so they aren't summarized here.{% endtrans %}</p>
 {% elif g.reason == "linked" %}

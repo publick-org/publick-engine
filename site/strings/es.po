@@ -5548,22 +5548,11 @@ msgstr ""
 "reunión. Las recomendaciones de los comités aparecen aparte. Solo son definitivas cuando las vota"
 " el órgano de gobierno: %(council)s."
 
-#. %(where)s is where the minutes would be posted, such as "city's Agenda Center"; %(num)s is a number
-#. of days.
+#. %(where)s is where the minutes would be posted, such as "city's Agenda Center".
 #: site/templates/meeting.html
 #, python-format
-msgid ""
-"Minutes haven't been posted on the <a href=\"%(url)s\">%(where)s</a> yet, %(num)s day after the "
-"meeting."
-msgid_plural ""
-"Minutes haven't been posted on the <a href=\"%(url)s\">%(where)s</a> yet, %(num)s days after the "
-"meeting."
-msgstr[0] ""
-"Las actas todavía no se han publicado, %(num)s día después de la reunión. Dónde se publicarán: <a"
-" href=\"%(url)s\">%(where)s</a>."
-msgstr[1] ""
-"Las actas todavía no se han publicado, %(num)s días después de la reunión. Dónde se publicarán: "
-"<a href=\"%(url)s\">%(where)s</a>."
+msgid "Minutes haven't been posted on the <a href=\"%(url)s\">%(where)s</a> yet."
+msgstr "Las actas todavía no se han publicado. Dónde se publicarán: <a href=\"%(url)s\">%(where)s</a>."
 
 #: site/templates/held.html site/templates/macros.html
 msgid "Minutes not posted yet"

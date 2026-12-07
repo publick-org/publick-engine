@@ -51,6 +51,7 @@
   <link rel="stylesheet" href="/static/css/site.css?v={{ css_version }}">
   {% if counter %}<script src="{{ "/static/js/count.js" | versioned }}" data-endpoint="{{ counter }}/count"{% if config.analytics.get("prefix") %} data-prefix="{{ config.analytics.prefix }}"{% endif %} data-title="{{ self.title() }}" defer></script>{% endif %}
   <script src="{{ "/static/js/tables.js" | versioned }}" defer></script>
+  <script src="{{ "/static/js/today.js" | versioned }}" defer></script>
   {% block structured_data %}{% endblock %}
   {# A preview of the site at another address (build_site's --preview) isn't for search results. #}
   {% if config.get("preview") %}<meta name="robots" content="noindex">{% endif %}
@@ -61,12 +62,14 @@
 
   <header class="site-header">
     {# A strip above the name: the day's date, and the same page in the site's other languages, each named in its own
-       language. ?lang has the network's Worker remember the choice over the browser's language (worker/sites.js).
+       language. The date is written by today.js, in the town's time zone, not into the page: so a page's bytes
+       change only when what it says does, and the deploy uploads only the pages that did. Without script the strip
+       has none. ?lang has the network's Worker remember the choice over the browser's language (worker/sites.js).
        Search engines aren't sent through it: its redirect is temporary, so they would keep the ?lang address as the
        page's, and the hreflang links in the head already name each language's page. #}
     <div class="topline">
       <div class="wrap">
-        <time class="topline-date" datetime="{{ built_at.date().isoformat() }}">{{ built_at.date() | date }}</time>
+        <span class="topline-date" data-timezone="{{ config.site.timezone }}"></span>
         {% for v in versions if v.lang != lang %}
         <a class="language-switch" href="{{ v.path }}?lang={{ v.lang }}" hreflang="{{ v.lang }}" lang="{{ v.lang }}" rel="nofollow">{{ v.name }}</a>
         {% endfor %}

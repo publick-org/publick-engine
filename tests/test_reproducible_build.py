@@ -3,7 +3,12 @@ Python's hash seed (PYTHONHASHSEED), which changes the order of a set of strings
 one process to the next. Built in subprocesses, each with its own seed, from a copy of
 the fixture data with a school committee meeting listed on both the city calendar and
 the district's Drive folders, whose page once named either as where its minutes were
-awaited, by the order of a set."""
+awaited, by the order of a set.
+
+And the same pages whatever day they're built, while no meeting passes in between: the
+deploy uploads a page whose bytes changed, so a page that changed every day (the day's
+date at the top of every page, the days a meeting's minutes have been awaited) was
+uploaded again every day."""
 
 import filecmp
 import json
@@ -12,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 
 from conftest import BUILT_AT, DATA_DIR, ROOT
@@ -43,9 +49,9 @@ def with_school_meeting_in_two_places(data_dir: Path) -> None:
     path.write_text(json.dumps(store, indent=1), encoding="utf-8")
 
 
-def build(seed: str, out: Path, data_dir: Path) -> subprocess.CompletedProcess:
+def build(seed: str, out: Path, data_dir: Path, built_at=BUILT_AT) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(ROOT)}
-    return subprocess.run([sys.executable, "-c", BUILD, str(out), str(data_dir), BUILT_AT.isoformat()],
+    return subprocess.run([sys.executable, "-c", BUILD, str(out), str(data_dir), built_at.isoformat()],
                           env=env, cwd=ROOT, capture_output=True, text=True, timeout=600)
 
 
@@ -74,3 +80,22 @@ def test_the_same_site_whatever_the_hash_seed(tmp_path):
     # The meeting waits for its minutes on the district's website, where the committee posts them.
     page = (outs[0] / "meetings" / "2026-09-02-school-committee" / "index.html").read_text(encoding="utf-8")
     assert 'data-gap="not_posted">Minutes haven\'t been posted on the <a href="https://schoolcommittee.gloucesterschools.com/"' in page
+
+
+def test_the_same_pages_the_next_day(tmp_path):
+    """Built a day later from the same data, every page is the same, where nothing enters or leaves a listing on
+    that day: the fixture has no meeting on 2026-10-02 or 10-03, and none at the edge of a window counted from the
+    day (the home page's recent meetings, the meetings listed ahead). A fixture meeting added at such an edge
+    changes its pages, and this test with them. The files that say when they were built (the feeds, the calendars, and the
+    meetings export) aren't pages, and are left out."""
+    data_dir = tmp_path / "data"
+    shutil.copytree(DATA_DIR, data_dir)
+    days = (BUILT_AT, BUILT_AT + timedelta(days=1))
+    outs = [tmp_path / f"site-{day.date()}" for day in days]
+    with ThreadPoolExecutor(2) as pool:
+        runs = list(pool.map(build, ("0", "0"), outs, [data_dir] * 2, days))
+    for day, run in zip(days, runs):
+        assert run.returncode == 0, f"{day}: {run.stderr[-2000:]}"
+    pages = sorted(str(p.relative_to(outs[0])) for p in outs[0].rglob("*.html"))
+    assert len(pages) > 100 and pages == sorted(str(p.relative_to(outs[1])) for p in outs[1].rglob("*.html"))
+    assert [p for p in pages if (outs[0] / p).read_bytes() != (outs[1] / p).read_bytes()] == []
