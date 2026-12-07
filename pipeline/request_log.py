@@ -5,12 +5,16 @@ with a browser check shows here by host, where a step's error names only the fir
 puts the hook on requests' transport adapter as each step's process starts, so it sees every request made
 with requests, PoliteClient's and the readers' own alike, and each hop of a redirect. A browser's requests
 (Playwright) and boto3's aren't seen. Processes run side by side append to the same file, a line each.
+Requests behave as before, but for two things nothing in the engine reads: a response's elapsed time
+includes reading its body, and response hooks run with the body already read.
+
 This module loads with the standard library alone (pipeline.network imports it), and requests only when
 the hook is installed.
 
 Each line is a JSON object:
   time, town, step   when, and the town and step (TOWN, PUBLICK_STEP) the process was started for
-  method, host, path the request, without its query or fragment, which may carry a key
+  method, host, path the request, without its query, fragment or ;parameters, which may carry a key
+                     or a session
   status             the answer's status, or null when none came
   error              the exception's name when no answer came, or its body couldn't be read
   ms                 how long it took, the body included when it was read
@@ -41,7 +45,7 @@ def entry(request, started: float, response=None, error: BaseException | None = 
     parts = urlsplit(request.url)
     line = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "town": os.environ.get("TOWN"),
             "step": os.environ.get(STEP_ENV), "method": request.method, "host": parts.hostname,
-            "path": parts.path[:MAX_PATH], "status": response.status_code if response is not None else None,
+            "path": parts.path.split(";")[0][:MAX_PATH], "status": response.status_code if response is not None else None,
             "ms": round((time.monotonic() - started) * 1000)}
     if error is not None:
         line["error"] = type(error).__name__
@@ -79,6 +83,8 @@ def install(path: str) -> None:
         from requests.adapters import HTTPAdapter
     except ImportError:
         return
+    # Each step may run in its own folder (pipeline.network runs them in the town's): one file for all.
+    path = os.path.abspath(path)
     original = HTTPAdapter.send
     if getattr(original, "logs_requests", False):
         return

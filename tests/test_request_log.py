@@ -84,6 +84,23 @@ def test_a_request_is_logged_with_its_answer(log):
     assert "secret" not in json.dumps(line) and "error" not in line and "browser_check" not in line
 
 
+def test_a_paths_parameters_are_left_out(log):
+    with serve() as url:
+        session().get(f"{url}/page;jsessionid=ABC123")
+    assert log()[0]["path"] == "/page" and "ABC123" not in json.dumps(log())
+
+
+def test_a_relative_log_is_one_file_wherever_a_step_runs(monkeypatch, tmp_path):
+    monkeypatch.setattr(HTTPAdapter, "send", HTTPAdapter.send)
+    monkeypatch.chdir(tmp_path)
+    request_log.install("requests.jsonl")
+    (tmp_path / "town").mkdir()
+    monkeypatch.chdir(tmp_path / "town")
+    with serve() as url:
+        session().get(f"{url}/page")
+    assert (tmp_path / "requests.jsonl").exists() and not (tmp_path / "town" / "requests.jsonl").exists()
+
+
 def test_each_hop_of_a_redirect_is_its_own_line(log):
     with serve() as url:
         response = session().get(f"{url}/moved")
