@@ -164,16 +164,18 @@ def test_a_cancelled_meeting_doesnt_wait_for_minutes(site_dir):
     assert "What was decided" not in page and "not been posted" not in page and "haven't been posted" not in page
 
 
-def test_missing_minutes_say_where_and_for_how_long(site_dir, data_dir):
+def test_missing_minutes_say_where(site_dir, data_dir):
+    """A held meeting without minutes says where they'll be posted, but not for how many days they've been awaited,
+    which would change its page every day (the meeting's date is on it)."""
     store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
     held = [m for m in store.values() if m["date"] < BUILT_AT.date().isoformat() and not m.get("minutes")
             and m.get("status", "scheduled") == "scheduled" and m.get("listed", True)]
     assert held
     for m in held:
         page = (site_dir / "meetings" / m["slug"] / "index.html").read_text()
-        days = (BUILT_AT.date() - date.fromisoformat(m["date"])).days
-        assert "Minutes haven't been posted on the" in page, m["slug"]
-        assert f"{days} day{'s' if days != 1 else ''} after the meeting." in page, m["slug"]
+        gap = page[page.index('data-gap="not_posted"'):]
+        assert gap.startswith('data-gap="not_posted">Minutes haven\'t been posted on the <a'), m["slug"]
+        assert "</a> yet. Minutes usually come out" in gap[:400] and "after the meeting" not in gap[:400], m["slug"]
 
 
 def test_a_calendar_not_read_lately_is_said_not_shown_as_empty(site_dir):
