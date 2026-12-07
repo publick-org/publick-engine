@@ -1108,3 +1108,49 @@ def test_a_long_translation_goes_through_the_real_sdk():
     [(body, timeout)] = sent
     assert body["max_tokens"] == translate.MAX_TOKENS > 21_333 and "stream" not in body
     assert timeout and timeout.get("read") == translate.REQUEST_TIMEOUT
+
+
+def test_a_translation_that_stops_early_twice_isnt_sent_a_third_time(tmp_path):
+    """Each try that stops early is paid for though nothing is saved, so it counts against ATTEMPTS: after
+    two, neither a summary's translation nor the town's own text is sent again, and the page says the
+    translation failed, until the glossary changes."""
+    config = spanish_town(tmp_path)
+    for tries in range(1, translate.ATTEMPTS + 1):
+        cut = FakeAnthropic(translation_stop_reason="max_tokens")
+        result = summarize.run(config, cut, tmp_path, limit=50, now=FETCHED_AT)
+        assert len(summary_translation_calls(cut)) == 16 and result["translated"] == 0 and not translations(tmp_path)
+        failed = json.loads((tmp_path / translate.FAILED_TRIES).read_text())["es"]
+        assert len(failed) == 16 and {f["tries"] for f in failed.values()} == {tries}
+    drafts = translate.saved_drafts(tmp_path, "es")["drafts"]
+    assert drafts and all(d["attempts"] == 2 and d["check"].startswith("failed: stopped early") for d in drafts.values())
+    assert translate.drafts(tmp_path, "es") == {} and translate.review(config, tmp_path, "es").count("\n") == 2
+    third = FakeAnthropic()
+    assert summarize.run(config, third, tmp_path, limit=50, now=FETCHED_AT)["translated"] == 0
+    assert translation_calls(third) == []
+    documents = {doc["sha256"]: (kind, record) for kind, _, doc, record in summarize.summarized_documents(tmp_path)}
+    assert all(translate.failed(tmp_path, "es", sha, record, kind) for sha, (kind, record) in documents.items())
+    # A new glossary is a new translation, with tries of its own.
+    config["terms"] = {"abatement": {"en": {"definition": "A reduction of a tax."},
+                                     "es": {"term": "reducción", "definition": "Una reducción de un impuesto."}}}
+    fourth = FakeAnthropic()
+    summarize.run(config, fourth, tmp_path, limit=50, now=FETCHED_AT)
+    assert len(summary_translation_calls(fourth)) == 16 and len(translations(tmp_path)) == 16
+
+
+def test_a_translation_that_cant_be_read_counts_as_a_try(tmp_path, monkeypatch):
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    sha, record = next(iter(translations(tmp_path).items()))
+    english = english_of(tmp_path, sha)
+    (tmp_path / "summaries" / "es" / f"{sha}.json").unlink()
+    monkeypatch.setattr(translate, "translation_result", lambda response: json.loads("{not json"))
+    kind, meeting, doc, _ = next(d for d in summarize.summarized_documents(tmp_path) if d[2]["sha256"] == sha)
+    for _ in range(translate.ATTEMPTS):
+        assert not translate.done(tmp_path, "es", sha, english, kind, translate.glossary.entries(config))
+        with pytest.raises(ValueError):
+            translate.make(FakeAnthropic(), config, tmp_path, "es", kind, meeting, doc, english, FETCHED_AT,
+                           lambda usage, prices: 0.0)
+    assert translate.done(tmp_path, "es", sha, english, kind, translate.glossary.entries(config))
+    # The English changing is a new translation too.
+    assert not translate.done(tmp_path, "es", sha, {**english, "headline": "Another."}, kind,
+                              translate.glossary.entries(config))

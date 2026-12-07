@@ -1675,7 +1675,7 @@ class SummaryRun:
             for lang in langs:
                 if (doc["sha256"], lang) in self.queued_translation_keys:
                     continue
-                if translate.current(self.data_dir, lang, doc["sha256"], record, kind, terms):
+                if translate.done(self.data_dir, lang, doc["sha256"], record, kind, terms):
                     continue
                 if self.over_budget(older=not only_new):
                     self.stopped = self.stopped or "translations wait: this run's budget for them is spent"

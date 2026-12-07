@@ -409,3 +409,21 @@ def test_a_batch_file_without_versions_is_saved_as_the_current_version(tmp_path)
     collect(config, client, tmp_path)
     record = json.loads((tmp_path / "summaries" / f"{sha}.json").read_text())
     assert record["prompt_version"] == summarize.KINDS["minutes"]["version"]
+
+
+def test_a_translation_that_stops_early_in_the_batch_counts_as_a_try(tmp_path):
+    """A batch's translation that stops early is paid for though nothing is saved: counted against ATTEMPTS,
+    it's in the batch the collecting run sends, and after its second try in none."""
+    config = spanish_town(tmp_path, languages=("en",))
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    config["site"]["languages"] = ["en", "es"]
+    client = FakeAnthropic(translation_stop_reason="max_tokens")
+    first(config, client, tmp_path)
+    for tries in range(1, translate.ATTEMPTS + 1):
+        result = collect(config, client, tmp_path)
+        assert result["translated"] == 0 and not translations(tmp_path)
+        failed = json.loads((tmp_path / translate.FAILED_TRIES).read_text())["es"]
+        assert len(failed) == 16 and {f["tries"] for f in failed.values()} == {tries}
+    batch = tmp_path / summarize.BATCH_FILE
+    assert not batch.exists() or not any(d.get("type") for d in json.loads(batch.read_text())["documents"])
+    assert summary_translation_calls(client) == []

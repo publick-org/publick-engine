@@ -222,11 +222,13 @@ class FakeAnthropic:
 
     def __init__(self, stop_reason: str = "end_turn", preview: dict | None = None, translation_drops_numbers: bool = False,
                  review_problems: list[dict] | None = None, batch_polls: int | None = 1,
-                 batch_results: dict | None = None, input_tokens: int = 1500):
+                 batch_results: dict | None = None, input_tokens: int = 1500,
+                 translation_stop_reason: str | None = None):
         """batch_polls: how many times a batch is looked at before it has ended (None: never, until
         cancelled). batch_results: a request's result type by its place in the batch ("errored",
         "canceled"), where it isn't "succeeded"; a cancelled batch's requests are all "canceled".
-        input_tokens: each summary's and transcription's prompt, in tokens."""
+        input_tokens: each summary's and transcription's prompt, in tokens. translation_stop_reason: how
+        translations and drafts stop, if not as stop_reason says (reviews and summaries stop as it says)."""
         import uuid
         from types import SimpleNamespace
         self.calls = []
@@ -302,7 +304,7 @@ class FakeAnthropic:
                 payload = {k: [es(x) for x in v] if isinstance(v, list) else es(v) for k, v in english.items()}
             return SimpleNamespace(
                 id=message_id(),
-                stop_reason=stop_reason,
+                stop_reason=translation_stop_reason or stop_reason,
                 content=[SimpleNamespace(type="text", text=json.dumps(payload, ensure_ascii=False))],
                 usage=SimpleNamespace(input_tokens=600, output_tokens=300),
             )
