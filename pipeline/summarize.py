@@ -1187,14 +1187,15 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
     return pending
 
 
-def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict, now: datetime, words: set[str],
+def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict, now: datetime,
                   log: cost_log.Log, clock=utc_now, sleep=time.sleep, wait: bool = True) -> dict:
     """The town's batch of summaries, waited for until BATCH_WAIT after it was sent (cancelled if it isn't
     done by then), and each summary it made saved as one sent alone would be. What it didn't make (an
     error, cancelled) is left waiting, for the run to send one at a time. A batch that can't be collected
     (the API can't be reached, or a cancelled one doesn't end) is kept for the next run, and its documents
     are listed in "waiting", so they aren't sent twice. Without wait, a batch not ended yet is left as it
-    is, and "not_ready" says so.
+    is, and "not_ready" says so. The town's ordinary words, for the fact check
+    (translate.town_words()), are read only once a summary is saved.
 
     Each request paid for is logged under the batch's id and its custom_id, so a batch collected again
     (a run stopped before it was done with it) counts only what it hadn't yet, in the log and in "paid".
@@ -1294,7 +1295,8 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             continue
         try:
             paid_for(save_summary(config, data_dir, kind, meeting, doc, pdf, made, usage, paid,
-                                  {**settings, "model": model}, now, words, log, key, version), paid)
+                                  {**settings, "model": model}, now, translate.town_words(data_dir), log, key,
+                                  version), paid)
         except Exception as e:  # one bad document must not stop the rest
             failed(paid, usage)
             out["failed"] += 1
@@ -1383,8 +1385,6 @@ class SummaryRun:
         self.settings = summary_settings(config)
         self.now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
         self.storage = open_documents(config, data_dir)
-        # The words the fact check takes as no one's name, as the town's summaries use them.
-        self.words = translate.town_words(data_dir)
         # The batch the town has waiting, if any.
         self.pending = load_batch(data_dir)
         # Without prices the spending limit can't be enforced, so nothing is sent.
@@ -1407,6 +1407,12 @@ class SummaryRun:
         self.queued, self.queued_bytes, self.queued_cost, self.queued_backlog = [], 0, {}, 0.0
         self.queued_translations, self.queued_translation_keys = [], set()
         self.queued_translation_cost, self.queued_translation_backlog = 0.0, 0.0
+
+    @functools.cached_property
+    def words(self) -> frozenset:
+        """The words the fact check and the translations' check take as no one's name (translate.town_words()):
+        read when first needed, so a run that finds its batch not ended yet reads none."""
+        return translate.town_words(self.data_dir)
 
     def out_of_credit(self, e: Exception) -> bool:
         """Whether a request failed for want of credit; if so, the run stops sending them."""
@@ -1443,7 +1449,7 @@ class SummaryRun:
         if not self.pending or self.unpriced:
             return True
         got = collect_batch(self.config, self.client, self.data_dir, self.storage, self.settings, self.now,
-                            self.words, self.log, self.clock, self.sleep, wait=wait)
+                            self.log, self.clock, self.sleep, wait=wait)
         if got.get("not_ready"):
             self.errors += got["errors"]
             return False
@@ -1986,6 +1992,10 @@ def main() -> int:
         # Nothing is sent that can't be counted. Said without the error's details (the store's address).
         print(f"::error::{e}; nothing summarized")
         return 1
+    finally:
+        # The town's own words, for the network's list (translate.write_network_words()): after any run, even one
+        # that failed after saving summaries; written only when they changed.
+        translate.write_town_words(args.data)
     print(json.dumps({k: v for k, v in summary.items() if k not in COST_FIELDS}, indent=2))
     for error in summary["errors"]:
         print(f"::warning::{error}")

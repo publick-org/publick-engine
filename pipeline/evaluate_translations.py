@@ -29,7 +29,8 @@ pipeline/evaluate.py's PRICES, its prices.
 
 The set holds, for each town, its board names in Spanish (from its [strings.es]: the board names
 the translator is given), its glossary ([[glossary]] and [terms]); the network's [summaries]
-table; the lowercase words of every town's summaries (the check's ordinary words); the thresholds;
+table; the lowercase words of every town's summaries (translate.network_words(), the check's ordinary
+words); the thresholds;
 and the summaries, each with its town, its meeting's board, title, and date, and its gold terms.
 A town gives up to PER_TOWN summaries, those whose English uses a glossary term first.
 """
@@ -106,7 +107,7 @@ def build(network: Path, towns: list[str], per_town: int = PER_TOWN) -> dict:
         # The models and their efforts; their prices are the models' list prices (pipeline/evaluate.py PRICES).
         the_set["summaries"] = the_set["summaries"] or {k: v for k, v in config.get("summaries", {}).items()
                                                         if k in MODEL_KEYS}
-        the_set["words"] = the_set["words"] or sorted(translate.town_words(data))
+        the_set["words"] = the_set["words"] or sorted(translate.network_words(network)[0])
         the_set["documents"] += chosen
     return the_set
 
@@ -166,10 +167,8 @@ def evaluate(the_set: dict, client, only: str | None = None, summaries: dict | N
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         towns = Path(tmp) / "towns"
-        # Every town's ordinary words, as the network's own summaries give them (translate.town_words).
-        words = towns / "_network" / "data" / "summaries"
-        words.mkdir(parents=True)
-        (words / "words.json").write_text(json.dumps({"summary": " ".join(the_set["words"])}), encoding="utf-8")
+        # Every town's ordinary words, as the network's list gives them (translate.town_words).
+        translate.write_words(Path(tmp) / translate.NETWORK_WORDS, set(the_set["words"]))
         for town in configs:
             (towns / town / "data" / "summaries").mkdir(parents=True)
         for d in documents:
