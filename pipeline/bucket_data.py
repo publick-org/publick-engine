@@ -34,7 +34,7 @@ import requests
 
 from pipeline import documents, source_311
 from pipeline.files import write_atomic
-from pipeline.http import FetchError
+from pipeline.http import FetchError, dry_run
 
 # Under data/, the files kept in the bucket.
 FILES = ("311/requests.json", "311/scorecard.json")
@@ -57,8 +57,8 @@ def url(config: dict, name: str) -> str:
 
 def download(config: dict, name: str) -> bytes | None:
     """The bucket's copy, or None when it has none. With the keys, from the bucket itself (what a run
-    just wrote); without them, from its public address."""
-    if os.environ.get("STORAGE_ACCESS_KEY_ID") and os.environ.get("STORAGE_SECRET_ACCESS_KEY"):
+    just wrote); without them, or in a dry run, from its public address."""
+    if os.environ.get("STORAGE_ACCESS_KEY_ID") and os.environ.get("STORAGE_SECRET_ACCESS_KEY") and not dry_run():
         client = documents.make_client(config["storage"])
         try:
             return client.get_object(Bucket=config["storage"]["bucket"], Key=key(config, name))["Body"].read()
@@ -96,8 +96,9 @@ def pull(config: dict, data_dir: Path, refresh: bool = False) -> list[str]:
 
 
 def push(config: dict, data_dir: Path, name: str) -> bool:
-    """Upload one file to the bucket. False for a town that keeps it in data/ alone."""
-    if not enabled(config):
+    """Upload one file to the bucket. False for a town that keeps it in data/ alone, and in a dry run, which
+    keeps it in its copy of data/."""
+    if not enabled(config) or dry_run():
         return False
     if name not in FILES:
         raise ValueError(f"{name} isn't kept in the bucket")

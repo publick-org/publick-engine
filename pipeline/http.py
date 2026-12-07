@@ -35,6 +35,15 @@ BROWSER_CHECK = re.compile(r"Just a moment(?:\.\.\.|…)|Checking your browser|c
 # step's error, whatever the reader made of the exception.
 BROWSER_CHECKS_ENV = "PUBLICK_BROWSER_CHECKS"
 
+# Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
+# nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
+# copy, so what it writes there is thrown away.
+DRY_RUN_ENV = "PUBLICK_DRY_RUN"
+
+
+def dry_run() -> bool:
+    return bool(os.environ.get(DRY_RUN_ENV))
+
 
 def is_browser_check(response) -> bool:
     """Whether a response is a browser check instead of the page asked for: Cloudflare's header for it, or

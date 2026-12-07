@@ -117,7 +117,7 @@ def test_hung_step_is_stopped(fake_steps):
 def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_steps, monkeypatch):
     started = []
     real = update.run_step
-    monkeypatch.setattr(update, "run_step", lambda source, town, timeout: started.append(source.name) or real(source, town, timeout))
+    monkeypatch.setattr(update, "run_step", lambda source, town, timeout, dry_run=None: started.append(source.name) or real(source, town, timeout, dry_run))
     from pipeline.config import load_config
     config = load_config("gloucester")
     for table in ("archive", "drive_meetings", "permits", "seeclickfix"):
@@ -197,3 +197,71 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
 def test_command_runs_the_module_for_the_town():
     upload = next(s for s in update.SOURCES if s.module == "pipeline.documents")
     assert update.command(upload, "gloucester")[1:] == ["-m", "pipeline.documents", "upload", "--town", "gloucester"]
+
+
+# The steps a dry run leaves out: they use the model, write to the bucket, or read in a browser.
+NOT_DRY = {"Summarize agendas", "Write digest subject", "Check officials", "Move saved documents to storage",
+           "Compute 311 scorecard"}
+
+
+def test_each_step_is_named_for_the_request_log(fake_steps, tmp_path):
+    fake_steps["Fetch tax bill"] = "env"
+    update.run("gloucester", sources="figures")
+    assert json.loads((tmp_path / "env.json").read_text())["PUBLICK_STEP"] == "Fetch tax bill"
+
+
+def test_a_dry_run_leaves_out_the_steps_that_dont_only_fetch(fake_steps, tmp_path):
+    result = update.run("gloucester", dry_run=update.dry_run_env(tmp_path, tmp_path / "copy"))
+    assert result["ok"] and result["dry_run"] is True
+    assert [s["name"] for s in result["steps"]] == [s.name for s in update.SOURCES if s.name not in NOT_DRY]
+    assert {s.name for s in update.SOURCES if not s.dry_run} == NOT_DRY
+    assert "dry_run" not in update.run("gloucester", sources="figures")
+
+
+def test_a_dry_runs_steps_get_no_key_that_writes(fake_steps, monkeypatch, tmp_path):
+    for key in ("ANTHROPIC_API_KEY", "BLS_API_KEY", *update.STORAGE, *update.COSTS, *update.SITES):
+        monkeypatch.setenv(key, "x")
+    copy = tmp_path / "copy" / "gloucester"
+    fake_steps["Fetch meetings"] = "env"
+    update.run("gloucester", dry_run=update.dry_run_env(tmp_path / "gloucester", copy))
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert not update.SECRETS & set(env)
+    assert env["PUBLICK_DRY_RUN"] == "1" and env["PUBLICK_TOWN_DIR"] == str(copy)
+    assert env["PUBLICK_STEP"] == "Fetch meetings"
+    # The keys that only read still go to their own step.
+    fake_steps.clear()
+    fake_steps["Fetch unemployment"] = "env"
+    update.run("gloucester", dry_run=update.dry_run_env(tmp_path / "gloucester", copy))
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert set(env) & update.SECRETS == {"BLS_API_KEY"}
+
+
+def test_a_dry_run_works_on_a_copy_in_the_towns_network(tmp_path):
+    town = tmp_path / "network" / "towns" / "gloucester-ma"
+    for part in ("config", "data", "site"):
+        (town / part).mkdir(parents=True)
+        (town / part / "file").write_text(part)
+    copy = update.copy_town(town, tmp_path / "copy")
+    assert copy == tmp_path / "copy" / "gloucester-ma"
+    assert sorted(p.name for p in copy.iterdir()) == ["config", "data"]
+    assert (copy / "data" / "file").read_text() == "data"
+    env = update.dry_run_env(town, copy)
+    assert env["PUBLICK_NETWORK_DIR"] == str((tmp_path / "network").resolve())
+    assert "PUBLICK_NETWORK_DIR" not in update.dry_run_env(tmp_path / "gloucester", copy)
+
+
+def test_a_dry_run_writes_its_checks_in_the_copy(fake_steps, tmp_path):
+    from pipeline.config import load_config
+    town, copy = tmp_path / "gloucester", tmp_path / "copy" / "gloucester"
+    (town / "data").mkdir(parents=True)
+    (copy / "data").mkdir(parents=True)
+    update.run("gloucester", sources="figures", config=load_config("gloucester"), data_dir=copy / "data",
+               force=True, dry_run=update.dry_run_env(town, copy))
+    assert (copy / "data" / "checks.json").exists() and not list((town / "data").iterdir())
+
+
+def test_a_dry_run_asks_for_no_data_folder_of_its_own(monkeypatch):
+    for argv in (["--dry-run", "--data", "elsewhere"], ["--keep-copy", "elsewhere"]):
+        monkeypatch.setattr(sys, "argv", ["update", "--town", "gloucester", *argv])
+        with pytest.raises(SystemExit):
+            update.main()

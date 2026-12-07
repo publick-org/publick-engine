@@ -96,6 +96,14 @@ def test_a_town_without_a_bucket_keeps_them_in_data(config, tmp_path, monkeypatc
     assert not bucket_data.enabled(config)
 
 
+def test_a_dry_run_reads_the_public_address_and_saves_nothing(config, keys, tmp_path, monkeypatch):
+    """pipeline.update --dry-run: even with the keys, the bucket is read as anyone would, and never written."""
+    monkeypatch.setenv("PUBLICK_DRY_RUN", "1")
+    monkeypatch.setattr(bucket_data.requests, "get", lambda url, timeout, headers: FakeResponse(200, b"{}"))
+    assert bucket_data.pull(config, tmp_path) == ["311/requests.json", "311/scorecard.json"]
+    assert not bucket_data.push(config, tmp_path, "311/requests.json") and not keys.objects
+
+
 def test_fetch_reads_the_bucket_and_saves_back(config, keys, tmp_path):
     shutil.copytree(REAL_DATA_DIR / "static", tmp_path / "static")
     fetch_311.run(config, FakeSeeClickFix(), tmp_path, now=FETCHED_AT, detail_limit=0)

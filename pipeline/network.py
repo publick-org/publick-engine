@@ -101,6 +101,7 @@ from zoneinfo import ZoneInfo
 from pipeline import cost_log
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
 from pipeline.files import write_atomic
+from pipeline.request_log import STEP_ENV
 
 TOWNS = "towns"
 # Statewide sources, fetched once per state for every town (states/<state>/), and the environment
@@ -296,7 +297,8 @@ def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None)
     print(f"::group::{env['TOWN']}: {name}", flush=True)
     started = time.monotonic()
     try:
-        code = subprocess.run(cmd, env=env, cwd=cwd, timeout=timeout).returncode
+        # The step's name, for the request log (pipeline/request_log.py); pipeline.update names each of its own.
+        code = subprocess.run(cmd, env={**env, STEP_ENV: name}, cwd=cwd, timeout=timeout).returncode
         error = None if code == 0 else f"exited with status {code}"
     except subprocess.TimeoutExpired:
         error = f"stopped after {timeout:g} seconds"
