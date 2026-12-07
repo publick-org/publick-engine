@@ -290,6 +290,99 @@ def current(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, ter
     return None
 
 
+# Translations whose response was paid for though nothing could be saved (it stopped early, or its answer
+# couldn't be read), in the town's data/: {language: {document's hash: {"key", "how", "tries"}}}. key: what the
+# translation was asked from (try_key()); how: how it was asked (asked_how()). Each such try counts against
+# ATTEMPTS with the tries saved, so a translation that always stops early isn't sent again on every run; a new
+# glossary, English, model, effort or MAX_TOKENS, or a RETRY_BELOW raised, gives it tries of its own. A
+# translation saved clears its own.
+FAILED_TRIES = "summary-translation-tries.json"
+
+
+def try_key(lang: str, record: dict, kind: str, terms: list[dict] = ()) -> str:
+    """What a try of a translation was asked from: the glossary and the English, with a prompt from RETRY_BELOW
+    on (as the tries saved count: retry_due())."""
+    return f"{RETRY_BELOW} {glossary_key(terms, lang)} {source_hash(record, kind)}"
+
+
+def asked_how(config: dict) -> str:
+    """How a town's translations are asked for: the model, its effort, and the room it's given (MAX_TOKENS)."""
+    s = settings(config)
+    return f"{s['model']} {s['effort'] or ''} {MAX_TOKENS}"
+
+
+def tries_as(config: dict, lang: str, record: dict, kind: str) -> dict:
+    """What a try of this translation, asked now, is counted as: {"key": try_key(), "how": asked_how()}."""
+    return {"key": try_key(lang, record, kind, glossary.entries(config)), "how": asked_how(config)}
+
+
+def failed_tries(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+                 how: str | None = None) -> int:
+    """How many tries of this translation, asked as it is now, were paid for and couldn't be saved. how: as
+    asked_how() gives it, or None for those asked any way."""
+    file = data_dir / FAILED_TRIES
+    entry = json.loads(file.read_text(encoding="utf-8")).get(lang, {}).get(sha256) if file.exists() else None
+    if not entry or entry["key"] != try_key(lang, record, kind, terms) or how not in (None, entry["how"]):
+        return 0
+    return entry["tries"]
+
+
+def record_failed_try(data_dir: Path, lang: str, sha256: str, asked: dict) -> int:
+    """Count a try of this translation that was paid for and couldn't be saved, asked as tries_as() says;
+    returns how many have, asked that way."""
+    file = data_dir / FAILED_TRIES
+    found = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    entry = found.get(lang, {}).get(sha256)
+    tries = (entry["tries"] if entry and (entry["key"], entry["how"]) == (asked["key"], asked["how"]) else 0) + 1
+    found.setdefault(lang, {})[sha256] = {**asked, "tries": tries}
+    write_atomic(file, json.dumps(found, indent=2, sort_keys=True) + "\n")
+    return tries
+
+
+def clear_failed_tries(data_dir: Path, lang: str, sha256: str) -> None:
+    """Forget a translation's tries that couldn't be saved, once one is saved (its own attempts count on)."""
+    file = data_dir / FAILED_TRIES
+    found = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    if found.get(lang, {}).pop(sha256, None) is None:
+        return
+    if not found[lang]:
+        found.pop(lang)
+    if found:
+        write_atomic(file, json.dumps(found, indent=2, sort_keys=True) + "\n")
+    else:
+        file.unlink()
+
+
+def tried_out(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+              how: str | None = None) -> bool:
+    """Whether this translation has had its ATTEMPTS, asked as it is now: the tries that couldn't be saved
+    (failed_tries(); how: as there) and those saved that failed, with this glossary and a prompt from
+    RETRY_BELOW on. Not while a saved one waits only for its review (review_due()), which makes no translation."""
+    found = saved(data_dir, lang, sha256)
+    if review_due(data_dir, found, record, kind, lang, terms):
+        return False
+    tries = failed_tries(data_dir, lang, sha256, record, kind, terms, how)
+    if (made_from(found, record, kind) and not to_remake(found) and not retry_due(found)
+            and found.get("glossary", "") == glossary_key(terms, lang)):
+        tries += found.get("attempts", 1)
+    return tries >= ATTEMPTS
+
+
+def given_up(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+             how: str | None = None) -> str:
+    """For a run's error about a translation that failed: that it isn't tried again, once tried_out()."""
+    return (f"; not tried again after {ATTEMPTS} tries" if tried_out(data_dir, lang, sha256, record, kind, terms, how)
+            else "")
+
+
+def done(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+         how: str | None = None) -> bool:
+    """Whether this summary's translation isn't to be made now: the saved one is current(), or its tries are
+    spent (tried_out(); how: as there)."""
+    return (bool(current(data_dir, lang, sha256, record, kind, terms))
+            or tried_out(data_dir, lang, sha256, record, kind, terms, how))
+
+
 def passes(data_dir: Path, found: dict, record: dict, kind: str, lang: str, terms: list[dict] = ()) -> bool:
     """Whether a saved translation passes both checks: the one without AI, run again here with the
     town's glossary as it is now (so a translation the check once wrongly failed is shown once the
@@ -339,10 +432,11 @@ def what_failed(data_dir: Path, found: dict, record: dict, kind: str, lang: str,
     return None if review == "ok" or review.startswith(UNREVIEWED) else review
 
 
-def failed(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = ()) -> bool:
-    """Whether this English summary's translation was made and failed its checks for good, with no
-    translation to show."""
-    return bool(current(data_dir, lang, sha256, record, kind, terms)) and not shown(data_dir, lang, sha256, record, kind, terms)
+def failed(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+           how: str | None = None) -> bool:
+    """Whether this English summary's translation failed for good, with no translation to show: made and
+    failing its checks, or its tries spent though none could be saved (done(); how: as there)."""
+    return done(data_dir, lang, sha256, record, kind, terms, how) and not shown(data_dir, lang, sha256, record, kind, terms)
 
 
 # A number as the summaries write it: "1,500", "4.5", "7:00", "2026", the 5 and the 0 of "5-0".
@@ -976,6 +1070,7 @@ def made(data_dir: Path, config: dict, lang: str, kind: str, doc: dict, record: 
     if showing and not (checked == "ok" and reviewed == "ok"):
         out["previous"] = previous_of(showing, kind)
     save(data_dir, lang, doc["sha256"], out)
+    clear_failed_tries(data_dir, lang, doc["sha256"])
     return out
 
 
@@ -1009,6 +1104,9 @@ def make(client, config: dict, data_dir: Path, lang: str, kind: str, meeting: di
                                   start["wrong"] or "", lambda response, usage: answered.append((response, usage)),
                                   town_names(config, data_dir, lang))
     except Exception:
+        if answered:
+            # Paid for, though nothing is saved: counted against ATTEMPTS (tried_out()).
+            record_failed_try(data_dir, lang, doc["sha256"], tries_as(config, lang, record, kind))
         if answered and log:
             response, usage = answered[0]
             log.request(response, "failed", cost(usage, settings(config)), doc=doc["sha256"], lang=lang,
@@ -1210,7 +1308,7 @@ def batch_request(config: dict, data_dir: Path, lang: str, kind: str, meeting: d
                 "prices": {k: rsettings[k] for k in ("input_price", "output_price")}}
     start = attempt(data_dir, config, lang, kind, doc, record)
     tsettings = settings(config)
-    return {"type": "translation", "model": tsettings["model"],
+    return {"type": "translation", "model": tsettings["model"], "tries_as": tries_as(config, lang, record, kind),
             "prices": {k: tsettings[k] for k in ("input_price", "output_price")},
             "params": translation_params(config, lang, kind, record, meeting, before if start["wrong"] else None,
                                          start["wrong"] or "", town_names(config, data_dir, lang))}
@@ -1238,13 +1336,19 @@ def collected(config: dict, data_dir: Path, entry: dict, record: dict, kind: str
     """Save what a batch made for a summary's translation (entry: what batch_request() gave, as the batch's
     file keeps it; message: the batch's response): a translation, checked and saved WAITING for its review
     (or failing the check), or a translation's review. Returns the saved record and the response's tokens;
-    StoppedEarly for a translation that didn't finish, which isn't saved."""
+    StoppedEarly for a translation that didn't finish, which isn't saved, but is counted against ATTEMPTS
+    (record_failed_try()), as one whose answer can't be read is."""
     lang = entry["lang"]
     terms = glossary.entries(config)
     if entry["type"] == "review":
         before = saved(data_dir, lang, doc["sha256"])
         return reviewed_again(data_dir, lang, kind, doc, record, before, review_found(message), now), usage_of(message)
-    result, usage = translation_result(message)
+    try:
+        result, usage = translation_result(message)
+    except Exception:
+        # Counted as it was asked when the batch was sent.
+        record_failed_try(data_dir, lang, doc["sha256"], entry.get("tries_as") or tries_as(config, lang, record, kind))
+        raise
     source = english(record, kind)
     start = attempt(data_dir, config, lang, kind, doc, record)
     checked = check(source, result, kind, lang, town_words(data_dir), terms)
@@ -1353,19 +1457,53 @@ def check_text(en: str, tr) -> str:
     return "ok"
 
 
+def drafted(response, n: int) -> tuple[list, str]:
+    """A batch's drafts, and why they can't be used ("" if they can): it stopped early, its answer can't be
+    read, or it has a number of drafts other than n, the batch's texts."""
+    if response.stop_reason != "end_turn":
+        return [], f"stopped early ({response.stop_reason})"
+    try:
+        out = json.loads(next(b.text for b in response.content if b.type == "text")).get("translations") or []
+    except (StopIteration, ValueError, AttributeError) as e:
+        return [], f"its answer couldn't be read ({e.__class__.__name__})"
+    if len(out) != n:
+        return [], f"{len(out)} drafts for {n} texts"
+    return out, ""
+
+
+def save_draft(saved: dict, en: str, tr, checked: str, model: str, at: str) -> None:
+    """Keep a text's draft in saved (saved_drafts()), with what its check found, as another try of the draft
+    before it, made with the same model, unless that's to be made again (draft_to_remake()). A draft that
+    fails leaves the one it replaces shown, if that one passed."""
+    before = saved["drafts"].get(en)
+    again = before and not draft_to_remake(before) and before.get("model") == model
+    attempts = before.get("attempts", 1) + 1 if again else 1
+    saved["drafts"][en] = {"text": tr, "check": checked, "model": model,
+                           "prompt_version": NAMES_VERSION, "attempts": attempts, "generated_at": at}
+    showing = draft_shown(en, before) if before else None
+    if checked != "ok" and showing:
+        saved["drafts"][en]["previous"] = {k: v for k, v in showing.items() if k != "previous"}
+
+
+def draft_failed(saved: dict, en: str, why: str, model: str, at: str) -> None:
+    """Keep a try of a text's draft that was paid for though no draft could be read from it (drafted())."""
+    save_draft(saved, en, None, f"failed: {why}", model, at)
+
+
 def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str], now: datetime, cost,
-                allowance: float | None = None, log=None) -> tuple[int, float]:
+                allowance: float | None = None, log=None, errors: list[str] | None = None) -> tuple[int, float]:
     """Draft the texts (a town's own text and names with no translation yet, and those to draft again:
     drafts_to_remake()), check each, and save them in data/strings/<language>.json.
     Stops before a batch once allowance (dollars) is spent. Returns how many were drafted and what
     they cost. log: the month's cost log, which gets each request, a batch's drafts and their review,
-    as it's answered."""
+    as it's answered. errors: the run's, which get a batch whose drafts couldn't be used."""
     tsettings = settings(config)
     saved = saved_drafts(data_dir, lang)
     done, spent = 0, 0.0
-    # A text whose drafts failed ATTEMPTS times is left in English, not paid for every run.
+    # A text whose drafts failed ATTEMPTS times with this model is left in English, not paid for every run.
     texts = [t for t in dict.fromkeys(texts) if not (
-        t in saved["drafts"] and not draft_to_remake(saved["drafts"][t]) and saved["drafts"][t].get("attempts", 1) >= ATTEMPTS)]
+        t in saved["drafts"] and not draft_to_remake(saved["drafts"][t]) and saved["drafts"][t].get("attempts", 1) >= ATTEMPTS
+        and saved["drafts"][t].get("model") == tsettings["model"])]
     for start in range(0, len(texts), NAMES_BATCH):
         if allowance is not None and spent >= allowance:
             break
@@ -1390,10 +1528,14 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
         spent += paid
         at = now.isoformat(timespec="seconds")
         saved["batches"].append({"generated_at": at, "texts": len(batch)})
-        result = json.loads(next(b.text for b in response.content if b.type == "text")) if response.stop_reason == "end_turn" else {}
-        out = result.get("translations") or []
-        if len(out) != len(batch):
-            # Misaligned, so none can be trusted; the next run tries again.
+        out, why = drafted(response, len(batch))
+        if why:
+            # Stopped early, unreadable, or misaligned, so none can be trusted: each text's try is counted
+            # (a text is left in English after ATTEMPTS), the draft it replaces shown meanwhile.
+            for en in batch:
+                draft_failed(saved, en, why, tsettings["model"], at)
+            if errors is not None:
+                errors.append(f"{lang} drafts of {len(batch)} of the town's texts: {why}; each counted as a try")
             continue
         checks = [check_text(en, tr) for en, tr in zip(batch, out)]
         # The AI reviews the ones that pass, which also catches a batch shifted by one.
@@ -1403,14 +1545,7 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
         for i, (en, tr, checked) in enumerate(zip(batch, out, checks)):
             if checked == "ok" and (UNREVIEWED in problems or str(i) in problems):
                 checked = f"review: {problems.get(str(i)) or problems[UNREVIEWED]}"
-            before = saved["drafts"].get(en)
-            attempts = before.get("attempts", 1) + 1 if before and not draft_to_remake(before) else 1
-            saved["drafts"][en] = {"text": tr, "check": checked, "model": tsettings["model"],
-                                   "prompt_version": NAMES_VERSION, "attempts": attempts, "generated_at": at}
-            # A draft that fails leaves the one it replaces shown, if that one passed.
-            showing = draft_shown(en, before) if before else None
-            if checked != "ok" and showing:
-                saved["drafts"][en]["previous"] = {k: v for k, v in showing.items() if k != "previous"}
+            save_draft(saved, en, tr, checked, tsettings["model"], at)
             done += 1
     if done or saved["batches"]:
         file = strings_path(data_dir, lang)
@@ -1435,6 +1570,8 @@ def review(config: dict, data_dir: Path, lang: str) -> str:
         if en in own:
             continue
         shown = draft_shown(en, d)
+        if not (shown or d).get("text"):
+            continue
         line = f"{toml_string(en)} = {toml_string((shown or d)['text'])}"
         lines.append(line if shown else f"# {line}  # {d.get('check')}")
     return "\n".join(lines) + "\n"

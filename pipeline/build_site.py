@@ -820,11 +820,13 @@ def from_agenda(m: dict) -> None:
         m["from_agenda"] = True
 
 
-def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None, terms: list[dict] = ()) -> dict | None:
+def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None, terms: list[dict] = (),
+                translation_how: str | None = None) -> dict | None:
     """A summary as the language being built shows it: its translation, when one passed the
     checks (pipeline/translate.py; terms: the town's glossary, whose terms it must write as given),
     or the English, marked "english" for the page to say so: True while it waits to be translated,
-    "failed" for a translation that didn't pass the checks."""
+    "failed" for a translation that didn't pass the checks, or whose tries were spent (translation_how: how
+    the town's translations are asked for, translate.asked_how())."""
     lang = i18n.language()
     if not record or lang == "en":
         return record
@@ -837,7 +839,8 @@ def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None
         if translated.get("decision_titles"):
             shown["decision_titles"] = translated["decision_titles"]
         return shown
-    return {**record, "english": "failed" if translate.failed(data_dir, lang, doc["sha256"], record, kind, terms) else True}
+    failed = translate.failed(data_dir, lang, doc["sha256"], record, kind, terms, translation_how)
+    return {**record, "english": "failed" if failed else True}
 
 
 def english_attr(record: dict | None) -> Markup:
@@ -1196,7 +1199,7 @@ LISTED_AHEAD_DAYS = 30
 
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
-                  vote_members=None) -> dict:
+                  vote_members=None, translation_how: str | None = None) -> dict:
     """The town's meetings, for its pages. vote_members, for a town that shows roll call votes ([votes] show):
     the members of the body whose meetings these are, by its English name (votes.members_for), the roll calls
     read from its minutes are checked against."""
@@ -1292,13 +1295,13 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
                                   for kind, key in SUMMARY_KINDS.items())
         english = {"preview": factcheck.shown(pv_raw, pv_raw, "agenda"),
                    "minutes_summary": factcheck.shown(ms_raw, ms_raw, "minutes"), "body": m["body"]}
-        m["preview"] = factcheck.shown(in_language(data_dir, pv_raw, "agenda", m["agenda"], terms or ()), pv_raw, "agenda")
-        m["minutes_summary"] = factcheck.shown(in_language(data_dir, ms_raw, "minutes", m["minutes_doc"], terms or ()),
+        m["preview"] = factcheck.shown(in_language(data_dir, pv_raw, "agenda", m["agenda"], terms or (), translation_how), pv_raw, "agenda")
+        m["minutes_summary"] = factcheck.shown(in_language(data_dir, ms_raw, "minutes", m["minutes_doc"], terms or (), translation_how),
                                                ms_raw, "minutes")
         # The recording's summary is shown whole until the minutes' is, then only what was discussed, without what the
         # minutes contradict (factcheck.beside_minutes()).
         rs_checked = factcheck.beside_minutes(rs_raw, ms_raw)
-        m["recording_summary"] = factcheck.shown(in_language(data_dir, rs_raw, "recording", m["transcript_doc"], terms or ()),
+        m["recording_summary"] = factcheck.shown(in_language(data_dir, rs_raw, "recording", m["transcript_doc"], terms or (), translation_how),
                                                  rs_checked, "recording")
         english["recording_summary"] = factcheck.shown(rs_raw, rs_checked, "recording")
         ms_en, ms = english["minutes_summary"], m["minutes_summary"]
@@ -1807,7 +1810,8 @@ def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime) ->
         localize_config(config, tr)
         meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"),
                                  glossary.shown(config, lang, tr), config.get("meetings", {}).get("corrections", []),
-                                 config.get("summaries", {}).get("withheld", []), config["town"]["name"])
+                                 config.get("summaries", {}).get("withheld", []), config["town"]["name"],
+                                 translation_how=translate.asked_how(config))
         for m in meetings["all"]:
             tr.board(m["body"])
         for b in meetings["boards"]:
@@ -2102,7 +2106,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     vote_members = (lambda body: votes.members_for(english_config, body)) if votes.show(english_config) else None
     meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"), terms,
                              config.get("meetings", {}).get("corrections", []),
-                             config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members)
+                             config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members,
+                             translate.asked_how(english_config))
     # A board's name alone in this language, for its pages' titles (the pages show its English name too),
     # unless another board's is the same: then with its English name after it, as elsewhere.
     alone = defaultdict(set)

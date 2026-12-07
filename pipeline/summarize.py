@@ -1177,6 +1177,7 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
                       for i, (kind, meeting, doc, _) in enumerate(queued)] + [
             {"custom_id": f"tr-{i}", "type": request["type"], "lang": lang, "kind": kind, "older": doc["sha256"] in older,
              "source_hash": translate.source_hash(record, kind), "model": request["model"], "prices": request["prices"],
+             **({"tries_as": request["tries_as"]} if "tries_as" in request else {}),
              "meeting": {k: meeting[k] for k in ("title", "date", "body") if k in meeting},
              "doc": {k: doc[k] for k in ("id", "sha256") if k in doc}}
             for i, (kind, meeting, doc, record, lang, request) in enumerate(translations)],
@@ -1352,8 +1353,9 @@ def collect_translations(config: dict, data_dir: Path, pending: dict, results: d
         kind, meeting, doc, record = found
         try:
             translate.collected(config, data_dir, entry, record, kind, meeting, doc, result.message, now)
-        except Exception as e:  # cut off (StoppedEarly), or an answer that can't be read: made again later
-            failed(str(e))
+        except Exception as e:  # cut off (StoppedEarly), or an answer that can't be read: counted as a try
+            failed(str(e) + translate.given_up(data_dir, lang, sha, record, kind, translate.glossary.entries(config),
+                                               (entry.get("tries_as") or {}).get("how")))
             continue
         if log.add(what, key, paid, doc=sha, lang=lang, model=entry["model"], usage=usage):
             out["paid"] += paid
@@ -1524,7 +1526,7 @@ class SummaryRun:
                     # without them a page shows English.
                     left = None if self.allowance is None else max(self.allowance - self.spent, DRAFT_FLOOR)
                     count, paid = translate.draft_texts(self.client, self.config, self.data_dir, lang, texts, self.now,
-                                                        cost, left, self.log)
+                                                        cost, left, self.log, self.errors)
                     self.drafted_texts += count
                     self.spent += paid
             except Exception as e:
@@ -1666,6 +1668,7 @@ class SummaryRun:
             return
         # The town's glossary, whose terms each translation writes as it gives them (pipeline/glossary.py).
         terms = glossary.entries(self.config)
+        how = translate.asked_how(self.config)
         # Documents that wait in a batch not collected, and, when translations go in a batch, those whose
         # summary is to be made again (in this batch, or a later one): their translations wait for them.
         held = self.waiting | (self.resummarized if self.batching_translations else set())
@@ -1675,7 +1678,7 @@ class SummaryRun:
             for lang in langs:
                 if (doc["sha256"], lang) in self.queued_translation_keys:
                     continue
-                if translate.current(self.data_dir, lang, doc["sha256"], record, kind, terms):
+                if translate.done(self.data_dir, lang, doc["sha256"], record, kind, terms, how):
                     continue
                 if self.over_budget(older=not only_new):
                     self.stopped = self.stopped or "translations wait: this run's budget for them is spent"
@@ -1700,15 +1703,17 @@ class SummaryRun:
                     _, paid = translate.make(self.client, self.config, self.data_dir, lang, kind, meeting, doc, record,
                                              self.now, cost, self.log)
                 except StoppedEarly as e:
-                    # Logged as failed by make().
+                    # Logged as failed by make(), and counted as a try.
                     paid = cost(e.usage, tsettings)
                     self.failed += 1
-                    self.errors.append(f"{lang} translation of {kind} {doc['id']}: {e}")
+                    self.errors.append(f"{lang} translation of {kind} {doc['id']}: {e}"
+                                       + translate.given_up(self.data_dir, lang, doc["sha256"], record, kind, terms, how))
                 except Exception as e:
                     self.failed += 1
                     if self.out_of_credit(e):
                         return
-                    self.errors.append(f"{lang} translation of {kind} {doc['id']}: {e}")
+                    self.errors.append(f"{lang} translation of {kind} {doc['id']}: {e}"
+                                       + translate.given_up(self.data_dir, lang, doc["sha256"], record, kind, terms, how))
                     continue
                 else:
                     self.translated += 1
