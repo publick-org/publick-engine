@@ -23,7 +23,7 @@ its meeting platforms, and enough of each prompt version, scan, and result (fail
 the kind of problem that failed it), filled up to about ENTRIES decisions and agenda items;
 recordings' summaries, each with its whole transcript, only those in HARD_CASES. The
 check is given the words a town's run gives it: the lowercase words of every town's summaries
-(translate.town_words()), saved with the sample. add adds summaries to the sample, as the network
+(translate.network_words(), the network's list town_words() reads), saved with the sample. add adds summaries to the sample, as the network
 has them now, and leaves the rest of it as it is. Nothing is sent to a model.
 """
 
@@ -220,9 +220,8 @@ def build(network: Path, resample: bool, get=download) -> dict:
         if gone:
             print("No longer in the network (left out): " + ", ".join(f"{t} {s[:12]}" for t, s in gone), file=sys.stderr)
         chosen = [by_key[k] for k in keys if k in by_key]
-    # Any town's words are every town's, in a network.
-    town = next(t for t in sorted((network / "towns").iterdir()) if (t / "data" / "summaries").is_dir())
-    return {"about": ABOUT, "words": sorted(translate.town_words(town / "data")), "items": fetched(chosen, get)}
+    # Every town's words, as the network's list has them.
+    return {"about": ABOUT, "words": sorted(translate.network_words(network)[0]), "items": fetched(chosen, get)}
 
 
 ABOUT = ("Summaries from the network's towns with their PDFs' page text, or their recordings' transcripts, for "

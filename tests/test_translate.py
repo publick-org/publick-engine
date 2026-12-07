@@ -923,10 +923,9 @@ def summaries_of(root, town, text):
 def test_a_town_s_ordinary_words_are_whole_words_its_own_and_the_network_s(tmp_path):
     """"Bryan" doesn't make "ryan" an ordinary word, so a Ryan is still checked; a word another town of the
     network writes in lowercase is ordinary everywhere, once the network's list has it."""
-    a = summaries_of(tmp_path, "a-ma", "Bryan Lee spoke about wastewater.")
+    summaries_of(tmp_path, "a-ma", "Bryan Lee spoke about wastewater.")
     b = summaries_of(tmp_path, "b-ma", "Ryan spoke.")
     assert "wastewater" not in translate.town_words(b)
-    assert translate.write_town_words(a) and translate.write_town_words(b)
     assert translate.write_network_words(tmp_path) == {"towns": 2, "words": 3, "changed": True}
     translate.town_words.cache_clear()
     words = translate.town_words(b)
@@ -954,14 +953,18 @@ def test_a_town_s_words_are_the_same_whichever_towns_are_beside_it(tmp_path):
 
 def test_words_files_are_written_only_when_their_words_change(tmp_path):
     """A town's words file and the network's change only with their words, so they make no data commit a day
-    nothing new is said; the network's joins every town's file, and a town without one adds nothing."""
+    nothing new is said. The network's joins every town's file; a town that hasn't written one gives its
+    summaries' words where they're checked out (a whole network's repository), and nothing where they aren't
+    (the daily run's checkout of the files alone)."""
     a = summaries_of(tmp_path, "a-ma", "The wastewater and pickleball.")
-    summaries_of(tmp_path, "b-ma", "Nothing written yet.")
+    b = summaries_of(tmp_path, "b-ma", "Nothing written yet.")
     assert translate.write_town_words(a) and not translate.write_town_words(a)
     assert (a / "words.txt").read_text().splitlines() == [translate.WORDS_HEADER.strip(), "and", "pickleball", "wastewater"]
-    assert translate.write_network_words(tmp_path) == {"towns": 1, "words": 3, "changed": True}
+    assert translate.write_network_words(tmp_path) == {"towns": 2, "words": 5, "changed": True}
     assert translate.write_network_words(tmp_path)["changed"] is False
-    assert translate.read_words(tmp_path / translate.NETWORK_WORDS) == {"and", "pickleball", "wastewater"}
+    assert translate.read_words(tmp_path / translate.NETWORK_WORDS) == {"and", "pickleball", "wastewater", "written", "yet"}
+    shutil.rmtree(b / "summaries")
+    assert translate.write_network_words(tmp_path) == {"towns": 1, "words": 3, "changed": True}
     # A town of its own has no network list: its own words alone.
     alone = tmp_path / "alone" / "data"
     (alone / "summaries").mkdir(parents=True)

@@ -65,7 +65,7 @@ pipeline/states/ma/statewide.py); each town's steps read their rows from there. 
 state's statewide checks that keep failing are listed by behind.
 
 words joins every town's ordinary words (towns/*/data/words.txt, which each
-town's summary step writes) into the network's, defaults/words.txt, once a day
+town's summary step writes) into the network's, states/words.txt, once a day
 before the towns run: every town's translation and fact checks read that one
 file beside their own summaries, never another town's (translate.town_words()).
 
@@ -1365,7 +1365,7 @@ def main() -> int:
     st = sub.add_parser("states")
     st.add_argument("--root", type=Path, default=Path.cwd())
     wd = sub.add_parser("words", help="join every town's ordinary words (towns/*/data/words.txt) into the network's "
-                                      "(defaults/words.txt), which every town's checks read")
+                                      "(states/words.txt), which every town's checks read")
     wd.add_argument("--root", type=Path, default=Path.cwd())
     m = sub.add_parser("budget")
     m.add_argument("--root", type=Path, default=Path.cwd())

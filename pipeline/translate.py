@@ -97,6 +97,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from pipeline import cost_log, glossary
+from pipeline.config import network_dir
 from pipeline.files import write_atomic
 
 # The translation prompt's version, saved with each translation. Raise it when the prompt changes
@@ -423,16 +424,18 @@ WEEKDAYS_MONTHS = {"monday", "tuesday", "wednesday", "thursday", "friday", "satu
 
 
 # A town's own ordinary words (own_words()), data/words.txt, which its summary step writes (write_town_words()); and
-# the network's, every town's joined once a day (write_network_words()), defaults/words.txt, which every town reads.
+# the network's, every town's joined once a day (write_network_words()), states/words.txt, which every town reads: in
+# states/, the network's shared data, which its daily run commits before the towns and every town's job checks out.
 TOWN_WORDS = "words.txt"
-NETWORK_WORDS = Path("defaults") / "words.txt"
+NETWORK_WORDS = Path("states") / "words.txt"
 WORDS_HEADER = "# Ordinary words, one a line: written by pipeline.translate (town_words()); not edited by hand.\n"
 
 
 def network_words_file(data_dir: Path) -> Path | None:
-    """Where a town in a network (towns/<town>/data) finds the network's ordinary words; None for a town of its own."""
-    towns = data_dir.parent.parent
-    return towns.parent / NETWORK_WORDS if towns.name == "towns" else None
+    """Where a town in a network (towns/<town>/data, or a copy of it with PUBLICK_NETWORK_DIR) finds the network's
+    ordinary words; None for a town of its own."""
+    network = network_dir(data_dir.parent)
+    return network / NETWORK_WORDS if network else None
 
 
 def read_words(path: Path | None) -> set[str]:
@@ -477,15 +480,28 @@ def write_town_words(data_dir: Path) -> bool:
     return write_words(data_dir / TOWN_WORDS, own_words(data_dir))
 
 
-def write_network_words(root: Path) -> dict:
-    """Join every town's words file (towns/*/data/words.txt) into the network's (NETWORK_WORDS): once a day,
-    before the towns run, so every town's checks that day read the same words. A town that has never written
-    its file adds nothing until it does."""
-    files = sorted((root / "towns").glob(f"*/data/{TOWN_WORDS}"))
+def network_words(root: Path) -> tuple[set[str], int]:
+    """Every town's ordinary words, and how many towns gave them: each town's words file (towns/*/data/words.txt),
+    or, for a town that hasn't written one, its summaries' words where they're checked out (a whole network's
+    repository has them; the daily run's checkout has only the files)."""
     words: set[str] = set()
-    for path in files:
-        words |= read_words(path)
-    return {"towns": len(files), "words": len(words), "changed": write_words(root / NETWORK_WORDS, words)}
+    towns = 0
+    for data_dir in sorted(p / "data" for p in (root / "towns").iterdir() if (p / "data").is_dir()):
+        if (data_dir / TOWN_WORDS).is_file():
+            words |= read_words(data_dir / TOWN_WORDS)
+        elif (data_dir / "summaries").is_dir():
+            words |= own_words(data_dir)
+        else:
+            continue
+        towns += 1
+    return words, towns
+
+
+def write_network_words(root: Path) -> dict:
+    """Join every town's words (network_words()) into the network's file (NETWORK_WORDS): once a day, before the
+    towns run, so every town's checks that day read the same words."""
+    words, towns = network_words(root)
+    return {"towns": towns, "words": len(words), "changed": write_words(root / NETWORK_WORDS, words)}
 
 
 def summary_words(record: dict) -> set[str]:
