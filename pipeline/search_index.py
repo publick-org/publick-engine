@@ -130,7 +130,6 @@ class _Service(PagefindService):
             for future in self._responses.values():
                 if not future.done():
                     future.set_exception(error)
-            raise
 
 
 async def _write(site_dir: Path, records: list[dict]) -> None:
