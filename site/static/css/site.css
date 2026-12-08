@@ -680,6 +680,12 @@ main .ward-list > li + li { margin-top: 0; }
 .notice h3 { margin: 0 0 0.25rem; color: var(--accent); }
 .notice .plain-list { margin: 0.4rem 0 0; }
 .notice > p { margin: 0 0 0.3rem; }
+/* An upcoming meeting's public hearings, under its date (speak_line.html): body text on white, and the lead-in in the
+   accent on white, as the flags show it. Not on the light gray (--soft), where some towns' accents fall under 4.5:1. */
+.speak-line { margin: 0.75rem 0 1rem; padding: 0.6rem 0.9rem; border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  background: var(--bg); color: var(--ink); }
+.speak-line strong { color: var(--accent); }
+.speak-line a { display: inline-block; margin-top: 0.2rem; }
 
 /* ---- Email alerts on the street lookup (static/js/streets.js): "Email me about [#] Commercial Street" ---- */
 .follow-form { margin: 1.5rem 0 0; }

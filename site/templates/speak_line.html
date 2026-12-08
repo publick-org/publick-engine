@@ -1,0 +1,31 @@
+{# The line under an upcoming meeting's date and buttons, for one whose agenda holds a public hearing
+   (build_site.has_public_hearing()): that a resident can speak there, the hearings it holds (m.hearing_names,
+   pipeline/hearings.py), and a link down to "How to take part". The page's agenda comes before that section, and can
+   run to screens of items, so it's said here first. Held meetings never show it: nothing comes between their date and
+   the decisions.
+
+   It names two hearings at most, or else the first and how many more, so it stays a few words on a phone.
+   `deadline`, a sentence saying when written comment is due, goes at its end where one is known. #}
+{% macro speak_line(m, english=false, deadline=none) -%}
+{% set names = m.hearing_names or [] %}
+{% macro name(text) %}<span{% if english %} lang="en"{% endif %}>{{ text }}</span>{% endmacro %}
+{% set text %}
+  <strong>{{ _("You can speak at this meeting.") }}</strong>
+  {% if names | length > 2 %}
+  {# Translators: %(hearing)s names a public hearing on a meeting's agenda, such as "Wheeler Street parking"; %(count)s is how many more the agenda holds. #}
+  {% trans count=names | length - 1, hearing=name(names[0]) %}Public hearings on {{ hearing }} and {{ count }} more.{% pluralize %}Public hearings on {{ hearing }} and {{ count }} more.{% endtrans %}
+  {% elif names | length == 2 %}
+  {# Translators: %(first)s and %(second)s name public hearings on a meeting's agenda, such as "Wheeler Street parking" and "Community Preservation Committee terms". #}
+  {% trans first=name(names[0]), second=name(names[1]) %}Public hearings on {{ first }} and {{ second }}.{% endtrans %}
+  {% elif names %}
+  {# Translators: %(hearing)s names a public hearing on a meeting's agenda, such as "Wheeler Street parking". #}
+  {% trans hearing=name(names[0]) %}A public hearing on {{ hearing }}.{% endtrans %}
+  {% else %}
+  {{ _("Its agenda includes a public hearing.") }}
+  {% endif %}
+  {% if deadline %}{{ deadline }}{% endif %}
+  <br><a href="#take-part">{{ _("How to take part") }}</a>
+{% endset %}
+{#- A name cut short ends in "…", which the sentence's own full stop would follow. #}
+<p class="speak-line">{{ text | replace("….", "…") }}</p>
+{%- endmacro %}
