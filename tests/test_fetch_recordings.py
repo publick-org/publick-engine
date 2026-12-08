@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import TZ
+from fakes import FIXTURES, FakeResponse
 
-from pipeline import fetch_recordings, listings, recordings, transcribe
+from pipeline import civicclerk, fetch_meetings, fetch_recordings, listings, recordings, transcribe, youtube
 from pipeline.config import load_config
 
 NOW = datetime(2026, 10, 29, 6, 0, tzinfo=TZ)
@@ -418,7 +419,6 @@ def test_without_its_key_a_youtube_video_waits(config, data_dir, monkeypatch):
 
 
 def test_youtube_videos_linked_from_the_meetings_are_matched_through_their_listing(config, data_dir, monkeypatch):
-    from pipeline import youtube
     monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
@@ -681,7 +681,6 @@ def test_the_main_boards_meetings_are_transcribed_first(config, data_dir, monkey
 
 
 def test_youtube_videos_linked_from_every_boards_meetings(config, data_dir, monkeypatch):
-    from pipeline import youtube
     monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
@@ -840,3 +839,130 @@ def test_parts_of_a_source_with_a_part_never_ready_come_after_a_whole_recording(
     part2 = {"id": "youtube-2", "platform": "youtube", "found_at": "2026-10-27T06:00", "source": 1, "part": 2}
     whole = {"id": "youtube-3", "platform": "youtube", "found_at": "2026-10-28T06:00", "source": 2}
     assert recordings.chosen([part1, part2, whole]) == [whole]
+
+
+# ---- A video its listing links now, read by the recordings run ----------------------------------------------
+
+NASHUA_API = "https://nashuanh.api.civicclerk.com/v1"
+# The night of Nashua's Planning Board of 2026-12-03: its listings of the three days before, and that day's.
+LINKED_NOW = datetime(2026, 12, 4, 0, 23, tzinfo=TZ)
+LINKED_URL = civicclerk.events_url(NASHUA_API, datetime(2026, 12, 1).date(), datetime(2026, 12, 5).date(), linked=True)
+
+
+class FakeCivicClerk:
+    """Serves Nashua's events of 2026-12-01 to 12-04 that link their recording (as the API filtered them), or
+    fails as told."""
+
+    def __init__(self, error=None):
+        self.urls, self.error = [], error
+
+    def get(self, url):
+        self.urls.append(url)
+        if self.error:
+            raise self.error
+        assert url == LINKED_URL
+        data = json.loads((FIXTURES / "civicclerk_linked_events.json").read_text(encoding="utf-8"))
+        return SimpleNamespace(json=lambda: data)
+
+
+def civicclerk_listing(id_, body, date, **extra):
+    return {**meeting(f"civicclerk-{id_}", body, date), "source": "civicclerk", **extra}
+
+
+@pytest.fixture
+def nashua(config, tmp_path, monkeypatch):
+    """A town whose CivicClerk portal links each meeting's video, and whose recordings are those videos. Its
+    meetings as the daily run saved them, before the portal linked the videos of the 1st to the 3rd."""
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for table in ("ical_meetings", "schedule_meetings"):
+        config.pop(table, None)
+    config["meetings"] = {"civicclerk": {"api_url": NASHUA_API, "portal_url": "https://nashuanh.portal.civicclerk.com",
+                                         "since": "2026-01-01"}}
+    config["recordings"] = {"sources": [{"platform": "youtube", "boards": "listed"}]}
+    recordings.check(config)
+    monkeypatch.setattr(recordings, "platform", lambda name: youtube)
+    store = {m["id"]: m for m in [
+        civicclerk_listing("7506", "Committee on Infrastructure", "2026-12-01", start_time="19:00"),
+        civicclerk_listing("4630", "Finance Committee", "2026-12-02", start_time="19:00"),
+        civicclerk_listing("7511", "Planning Board", "2026-12-03", start_time="19:00"),
+        # Linked already: kept as saved.
+        civicclerk_listing("7512", "Homeless Services Gap Analysis Committee", "2026-12-03", video_id="saved"),
+        # Not linked (yet).
+        civicclerk_listing("7500", "Board of Assessors", "2026-12-03", start_time="09:00"),
+    ]}
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    return tmp_path
+
+
+def test_civicclerk_events_that_link_a_recording_are_asked_for_by_the_api():
+    assert LINKED_URL == (f"{NASHUA_API}/Events?$filter=startDateTime%20ge%202026-12-01%20and%20startDateTime%20lt"
+                          "%202026-12-05%20and%20externalMediaUrl%20ne%20null%20and%20externalMediaUrl%20ne%20%27%27"
+                          "&$orderby=startDateTime%20desc")
+    assert civicclerk.events_url(NASHUA_API, datetime(2026, 12, 1).date()) == (
+        f"{NASHUA_API}/Events?$filter=startDateTime%20ge%202026-12-01&$orderby=startDateTime")
+
+
+def test_a_video_its_listing_links_now_is_matched_before_the_daily_run_saves_it(config, nashua):
+    saved = (nashua / "meetings" / "meetings.json").read_text()
+    client = FakeCivicClerk()
+    status = fetch_recordings.run(config, client, nashua, now=LINKED_NOW, find_only=True)
+    # One request: the portal's linked events of the last three days.
+    assert client.urls == [LINKED_URL]
+    assert status["videos_linked"] == 3 and status["errors"] == []
+    kept = recordings.load(nashua)
+    assert {k: v["meeting"] for k, v in kept.items()} == {
+        "youtube-T0wJJCwzNfc": "civicclerk-7506", "youtube-mxJ8t41aNDk": "civicclerk-4630",
+        "youtube-8h6NzPhVbEU": "civicclerk-7511", "youtube-saved": "civicclerk-7512"}
+    # Read for the run, not saved: the daily run records them with the rest of each listing.
+    assert (nashua / "meetings" / "meetings.json").read_text() == saved
+
+
+def test_a_portal_that_fails_leaves_the_links_as_saved(config, nashua):
+    from pipeline.http import FetchError
+    client = FakeCivicClerk(error=FetchError("HTTP 503", 503))
+    status = fetch_recordings.run(config, client, nashua, now=LINKED_NOW, find_only=True)
+    assert status["videos_linked"] == 0 and status["errors"] == ["CivicClerk video links: HTTP 503"]
+    assert set(recordings.load(nashua)) == {"youtube-saved"}
+
+
+def test_links_are_read_only_for_a_town_whose_recordings_are_its_linked_videos(config, nashua, monkeypatch):
+    # Its videos listed from the station's channel instead: the portal isn't asked.
+    config["recordings"]["sources"] = [{"platform": "youtube", "channel": "UC" + "x" * 22, "boards": "listed"}]
+    assert not fetch_recordings.reads_links(config)
+    monkeypatch.setattr(fetch_recordings, "video_links", lambda *a: pytest.fail("the portal isn't asked"))
+    feed = b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+    client = SimpleNamespace(get=lambda url: FakeResponse(feed))
+    status = fetch_recordings.run(config, client, nashua, now=LINKED_NOW, find_only=True)
+    assert status["videos_linked"] == 0
+
+
+def test_a_calendar_that_cant_read_links_alone_makes_no_request(config):
+    # Gloucester's calendars (a CivicPlus feed and Agenda Center) read links only with the rest of each listing.
+    links, errors = fetch_meetings.video_links(config, SimpleNamespace(get=lambda url: pytest.fail(url)),
+                                               LINKED_NOW.date())
+    assert links == {} and errors == []
+
+
+def test_no_request_where_every_recent_meeting_has_its_video(config, nashua):
+    store = json.loads((nashua / "meetings" / "meetings.json").read_text())
+    for m in store.values():
+        m["video_id"] = m.get("video_id") or f"v{m['id']}"
+    (nashua / "meetings" / "meetings.json").write_text(json.dumps(store))
+    client = FakeCivicClerk()
+    status = fetch_recordings.run(config, client, nashua, now=LINKED_NOW, find_only=True)
+    assert client.urls == [] and status["videos_linked"] == 0
+
+
+def test_a_listing_put_together_under_another_record_is_left(config, nashua):
+    # The Planning Board's CivicClerk listing put together under an Agenda Center listing of the same meeting,
+    # whose record the meeting is: the daily run's link to it wouldn't reach the meeting either.
+    store = json.loads((nashua / "meetings" / "meetings.json").read_text())
+    store["ac-1"] = meeting("ac-1", "Planning Board", "2026-12-03", first_seen="2026-11-01T00:00:00-05:00")
+    store["civicclerk-7511"]["first_seen"] = "2026-11-02T00:00:00-05:00"
+    (nashua / "meetings" / "meetings.json").write_text(json.dumps(store))
+    meetings, moved = listings.read(nashua)
+    assert moved.get("civicclerk-7511") == "ac-1"
+    status = fetch_recordings.run(config, FakeCivicClerk(), nashua, now=LINKED_NOW, find_only=True)
+    assert status["videos_linked"] == 2 and "youtube-8h6NzPhVbEU" not in recordings.load(nashua)

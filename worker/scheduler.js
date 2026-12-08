@@ -26,9 +26,10 @@
 // each town on the queue for its consumer to send (digest.js), and if any
 // fails, opens an issue (or comments on the one open) saying which.
 //
-// On RECORDINGS_CRON it starts the network's recordings run (RECORDINGS_WORKFLOW,
-// recordings.yml), which finds, matches and transcribes the meetings' recordings
-// for the next morning's summaries. GitHub's own schedule for it, kept as the
+// On RECORDINGS_CRON (the network's var of that name, else the one here) it
+// starts the network's recordings run (RECORDINGS_WORKFLOW, recordings.yml),
+// which finds, matches and transcribes the meetings' recordings for their
+// summaries. GitHub's own schedule for it, kept as the
 // backup, started three of its first seven runs, 26 to 95 minutes late. A start
 // with nothing new to transcribe finds that and ends in minutes.
 //
@@ -45,7 +46,8 @@
 // Environment (the network repository's wrangler.scheduler.toml): GITHUB_TOKEN,
 // a secret (a fine-grained token for the network repository with Actions and
 // Issues read and write, and for the engine repository with Actions read and
-// write); REPOSITORY, WORKFLOW, BRANCH, and STATUS_URL; ALERT_ASSIGNEE, the
+// write); REPOSITORY, WORKFLOW, BRANCH, and STATUS_URL; RECORDINGS_CRON, the
+// recordings runs' cron, as written; ALERT_ASSIGNEE, the
 // account the issues are assigned to (a var or a secret; none, and they're
 // assigned to no one); ENGINE_REPOSITORY, RELEASE_WORKFLOW, ENGINE_WORKFLOW and RECORDINGS_WORKFLOW; and SITES, a
 // service binding to the Worker that serves the sites, which the status page
@@ -62,7 +64,8 @@ export const STALE_HOURS = 30;
 export const RELEASE_CRON = "20 8 * * *";
 export const ENGINE_CRON = "40 8 * * *";
 export const UPTIME_CRON = "50 * * * *";
-// The recordings runs: early morning Eastern, for the night's meetings, then through the day for the ones posted later.
+// The recordings runs' Cron Trigger: the network's RECORDINGS_CRON var (wrangler.scheduler.toml), which names
+// the one cron of its crons that starts them, so the network sets their times; this one where it has none.
 export const RECORDINGS_CRON = "23 5,7,9,13,17 * * *";
 export const ALERT_LABEL = "network stopped";
 export const DOWN_LABEL = "site down";
@@ -305,7 +308,7 @@ export async function onSchedule(controller, env) {
   if (controller.cron === UPTIME_CRON) {
     return watchSites(env, new Date(controller.scheduledTime));
   }
-  if (controller.cron === RECORDINGS_CRON) {
+  if (controller.cron === (env.RECORDINGS_CRON || RECORDINGS_CRON)) {
     return startWorkflow(env, env.REPOSITORY, env.RECORDINGS_WORKFLOW || "recordings.yml");
   }
   if (controller.cron === DIGEST_CRON) {

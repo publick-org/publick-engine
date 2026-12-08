@@ -4,6 +4,13 @@ See pipeline/recordings.py for the [recordings] table and what's kept, and
 pipeline/transcribe.py for how a recording is read and transcribed.
 
 Each run:
+0. Where a source's videos are those the town's meeting listings link
+   (youtube.from_meetings()), reads the links its listings of the last few
+   days give now, from each calendar that can read them alone
+   (fetch_meetings.video_links(), a request each): a video linked the night
+   of its meeting is matched in the next run, not after the next daily run
+   has saved it. They're given to the meetings that have none, for this run
+   only; meetings.json is the daily run's.
 1. Lists each source's recordings of meetings on or after [recordings] since,
    and at most max_age_days old, and matches each new one, and each one not
    yet matched, to its meeting.
@@ -41,7 +48,7 @@ from pipeline import coverage, listings, recording_meetings, recordings, transcr
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import save_json
+from pipeline.fetch_meetings import VIDEO_DAYS, save_json, video_links
 from pipeline.http import FetchError, PoliteClient
 
 MAX_TRIES = recordings.MAX_TRIES
@@ -153,6 +160,31 @@ def fits(recording: dict, meeting: dict | None) -> bool:
         recordings.same_board(name, recording.get("board", "")) for name in [meeting["body"], *meeting.get("body_names", [])])
 
 
+def reads_links(config: dict) -> bool:
+    """Whether a source of the town's recordings takes the videos its meeting listings link."""
+    return any(getattr(recordings.platform(source["platform"]), "from_meetings", lambda source: False)(source)
+               for source in config["recordings"]["sources"])
+
+
+def fresh_links(config: dict, client, meetings: dict, moved: dict, today: date) -> tuple[int, list[str]]:
+    """Give each meeting without a video the one its listing links now (fetch_meetings.video_links()), in
+    memory. Returns how many were given one, and the errors. No request where every meeting of those days
+    has its video. A listing put together under another's record (moved) is left: a meeting has its own
+    record's video (listings.combine()), so the daily run's link wouldn't reach it either."""
+    since = (today - timedelta(days=VIDEO_DAYS)).isoformat()
+    if not any(since <= m["date"] <= today.isoformat() and not m.get("video_id") and m.get("status") != "cancelled"
+               for m in meetings.values()):
+        return 0, []
+    links, errors = video_links(config, client, today)
+    given = 0
+    for listing, fields in links.items():
+        meeting = meetings.get(listing)
+        if meeting is not None and listing not in (moved or {}) and not meeting.get("video_id"):
+            meeting.update(fields)
+            given += 1
+    return given, errors
+
+
 def board_day(item: dict) -> tuple[str, str]:
     return " ".join(item["board"].lower().split()), item["date"]
 
@@ -257,8 +289,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     settings = config["recordings"]
     since = earliest(settings, now.date())
     meetings, moved = listings.read(data_dir)
+    linked, link_errors = fresh_links(config, client, meetings, moved, now.date()) if reads_links(config) else (0, [])
     store = recordings.load(data_dir)
     counts = find(config, client, store, meetings, moved, since, today, stamp)
+    counts["errors"] = link_errors + counts["errors"]
     recordings.save(data_dir, store)
 
     boards = main_boards(config)
@@ -302,6 +336,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     status = {
         "updated_at": stamp,
         "since": since,
+        # Meetings given the video their listing links now, before the daily run saves it (fresh_links()).
+        "videos_linked": linked,
         "recordings_listed": counts["listed"],
         "recordings_new": counts["new"],
         "recordings_matched": counts["matched"],
