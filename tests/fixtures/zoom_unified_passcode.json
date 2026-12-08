@@ -1,0 +1,19 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "middlePageInfo": {
+   "pageType": "verifyPasscode",
+   "operation": {
+    "action": {
+     "postApi": "/nws/recording/2.0/share/UNIFIED-RECORDING-ID/verify-passcode?pageType=web"
+    },
+    "back": {
+     "defBackUrl": "/recording"
+    }
+   },
+   "tmp": "applyAccess"
+  }
+ }
+}

@@ -43,6 +43,9 @@ AGENDA_LINK = re.compile(r'<a id="(\d{8})-(\d+)"[^>]*href="(/AgendaCenter/ViewFi
                          re.S)
 MINUTES_LINK = re.compile(r'href="(/AgendaCenter/ViewFile/Minutes/_\d{8}-\d+)(?:\?html=true)?"')
 POSTED = re.compile(r"Posted\s+(.*?\d{4}\s+\d{1,2}:\d{2}\s*[AP]M)", re.S)
+# The row's media cell: the links to its meeting's recordings (a video, a Zoom cloud recording's share).
+MEDIA = re.compile(r'<td\b[^>]*\bclass="[^"]*\bmedia\b[^"]*"[^>]*>(.*?)</td>', re.S)
+HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
 
 
 def search_url(base_url: str, start: date, end: date) -> str:
@@ -67,7 +70,8 @@ def posted_at(row: str) -> str | None:
 
 
 def parse_listing(page: str, base_url: str) -> list[dict]:
-    """Every row of an Agenda Center page, with the category it is listed under."""
+    """Every row of an Agenda Center page, with the category it is listed under, and the links in its
+    media cell (its meeting's recordings: pipeline/zoom.py reads a Zoom cloud recording's)."""
     base = base_url.rstrip("/")
     heads = list(CATEGORY.finditer(page))
     rows = []
@@ -83,6 +87,7 @@ def parse_listing(page: str, base_url: str) -> list[dict]:
             except ValueError:
                 continue
             minutes = MINUTES_LINK.search(row.group(1))
+            media = MEDIA.search(row.group(1))
             rows.append({
                 "category": text(head.group(2)),
                 "category_id": head.group(1),
@@ -92,6 +97,7 @@ def parse_listing(page: str, base_url: str) -> list[dict]:
                 "title": text(title),
                 "agenda_url": base + path,
                 "minutes_url": base + minutes.group(1) if minutes else None,
+                "media": [html.unescape(h) for h in HREF.findall(media.group(1))] if media else [],
             })
     return rows
 

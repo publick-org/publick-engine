@@ -1,0 +1,40 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "accessInfo": {
+   "accessId": "REDACTED"
+  },
+  "mediaInfo": {
+   "ownerName": "SB Zoom 2",
+   "mediaTopic": "Development Review Board Regular Meeting",
+   "mediaDuration": 6312,
+   "createdTimeStr": "Nov 3, 2026 06:37 PM Eastern Time (US and Canada)",
+   "createdTime": 1793749028000,
+   "playUrl": "https://ssrweb.zoom.us/REDACTED.mp4",
+   "mediaId": "REDACTED",
+   "playThumbnail": {
+    "thumbnailUrls": [
+     "https://ssrweb.zoom.us/REDACTED.jpg"
+    ],
+    "params": {
+     "intervalSec": 8,
+     "tileLength": 5,
+     "heightPixel": 120,
+     "widthPixel": 192
+    }
+   },
+   "multipleSourceInfo": {
+    "speakerWithShare": {
+     "playUrl": "https://ssrweb.zoom.us/REDACTED.mp4"
+    }
+   },
+   "audio": false
+  },
+  "mediaCdnFailover": {
+   "mediaCdnFailoverExpireTime": 0,
+   "getApi": "/nws/recording/2.0/share/UNIFIED-RECORDING-ID/cdn-failover?pageType=web"
+  }
+ }
+}

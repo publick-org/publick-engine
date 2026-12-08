@@ -1,0 +1,41 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "topic": {
+   "putApi": "/nws/recording/2.0/UNIFIED-RECORDING-ID/change-topic?pageType=web",
+   "value": "Development Review Board Regular Meeting",
+   "canEdit": false,
+   "showKmsIcon": false,
+   "kmsIconTips": "",
+   "maxLength": 200
+  },
+  "transcript": {
+   "getApi": "/nws/recording/2.0/share/UNIFIED-FILE-ID/transcript?pageType=web",
+   "putApi": "/nws/recording/2.0/UNIFIED-FILE-ID/transcript?pageType=web",
+   "getAttendeeApi": "/nws/recording/2.0/UNIFIED-RECORDING-ID/attendees-info?pageType=web",
+   "showUserInfo": true,
+   "enableZrSpeakNameTag": true,
+   "showEdit": false,
+   "editDisabled": false,
+   "editDisabledTips": "",
+   "transcriptByOtter": true,
+   "status": "failed",
+   "showHighlightBtn": false,
+   "highlightDisabled": false,
+   "putHighlightApi": "/nws/recording/2.0/UNIFIED-FILE-ID/transcript/highlight?pageType=web",
+   "exportDisabled": false,
+   "failed": {
+    "postApi": "",
+    "title": "No transcript available",
+    "description": "This video does not have an accompanying transcript.",
+    "imageForViewer": true
+   },
+   "hideUploadTranscript": true
+  },
+  "captions": {
+   "closedCaptionApi": "/nws/recording/2.0/share/UNIFIED-FILE-ID/play/vtt?type=cc&action=play&pageType=web"
+  }
+ }
+}
