@@ -654,3 +654,24 @@ def test_youtube_is_the_backup():
     assert recordings.chosen([yt, own]) == [own]
     # Once a meeting is transcribed, a recording found after it isn't.
     assert recordings.chosen([{**yt, "transcript": {"sha256": "x"}}, own])[0]["id"] == "youtube-1"
+
+
+def test_a_recording_whose_transcript_is_read_is_chosen_first():
+    telvue = {"id": "telvue-1", "platform": "telvue", "found_at": "2026-10-27T23:00", "source": 0}
+    zoom_ = {"id": "zoom-1", "platform": "zoom", "found_at": "2026-10-28T06:00", "source": 1}
+    yt = {"id": "youtube-1", "platform": "youtube", "found_at": "2026-10-27T22:00", "source": 2}
+    assert recordings.reads_transcript("zoom") and not recordings.reads_transcript("telvue")
+    # Found later, the Zoom recording, whose captions are the transcript, is the one transcribed.
+    assert recordings.chosen([telvue, zoom_, yt]) == [zoom_]
+    # A meeting already transcribed keeps its transcript.
+    assert recordings.chosen([{**telvue, "transcript": {"sha256": "x"}}, zoom_])[0]["id"] == "telvue-1"
+    # A backup platform still comes last, and one that can't be read isn't chosen.
+    assert recordings.chosen([yt, zoom_]) == [zoom_]
+    assert recordings.chosen([telvue, {**zoom_, "tries": recordings.MAX_TRIES}]) == [telvue]
+
+
+def test_a_read_transcripts_parts_are_each_chosen():
+    telvue = {"id": "telvue-1", "platform": "telvue", "found_at": "2026-10-27T23:00", "source": 0}
+    parts = [{"id": f"zoom-{n}", "platform": "zoom", "found_at": "2026-10-28T06:00", "source": 1, "part": n}
+             for n in (2, 1)]
+    assert [r["id"] for r in recordings.chosen([telvue, *parts])] == ["zoom-1", "zoom-2"]

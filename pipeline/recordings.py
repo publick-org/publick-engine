@@ -84,7 +84,8 @@ STATUS_FILE = "recordings_status.json"
 #   the platform has none for it yet;
 # - and, for a platform whose recordings can't be downloaded, transcript(client, source, recording): the
 #   transcript made some other way, and how, or None while it can't be made yet (pipeline/youtube.py), or
-#   read (pipeline/zoom.py, from captions); such a module may set LIKELY_SECONDS, the time one takes.
+#   read (pipeline/zoom.py, from captions); such a module may set LIKELY_SECONDS, the time one takes, and
+#   READS_TRANSCRIPT = True where its transcript is read rather than made (chosen() prefers it).
 PLATFORMS = {
     "telvue": "pipeline.telvue",
     "cablecast": "pipeline.cablecast",
@@ -449,14 +450,21 @@ def usable(recording: dict) -> bool:
             and (recording.get("seconds") or MIN_SECONDS) >= MIN_SECONDS)
 
 
+def reads_transcript(name: str) -> bool:
+    """Whether a platform's transcript is read (a Zoom recording's captions) rather than made from its audio:
+    its module's READS_TRANSCRIPT."""
+    return name in PLATFORMS and getattr(platform(name), "READS_TRANSCRIPT", False)
+
+
 def chosen(group: list[dict]) -> list[dict]:
     """Of one meeting's recordings, those its transcript is made from: the one it was transcribed from, or
-    else its first one found that can be read, not a backup platform's (BACKUP) unless no other has it; and
-    where that's one part of several ("Part 2"), every part from the same source, in order."""
+    else its first one found that can be read, one whose transcript is read (reads_transcript()) before one
+    whose transcript is made, and not a backup platform's (BACKUP) unless no other has it; and where that's
+    one part of several ("Part 2"), every part from the same source, in order."""
     group = sorted(group, key=lambda r: (r.get("found_at", ""), r["id"]))
     readable = [r for r in group if r.get("transcript") or usable(r)]
     done = [r for r in readable if r.get("transcript")]
-    own = [r for r in readable if r["platform"] not in BACKUP]
+    own = sorted((r for r in readable if r["platform"] not in BACKUP), key=lambda r: not reads_transcript(r["platform"]))
     first = (done or own or readable or [None])[0]
     if first is None:
         return []
