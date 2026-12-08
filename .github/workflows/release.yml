@@ -26,8 +26,8 @@
 # too, without a label: Markdown (such as the README), the tests, the
 # evaluation sets, the linter's settings, and what checks pull requests or
 # releases (the ci, evaluate, evaluate-label, public-check and release
-# workflows, dependabot.yml and public_check.py; UNRELEASED below). With
-# nothing left, nothing is released.
+# workflows, dependabot.yml, public_check.py and scripts/build_time.py;
+# UNRELEASED below). With nothing left, nothing is released.
 #
 # A release published by hand (Releases -> Draft a new release) still moves its
 # major tag.
@@ -71,7 +71,7 @@ jobs:
           BACKUP_HOUR: "8"
           # Files no town's run reads. A pull request that changes only these is left out of the release.
           UNRELEASED: >-
-            \.md$|^tests/|^evals/|^ruff\.toml$|^\.github/dependabot\.yml$|^\.github/public_check\.py$|^\.github/workflows/(ci|evaluate|evaluate-label|public-check|release)\.yml$
+            \.md$|^tests/|^evals/|^ruff\.toml$|^\.github/dependabot\.yml$|^\.github/public_check\.py$|^\.github/workflows/(ci|evaluate|evaluate-label|public-check|release)\.yml$|^\.github/scripts/build_time\.py$
         run: |
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             since="$(date -u -d "$BACKUP_HOUR hours ago" +%F)T$(printf '%02d' "$BACKUP_HOUR"):00:00Z"

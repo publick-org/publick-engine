@@ -69,3 +69,33 @@ jobs:
 
       - name: Town colors
         run: python -m pipeline.contrast .network
+
+  # A pull request that makes the site build much slower fails: the fixture town (tests/fixtures/build_time/, a trimmed
+  # copy of a large town's public data) is built with the pull request's engine and with its base's, alternating, in
+  # this one job, so the runner's speed is the same for both (.github/scripts/build_time.py).
+  build-time:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The merge of the pull request into its base; its first parent is the base it's measured against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check out the base's engine
+        run: git worktree add --detach .base HEAD^1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          # Its own cache: the test job's has the development requirements too.
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build time
+        run: python .github/scripts/build_time.py compare .base .
