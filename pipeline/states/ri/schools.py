@@ -43,7 +43,7 @@ from zoneinfo import ZoneInfo
 
 import openpyxl
 
-from pipeline.fetch_meetings import save_json
+from pipeline.files import save_json
 from pipeline.http import FetchError, PoliteClient
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on

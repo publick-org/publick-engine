@@ -12,7 +12,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeBoardBook, boardbook_package
 
 from pipeline import absences, boardbook, fetch_boardbook_meetings
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 from pipeline.http import FetchError
 
 NOW = datetime(2026, 11, 1, 7, 0, tzinfo=TZ)

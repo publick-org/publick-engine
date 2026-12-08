@@ -65,7 +65,8 @@ from pipeline import agenda_minutes, apptegy, linkpage
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_finalsite_meetings import update_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, merge, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import load_store, meetings_dir, merge, save_store, slugify, unique_slug
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting

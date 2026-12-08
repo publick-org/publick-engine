@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from pipeline import bucket_data, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.fetch_311 import load_store, refuse_empty, save_json, store_dir, tag_wards
-from pipeline.fetch_meetings import slugify
+from pipeline.meeting_store import slugify
 from pipeline.geo import PrecinctLookup
 from pipeline.http import FetchError
 from pipeline.i18n import N_

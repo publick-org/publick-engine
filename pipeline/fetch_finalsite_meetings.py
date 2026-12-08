@@ -53,9 +53,9 @@ from zoneinfo import ZoneInfo
 from pipeline import dates, finalsite
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import (
-    load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
-)
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 
@@ -131,8 +131,9 @@ def adopt_scheduled(store: dict, post: dict, info: dict) -> dict | None:
     return scheduled
 
 
-def download(client, url: str, settings: dict, stamp: str) -> tuple[dict, bytes]:
-    """A document's PDF and its record. Nothing is saved: the caller saves it if it's new."""
+def download(client, url: str, settings: dict) -> tuple[bytes, str, str, dict]:
+    """A document's PDF, its SHA-256, its id, and where it came from. Nothing is saved: the caller saves it if
+    it's new."""
     response = client.get(finalsite.download_url(url))
     content = response.content
     if not content.startswith(b"%PDF"):
@@ -140,19 +141,12 @@ def download(client, url: str, settings: dict, stamp: str) -> tuple[dict, bytes]
         raise FetchError(f"{url}: not a PDF")
     sha = hashlib.sha256(content).hexdigest()
     key = finalsite.file_key(url) or hashlib.sha256(url.encode()).hexdigest()[:16]
-    doc_id = f"{key}-{sha[:8]}"
-    return {
-        "id": doc_id,
+    return content, sha, f"{key}-{sha[:8]}", {
         "source_url": url,
         "posted_by": settings["source_name"],
         "posted_on": finalsite.posted_on(url, settings["source_name"]),
-        "file": f"{doc_id}.pdf",
         "original_filename": finalsite.original_filename(response.headers.get("content-disposition", "")),
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "fetched_at": stamp,
-    }, content
+    }
 
 
 def update_documents(client, meeting: dict, storage, settings: dict, today: str, recent: str, stamp: str,
@@ -171,19 +165,15 @@ def update_documents(client, meeting: dict, storage, settings: dict, today: str,
                 continue
             counts["checked"] += 1
         try:
-            doc, content = download(client, url, settings, stamp)
+            content, sha, doc_id, fields = download(client, url, settings)
         except FetchError as e:
             errors.append(str(e))
             continue
-        if latest and latest["sha256"] == doc["sha256"]:
+        if latest and latest["sha256"] == sha:
             continue
-        storage.put(field, doc["file"], content)
-        if latest:
-            record_change(meeting, kind, latest["id"], doc["id"], stamp)
-            counts["changed" if latest["source_url"] == url else "added"] += 1
-        else:
-            counts["added"] += 1
-        meeting.setdefault(field, []).append(doc)
+        doc = save_document(storage, field, doc_id, content, stamp, sha, **fields)
+        add_document(meeting, field, kind, doc, stamp)
+        counts["changed" if latest and latest["source_url"] == url else "added"] += 1
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

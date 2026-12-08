@@ -12,7 +12,7 @@ from fakes import FIXTURES, FakeResponse
 from test_agendacenter import COMMITTEES
 
 from pipeline import civicplus, fetch_meetings, new_town
-from pipeline.fetch_meetings import load_store, save_store
+from pipeline.meeting_store import load_store, save_store
 
 BASE = "https://www.cityofmalden.org"
 DAY_LIST = (FIXTURES / "civicplus_day_list_2026-11.html").read_text(encoding="utf-8")

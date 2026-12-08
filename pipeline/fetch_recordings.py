@@ -50,7 +50,8 @@ from pipeline.absences import NOT_HELD
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import VIDEO_DAYS, linked_recording, save_json, video_links
+from pipeline.fetch_meetings import VIDEO_DAYS, linked_recording, video_links
+from pipeline.files import save_json
 from pipeline.http import FetchError, PoliteClient
 
 MAX_TRIES = recordings.MAX_TRIES

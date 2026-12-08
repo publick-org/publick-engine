@@ -12,7 +12,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeDiligent
 
 from pipeline import absences, diligent, fetch_diligent_meetings
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 from pipeline.http import FetchError
 
 NOW = datetime(2026, 10, 15, 7, 0, tzinfo=TZ)

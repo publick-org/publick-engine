@@ -15,7 +15,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
 from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, linkpage
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 10, 12, 7, 0, tzinfo=TZ)
 DRIVE = "https://drive.google.com/file/d/{}/view?usp=sharing"

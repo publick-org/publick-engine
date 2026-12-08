@@ -7,7 +7,7 @@ import pytest
 from conftest import BUILT_AT, FETCHED_AT
 from fakes import FakeAnthropic, FakeCityClient
 
-from pipeline import bucket_data, build_site, documents, fetch_meetings, fetch_minutes, summarize
+from pipeline import bucket_data, build_site, documents, fetch_meetings, fetch_minutes, meeting_store, summarize
 from pipeline.config import load_config
 from pipeline.http import FetchError
 
@@ -94,7 +94,7 @@ def test_bucket_failure_leaves_the_agenda_to_retry(tmp_path, monkeypatch):
     config = with_storage(load_config("gloucester"))
     result = fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
     assert any("storage" in e for e in result["errors"])
-    store = fetch_meetings.load_store(tmp_path)
+    store = meeting_store.load_store(tmp_path)
     assert not any(m.get("agendas") for m in store.values())
 
 

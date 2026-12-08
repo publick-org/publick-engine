@@ -9,7 +9,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeManchester, FakeResponse
 from test_calendars import manchester
 
-from pipeline import civicclerk, fetch_meetings, fetch_minutes
+from pipeline import civicclerk, fetch_meetings, fetch_minutes, meeting_store
 from pipeline.config import load_config
 
 API = "https://manchesternh.api.civicclerk.com/v1"
@@ -130,7 +130,7 @@ def test_first_run_that_reads_notices_rereads_from_since(config, tmp_path):
     """With documents on too, meetings recorded before notices were told apart are read again from `since`, once."""
     config["meetings"]["civicclerk"]["since"] = "2026-06-01"
     fetch_meetings.run(config, FakeManchesterFiles(), tmp_path, now=AFTER)
-    path = fetch_meetings.meetings_dir(tmp_path) / "meetings.json"
+    path = meeting_store.meetings_dir(tmp_path) / "meetings.json"
     store = json.loads(path.read_text())
     for m in store.values():
         m.pop("notice_url", None)

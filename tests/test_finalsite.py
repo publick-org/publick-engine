@@ -8,8 +8,8 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeFinalsite, FakeResponse
 
-from pipeline import fetch_finalsite_meetings, fetch_meetings, fetch_minutes, finalsite
-from pipeline.fetch_meetings import load_store
+from pipeline import fetch_finalsite_meetings, fetch_meetings, fetch_minutes, finalsite, meeting_store
+from pipeline.meeting_store import load_store
 
 PAGE_URL = FakeFinalsite.PAGE_URL
 NOW = datetime(2026, 10, 1, 7, 0, tzinfo=TZ)
@@ -150,7 +150,7 @@ def test_download_addresses():
 
 
 def test_an_exported_doc_has_a_text_layer():
-    assert fetch_meetings.pdf_has_text((FIXTURES / "finalsite_doc.pdf").read_bytes()) is True
+    assert meeting_store.pdf_has_text((FIXTURES / "finalsite_doc.pdf").read_bytes()) is True
 
 
 # ---- Runs ---------------------------------------------------------------------------------

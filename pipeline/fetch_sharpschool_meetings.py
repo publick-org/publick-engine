@@ -37,7 +37,9 @@ from zoneinfo import ZoneInfo
 from pipeline import identity, sharpschool, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting
@@ -127,28 +129,14 @@ def save_minutes(client, meeting: dict, found: dict, storage, settings: dict, st
         latest.update(source_url=found["url"], posted=found["changed"])
         return
     doc_id = f"{sharpschool.SOURCE}-{sharpschool.posted_stamp(found['changed']) or 'undated'}-{sha[:8]}"
-    storage.put(field, f"{doc_id}.pdf", content)
-    doc = {
-        "id": doc_id,
-        "title": found["name"],
-        "source_url": found["url"],
-        "file": f"{doc_id}.pdf",
-        "original_filename": f"{found['name']}.{found['extension'] or 'pdf'}",
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "posted": found["changed"],
-        "posted_by": settings["source_name"],
-        "posted_on": f"the {settings['source_name']} website",
-        "fetched_at": stamp,
-        **({"converted_from": converted} if converted else {}),
-    }
-    if latest and not latest.get("from_page"):
-        record_change(meeting, "minutes" if field == "minutes" else "agenda", latest["id"], doc_id, stamp)
-        counts["changed"] += 1
-    else:
-        counts["added"] += 1
-    meeting.setdefault(field, []).append(doc)
+    doc = save_document(storage, field, doc_id, content, stamp, sha, title=found["name"], source_url=found["url"],
+                        original_filename=f"{found['name']}.{found['extension'] or 'pdf'}", posted=found["changed"],
+                        posted_by=settings["source_name"], posted_on=f"the {settings['source_name']} website",
+                        **({"converted_from": converted} if converted else {}))
+    # An agenda typed into the calendar's page (from_page) gives way to the file, which isn't a revision of it.
+    revision = bool(latest) and not latest.get("from_page")
+    add_document(meeting, field, "minutes" if field == "minutes" else "agenda", doc, stamp, track=revision)
+    counts["changed" if revision else "added"] += 1
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

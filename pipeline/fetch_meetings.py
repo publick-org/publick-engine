@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import re
 import sys
@@ -53,42 +52,15 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from pypdf import PdfReader
-
 from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, primegov,
                       recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.files import write_atomic
+from pipeline.files import save_json
 from pipeline.http import BrowserCheck, FetchError, PoliteClient, note_failed_source
 from pipeline.meeting_names import GOVERNING, distinct_words, words
-
-# Fields whose changes are recorded in a meeting's history.
-TRACKED_FIELDS = ("title", "date", "start_time", "location_name", "address", "status", "listed")
-
-
-def meetings_dir(data_dir: Path) -> Path:
-    return data_dir / "meetings"
-
-
-def load_store(data_dir: Path) -> dict:
-    path = meetings_dir(data_dir) / "meetings.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {}
-
-
-def save_json(path: Path, data) -> None:
-    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
-
-
-def save_store(data_dir: Path, store: dict, config: dict) -> None:
-    """Save the meetings, and the meeting each new listing is (pipeline/identity.py): every step that
-    records meetings saves them this way, so a listing is placed once, the day it's first recorded."""
-    previous = load_store(data_dir) if identity.load(data_dir) is None else None
-    save_json(meetings_dir(data_dir) / "meetings.json", store)
-    identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous)
-
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
+                                    save_store, slugify, unique_slug)
 
 # What a calendar can write after a board's name that doesn't name it: an alias written with it still
 # matches the name without it, however the parser reads that name ("…Committee of the Whole Meeting Agenda").
@@ -272,49 +244,6 @@ def seen_once_beside_another(store: dict, town: str, since: str) -> list[dict]:
     return found
 
 
-def slugify(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower().replace("&", "and")).strip("-")
-
-
-def unique_slug(slug: str, store: dict) -> str:
-    """Page slugs are fixed when a meeting is first recorded so links never break."""
-    taken = {m.get("slug") for m in store.values()}
-    candidate, n = slug, 2
-    while candidate in taken:
-        candidate, n = f"{slug}-{n}", n + 1
-    return candidate
-
-
-def pdf_has_text(content: bytes) -> bool | None:
-    """True if the PDF has a text layer; False for a scanned image; None if unreadable."""
-    try:
-        reader = PdfReader(io.BytesIO(content))
-        return any((page.extract_text() or "").strip() for page in reader.pages[:3])
-    except Exception:
-        return None
-
-
-def record_change(meeting: dict, field: str, old, new, at: str) -> None:
-    meeting.setdefault("history", []).append({"at": at, "field": field, "old": old, "new": new})
-
-
-# Fields read from a listing's name (its posted_title).
-READ_FROM_NAME = ("title", "status")
-
-
-def merge(meeting: dict, updates: dict, at: str, track: bool) -> None:
-    # A title or status that changed while the listing's name didn't was read again (by a newer
-    # pipeline/meeting_names.py), not changed by the city, so it isn't in the meeting's history.
-    reread = "posted_title" in updates and updates["posted_title"] == meeting.get("posted_title")
-    for field, new in updates.items():
-        old = meeting.get(field)
-        if field in meeting and old == new:
-            continue
-        if track and field in TRACKED_FIELDS and field in meeting and not (reread and field in READ_FROM_NAME):
-            record_change(meeting, field, old, new, at)
-        meeting[field] = new
-
-
 def recheck_due(meeting: dict, now: str) -> bool:
     """Whether a saved agenda is downloaded again: the meeting is today or in the next AGENDA_RECHECK_DAYS."""
     today = date.fromisoformat(now[:10])
@@ -365,24 +294,13 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     doc_id = f"{agenda_id}-{sha[:8]}" if versions else agenda_id
     disposition = response.headers.get("content-disposition", "")
     filename = re.search(r'filename="?([^";]+)', disposition)
-    name = f"{doc_id}.pdf"
-    storage.put("agendas", name, content)
+    doc = save_document(storage, "agendas", doc_id, content, now, sha,
+                        **({"revision_of": agenda_id} if versions else {}), source_url=details["agenda_url"],
+                        original_filename=filename.group(1).strip() if filename else None,
+                        **({"converted_from": converted} if converted else {}))
     # The agenda posted as a file, after the same agenda typed into the meeting's page (save_page_agenda), takes
     # its place as the latest without being a revision of it.
-    if agendas and not all(a.get("from_page") for a in agendas):
-        record_change(meeting, "agenda", agendas[-1]["id"], doc_id, now)
-    agendas.append({
-        "id": doc_id,
-        **({"revision_of": agenda_id} if versions else {}),
-        "source_url": details["agenda_url"],
-        "file": name,
-        "original_filename": filename.group(1).strip() if filename else None,
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "fetched_at": now,
-        **({"converted_from": converted} if converted else {}),
-    })
+    add_document(meeting, "agendas", "agenda", doc, now, track=not all(a.get("from_page") for a in agendas))
 
 
 # What an event page's description has to be a meeting's agenda (page_agenda).
@@ -438,14 +356,9 @@ def save_page_agenda(meeting: dict, lines: list[str], page_url: str, storage, no
         record_change(meeting, "agenda", latest["id"], earlier["id"], now)
         agendas.append({**earlier, "fetched_at": now})
         return True
-    agendas = meeting.setdefault("agendas", [])
-    doc_id = f"page-{meeting['id']}-{sha[:8]}"
-    storage.put("agendas", f"{doc_id}.pdf", content)
-    if latest:
-        record_change(meeting, "agenda", latest["id"], doc_id, now)
-    agendas.append({"id": doc_id, "from_page": True, "source_url": page_url, "file": f"{doc_id}.pdf",
-                    "original_filename": None, "sha256": sha, "bytes": len(content), "has_text": pdf_has_text(content),
-                    "fetched_at": now, "converted_from": "html"})
+    doc = save_document(storage, "agendas", f"page-{meeting['id']}-{sha[:8]}", content, now, sha, from_page=True,
+                        source_url=page_url, original_filename=None, converted_from="html")
+    add_document(meeting, "agendas", "agenda", doc, now)
     return True
 
 

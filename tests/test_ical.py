@@ -10,7 +10,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import build_site, fetch_meetings, ical, identity
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 
 FEED = (FIXTURES / "ical_district.ics").read_text(encoding="utf-8")
 ICAL_URL = "https://www.beverlyschools.org/apps/events/ical/?id=0"

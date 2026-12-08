@@ -31,7 +31,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.fetch_meetings import save_json
+from pipeline.files import save_json
 from pipeline.http import FetchError, PoliteClient
 
 REFRESH_DAYS = 7

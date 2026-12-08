@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline.fetch_meetings import save_json
+from pipeline.files import save_json
 from pipeline.http import PoliteClient
 from pipeline.i18n import N_, _
 from pipeline.states.nh import figures

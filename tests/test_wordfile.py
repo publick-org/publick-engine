@@ -11,7 +11,7 @@ from test_agendacenter import BASE, NOW, PAGE
 
 from pipeline import fetch_meetings, fetch_minutes, pdftext, wordfile
 from pipeline.documents import LocalDocuments
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 from pipeline.http import FetchError
 
 NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

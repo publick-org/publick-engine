@@ -44,7 +44,9 @@ from zoneinfo import ZoneInfo
 from pipeline import clerkbase, opengov
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting
@@ -102,26 +104,11 @@ def save_documents(client, meeting: dict, page: dict, storage, settings: dict, s
                 raise FetchError(f"{url}: not a PDF")
             sha = hashlib.sha256(content).hexdigest()
             doc_id = f"{opengov.SOURCE}-{listed['number'] or sha[:12]}-{sha[:8]}"
-            storage.put(field, f"{doc_id}.pdf", content)
-            doc = {
-                "id": doc_id,
-                "title": listed["label"],
-                "source_url": url,
-                "portal_path": listed["path"],
-                "posted_by": settings["source_name"],
-                "posted_on": POSTED_ON,
-                "file": f"{doc_id}.pdf",
-                "original_filename": listed["path"].rsplit("\\", 1)[-1],
-                "sha256": sha,
-                "bytes": len(content),
-                "has_text": pdf_has_text(content),
-                "filed_at": listed["filed"] or None,
-                "fetched_at": stamp,
-            }
-            if docs:
-                record_change(meeting, kind, docs[-1]["id"], doc_id, stamp)
-            docs.append(doc)
-            meeting[field] = docs
+            doc = save_document(storage, field, doc_id, content, stamp, sha, title=listed["label"], source_url=url,
+                                portal_path=listed["path"], posted_by=settings["source_name"], posted_on=POSTED_ON,
+                                original_filename=listed["path"].rsplit("\\", 1)[-1],
+                                filed_at=listed["filed"] or None)
+            add_document(meeting, field, kind, doc, stamp)
             counts["added"] += 1
     return True
 

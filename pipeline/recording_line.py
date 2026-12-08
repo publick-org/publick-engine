@@ -47,7 +47,7 @@ from pathlib import Path
 
 from pipeline import listings, recordings
 from pipeline.absences import NOT_HELD
-from pipeline.fetch_meetings import slugify
+from pipeline.meeting_store import slugify
 
 RECENT_MEETINGS = 6
 # The share of a town's recordings found within the lag (lag_days()): most, so a slow week's isn't counted early.

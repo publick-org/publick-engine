@@ -10,7 +10,7 @@ import pytest
 
 from conftest import FETCHED_AT, FIXTURES
 from fakes import FakeCityClient, FakeResponse, convert_with_another_fpdf2
-from pipeline import civicplus, fetch_meetings, listings, meeting_names
+from pipeline import civicplus, fetch_meetings, listings, meeting_names, meeting_store
 from pipeline.http import FetchError
 from pipeline.config import load_config
 
@@ -436,9 +436,9 @@ def test_a_status_read_again_from_the_same_name_isnt_a_change():
     reading, not the city's change (#170)."""
     name = "Port Authority Meeting - Special Meeting, in place of the regular meeting that was canceled"
     meeting = {"posted_title": name, "title": "Port Authority Meeting - Special Meeting", "status": "cancelled"}
-    fetch_meetings.merge(meeting, {"posted_title": name, "title": name, "status": "scheduled"}, "2026-10-28", track=True)
+    meeting_store.merge(meeting, {"posted_title": name, "title": name, "status": "scheduled"}, "2026-10-28", track=True)
     assert meeting["status"] == "scheduled" and meeting["title"] == name and "history" not in meeting
-    fetch_meetings.merge(meeting, {"posted_title": "CANCELED - " + name, "status": "cancelled"}, "2026-10-29", track=True)
+    meeting_store.merge(meeting, {"posted_title": "CANCELED - " + name, "status": "cancelled"}, "2026-10-29", track=True)
     assert [h["field"] for h in meeting["history"]] == ["status"]
 
 

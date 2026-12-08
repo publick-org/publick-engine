@@ -12,7 +12,7 @@ from fakes import FIXTURES, FakeManchester
 from test_site import parse
 from test_site import test_internal_links_resolve as check_links
 
-from pipeline import build_site, civicclerk, dnn, fetch_meetings, meeting_names
+from pipeline import build_site, civicclerk, dnn, fetch_meetings, meeting_names, meeting_store
 from pipeline.config import load_config
 from pipeline.meeting_names import parse_name
 
@@ -297,7 +297,7 @@ def test_later_runs_recheck_recent_weeks_only(config, tmp_path):
 def test_first_run_that_reads_notices_rereads_every_meeting(config, tmp_path):
     """Meetings recorded before notices were told apart (no notice_url) are read again from `since`, once."""
     fetch_meetings.run(config, FakeManchester(), tmp_path, now=FETCHED_AT)
-    path = fetch_meetings.meetings_dir(tmp_path) / "meetings.json"
+    path = meeting_store.meetings_dir(tmp_path) / "meetings.json"
     store = json.loads(path.read_text())
     for m in store.values():
         m.pop("notice_url", None)

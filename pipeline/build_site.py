@@ -80,7 +80,7 @@ from pipeline import summarize
 from pipeline import translate
 from pipeline import votes
 from pipeline import written_comment
-from pipeline.fetch_meetings import slugify
+from pipeline.meeting_store import slugify
 from pipeline.i18n import N_, _, month_name, month_year, ngettext, pgettext, plain_date, weekday_name
 from pipeline.seeclickfix import block_address, category_label, sensitive, short_address
 

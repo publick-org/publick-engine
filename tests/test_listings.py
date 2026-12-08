@@ -12,8 +12,8 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 from test_agendacenter import COMMITTEES, PAGE as AGENDA_PAGE
 
-from pipeline import build_site, civicplus, fetch_meetings, identity, listings, network, summarize
-from pipeline.fetch_meetings import load_store
+from pipeline import build_site, civicplus, fetch_meetings, identity, listings, meeting_store, network, summarize
+from pipeline.meeting_store import load_store
 from pipeline.http import FetchError
 
 BASE = "https://www.cityofmalden.org"
@@ -408,7 +408,7 @@ HEARING = "FY27 Residential Factor Public Hearing"
 
 def listing(id, title, day="2026-11-10", time="19:00", **fields):
     """A CivicPlus calendar listing of Malden's, as recorded."""
-    return {"id": id, "slug": f"{day}-{fetch_meetings.slugify(civicplus.parse_title(title)['body'])}", "date": day,
+    return {"id": id, "slug": f"{day}-{meeting_store.slugify(civicplus.parse_title(title)['body'])}", "date": day,
             "start_time": time, "title": title, "body": civicplus.parse_title(title)["body"], "status": "scheduled",
             "source_url": f"{BASE}/Calendar.aspx?EID={id}", "first_seen": "2026-11-03T04:15:02-05:00",
             "last_seen": "2026-11-10T04:15:02-05:00", "listed": True, **fields}
@@ -822,7 +822,7 @@ def test_identities_are_kept_and_every_address_a_meeting_had_still_leads_to_it(m
         store[id] = {"id": id, "slug": f"2026-10-20-planning-board-{id}", "date": "2026-10-20", "body": "Planning Board",
                      "start_time": time, "title": title, "source": source, "status": "scheduled", "listed": True,
                      "first_seen": seen, "last_seen": seen, "source_url": f"{BASE}/{id}"}
-    fetch_meetings.save_store(tmp_path, store, malden)
+    meeting_store.save_store(tmp_path, store, malden)
     kept = identity.load(tmp_path)["meetings"]
     assert kept["2026-10-20-planning-board-2"] == {"date": "2026-10-20", "board": "planning board",
                                                    "listings": ["agendacenter-9003"], "unplaced": True}
@@ -855,10 +855,10 @@ def test_a_board_listed_under_two_names_has_one_page(malden, tmp_path):
     store = load_store(tmp_path)
     for id, body, date_, seen in (("9101", "Tree Board", "2026-10-07", "2026-10-01T07:00:00-04:00"),
                                   ("agendacenter-9102", "Malden Tree Board", "2026-10-21", "2026-10-02T07:00:00-04:00")):
-        store[id] = {"id": id, "slug": f"{date_}-{fetch_meetings.slugify(body)}", "date": date_, "body": body, "start_time": None,
+        store[id] = {"id": id, "slug": f"{date_}-{meeting_store.slugify(body)}", "date": date_, "body": body, "start_time": None,
                      "title": f"{body} Meeting", "source": "agendacenter" if "-" in id else "calendar", "status": "scheduled",
                      "listed": True, "first_seen": seen, "last_seen": seen, "source_url": f"{BASE}/{id}"}
-    fetch_meetings.save_store(tmp_path, store, malden)
+    meeting_store.save_store(tmp_path, store, malden)
     built = build_site.load_meetings(tmp_path, NOW.date(), town="Malden")
     tree = [b for b in built["boards"] if "Tree Board" in b["name"]]
     assert [(b["name"], len(b["meetings"]), b["also_urls"]) for b in tree] == [
@@ -867,7 +867,7 @@ def test_a_board_listed_under_two_names_has_one_page(malden, tmp_path):
     # so "Malden Tree Board" is in no record any more: identities.json keeps the name, and its page.
     store = load_store(tmp_path)
     store["agendacenter-9102"]["body"] = "Tree Board"
-    fetch_meetings.save_store(tmp_path, store, malden)
+    meeting_store.save_store(tmp_path, store, malden)
     built = build_site.load_meetings(tmp_path, NOW.date(), town="Malden")
     assert [(b["name"], b["also_urls"]) for b in built["boards"] if "Tree Board" in b["name"]] == [
         ("Tree Board", ["/meetings/boards/malden-tree-board/"])]
