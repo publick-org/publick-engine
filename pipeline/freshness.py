@@ -11,7 +11,7 @@ A figure source whose checks keep failing is marked as failing, for the
 network's status page, without being behind. The list of elected officials, kept by hand,
 is behind when it hasn't been checked since the town's last election, or since
 new terms began (pipeline/officials.py, review). A source whose site has put a browser check in front of
-its pages is behind, and says so (pipeline/browser_checks.py). This also looks for new agendas and minutes
+its pages, or whose network refuses automated readers, is behind, and says so (pipeline/browser_checks.py). This also looks for new agendas and minutes
 still waiting for a summary (a sign the AI summary step is failing); older
 documents are summarized a little each day, within the network's budget, so
 they don't count.
@@ -72,7 +72,8 @@ def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dic
     """One row per source: its label, its data file, last update, and whether it is stale. A daily source's row has
     its allowed age (max_days); a figure source's has its latest period, the next and when it usually
     appears, why it's behind if it is, and failing (its run of failed checks, from three). The row of a source
-    whose site answers with a browser check has browser_check (pipeline/browser_checks.py)."""
+    whose site answers with a browser check has browser_check, and one whose site's network refuses automated readers
+    network_block (pipeline/browser_checks.py)."""
     now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     # A source's file the town keeps in its bucket, not git (pipeline/bucket_data.py), such as the 311 scorecard.
     bucket_data.pull(config, data_dir)
@@ -95,8 +96,10 @@ def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dic
         waiting = waiting_summaries(config, data_dir, now, fresh["summary_grace_days"])
         rows.append({"label": _("Meeting summaries"), "file": "summaries", "updated_at": None, "max_days": fresh["summary_grace_days"],
                      "stale": bool(waiting), "waiting": waiting})
-    # A source whose site answers with a browser check is behind, and its row says why.
-    return browser_checks.annotate(rows, config, checks, {r.step: r.file for r in figures})
+    # A source whose site answers with a browser check, or refuses automated readers outright (a network block), is
+    # behind, and its row says why: for the city's meetings, which of its listings, and the boards they list.
+    return browser_checks.annotate(rows, config, checks, {r.step: r.file for r in figures},
+                                   browser_checks.refused_listings(data_dir))
 
 
 def officials_row(review: dict) -> dict:
