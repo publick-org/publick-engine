@@ -64,7 +64,9 @@ class Problem:
     def __str__(self) -> str:
         p = self.pair
         shown = int(self.ratio * 100) / 100   # rounded down, so 4.497 doesn't print as 4.50
-        return (f"{self.town}: {p.text} {self.text} on {p.on} {self.on} is {shown:.2f}:1, "
+        def named(name: str, value: str) -> str:
+            return value if HEX.fullmatch(name) else f"{name} {value}"
+        return (f"{self.town}: {named(p.text, self.text)} on {named(p.on, self.on)} is {shown:.2f}:1, "
                 f"{p.kind} needs {p.minimum:g}:1 ({', '.join(p.where)})")
 
 

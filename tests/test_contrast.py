@@ -138,6 +138,9 @@ def test_accent_on_soft_fails_where_white_passes():
     assert str(problem).startswith("neartown: --accent #cc4a32 on --soft #f3f5f8 is 4.18:1, text needs 4.5:1")
     # Large text and graphics need only 3:1.
     assert check("neartown", colors, [Pair("--accent", "--soft", "large", ("x",))]) == []
+    # A background given as a color is named once.
+    [problem] = check("neartown", colors, [Pair("--accent", "#f3f5f7", "text", ("x",))])
+    assert str(problem).startswith("neartown: --accent #cc4a32 on #f3f5f7 is 4.18:1")
 
 
 def test_a_bad_config_is_listed_and_the_rest_still_checked(tmp_path, capsys):
