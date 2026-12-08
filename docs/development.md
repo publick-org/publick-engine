@@ -38,6 +38,10 @@ pipeline/                   Python package
   coverage.py               Each daily run: the main boards' meetings of the last week, by how far each got toward a summary
                             from its recording (summarized, the next day or later; minutes first; transcribed; found; not
                             matched; not found; no source) -> the run record (run.json), which network.py recordings adds up
+  recording_share.py        Each daily run: the last four weeks' meetings held, and how many have a recording found, all of
+                            them, the governing body's, and the main boards' (coverage.is_main()) -> the run record
+                            (run.json), which network.py recordings lists per town and the status page reads, flagging a
+                            governing body with none found and a town with none at all
   document_gaps.py          Each daily run: the last 90 days' meetings missing documents (boards with no agenda or minutes,
                             agendas but no minutes, a calendar listing likely of a meeting listed under another name, a
                             board named once at another board's meeting time (the meetings run's status), and

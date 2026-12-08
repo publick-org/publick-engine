@@ -65,12 +65,14 @@ def planning_or_zoning(name: str) -> bool:
     return bool(PLANNING.search(name) and BOARD.search(name) and not COMMITTEE.search(name))
 
 
-def is_main(meeting: dict, boards: list[str]) -> bool:
-    """Whether the meeting is a main board's: not one of its committees', which some calendars list under
-    the board's name ("City Council - Ordinance Committee", listed as the City Council's)."""
+def is_main(meeting: dict, boards: list[str], planning: bool = True) -> bool:
+    """Whether the meeting is a main board's: one of boards, or a planning or zoning board (unless not
+    planning); not one of their committees', which some calendars list under the board's name ("City
+    Council - Ordinance Committee", listed as the City Council's)."""
     if COMMITTEE.search(meeting.get("title") or "") and not any(COMMITTEE.search(n) for n in names(meeting)):
         return False
-    return any(planning_or_zoning(n) or any(recordings.same_board(n, b) for b in boards) for n in names(meeting))
+    return any((planning and planning_or_zoning(n)) or any(recordings.same_board(n, b) for b in boards)
+               for n in names(meeting))
 
 
 def source_boards(config: dict) -> list[str] | None:
