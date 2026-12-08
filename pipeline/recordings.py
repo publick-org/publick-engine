@@ -132,6 +132,22 @@ def check(config: dict) -> None:
     recent = settings.get("recent_meetings", 1)
     if not isinstance(recent, int) or isinstance(recent, bool) or recent < 1:
         raise SystemExit(f"[recordings] recent_meetings must be a whole number of meetings, 1 or more, not {recent!r}.")
+    daily = settings.get("gemini_daily_requests", 0)
+    if not isinstance(daily, int) or isinstance(daily, bool) or daily < 0:
+        raise SystemExit(f"[recordings] gemini_daily_requests must be a whole number of requests, not {daily!r}.")
+    for model, price in (settings.get("gemini_prices") or {}).items():
+        if not isinstance(price, dict) or not all(isinstance(price.get(k), (int, float)) and not isinstance(price.get(k), bool)
+                                                  and price[k] >= 0 for k in ("input_price", "output_price")):
+            raise SystemExit(f"[recordings] gemini_prices {model!r} needs input_price and output_price, "
+                             "dollars per million tokens.")
+    if settings.get("gemini_prices"):
+        # Every model a request may go to, its fallback included, or some of what's paid isn't counted.
+        from pipeline import gemini
+
+        models = {s.get("model", gemini.MODEL) for s in settings.get("sources") or [] if s.get("platform") == "youtube"}
+        missing = sorted(m for m in models | ({gemini.FALLBACK} if models else set()) if m not in settings["gemini_prices"])
+        if missing:
+            raise SystemExit(f"[recordings] gemini_prices has no price for {', '.join(missing)}.")
     sources = settings.get("sources")
     if not sources:
         raise SystemExit("[recordings] needs at least one [[recordings.sources]].")

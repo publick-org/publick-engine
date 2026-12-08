@@ -45,6 +45,30 @@ robots), so:
 
 Without either key, videos are found and matched, and wait to be transcribed.
 
+Each request to Gemini is paid for once answered, and every town's runs send
+theirs with one key, whose requests a day are limited (Meter):
+
+- Each answered request is a line in the town's cost log, kind "recording",
+  with the recording's id, the model, and its tokens (pipeline/cost_log.py),
+  at the prices [recordings] gemini_prices gives the model, dollars per
+  million tokens of input (the video's frames and sound, and the prompt) and
+  of output (the transcript, and the model's thoughts); a model with no
+  price there is logged with its tokens, at no cost. It counts in the
+  month's recording_cost. A town of a network without the private store
+  logs none of them: its data folder is committed to the network's
+  repository, and the costs never go there (Meter.open()).
+- [recordings] gemini_daily_requests, if set, is how many requests the
+  network's runs may send Gemini in a day (its day, from midnight Pacific
+  time), counted across every town at once (cost_log.DailyRequests). A
+  request it has no room for isn't sent: the video waits for a later run, as
+  when Gemini's own limit is reached. Without it, only Gemini's limit for the
+  key applies. A network sets both in its defaults/network.toml, for every
+  town (pipeline/config.py).
+
+  [recordings]
+  gemini_daily_requests = <requests a day>
+  gemini_prices = { "gemini-3.8-flash" = { input_price = <dollars>, output_price = <dollars> } }
+
 A source with neither channel nor playlist takes the videos the town's own
 meeting listings link (a meeting's video_id, from PrimeGov's videoUrl,
 CivicClerk's externalMediaUrl, a Finalsite or link page's YouTube link, or a
@@ -71,11 +95,14 @@ import json
 import os
 import re
 import xml.etree.ElementTree as ET
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import gemini, recordings
+from pipeline import cost_log, gemini, recordings
+from pipeline.config import network_dir
 from pipeline.http import FetchError
 
 PLATFORM = "youtube"
@@ -88,6 +115,10 @@ KEY_ENV = "YOUTUBE_API_KEY"
 NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
 # fetch_recordings.find() gives find() the town's meetings, for a source that reads their links.
 READS_MEETINGS = True
+# fetch_recordings.transcribe_one() gives transcript() the run's Meter.
+METERED = True
+# The service counted in cost_log.DailyRequests.
+SERVICE = "gemini"
 # Days after the meeting a video Gemini can't open yet (HTTP 403, not public to it) waits without a failed try.
 PUBLIC_WAIT_DAYS = 2
 DURATION = re.compile(r"^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$")
@@ -246,14 +277,100 @@ def media(client, source: dict, recording: dict) -> dict | None:
     return None
 
 
+class Meter:
+    """A run's requests to Gemini (the module docstring): each counted against [recordings] gemini_daily_requests
+    before it's sent (gate()), and each answered written to the town's cost log (paid()). The log is opened
+    before the first request, so a store that can't be read stops the run before anything is paid for; close()
+    at the end of the run. now: the run's time, in the town's time zone (the log's month). Once the day's
+    requests are used up, or can't be counted, the run asks Gemini nothing more (stopped says why, for the
+    run's status)."""
+
+    def __init__(self, config: dict, data_dir: Path, now: datetime, warn=print, store=None, sleep=None):
+        settings = config.get("recordings") or {}
+        self.config, self.data_dir, self.now, self.warn = config, data_dir, now, warn
+        self.limit = settings.get("gemini_daily_requests")
+        self.prices = settings.get("gemini_prices") or {}
+        self.store, self.sleep, self.log, self.unpriced = store, sleep, None, set()
+        self.stopped: str | None = None
+        self.local_said = self.unlogged = False
+
+    def open(self):
+        """The town's cost log, opened the first time; None for a town of a network without the private store,
+        whose costs are never written to its data folder: that folder is committed to the network's repository,
+        and the ledger, data/summary-costs.json, would be with it. Its requests are counted, not logged."""
+        if self.log is None and not self.unlogged:
+            from pipeline import summarize
+
+            self.store = self.store or cost_log.open_store(self.config, self.data_dir)
+            if not self.store.private and network_dir(self.data_dir.parent):
+                self.unlogged = True
+                self.warn("::warning::Gemini's requests aren't written to the cost log: the town is part of a "
+                          "network and the private store's keys aren't set")
+                return None
+            settings = summarize.summary_settings(self.config) if "summaries" in self.config else {}
+            self.log = summarize.open_log(self.data_dir, settings, self.now, self.config, self.store)
+        return self.log
+
+    def gate(self) -> None:
+        """Before each request: Unavailable, and nothing sent, when the network's requests for the day are used
+        up, or can't be counted, or the cost log can't be opened."""
+        if self.stopped:
+            raise gemini.Unavailable(self.stopped)
+        try:
+            self.open()
+            if self.limit is None:
+                return
+            if not self.store.private and network_dir(self.data_dir.parent) and not self.local_said:
+                # Said once: a town of a network without the private store counts its own requests alone.
+                self.local_said = True
+                self.warn("::warning::[recordings] gemini_daily_requests is counted for this town alone: "
+                          "the private store's keys aren't set")
+            day = datetime.now(ZoneInfo(gemini.QUOTA_ZONE)).date().isoformat()
+            counter = cost_log.DailyRequests(self.store, SERVICE, day, **({"sleep": self.sleep} if self.sleep else {}))
+            if counter.take(int(self.limit)):
+                return
+            self.stopped = "Gemini: the network's requests for today are used up ([recordings] gemini_daily_requests)"
+        except (cost_log.StoreError, OSError, ValueError) as e:
+            # OSError, ValueError: a local count or ledger that can't be read or written.
+            self.stopped = f"Gemini: not asked, since the day's requests or the cost log couldn't be read ({e})"
+        self.warn(f"::warning::{self.stopped}")
+        raise gemini.Unavailable(self.stopped)
+
+    def paid(self, model: str, interaction: dict, recording: str) -> None:
+        """An answered request, in the town's cost log."""
+        used = interaction.get("usage") or {}
+        usage = {"input_tokens": used.get("total_input_tokens", 0),
+                 "output_tokens": used.get("total_output_tokens", 0) + used.get("total_thought_tokens", 0)}
+        price = self.prices.get(model)
+        if price is None and model not in self.unpriced:
+            self.unpriced.add(model)
+            self.warn(f"::warning::[recordings] gemini_prices has no price for {model}: "
+                      "its requests are logged with their tokens only")
+        cost = ((usage["input_tokens"] * price.get("input_price", 0) + usage["output_tokens"] * price.get("output_price", 0))
+                / 1e6) if price else 0.0
+        rid = interaction.get("id")
+        key = f"gemini:{rid}" if isinstance(rid, str) and rid else cost_log.request_key(None)
+        try:
+            log = self.open()
+            if log is not None:
+                log.add("recording", key, cost, doc=recording, model=model, usage=usage)
+        except (cost_log.StoreError, OSError, ValueError) as e:
+            # The transcript goes on; the next request isn't sent (gate()).
+            self.stopped = f"Gemini: a request couldn't be written to the cost log ({type(e).__name__})"
+
+    def close(self) -> None:
+        if self.log is not None:
+            self.log.close()
+
+
 def transcript(client, source: dict, recording: dict, storage=None, post=requests.post,
-               today: date | None = None) -> tuple[str, dict] | None:
+               today: date | None = None, meter: Meter | None = None) -> tuple[str, dict] | None:
     """The video's transcript and how it was made (the model; not the tokens it took, since the recording's
     record is public), or None while it can't be made yet: no key, still live, its
     length not known, Gemini unavailable for now (the day's requests used up, or busy), or the video not
     public to Gemini yet, up to PUBLIC_WAIT_DAYS after the meeting. The parts answered
     so far are kept in storage (transcripts/<id>.parts.json), so a try cut short goes on from where it
-    stopped."""
+    stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither."""
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
@@ -273,7 +390,9 @@ def transcript(client, source: dict, recording: dict, storage=None, post=request
     try:
         text, _ = gemini.transcribe(post, recording["video_id"], int(recording["seconds"]), recording["title"],
                                         recording["date"], key, model, done=done, keep=keep,
-                                        start=int(recording.get("video_start") or 0))
+                                        start=int(recording.get("video_start") or 0),
+                                        gate=meter.gate if meter else None,
+                                        paid=(lambda model, data: meter.paid(model, data, recording["id"])) if meter else None)
     except gemini.Unavailable:
         return None
     except gemini.NotPublic:

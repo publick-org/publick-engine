@@ -10,8 +10,9 @@ zone, as the run's), one JSON object a line:
 kind is what the request was for: summary (a summary saved), transcript (some pages of a scan
 transcribed), translation (a summary translated), draft (a batch of the town's own text drafted in
 another language), review (a translation's or a draft's meaning reviewed), digest (the weekly digest's
-subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), failed (one that stopped
-early, or whose result couldn't be read or saved), or seed (the month's costs from before its log,
+subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), recording (a part of a
+meeting's video transcribed by Gemini, pipeline/youtube.py, with the recording's id as its "doc"), failed (one that
+stopped early, or whose result couldn't be read or saved), or seed (the month's costs from before its log,
 below). A translation's, draft's, or review's line also has its language, "lang". key names the
 request: its response's id, or for one request of a batch, the batch's id and the request's
 custom_id. A key the month's lines already have isn't written again, so each request counts once
@@ -72,6 +73,16 @@ tries again (NetworkTotal.update). A write that still fails is reported and left
 the town's ledger stays the record, and the budget step fills a town's entry from it when the month's
 object isn't complete (network.py's summary_budget).
 
+A day's requests to a shared service
+-----------------------------------
+
+A service every town's runs share, under one key, limits the requests it takes a day (Gemini's, which
+transcribes YouTube videos: pipeline/youtube.py). Each request is counted before it's sent, in one object
+for the day: costs/_network/requests/<service>/<YYYY-MM-DD>.json, {"requests": n}, written as the total
+is, conditionally, so the count holds across every town running at once (DailyRequests). A request the
+day's limit doesn't leave room for isn't sent. Without the private store, the count is kept in the town's
+data/costs/, as its lines are.
+
 The ledger
 ----------
 
@@ -80,7 +91,7 @@ made from the month's lines after each line, in the form it has always had: cost
 each document's latest summary this month, replaced_cost for the earlier summaries of a document
 made again this month, failed_cost, transcript_cost, and translation_cost and translations
 (translations, their reviews, and drafts; each document's translation into a language counts once,
-and a batch of drafts as one), and digest_cost. Making it reads the one month's lines, never the summaries. A month
+and a batch of drafts as one), digest_cost, and recording_cost. Making it reads the one month's lines, never the summaries. A month
 with no lines keeps its row as it is, as do the months before the town had a log.
 
 The summary, transcription, and translation records saved in the town's data folder, and its
@@ -123,10 +134,10 @@ FOLDER = "costs"
 # What each month cost, made from the lines; the network reads it (pipeline/network.py's town_ledger).
 LEDGER = "summary-costs.json"
 # What a month's row of the ledger counts as paid for.
-COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost")
+COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
-KINDS = ("summary", "transcript", "failed", "seed", "digest") + TRANSLATING
+KINDS = ("summary", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -146,6 +157,8 @@ PRIVATE_REGION = "PRIVATE_REGION"
 
 # The network's running total for each month (the module docstring): costs/_network/<YYYY-MM>.json.
 NETWORK = "_network"
+# Each day's requests to a service many towns share (DailyRequests): costs/_network/requests/<service>/<day>.json.
+REQUESTS = "requests"
 # How often a run writes its town's entry in the total while it runs, in seconds; and at its log's open and close.
 TOTAL_EVERY = 60
 # Tries at a conditional write of the total before giving up for now, waiting a little longer after each.
@@ -458,21 +471,8 @@ class NetworkTotal:
     def update(self, month: str, change) -> dict | None:
         """The month's total changed by change(total or None), which gives the new total, or None to leave
         it as it is; written only if no other run wrote it since it was read, else read and changed again."""
-        for attempt in range(TOTAL_TRIES):
-            total, etag = self.read(month)
-            new = change(json.loads(json.dumps(total)) if total else None)
-            if new is None:
-                return total
-            condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
-            try:
-                self.client.put_object(Bucket=self.bucket, Key=self.key(month), ContentType="application/json",
-                                       Body=(json.dumps(new, sort_keys=True) + "\n").encode("utf-8"), **condition)
-                return new
-            except Exception as e:  # botocore errors
-                if not conflict(e):
-                    raise StoreError(f"the network's total couldn't be written ({type(e).__name__})") from e
-            self.sleep(random.uniform(0, 0.1 * 2 ** attempt))
-        raise StoreError("the network's total kept changing under this run")
+        return update_object(self.client, self.bucket, self.key(month), lambda: self.read(month), change,
+                             "the network's total", self.sleep)
 
     def record(self, month: str, prefix: str, cost: float) -> None:
         """A town's cost for the month so far, in place of the one the total had."""
@@ -486,6 +486,76 @@ class NetworkTotal:
             return total
 
         self.update(month, change)
+
+
+def update_object(client, bucket: str, key: str, read, change, what: str, sleep=time.sleep) -> dict | None:
+    """An object of the private store that many runs write at once, changed by change(object or None), which
+    gives the new object, or None to leave it as it is: read() gives it and its ETag, and it's written only if
+    no other run wrote it since (If-Match, or If-None-Match for its first), else read and changed again, up to
+    TOTAL_TRIES times."""
+    for attempt in range(TOTAL_TRIES):
+        current, etag = read()
+        new = change(json.loads(json.dumps(current)) if current else None)
+        if new is None:
+            return current
+        condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+        try:
+            client.put_object(Bucket=bucket, Key=key, ContentType="application/json",
+                              Body=(json.dumps(new, sort_keys=True) + "\n").encode("utf-8"), **condition)
+            return new
+        except Exception as e:  # botocore errors
+            if not conflict(e):
+                raise StoreError(f"{what} couldn't be written ({type(e).__name__})") from e
+        sleep(random.uniform(0, 0.1 * 2 ** attempt))
+    raise StoreError(f"{what} kept changing under this run")
+
+
+class DailyRequests:
+    """The requests sent to a service many towns share in one day, counted across every run at once, so a limit
+    on them holds for the whole network however many towns run in parallel. With the private store, one object
+    for the day, costs/_network/requests/<service>/<YYYY-MM-DD>.json ({"requests": n}), each request taken by a
+    conditional write (update_object); without it (a town run on its own), the same file in the town's
+    data/costs/, out of git, which counts that town's runs alone. store: open_store()'s. day: the day as the
+    service counts its own (a date)."""
+
+    def __init__(self, store, service: str, day: str, sleep=time.sleep):
+        self.store, self.sleep = store, sleep
+        self.name = f"{NETWORK}/{REQUESTS}/{service}/{day}.json"
+
+    def read(self) -> tuple[dict | None, str | None]:
+        if not self.store.private:
+            return read_json(self.store.folder / self.name), None
+        client, key = self.store.client, f"{FOLDER}/{self.name}"
+        try:
+            response = client.get_object(Bucket=self.store.bucket, Key=key)
+            count = json.loads(response["Body"].read())
+        except client.exceptions.NoSuchKey:
+            return None, None
+        except Exception as e:  # botocore errors, or a body that isn't JSON
+            raise StoreError(f"the day's requests couldn't be read ({type(e).__name__})") from e
+        if not isinstance(count, dict) or not isinstance(count.get("requests"), int):
+            raise StoreError("the day's requests couldn't be read (not a count)")
+        return count, response.get("ETag")
+
+    def take(self, limit: int) -> bool:
+        """One more request counted, if the day's are fewer than limit; False, and none counted, if not."""
+        taken = False
+
+        def change(count):
+            nonlocal taken
+            sent = (count or {}).get("requests", 0)
+            taken = sent < limit
+            return {"requests": sent + 1} if taken else None
+
+        if self.store.private:
+            update_object(self.store.client, self.store.bucket, f"{FOLDER}/{self.name}", self.read, change,
+                          "the day's requests", self.sleep)
+        else:
+            new = change(self.read()[0])
+            if new is not None:
+                ignored(self.store.data_dir)
+                write_atomic(self.store.folder / self.name, json.dumps(new) + "\n")
+        return taken
 
 
 def is_month(name: str) -> bool:
@@ -555,6 +625,8 @@ def totals(entries: list[dict]) -> dict:
             paid["transcript_cost"] += cost
         elif kind == "digest":
             paid["digest_cost"] += cost
+        elif kind == "recording":
+            paid["recording_cost"] += cost
         else:
             paid["translation_cost"] += cost
             if kind == "translation":
@@ -565,7 +637,7 @@ def totals(entries: list[dict]) -> dict:
     row = {"cost": round(sum(latest.values()) + paid["cost"], 4), "documents": len(latest)}
     if translated or drafts or paid["translation_cost"]:
         row.update(translation_cost=round(paid["translation_cost"], 4), translations=len(translated) + drafts)
-    for key in ("failed_cost", "transcript_cost", "replaced_cost", "digest_cost"):
+    for key in ("failed_cost", "transcript_cost", "replaced_cost", "digest_cost", "recording_cost"):
         if paid[key]:
             row[key] = round(paid[key], 4)
     return row
