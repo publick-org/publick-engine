@@ -461,6 +461,15 @@ class PoliteClient:
         target = response.headers.get("Location") if 300 <= response.status_code < 400 else None
         return urljoin(url, target) if target else None
 
+    def post(self, url: str, json: dict, headers: dict | None = None, timeout: float | None = None,
+             retries: int = 0) -> requests.Response:
+        """A POST of a JSON body to an API that reads its own errors (Gemini's), spaced and counted as every
+        request is, and answered as the server answers it: an HTTP error is returned, not raised, for the caller
+        to read. It's sent once unless retries are asked for, since an API's POST may be paid for or counted each
+        time: retries are for a request that got no answer (a timeout, a dropped connection), and the caller
+        decides what to ask again. Takes the arguments requests.post does, so it can stand in for it."""
+        return self._request(url, json, headers=headers, timeout=timeout, retries=retries, answer_errors=True)
+
     def post_json(self, url: str, body: dict) -> requests.Response:
         """A POST of a JSON body, as a web service asks for its answer (a SharpSchool site's
         listing of a folder), spaced and retried as a GET is."""
@@ -468,9 +477,10 @@ class PoliteClient:
 
     def _request(self, url: str, body: dict | None = None, method: str = "GET",
                  follow: bool = True, params: dict | None = None, headers: dict | None = None,
-                 timeout: float | None = None, retries: int | None = None) -> requests.Response:
+                 timeout: float | None = None, retries: int | None = None,
+                 answer_errors: bool = False) -> requests.Response:
         try:
-            return self._send(url, body, method, follow, params, headers, timeout, retries)
+            return self._send(url, body, method, follow, params, headers, timeout, retries, answer_errors)
         except FetchError as e:
             parts = urlsplit(url)
             # The host and path only: never the query, which may carry a key.
@@ -479,7 +489,7 @@ class PoliteClient:
 
     def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
               headers: dict | None = None, timeout: float | None = None,
-              retries: int | None = None) -> requests.Response:
+              retries: int | None = None, answer_errors: bool = False) -> requests.Response:
         last_error, asked = None, None
         timeout = self.timeout if timeout is None else timeout
         parts = urlsplit(url)
@@ -488,7 +498,9 @@ class PoliteClient:
         if lane and (until := self._refused_until(host, lane)):
             ends = datetime.fromtimestamp(until, timezone.utc).strftime("%H:%M UTC")
             raise Refused(f"{host}{lane.path}: refused earlier, not asked again before {ends}", 403)
-        if host in self.held:
+        # An API that reads its own errors (answer_errors) is never held or taken for a site's refusal: its answers
+        # are its own JSON, and a browser check's words in one (a transcript's) aren't one.
+        if host in self.held and not answer_errors:
             # Answered an earlier run with a browser check or a network block: not asked until the weekly check.
             where = f"{parts.scheme}://{host}{parts.path}"
             hold = self.held[host]
@@ -505,7 +517,8 @@ class PoliteClient:
             self.request_count += 1
             try:
                 if body is not None:
-                    response = self.session.post(url, json=body, timeout=timeout)
+                    response = self.session.post(url, json=body, timeout=timeout,
+                                                 **({"headers": headers} if headers else {}))
                 elif method == "HEAD":
                     response = self.session.head(url, timeout=timeout, allow_redirects=False)
                 elif not follow:
@@ -517,6 +530,9 @@ class PoliteClient:
             except requests.RequestException as e:
                 last_error, asked = e, None
                 continue
+            if answer_errors and response.status_code >= 400:
+                # An API that reads its own errors: the caller reads this one, and decides what to try again.
+                return response
             if kind := refusal_kind(response):
                 # The host and path only: never the query, which may carry a key.
                 where = f"{parts.scheme}://{host}{parts.path}"

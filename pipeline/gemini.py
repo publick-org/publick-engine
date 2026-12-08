@@ -247,7 +247,8 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
                keep=lambda done: None, start: int = 0, gate=None, paid=None) -> tuple[str, dict]:
     """The video's transcript, as transcribe.text() writes one ("[h:mm:ss] ..." a paragraph a line), and the
     tokens this call's requests took (output_tokens counts the model's thoughts too, as they're billed).
-    post(url, json, headers, timeout) is requests.post, or a stand-in.
+    post(url, json, headers, timeout) is the run's client's (pipeline/http.py PoliteClient.post, which answers an
+    HTTP error rather than raising it, and sends each request once), or a stand-in.
 
     done holds the parts already answered, from an earlier try ({"model", "clip", "parts": {start: lines}}):
     they aren't asked for again, except one with a GAP. keep(done) is called after each part, to save them;

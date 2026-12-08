@@ -1,5 +1,6 @@
 """The polite HTTP client's retries (pipeline/http.py), without the network."""
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -287,3 +288,45 @@ def test_a_get_with_a_query_and_headers_keeps_them_out_of_its_errors(monkeypatch
     assert raised.value.status == 403 and raised.value.body == '{"error": "quota"}'
     assert "secret" not in str(raised.value) and "id=" not in str(raised.value)
     assert "secret" not in noted.read_text() and "id=" not in noted.read_text()
+
+
+def test_a_post_to_an_api_is_sent_once_and_its_error_answered(monkeypatch):
+    monkeypatch.setattr(http.time, "sleep", lambda s: pytest.fail("waited"))
+    sent = []
+    answers = iter([SimpleNamespace(status_code=503, headers={}, text='{"error": "busy"}'),
+                    SimpleNamespace(status_code=200, headers={}, text="{}")])
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: sent.append((json, timeout, kw)) or next(answers))
+    # An error is the caller's to read, and isn't asked again by the client.
+    assert c.post("https://api.example/v1/ask", json={"q": 1}, headers={"x-api-key": "k"}, timeout=600).status_code == 503
+    assert sent == [({"q": 1}, 600, {"headers": {"x-api-key": "k"}})]
+    assert c.post("https://api.example/v1/ask", json={"q": 2}).status_code == 200 and c.request_count == 2
+
+
+def test_a_post_that_gets_no_answer_is_an_error(monkeypatch):
+    import requests
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    c = PoliteClient("test", delay=0)
+
+    def post(url, json, timeout, **kw):
+        raise requests.ConnectionError("dropped")
+    c.session = SimpleNamespace(post=post)
+    with pytest.raises(FetchError, match="dropped") as raised:
+        c.post("https://api.example/v1/ask", json={})
+    assert raised.value.kind == "connection" and c.request_count == 1
+
+
+def test_an_api_that_reads_its_errors_is_never_taken_for_a_refusal(monkeypatch, tmp_path):
+    """A POST's answer is the API's own, whatever words are in it: a 503 saying "Just a moment..." is the caller's to
+    read, not a browser check noted or held, and a host held for another step's browser check is still asked."""
+    noted = tmp_path / "checks"
+    monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    monkeypatch.setenv(http.BROWSER_CHECK_HOLD_ENV, json.dumps(
+        {"api.example": {"since": "2026-12-01", "until": "2026-12-15"}}))
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: SimpleNamespace(
+        status_code=503, headers={}, text="Just a moment... the model is busy"))
+    assert c.post("https://api.example/v1/ask", json={}).status_code == 503
+    assert not noted.exists()
+    with pytest.raises(http.BrowserCheck):
+        c.get("https://api.example/page")

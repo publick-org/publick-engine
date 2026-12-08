@@ -728,3 +728,29 @@ def test_a_failing_data_api_is_retried_once_and_says_why(monkeypatch):
         youtube.find(client, METHUEN_SCHOOLS, "2026-10-20", "America/New_York")
     # Asked once and tried again once (each request counts against the key's quota), with the API's own timeout.
     assert asked == [60, 60] and raised.value.status == 503
+
+
+def test_gemini_is_asked_through_the_runs_client(monkeypatch):
+    """Gemini's requests go through the run's client (pipeline/http.py PoliteClient.post), as every request of the run
+    does: counted and spaced, each sent once, and its errors answered to Gemini's own loop, which reads them."""
+    from pipeline.http import PoliteClient
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    answers = [(503, {"error": {"message": "high demand"}}), (200, interaction("[0:00:05] Good evening.")),
+               (429, {"error": {"message": "Rate limit exceeded: requests per day"}})]
+    sent, waits = [], []
+
+    def post(url, timeout, **kwargs):
+        sent.append((url, kwargs["headers"]))
+        status, data = answers.pop(0)
+        return SimpleNamespace(status_code=status, headers={}, json=lambda: data, text=json.dumps(data))
+    client = PoliteClient("test", delay=0)
+    client.session = SimpleNamespace(post=post)
+    text, _ = gemini.transcribe(client.post, "abc", 600, "x", "2026-10-26", "test-key", sleep=waits.append)
+    # Busy, then answered: Gemini's loop asked again after its own wait; the client didn't retry on its own.
+    assert text == "[0:00:05] Good evening.\n" and waits == [gemini.RETRY_WAITS[0]] and client.request_count == 2
+    assert all(headers["x-goog-api-key"] == "test-key" for _, headers in sent)
+    # The day's requests used up: the client gives Gemini the answer, which it reads in full and stops on, and the
+    # transcript waits for another day.
+    assert youtube.transcript(client, METHUEN_SCHOOLS, {"id": "youtube-abc", "video_id": "abc", "seconds": 600,
+                                                        "title": "x", "date": "2026-10-26"}) is None
+    assert client.request_count == 3 and answers == []
