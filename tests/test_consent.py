@@ -85,3 +85,38 @@ def test_the_consent_agenda_in_one_line_on_the_page(tmp_path):
     assert "more-items" not in vote
     # No link inside the control that opens the row (a nested interactive control); the opened row says what one is.
     assert "<a " not in summary and "in one motion" in vote
+
+
+def test_the_opened_row_gives_the_towns_own_definition(tmp_path, monkeypatch):
+    """Where the town's glossary has the term, the opened row gives its definition, in the town's wording."""
+    from conftest import BUILT_AT, DATA_DIR
+    from pipeline.config import load_config
+
+    def with_term(town):
+        config = load_config(town)
+        config["glossary"] = [{"term": "consent agenda", "definition": "Items the council takes in one vote, unless "
+                               "a councilor or a resident asks to take one up on its own."}]
+        return config
+    monkeypatch.setattr(build_site, "load_config", with_term)
+    data = tmp_path / "data"
+    shutil.copytree(DATA_DIR, data)
+    for path in sorted((data / "summaries").glob("*.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") == "agenda" and rec.get("items"):
+            rec["items"] = (["Confirm the police chief"] + [f"Routine grant {n}" for n in range(1, 13)]
+                            + ["Special permit for Day Court", "Referred item"])
+            rec["item_actions"] = ["vote"] * 14 + ["referred"]
+            # The agenda's own heading, as its text has it: the page's glossary has the terms the meeting uses.
+            rec["summary"] = "The council takes twelve routine grants on its consent agenda."
+            rec["item_action_words"] = ["FCV"] + ["CONSENT AGENDA"] * 12 + ["FCV", "refer B&F"]
+            rec["fact_check"] = {"version": factcheck.VERSION, "source": "pdf", "result": "ok", "problems": []}
+            path.write_text(json.dumps(rec))
+    build_site.build("gloucester", tmp_path / "site", data_dir=data, now=BUILT_AT)
+    pages = [p.read_text() for p in (tmp_path / "site" / "meetings").glob("20*/index.html")
+             if 'class="consent-items"' in p.read_text()]
+    assert pages
+    row = pages[0][pages[0].index('class="consent-items"'):]
+    row = row[:row.index("</details>")]
+    opened = row[row.index("</summary>"):row.index("<ul")]
+    assert "a councilor or a resident asks" in opened and "Any member can ask" not in opened
+    assert "<a " not in row[:row.index("</summary>")]
