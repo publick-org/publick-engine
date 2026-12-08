@@ -4652,12 +4652,6 @@ msgstr ""
 "Si algo es difícil de usar, %(contact)s, e incluya la dirección de la página. Si necesita la "
 "información en otro formato, pídanosla."
 
-#. %(town)s is the town's name.
-#: site/templates/reporters.html
-#, python-format
-msgid "If you cover %(town)s's meetings"
-msgstr "Si usted cubre las reuniones de %(town)s"
-
 #: site/pages/about/index.html
 msgid ""
 "If you look up your address on Who represents you, it's looked up on your device. It isn't sent "
@@ -9637,15 +9631,6 @@ msgstr ""
 #, python-format
 msgid "Title changed from \"%(old)s\" to \"%(new)s\"."
 msgstr "El título cambió de “%(old)s” a “%(new)s”."
-
-#: site/templates/reporters.html
-#, python-format
-msgid ""
-"To ask that your outlet's stories be listed with the meetings they cover, email <a "
-"href=\"mailto:%(email)s\">%(email)s</a> with your outlet's name and website."
-msgstr ""
-"Para pedir que las noticias de su medio aparezcan junto a las reuniones que cubren, escriba a <a "
-"href=\"mailto:%(email)s\">%(email)s</a> con el nombre y el sitio web de su medio."
 
 #: site/templates/alerts.html
 #, python-format

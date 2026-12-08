@@ -1,6 +1,5 @@
 """The "For reporters" page (/meetings/reporters/): the coming week's agenda items worth a look, picked by rules
-from each agenda's summary, how to cite and reuse what the site publishes, and how a newsroom asks to have its
-stories listed.
+from each agenda's summary, and how to cite and reuse what the site publishes.
 
 An item is picked when the agenda's summary (its English, as the fact check leaves it) shows it is:
 - "amount": for a dollar amount at or above the town's own threshold (amount_threshold()): the smallest of the

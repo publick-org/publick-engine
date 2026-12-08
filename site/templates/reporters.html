@@ -1,6 +1,6 @@
 {% extends "base.html" %}
-{# For reporters (pipeline/reporters.py): the coming week's agenda items its rules pick, how to cite and reuse what
-   the site publishes, and how a newsroom asks to have its stories listed. Linked from the meetings page. #}
+{# For reporters (pipeline/reporters.py): the coming week's agenda items its rules pick, and how to cite and reuse
+   what the site publishes. Linked from the meetings page. #}
 {% set r = reporters %}
 {% block title %}{{ _("For reporters") }}{% endblock %}
 {# Translators: the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation, such as "MA". #}
@@ -75,11 +75,5 @@
   <li>{{ _("A decision on a meeting's page links the page of the minutes it was found on, where that's known: cite the minutes, the official record.") }}</li>
   <li>{% trans url="/data/" %}Every meeting, with its agenda, minutes, summaries, and decisions, is one file to download on the <a href="{{ url }}">Data page</a>.{% endtrans %}</li>
 </ul>
-{% endif %}
-
-{% if site.get("contact_email") %}
-{# Translators: %(town)s is the town's name. #}
-<h2 id="listed">{% trans town=town.name %}If you cover {{ town }}'s meetings{% endtrans %}</h2>
-<p>{% trans email=site.contact_email %}To ask that your outlet's stories be listed with the meetings they cover, email <a href="mailto:{{ email }}">{{ email }}</a> with your outlet's name and website.{% endtrans %}</p>
 {% endif %}
 {% endblock %}

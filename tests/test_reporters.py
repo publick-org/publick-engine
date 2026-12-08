@@ -146,14 +146,13 @@ def test_a_week_without_agendas():
     assert week["picked"] == [] and week["with_agenda"] == 0
 
 
-def test_page_built_and_linked(site_dir, config):
+def test_page_built_and_linked(site_dir):
     """The page in each language, linked from the meetings page, with its sections; the week it covers is the
     build's."""
     page = (site_dir / "meetings" / "reporters" / "index.html").read_text(encoding="utf-8")
     assert "<h1>For reporters</h1>" in page
     assert 'id="this-week"' in page and 'id="rules"' in page and 'id="cite"' in page
     assert "https://creativecommons.org/licenses/by/4.0/" in page and 'href="/data/"' in page
-    assert f'href="mailto:{config["site"]["contact_email"]}"' in page
     assert ('class="picked-items"' in page) or ("No agendas have been posted" in page) or (
         "None of this week's agenda items" in page) or ("summarized yet" in page)
     assert 'href="/meetings/reporters/"' in (site_dir / "meetings" / "index.html").read_text(encoding="utf-8")
