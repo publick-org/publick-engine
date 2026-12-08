@@ -75,9 +75,9 @@ from zoneinfo import ZoneInfo
 from pipeline import dates, finalsite, proudcity, wordfile, wordpress
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import (
-    load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
-)
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient, Refused
 from pipeline.waiting import Waiting
@@ -146,15 +146,11 @@ class Saver:
             latest.update(source_url=record["source_url"])
             return
         doc_id = f"{record.pop('key')}-{sha[:8]}"
-        self.storage.put(field, f"{doc_id}.pdf", content)
-        doc = {"id": doc_id, **record, "file": f"{doc_id}.pdf", "sha256": sha, "bytes": len(content),
-               "has_text": pdf_has_text(content), "fetched_at": self.stamp}
-        if latest:
-            record_change(meeting, kind, latest["id"], doc_id, self.stamp)
+        doc = save_document(self.storage, field, doc_id, content, self.stamp, sha, **record)
+        if add_document(meeting, field, kind, doc, self.stamp):
             self.changed += 1
         else:
             self.added += 1
-        meeting.setdefault(field, []).append(doc)
 
     def download(self, url: str) -> tuple[bytes, str | None]:
         """A file as a PDF, and what it was converted from: a Word file's text, or a PDF as it is."""

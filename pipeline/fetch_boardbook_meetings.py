@@ -39,7 +39,9 @@ from zoneinfo import ZoneInfo
 from pipeline import boardbook
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting
@@ -84,25 +86,9 @@ def save(meeting: dict, kind: str, content: bytes, source_url: str, storage, set
         latest.update(extra)
         return False
     doc_id = f"{boardbook.SOURCE}-{meeting['id'].split('-', 1)[1]}-{kind}-{sha[:8]}"
-    storage.put(field, f"{doc_id}.pdf", content)
-    doc = {
-        "id": doc_id,
-        "source_url": source_url,
-        "posted_by": settings["source_name"],
-        "posted_on": POSTED_ON,
-        "file": f"{doc_id}.pdf",
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "fetched_at": stamp,
-        **extra,
-    }
-    if latest:
-        record_change(meeting, kind, latest["id"], doc_id, stamp)
-        counts["changed"] += 1
-    else:
-        counts["added"] += 1
-    meeting.setdefault(field, []).append(doc)
+    doc = save_document(storage, field, doc_id, content, stamp, sha, source_url=source_url,
+                        posted_by=settings["source_name"], posted_on=POSTED_ON, **extra)
+    counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
     return True
 
 

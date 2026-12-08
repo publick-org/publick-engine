@@ -11,7 +11,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import build_site, fetch_meetings, schedule
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 
 PAGE = (FIXTURES / "schedule_page.html").read_text(encoding="utf-8")
 URL = "https://www.maldenps.org/district-information/school-committee/school-committee-meetings"

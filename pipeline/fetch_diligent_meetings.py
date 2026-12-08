@@ -38,7 +38,9 @@ from zoneinfo import ZoneInfo
 from pipeline import diligent
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting
@@ -81,8 +83,8 @@ def original_filename(disposition: str) -> str | None:
     return found.group(1).strip() if found else None
 
 
-def save_document(client, meeting: dict, kind: str, picked: dict, storage, settings: dict, stamp: str,
-                  counts: dict) -> None:
+def update_document(client, meeting: dict, kind: str, picked: dict, storage, settings: dict, stamp: str,
+                    counts: dict) -> None:
     """Save the agenda or minutes the portal lists if it's new or changed, adding to `counts`."""
     field = "agendas" if kind == "agenda" else "minutes"
     docs = meeting.get(field, [])
@@ -99,26 +101,12 @@ def save_document(client, meeting: dict, kind: str, picked: dict, storage, setti
         latest["last_modified"] = picked["last_modified"]
         return
     doc_id = f"{diligent.SOURCE}-{picked['id']}-{sha[:8]}"
-    storage.put(field, f"{doc_id}.pdf", content)
-    doc = {
-        "id": doc_id,
-        "source_url": picked["url"],
-        "posted_by": settings["source_name"],
-        "posted_on": POSTED_ON,
-        "file": f"{doc_id}.pdf",
-        "original_filename": original_filename(response.headers.get("content-disposition", "")),
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "last_modified": picked["last_modified"],
-        "fetched_at": stamp,
-    }
-    if latest:
-        record_change(meeting, kind, latest["id"], doc_id, stamp)
-        counts["changed" if latest["source_url"] == picked["url"] else "added"] += 1
-    else:
-        counts["added"] += 1
-    meeting.setdefault(field, []).append(doc)
+    doc = save_document(storage, field, doc_id, content, stamp, sha, source_url=picked["url"],
+                        posted_by=settings["source_name"], posted_on=POSTED_ON,
+                        original_filename=original_filename(response.headers.get("content-disposition", "")),
+                        last_modified=picked["last_modified"])
+    add_document(meeting, field, kind, doc, stamp)
+    counts["changed" if latest and latest["source_url"] == picked["url"] else "added"] += 1
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
@@ -179,7 +167,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             # A board that posts its minutes elsewhere (minutes = false): none are read here.
             if kind in picked and (kind == "agenda" or settings.get("minutes", True)):
                 try:
-                    save_document(client, meeting, kind, picked[kind], storage, settings, stamp, counts)
+                    update_document(client, meeting, kind, picked[kind], storage, settings, stamp, counts)
                 except FetchError as e:
                     errors.append(str(e))
                     failed = True

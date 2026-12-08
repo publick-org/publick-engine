@@ -11,6 +11,7 @@ and the next write of the same file replaces it.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -23,3 +24,8 @@ def write_atomic(path: Path, content: str | bytes) -> None:
     temp = path.with_name(path.name + TEMP_SUFFIX)
     temp.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
     os.replace(temp, path)
+
+
+def save_json(path: Path, data) -> None:
+    """Write data as indented, key-sorted JSON (non-ASCII kept as is) with a final newline, in one step."""
+    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n")

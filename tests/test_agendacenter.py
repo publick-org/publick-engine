@@ -7,8 +7,8 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
-from pipeline import agendacenter, fetch_meetings, fetch_minutes, identity
-from pipeline.fetch_meetings import load_store
+from pipeline import agendacenter, fetch_meetings, fetch_minutes, files, identity
+from pipeline.meeting_store import load_store
 
 BASE = "https://www.cityofmalden.org"
 PAGE = (FIXTURES / "agendacenter_search.html").read_text(encoding="utf-8")
@@ -204,7 +204,7 @@ def test_the_status_counts_the_rows_filed_under_a_committee_their_title_names(ma
     them, so a wrong filing shows in the status; a row filed by the town's committees isn't one."""
     page = PAGE.replace("City Council Agenda - September 22, 2026", "City Council Workshop Agenda, 6pm")
     (tmp_path / "meetings").mkdir()
-    fetch_meetings.save_json(tmp_path / "meetings" / "meetings.json", {"2121": {
+    files.save_json(tmp_path / "meetings" / "meetings.json", {"2121": {
         "id": "2121", "date": "2026-09-22", "body": "City Council Workshop", "title": "City Council Workshop",
         "start_time": "18:00", "first_seen": "2026-09-01T07:00:00-04:00", "slug": "2026-09-22-city-council-workshop",
         "status": "scheduled", "listed": True}})
@@ -221,7 +221,7 @@ def test_only_a_committee_another_source_lists_that_day_takes_a_row(malden, tmp_
     calendar) doesn't take the board's rows of other days: they stay the category's board's."""
     page = PAGE.replace("City Council Agenda - September 22, 2026", "City Council Workshop Agenda, 6pm")
     (tmp_path / "meetings").mkdir()
-    fetch_meetings.save_json(tmp_path / "meetings" / "meetings.json", {"2121": {
+    files.save_json(tmp_path / "meetings" / "meetings.json", {"2121": {
         "id": "2121", "date": "2026-09-23", "body": "City Council Workshop", "title": "City Council Workshop",
         "start_time": "18:00", "first_seen": "2026-09-01T07:00:00-04:00", "slug": "2026-09-23-city-council-workshop",
         "status": "scheduled", "listed": True}})
@@ -249,7 +249,7 @@ def test_a_row_filed_under_its_category_joins_the_calendars_committee_meeting_on
     store["2121"] = {"id": "2121", "date": "2026-09-22", "body": "City Council Workshop", "title": "City Council Workshop",
                      "start_time": "18:00", "first_seen": row["first_seen"], "slug": "2026-09-22-city-council-workshop",
                      "status": "scheduled", "listed": True}
-    fetch_meetings.save_json(tmp_path / "meetings" / "meetings.json", store)
+    files.save_json(tmp_path / "meetings" / "meetings.json", store)
     (tmp_path / "meetings" / "identities.json").unlink()
     identity.update(tmp_path, store, "Gloucester", previous={})
     ours = {"2121", "agendacenter-4441"}

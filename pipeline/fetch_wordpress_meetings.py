@@ -53,9 +53,9 @@ from zoneinfo import ZoneInfo
 from pipeline import htmlfile, tribe, wordfile, wordpress, wpdocs
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import (
-    load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
-)
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient
 from pipeline.waiting import Waiting
@@ -202,15 +202,12 @@ class Saver:
             latest.update(post, source_url=record["source_url"])
             return
         doc_id = f"{tribe.SOURCE}-{doc['id']}-{sha[:8]}"
-        self.storage.put(field, f"{doc_id}.pdf", content)
-        saved_doc = {"id": doc_id, **record, **post, "page_url": doc["link"], "file": f"{doc_id}.pdf", "sha256": sha,
-                     "bytes": len(content), "has_text": pdf_has_text(content), "fetched_at": self.stamp}
-        if latest:
-            record_change(meeting, doc["kind"], latest["id"], doc_id, self.stamp)
+        saved_doc = save_document(self.storage, field, doc_id, content, self.stamp, sha, **{**record, **post},
+                                  page_url=doc["link"])
+        if add_document(meeting, field, doc["kind"], saved_doc, self.stamp):
             self.changed += 1
         else:
             self.added += 1
-        meeting.setdefault(field, []).append(saved_doc)
 
 
 def by_day(store: dict) -> dict[tuple[str, str], list[dict]]:

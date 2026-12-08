@@ -31,7 +31,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -42,10 +41,10 @@ from zoneinfo import ZoneInfo
 from pipeline import civicplus, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import (
-    fetch_agenda, load_store, meetings_dir, normalize_body, pdf_has_text, record_change, save_json, save_store, slugify,
-    unique_slug,
-)
+from pipeline.fetch_meetings import fetch_agenda, normalize_body
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
+                                    slugify, unique_slug)
 from pipeline.http import FetchError, PoliteClient
 from pipeline.waiting import Waiting
 
@@ -90,7 +89,8 @@ def new_meeting_from_archive(store: dict, item: dict, body: str, stamp: str) -> 
     return meeting
 
 
-def save_document(client, item: dict, storage, stamp: str) -> dict:
+def download_document(client, item: dict, storage, stamp: str) -> dict:
+    """Download a minutes file, save it as a PDF (a Word file as a PDF of its text), and return its record."""
     response = client.get(item["url"])
     content, converted = response.content, None
     if wordfile.is_docx(content):
@@ -100,19 +100,9 @@ def save_document(client, item: dict, storage, stamp: str) -> dict:
         raise FetchError(f"{item['url']}: not a PDF or a Word (.docx) file")
     disposition = response.headers.get("content-disposition", "")
     filename = re.search(r'filename="?([^";]+)', disposition)
-    storage.put("minutes", f"{item['id']}.pdf", content)
-    return {
-        "id": item["id"],
-        "title": item["title"],
-        "source_url": item["url"],
-        "file": f"{item['id']}.pdf",
-        "original_filename": filename.group(1).strip() if filename else None,
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "fetched_at": stamp,
-        **({"converted_from": converted} if converted else {}),
-    }
+    return save_document(storage, "minutes", item["id"], content, stamp, title=item["title"], source_url=item["url"],
+                         original_filename=filename.group(1).strip() if filename else None,
+                         **({"converted_from": converted} if converted else {}))
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
@@ -138,7 +128,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             if not item["date"] or item["date"] < since or item["id"] in known:
                 continue
             try:
-                doc = save_document(client, item, storage, stamp)
+                doc = download_document(client, item, storage, stamp)
             except FetchError as e:
                 errors.append(str(e))
                 continue
@@ -146,10 +136,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             if meeting is None:
                 meeting = new_meeting_from_archive(store, item, body, stamp)
                 created += 1
-            minutes = meeting.setdefault("minutes", [])
-            if minutes:
-                record_change(meeting, "minutes", minutes[-1]["id"], doc["id"], stamp)
-            minutes.append(doc)
+            add_document(meeting, "minutes", "minutes", doc, stamp)
             known.add(item["id"])
             added += 1
 
@@ -342,14 +329,11 @@ def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None
             item = {"id": minutes_id(meeting), "title": meeting.get("posted_title") or meeting["title"],
                     "url": meeting["minutes_url"]}
             try:
-                doc = save_document(client, item, storage, stamp)
+                doc = download_document(client, item, storage, stamp)
             except FetchError as e:
                 errors.append(str(e))
                 continue
-            minutes = meeting.setdefault("minutes", [])
-            if minutes:
-                record_change(meeting, "minutes", minutes[-1]["id"], doc["id"], stamp)
-            minutes.append(doc)
+            add_document(meeting, "minutes", "minutes", doc, stamp)
             added += 1
         for meeting in waiting[len(batch):]:
             left.add(meeting["date"])

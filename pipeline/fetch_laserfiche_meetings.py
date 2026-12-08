@@ -58,9 +58,9 @@ from zoneinfo import ZoneInfo
 from pipeline import dates, laserfiche
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import (
-    load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug,
-)
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+                                    unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient, is_browser_check
 from pipeline.waiting import Waiting
@@ -303,30 +303,13 @@ def save_file(client, meeting: dict, kind: str, entry_id: str, storage, settings
         latest.update(entry_id=entry_id, entry_modified=entry["modified"], source_url=copy or laserfiche.viewer_url(settings, entry_id))
         return
     doc_id = f"{laserfiche.SOURCE}-{entry_id}-{sha[:8]}"
-    storage.put(field, f"{doc_id}.pdf", content)
-    doc = {
-        "id": doc_id,
-        "entry_id": entry_id,
-        "entry_modified": entry["modified"],
-        "title": entry["name"],
-        "source_url": copy or laserfiche.viewer_url(settings, entry_id),
-        "file": f"{doc_id}.pdf",
-        "original_filename": f"{entry['name']}.pdf",
-        "sha256": sha,
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "posted": entry["created"],
-        "posted_by": settings["source_name"],
-        "posted_on": f"the {settings['source_name']} {'website' if copy else 'Laserfiche portal'}",
-        "fetched_at": stamp,
-        **({"copy_of": laserfiche.viewer_url(settings, entry_id)} if copy else {}),
-    }
-    if latest:
-        record_change(meeting, kind, latest["id"], doc_id, stamp)
-        counts["changed"] += 1
-    else:
-        counts["added"] += 1
-    meeting.setdefault(field, []).append(doc)
+    doc = save_document(storage, field, doc_id, content, stamp, sha, entry_id=entry_id, entry_modified=entry["modified"],
+                        title=entry["name"], source_url=copy or laserfiche.viewer_url(settings, entry_id),
+                        original_filename=f"{entry['name']}.pdf", posted=entry["created"],
+                        posted_by=settings["source_name"],
+                        posted_on=f"the {settings['source_name']} {'website' if copy else 'Laserfiche portal'}",
+                        **({"copy_of": laserfiche.viewer_url(settings, entry_id)} if copy else {}))
+    counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
 
 
 def read_copies(client, settings: dict, errors: list) -> dict | None:

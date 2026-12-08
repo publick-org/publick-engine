@@ -8,7 +8,7 @@ import pytest
 from conftest import TZ
 from test_fetch_recordings import FakePlatform, meeting, use
 
-from pipeline import fetch_meetings, fetch_recordings, listings, recording_meetings, recordings
+from pipeline import fetch_meetings, fetch_recordings, listings, meeting_store, recording_meetings, recordings
 from pipeline.config import load_config
 
 NOW = datetime(2026, 11, 20, 6, 0, tzinfo=TZ)
@@ -61,7 +61,7 @@ def test_a_town_meeting_the_calendars_dont_list_is_made_from_its_recordings(conf
 
     # The daily run lists the meeting from them: one, for both recordings.
     fetch_meetings.run(config, None, data_dir, now=NOW)
-    store = fetch_meetings.load_store(data_dir)
+    store = meeting_store.load_store(data_dir)
     made = store["recording-town-meeting-2026-11-16"]
     assert made["body"] == "Town Meeting" and made["source"] == "recording" and made["date"] == "2026-11-16"
     assert made["start_time"] is None and made["source_name"] == "1623 Studios"
@@ -90,7 +90,7 @@ def test_without_the_table_no_meeting_is_made(config, data_dir, monkeypatch):
     fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
     assert set(recordings.load(data_dir)) == {"youtube-selectmen"}
     fetch_meetings.run(config, None, data_dir, now=NOW)
-    assert not any(m.get("source") == "recording" for m in fetch_meetings.load_store(data_dir).values())
+    assert not any(m.get("source") == "recording" for m in meeting_store.load_store(data_dir).values())
 
 
 def test_a_town_meeting_the_calendars_list_is_matched_not_made(config, data_dir, monkeypatch):
@@ -129,7 +129,7 @@ def test_an_annual_and_a_special_town_meeting_the_same_night_are_two_meetings(co
                                    video("special", "Essex Special Town Meeting | November 16, 2026", "2026-11-16")]))
     fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
     fetch_meetings.run(config, None, data_dir, now=NOW)
-    store = fetch_meetings.load_store(data_dir)
+    store = meeting_store.load_store(data_dir)
     assert store["recording-town-meeting-2026-11-16"]["title"] == "Town Meeting"
     assert store["recording-town-meeting-2026-11-16-special"]["title"] == "Special Town Meeting"
     meetings, _ = listings.read(data_dir)

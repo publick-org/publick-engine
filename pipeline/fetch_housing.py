@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline import states
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.fetch_meetings import save_json
+from pipeline.files import save_json
 from pipeline.http import FetchError, PoliteClient
 from pipeline.i18n import N_, _, month_year
 from pipeline.rhythms import Part, Rhythm, add_months, latest_year, month_of, month_period, on

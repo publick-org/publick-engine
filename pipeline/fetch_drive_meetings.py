@@ -39,7 +39,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import html
 import json
 import re
@@ -51,7 +50,9 @@ from zoneinfo import ZoneInfo
 from pipeline import dates, identity
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import load_store, meetings_dir, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
+from pipeline.files import save_json
+from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
+                                    slugify, unique_slug)
 from pipeline.http import FetchError, PoliteClient
 from pipeline.pdftext import plain_text
 
@@ -296,24 +297,14 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
     return meeting
 
 
-def save_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[dict, bytes]:
+def download_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[bytes, dict]:
+    """Download a Drive file's PDF, save it under `folder`, and return its content and record."""
     content = client.get(FILE_URL.format(id=file["id"])).content
     if not content.startswith(b"%PDF"):
         raise FetchError(f"{file['name']}: not a PDF")
-    storage.put(folder, f"{file['id']}.pdf", content)
-    return content, {
-        "id": file["id"],
-        "title": file["name"],
-        "source_url": VIEW_URL.format(id=file["id"]),
-        "posted_by": settings["source_name"],
-        "posted_on": settings["posted_on"],
-        "file": f"{file['id']}.pdf",
-        "original_filename": file["name"],
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "bytes": len(content),
-        "has_text": pdf_has_text(content),
-        "fetched_at": stamp,
-    }
+    return content, save_document(storage, folder, file["id"], content, stamp, title=file["name"],
+                                  source_url=VIEW_URL.format(id=file["id"]), posted_by=settings["source_name"],
+                                  posted_on=settings["posted_on"], original_filename=file["name"])
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
@@ -370,7 +361,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # Originals before revisions, so a meeting's latest version is its last.
     for kind, body, file, info in sorted(documents, key=lambda d: (d[3]["date"], d[3]["revised"], d[2]["name"])):
         try:
-            content, doc = save_document(client, file, storage, kind, settings, stamp)
+            content, doc = download_document(client, file, storage, kind, settings, stamp)
         except FetchError as e:
             errors.append(str(e))
             continue
@@ -379,10 +370,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         if meeting is None:
             meeting = new_meeting(store, f"drive-{file['id']}", body, info, settings, stamp)
             created += 1
-        docs = meeting.setdefault(kind, [])
-        if docs:
-            record_change(meeting, "agenda" if kind == "agendas" else "minutes", docs[-1]["id"], doc["id"], stamp)
-        docs.append(doc)
+        add_document(meeting, kind, "agenda" if kind == "agendas" else "minutes", doc, stamp)
         # The agenda says when the meeting starts, where no listing does.
         if kind == "agendas" and not meeting.get("start_time") and doc["has_text"]:
             if when := start_time(plain_text(content)):

@@ -55,7 +55,7 @@ The listings of one board on one day are put into meetings by these rules, in th
      pair for a person.
 
 The decision is kept in data/meetings/identities.json, written with the meetings
-(save_store in pipeline/fetch_meetings.py), and never made again: a listing found the next
+(save_store in pipeline/meeting_store.py), and never made again: a listing found the next
 day joins the meeting it matches, and one already placed stays where it is. But an agenda's
 summary is made after its listing is placed: a meeting none of whose listings gives a time, whose
 agenda's time is found to be that of the board's only other meeting that day, is that meeting
@@ -629,7 +629,7 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
 
 
 def update(data_dir: Path, store: dict, town: str, previous: dict | None = None) -> dict:
-    """Place the store's new listings, and keep the result (pipeline/fetch_meetings.save_store).
+    """Place the store's new listings, and keep the result (pipeline/meeting_store.save_store).
     previous is the store as it was before this run: a town's first identities are those of the
     meetings it had published, before this run's new listings are placed among them; a new town's
     (no meetings before this run) have their own addresses from the start."""

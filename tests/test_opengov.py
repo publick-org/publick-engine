@@ -12,7 +12,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeOpenGov
 
 from pipeline import absences, clerkbase, fetch_opengov_meetings, opengov, youtube
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 from pipeline.http import FetchError
 
 NOW = datetime(2026, 10, 15, 7, 0, tzinfo=TZ)

@@ -11,7 +11,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import fetch_meetings, fetch_minutes, filelist
-from pipeline.fetch_meetings import load_store
+from pipeline.meeting_store import load_store
 
 BASE = "https://www.wallingfordct.gov"
 DOCUMENTS_URL = f"{BASE}/minutes-and-agendas/"

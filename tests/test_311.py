@@ -716,7 +716,7 @@ def test_a_town_with_no_areas(config, data, tmp_path, monkeypatch):
     # aren't placed in any area, and the pages leave areas out instead of explaining their absence.
     from conftest import BUILT_AT, DATA_DIR
     from pipeline import build_site
-    from pipeline.fetch_meetings import save_json
+    from pipeline.files import save_json
     del config["seeclickfix"]["precincts_file"]
     for body in config["officials"]["bodies"]:
         for m in body["members"]:
