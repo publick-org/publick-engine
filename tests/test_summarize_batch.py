@@ -431,3 +431,35 @@ def test_a_translation_that_stops_early_in_the_batch_counts_as_a_try(tmp_path):
     batch = tmp_path / summarize.BATCH_FILE
     assert not batch.exists() or not any(d.get("type") for d in json.loads(batch.read_text())["documents"])
     assert summary_translation_calls(client) == []
+
+
+def test_a_batch_asks_only_for_a_changed_summarys_new_entries_and_keeps_the_rest(tmp_path):
+    """A summary made again with one item changed: the batch's translation asks for that item alone, the batch's
+    file keeps what's kept, and the translation collected is whole; its review, in the next batch, has only it."""
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    sha = next(s for s, r in translations(tmp_path).items() if r["kind"] == "agenda")
+    before = translations(tmp_path)[sha]
+    items = list(english_of(tmp_path, sha)["items"])
+    items[0] = "Approved a site plan for 14 Main St."
+    file = tmp_path / "summaries" / f"{sha}.json"
+    file.write_text(json.dumps({**english_of(tmp_path, sha), "items": items}))
+    client = FakeAnthropic()
+    first(config, client, tmp_path)
+    [entry] = json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"]
+    assert entry["type"] == "translation" and entry["keep"]["items"] == [None, *before["items"][1:]]
+    [request] = [r for batch in client.batches_sent for r in batch]
+    content = request["messages"][0]["content"]
+    assert json.JSONDecoder().raw_decode(content, content.index("\n{") + 1)[0] == {"items": [items[0]]}
+
+    collect(config, client, tmp_path)
+    after = translations(tmp_path)[sha]
+    assert after["items"] == ["ES aprobó a site plan for 14 Main St.", *before["items"][1:]]
+    assert after["headline"] == before["headline"] and after["review"] == translate.WAITING
+    [review] = json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"]
+    assert review["type"] == "review"
+    [request] = client.batches_sent[-1]
+    assert '"english": "Approved a site plan for 14 Main St."' in request["messages"][0]["content"]
+    assert '"id": "headline"' not in request["messages"][0]["content"]
+    collect(config, client, tmp_path)
+    assert translate.shown(tmp_path, "es", sha, english_of(tmp_path, sha), "agenda")["review"] == "ok"

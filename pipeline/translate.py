@@ -51,7 +51,8 @@ the English summary as it is now is shown, whichever version of this
 module's prompt (VERSION) made it, as long as it passes the checks as they
 are now: the one without AI, run again with the town's glossary as it is
 now, and the AI's review, as saved. It's made again only when its English
-summary changes, when it fails those checks (a glossary change it no longer
+summary changes (and then only the entries whose English changed are asked
+for: see "What a changed summary's translation keeps" below), when it fails those checks (a glossary change it no longer
 writes as given, say), with ATTEMPTS of its own for each glossary (those that failed for good with
 the glossary before are tried again over GLOSSARY_RETRY_DAYS days, a day each:
 waits_for_glossary()), or when
@@ -254,6 +255,15 @@ def english(record: dict, kind: str) -> dict:
 def source_hash(record: dict, kind: str) -> str:
     """Which English a translation was made from."""
     return hashlib.sha256(json.dumps(english(record, kind), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def source_entries(source: dict) -> dict:
+    """Which English each part of a translation was made from, entry by entry: for each field of english(), the
+    hash of its text, or for a list, of each of its entries. Saved with each translation ("source_entries"), so
+    the translation of a summary changed in some entries keeps the others' (kept_entries())."""
+    def h(text) -> str:
+        return hashlib.sha256(json.dumps(text, ensure_ascii=False).encode()).hexdigest()[:16]
+    return {f: [h(e) for e in v] if isinstance(v, list) else h(v) for f, v in source.items()}
 
 
 def saved(data_dir: Path, lang: str, sha256: str) -> dict | None:
@@ -471,7 +481,8 @@ def shown(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms
 
 
 # What a translation that's replaced keeps, as "previous", to be shown until its replacement passes.
-PREVIOUS = ("source_hash", "check", "review", "model", "prompt_version", "glossary", "generated_at")
+PREVIOUS = ("source_hash", "source_entries", "check", "review", "model", "prompt_version", "glossary",
+            "generated_at", "reviewed")
 
 
 def previous_of(found: dict, kind: str) -> dict:
@@ -1016,10 +1027,11 @@ def schema(kind: str, names: tuple | None = None) -> dict:
 
 
 def translation_params(config: dict, lang: str, kind: str, record: dict, meeting: dict,
-                       previous: dict | None = None, problems: str = "", names: dict[str, str] | None = None) -> dict:
+                       previous: dict | None = None, problems: str = "", names: dict[str, str] | None = None,
+                       keep: dict | None = None) -> dict:
     """The request that translates one English summary, as it's sent on its own or in a batch (see
-    translate())."""
-    source = english(record, kind)
+    translate()): of the parts not kept from before (keep: kept_entries()), or the whole summary."""
+    source = asked(english(record, kind), keep or {})
     names = config.get("strings", {}).get(lang, {}) if names is None else names
     prompt = PROMPT.format(kind=kind, title=meeting["title"], date=meeting["date"], language=LANGUAGE_NAMES[lang],
                            boards=board_names(names, lang, meeting["body"], source),
@@ -1028,7 +1040,7 @@ def translation_params(config: dict, lang: str, kind: str, record: dict, meeting
         from pipeline import row_line
         prompt += SHORT_HEADLINE.format(chars=row_line.limit(lang))
     if previous:
-        prompt += CORRECT.format(previous=json.dumps({f: previous.get(f) for f in source}, ensure_ascii=False, indent=1),
+        prompt += CORRECT.format(previous=json.dumps(asked_of(previous, keep or {}, source), ensure_ascii=False, indent=1),
                                  problems=problems)
     return {
         "model": settings(config)["model"],
@@ -1051,12 +1063,14 @@ def translation_result(response) -> tuple[dict, dict]:
 
 def translate(client, config: dict, lang: str, kind: str, record: dict, meeting: dict,
               previous: dict | None = None, problems: str = "", on_response=None,
-              names: dict[str, str] | None = None) -> tuple[dict, dict]:
+              names: dict[str, str] | None = None, keep: dict | None = None) -> tuple[dict, dict]:
     """The model's translation of one English summary, and the tokens it used. previous: an
     earlier translation that failed a check, to correct, and problems: what was wrong with it.
     on_response, if given, is called with the response and its tokens as soon as it's answered.
-    names: the town's names in the language (town_names()); without them, its config's [strings]."""
-    response = client.messages.create(**translation_params(config, lang, kind, record, meeting, previous, problems, names),
+    names: the town's names in the language (town_names()); without them, its config's [strings]. keep: the
+    entries kept from before (kept_entries()), which aren't asked for; the result is the parts asked for."""
+    response = client.messages.create(**translation_params(config, lang, kind, record, meeting, previous, problems, names,
+                                                           keep),
                                       timeout=REQUEST_TIMEOUT)
     if on_response:
         on_response(response, usage_of(response))
@@ -1071,8 +1085,8 @@ def save(data_dir: Path, lang: str, sha256: str, record: dict) -> None:
 
 def attempt(data_dir: Path, config: dict, lang: str, kind: str, doc: dict, record: dict) -> dict:
     """What making this summary's translation now starts from: the translation saved before ("before"),
-    what was wrong with it, for the model to correct ("wrong"), and whether this is another try of the
-    same translation ("retry")."""
+    what was wrong with it, for the model to correct ("wrong"), whether this is another try of the
+    same translation ("retry"), and the entries kept from it (kept_entries(): "keep"), which aren't asked for again."""
     terms = glossary.entries(config)
     before = saved(data_dir, lang, doc["sha256"])
     # Made again because it failed (whichever prompt version made it): corrected, and counted as another try.
@@ -1081,7 +1095,111 @@ def attempt(data_dir: Path, config: dict, lang: str, kind: str, doc: dict, recor
     # A translation made again because the glossary changed, or after failing with a prompt older than
     # RETRY_BELOW, has its own tries.
     retry = again and before.get("glossary", "") == glossary_key(terms, lang) and not retry_due(before)
-    return {"before": before or {}, "wrong": wrong, "retry": retry}
+    return {"before": before or {}, "wrong": wrong, "retry": retry,
+            "keep": kept_entries(data_dir, lang, kind, record, before, terms)}
+
+
+# ---- What a changed summary's translation keeps ---------------------------------------
+#
+# A summary made again (its English changed: an agenda posted again, minutes corrected) is often the same in most
+# of its entries. Its translation keeps each entry whose English is the same as one the saved translation (or the
+# one it replaced, "previous") was made from, with the same glossary and prompt version, that an earlier review
+# passed as it is (known()) and that passes the check without AI as it is now: only the rest is asked for, and
+# reviewed. Nothing is asked for when every entry is kept.
+
+
+def kept_entries(data_dir: Path, lang: str, kind: str, record: dict, before: dict | None,
+                 terms: list[dict] = ()) -> dict:
+    """The translation of each entry of this English summary that's kept from before (the section above): for each
+    field, its text, or for a list, each entry's text or None, None for what's to be translated, and empty text kept
+    empty; {} for nothing kept, as for a translation saved before translations kept what they were made from. A
+    translation of this same English made again (a correction) keeps the entries its review passed, and asks again
+    for the rest."""
+    if not before:
+        return {}
+    source = english(record, kind)
+    now = source_entries(source)
+    # Each English entry's translations, the saved one's first: the first an earlier review passed is kept.
+    memory: dict[tuple[str, str], list[str]] = {}
+    # The translations an entry can be kept from: made with this glossary and prompt version.
+    sources = [f for f in (before, before.get("previous")) if f and "source_entries" in f
+               and f.get("prompt_version") == VERSION and f.get("glossary") == glossary_key(terms, lang)]
+    reviewed_by_any = frozenset().union(*(known(f) for f in sources))
+    for found in sources:
+        for field, hashes in found["source_entries"].items():
+            done_ = found.get(field)
+            pairs = (zip(hashes, done_) if isinstance(hashes, list) and isinstance(done_, list)
+                     else [(hashes, done_)] if isinstance(hashes, str) else [])
+            for h, tr in pairs:
+                if isinstance(tr, str) and tr.strip() and tr not in memory.get((field, h), []):
+                    memory.setdefault((field, h), []).append(tr)
+    words = town_words(data_dir)
+    out, any_kept = {}, False
+
+    def keep(field, en, h):
+        nonlocal any_kept
+        one = [en] if field in LISTS else en
+        for tr in memory.get((field, h), []):
+            if (entry_key(en, tr) in reviewed_by_any
+                    and check({field: one}, {field: [tr] if field in LISTS else tr}, kind, lang, words, terms) == "ok"):
+                any_kept = True
+                return tr
+        return None
+
+    for field, en in source.items():
+        if isinstance(en, list):
+            out[field] = [keep(field, e, h) if e else "" for e, h in zip(en, now[field])]
+        else:
+            out[field] = keep(field, en, now[field]) if en else ""
+    return out if any_kept else {}
+
+
+def asked(source: dict, keep: dict) -> dict:
+    """The parts of an English summary its translation asks for: those not kept (kept_entries())."""
+    if not keep:
+        return source
+    out = {}
+    for field, en in source.items():
+        if isinstance(en, list):
+            rest = [e for e, k in zip(en, keep[field]) if k is None]
+            if rest:
+                out[field] = rest
+        elif keep[field] is None:
+            out[field] = en
+    return out
+
+
+def asked_of(previous: dict, keep: dict, source: dict) -> dict:
+    """An earlier translation's parts for the parts a correction asks for (source: asked()): of a list, its entries
+    at the places not kept."""
+    out = {}
+    for field in source:
+        before = previous.get(field)
+        if keep and isinstance(before, list) and len(before) == len(keep.get(field) or []):
+            before = [b for b, k in zip(before, keep[field]) if k is None]
+        out[field] = before
+    return out
+
+
+def merged(source: dict, keep: dict, result: dict) -> dict:
+    """A whole translation: what was kept (kept_entries()) and what was asked for (asked()), in the English's order. A list
+    answered with another number of entries than were asked for is left as answered, and fails the check."""
+    if not keep:
+        return result
+    out = {}
+    for field, en in source.items():
+        if isinstance(en, list):
+            answered = result.get(field) if isinstance(result.get(field), list) else []
+            if field not in asked(source, keep):
+                out[field] = list(keep[field])
+            elif len(answered) == sum(k is None for k in keep[field]):
+                fill = iter(answered)
+                out[field] = [k if k is not None else next(fill) for k in keep[field]]
+            else:
+                out[field] = answered
+        else:
+            out[field] = keep[field] if keep[field] is not None else result.get(field)
+    return out
 
 
 def entry_key(en, tr) -> str:
@@ -1119,6 +1237,7 @@ def made(data_dir: Path, config: dict, lang: str, kind: str, doc: dict, record: 
         "kind": kind,
         "source_sha256": doc["sha256"],
         "source_hash": source_hash(record, kind),
+        "source_entries": source_entries(english(record, kind)),
         "check": checked,
         "review": reviewed,
         "attempts": before.get("attempts", 1) + 1 if start["retry"] else 1,
@@ -1134,6 +1253,14 @@ def made(data_dir: Path, config: dict, lang: str, kind: str, doc: dict, record: 
     save(data_dir, lang, doc["sha256"], out)
     clear_failed_tries(data_dir, lang, doc["sha256"])
     return out
+
+
+def known_with(before: dict | None, keep: dict) -> frozenset:
+    """The entries no review is paid for: those an earlier review of the saved translation passed (known()), and
+    with entries kept from it (kept_entries()), those of the translation it replaced too, which it takes from."""
+    if not keep:
+        return known(before)
+    return frozenset().union(*(known(f) for f in (before, (before or {}).get("previous")) if f))
 
 
 def known(found: dict | None) -> frozenset:
@@ -1160,11 +1287,18 @@ def make(client, config: dict, data_dir: Path, lang: str, kind: str, meeting: di
     if review_due(data_dir, before, record, kind, lang, terms):
         return review_again(client, config, data_dir, lang, kind, doc, record, before, now, cost, log)
     start = attempt(data_dir, config, lang, kind, doc, record)
+    if start["keep"] and not asked(source, start["keep"]):
+        # Every entry kept: nothing to ask for, or to review.
+        result = merged(source, start["keep"], {})
+        checked = check(source, result, kind, lang, town_words(data_dir), terms)
+        keys = sorted(k for _, k in review_rows(entries(source, result)))
+        return made(data_dir, config, lang, kind, doc, record, start, result, checked,
+                    "ok" if checked == "ok" else "not reviewed: the check failed", keys if checked == "ok" else [], now), 0.0
     answered = []
     try:
         result, usage = translate(client, config, lang, kind, record, meeting, before if start["wrong"] else None,
                                   start["wrong"] or "", lambda response, usage: answered.append((response, usage)),
-                                  town_names(config, data_dir, lang))
+                                  town_names(config, data_dir, lang), start["keep"])
     except Exception:
         if answered:
             # Paid for, though nothing is saved: counted against ATTEMPTS (tried_out()).
@@ -1178,14 +1312,16 @@ def make(client, config: dict, data_dir: Path, lang: str, kind: str, meeting: di
     if log:
         log.request(answered[0][0], "translation", paid, doc=doc["sha256"], lang=lang, model=settings(config)["model"],
                     usage=usage)
+    result = merged(source, start["keep"], result)
     checked = check(source, result, kind, lang, town_words(data_dir), terms)
     pairs = entries(source, result)
     reviewed, review_cost = "not reviewed: the check failed", 0.0
-    keys = sorted(k for _, k in review_rows(pairs) if k in known(before))
+    passed = known_with(before, start["keep"])
+    keys = sorted(k for _, k in review_rows(pairs) if k in passed)
     if checked == "ok":
-        problems, review_cost = review_meaning(client, config, lang, pairs, cost, log, doc["sha256"], known(before))
+        problems, review_cost = review_meaning(client, config, lang, pairs, cost, log, doc["sha256"], passed)
         reviewed = "; ".join(f"{key}: {problem}" for key, problem in problems.items()) or "ok"
-        keys = reviewed_keys(pairs, problems, known(before))
+        keys = reviewed_keys(pairs, problems, passed)
     out = made(data_dir, config, lang, kind, doc, record, start, result, checked, reviewed, keys, now)
     return out, paid + review_cost
 
@@ -1357,8 +1493,10 @@ WAITING = f"{UNREVIEWED}: waiting for its review in the next batch"
 def batch_request(config: dict, data_dir: Path, lang: str, kind: str, meeting: dict, doc: dict, record: dict) -> dict | None:
     """The one request a batch sends for this summary's translation into lang now: its review, for a saved
     translation that waits only for one (review_due()), else the translation (a correction, after one
-    that failed). {"type": "review" or "translation", "params": the request, "model", "prices"}; None
-    when a review is due with every entry already reviewed (review_again() then pays for nothing)."""
+    that failed). {"type": "review" or "translation", "params": the request, "model", "prices", and for a
+    translation that keeps some entries from before, "keep" (kept_entries()), which the batch's file keeps for
+    collected()}; None when a review is due with every entry already reviewed (review_again() then pays for
+    nothing), or every entry is kept (make() saves it without a request)."""
     terms = glossary.entries(config)
     before = saved(data_dir, lang, doc["sha256"])
     if review_due(data_dir, before, record, kind, lang, terms):
@@ -1370,10 +1508,14 @@ def batch_request(config: dict, data_dir: Path, lang: str, kind: str, meeting: d
                 "prices": {k: rsettings[k] for k in ("input_price", "output_price")}}
     start = attempt(data_dir, config, lang, kind, doc, record)
     tsettings = settings(config)
+    if start["keep"] and not asked(english(record, kind), start["keep"]):
+        # Every entry kept: nothing to send (make() saves it without a request).
+        return None
     return {"type": "translation", "model": tsettings["model"], "tries_as": tries_as(config, lang, record, kind),
             "prices": {k: tsettings[k] for k in ("input_price", "output_price")},
+            **({"keep": start["keep"]} if start["keep"] else {}),
             "params": translation_params(config, lang, kind, record, meeting, before if start["wrong"] else None,
-                                         start["wrong"] or "", town_names(config, data_dir, lang))}
+                                         start["wrong"] or "", town_names(config, data_dir, lang), start["keep"])}
 
 
 def estimated_cost(request: dict, prices: dict, cost) -> float:
@@ -1413,11 +1555,15 @@ def collected(config: dict, data_dir: Path, entry: dict, record: dict, kind: str
         raise
     source = english(record, kind)
     start = attempt(data_dir, config, lang, kind, doc, record)
+    # The entries kept when the batch was sent, as it asked for the rest.
+    start["keep"] = entry.get("keep") or {}
+    result = merged(source, start["keep"], result)
     checked = check(source, result, kind, lang, town_words(data_dir), terms)
     pairs = entries(source, result)
     # The entries an earlier review passed as they are: the batch's review isn't asked for them.
-    keys = sorted(k for _, k in review_rows(pairs) if k in known(start["before"]))
-    if checked == "ok" and not unreviewed_rows(pairs, known(start["before"])):
+    passed = known_with(start["before"], start["keep"])
+    keys = sorted(k for _, k in review_rows(pairs) if k in passed)
+    if checked == "ok" and not unreviewed_rows(pairs, passed):
         reviewed = "ok"
     else:
         reviewed = WAITING if checked == "ok" else "not reviewed: the check failed"
