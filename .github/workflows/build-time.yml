@@ -1,0 +1,47 @@
+# Fails a pull request that makes the site build much slower: the fixture town (tests/fixtures/build_time/, a trimmed
+# copy of a large town's public data) is built with the pull request's engine and with its base's, alternating, in
+# this one job, so the runner's speed is the same for both (.github/scripts/build_time.py). Where the base's engine
+# can't build the fixture (a change to the config or data it reads, or to build()'s arguments), nothing can be
+# measured and the check fails too, unless the pull request is labeled `build-time-ok` by whoever reviews it.
+name: Build time
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  build-time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The merge of the pull request into its base; its first parent is the base it's measured against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check out the base's engine
+        run: git worktree add --detach .base HEAD^1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          # Its own cache: the engine tests' has the development requirements too.
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build time
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [[ ",$LABELS," == *",build-time-ok,"* ]]; then
+            python .github/scripts/build_time.py compare --unmeasured-ok .base .
+          else
+            python .github/scripts/build_time.py compare .base .
+          fi
