@@ -51,6 +51,11 @@ HELD = "held "
 # A file each host that answered a request normally is noted in, once a client, a line each: a host that answers
 # some requests and screens others (a portal that screens only its downloads) isn't held back.
 ANSWERED_ENV = "PUBLICK_ANSWERED_HOSTS"
+# A file the step notes each source it couldn't read in, one a line: its config table ("meetings.civicclerk",
+# "schedule_meetings"), its name, and its kind of error and HTTP status, tab-separated (note_failed_source()).
+# The daily alert names each failing source by it, with its own kind of error (pipeline/alerts.py
+# noted_sources()).
+FAILED_SOURCES_ENV = "PUBLICK_FAILED_SOURCES"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
@@ -246,6 +251,24 @@ def note_platform(host: str, response) -> None:
                 f.write(f"{host}\t{name}\n")
     except Exception:  # noqa: BLE001 - a note for the alert never stops a fetch
         pass
+
+
+def note_failed_source(table: str, name: str, error: Exception | None = None) -> None:
+    """Note a source the step couldn't read (FAILED_SOURCES_ENV), when the environment names a file: its kind of
+    error is a failed request's (FetchError.kind), else reader_error (a page it couldn't parse, or one that lists
+    nothing after listing meetings)."""
+    path = os.environ.get(FAILED_SOURCES_ENV)
+    if not path or not table:
+        return
+    kind = (error.kind if isinstance(error, FetchError) else None) or "reader_error"
+    status = error.status if isinstance(error, FetchError) else None
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{table}\t{name}\t{kind}\t{status or ''}\n")
+    except OSError:
+        pass  # The step's own error still says so.
+
+
 def note_answered(host: str) -> None:
     path = os.environ.get(ANSWERED_ENV)
     if path:

@@ -124,8 +124,11 @@ READERS = tuple(s for s in SOURCES if s.module)
 # The tables of [meetings] that pipeline/fetch_meetings.py reads the city's listings from, and the platform each
 # reads (None: any site's), for the daily alert's causes (pipeline/alerts.py). Like a source's table, one can name
 # its site's platform itself (platform = "...").
-CITY_READERS = {"agenda_center": "CivicPlus", "civicplus": "CivicPlus", "civicclerk": "CivicClerk",
-                "legistar": "Legistar", "primegov": "PrimeGov", "dnn": "DotNetNuke", "file_list": None}
+# calendar_feed is a key of [meetings], not a table: the CivicPlus calendar's feed, read when there's no
+# [meetings.civicplus].
+CITY_READERS = {"agenda_center": "CivicPlus", "civicplus": "CivicPlus", "calendar_feed": "CivicPlus",
+                "civicclerk": "CivicClerk", "legistar": "Legistar", "primegov": "PrimeGov", "dnn": "DotNetNuke",
+                "file_list": None}
 
 
 def check(config: dict) -> None:

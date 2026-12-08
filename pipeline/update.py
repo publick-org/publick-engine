@@ -51,7 +51,8 @@ from pathlib import Path
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
 from pipeline.http import (
-    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV, HELD, PLATFORMS_ENV,
+    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV, HELD,
+    PLATFORMS_ENV,
 )
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
@@ -166,6 +167,18 @@ def fetch_errors(path: Path) -> list[dict]:
     return found
 
 
+def noted_sources(path: Path) -> list[dict]:
+    """The sources a step noted as failed (pipeline/http.py note_failed_source()), each once, in order, with its
+    kind of error and HTTP status."""
+    found: dict[str, dict] = {}
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        table, name, kind, status = (line.split("\t") + ["", "", ""])[:4]
+        if table:
+            found.setdefault(f"{table}\t{name}", {"table": table, "name": name, "kind": kind or "reader_error",
+                                                    "status": int(status) if status.isdigit() else None})
+    return list(found.values())
+
+
 def error_kind(timed_out: bool, checked: list[str], failed: list[dict]) -> tuple[str, int | None]:
     """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
     status if any: a browser check it met, else its timeout, else the last request that failed, else
@@ -192,9 +205,10 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
         failures = Path(folder) / "fetch-errors"
         seen = Path(folder) / "platforms"
         answered_file = Path(folder) / "answered"
+        sources_file = Path(folder) / "failed-sources"
         env = {**step_env(source, dry_run is not None), **(dry_run or {}), "TOWN": town, STEP_ENV: source.name,
                BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures), PLATFORMS_ENV: str(seen),
-               ANSWERED_ENV: str(answered_file),
+               ANSWERED_ENV: str(answered_file), FAILED_SOURCES_ENV: str(sources_file),
                **({BROWSER_CHECK_HOLD_ENV: json.dumps(held)} if held else {})}
         timed_out = False
         try:
@@ -206,6 +220,7 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
         answered = sorted(set(answered_file.read_text(encoding="utf-8").splitlines()) - {""}
                           if answered_file.exists() else set())
         failed = fetch_errors(failures)
+        failed_sources = noted_sources(sources_file)
         # The platform each host's pages showed (pipeline/platforms.py), the last noted for each.
         platforms = dict(line.split("\t", 1) for line in seen.read_text(encoding="utf-8").splitlines()
                          if "\t" in line) if seen.exists() else {}
@@ -228,6 +243,9 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
         result.update(error_kind=kind, error_status=status)
         if failed:
             result["fetch_errors"] = failed[-KEPT_FETCH_ERRORS:]
+        if failed_sources:
+            # The sources the step couldn't read, by config table: what the daily alert names as the cause.
+            result["failed_sources"] = failed_sources
     return result
 
 

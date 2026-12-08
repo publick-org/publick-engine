@@ -189,6 +189,55 @@ def subject(config: dict, tables: list[str], step: str, seen: dict | None = None
     return f"step:{step}", step
 
 
+def noted_sources(config: dict, step: dict) -> list[dict]:
+    """The sources a failed step noted it couldn't read (its failed_sources, pipeline/update.py), each with its own
+    kind of error and HTTP status, those whose table the town's config has: a [<source>_meetings] table, or a
+    [meetings] reader's. A note without a kind (none should be) takes the step's."""
+    meetings = config.get("meetings") if isinstance(config.get("meetings"), dict) else {}
+    found: dict[str, dict] = {}
+    for noted in step.get("failed_sources") or []:
+        table = noted.get("table") if isinstance(noted, dict) else None
+        if not isinstance(table, str) or table in found:
+            continue
+        reader = table.split(".", 1)[1] if table.startswith("meetings.") else None
+        if table in config if reader is None else reader in meetings and reader in meeting_sources.CITY_READERS:
+            kind, status = (noted["kind"], noted.get("status")) if noted.get("kind") else kind_of(step)
+            found[table] = {"table": table, "name": noted.get("name") or table, "kind": kind, "status": status}
+    return list(found.values())
+
+
+def unnoted_causes(config: dict, step: dict, noted: list[dict]) -> list[tuple[list[str], str, int | None]]:
+    """For a step that noted the sources it couldn't read, what else failed it, its notes can't account for:
+    (tables, kind, HTTP status) for each. A request that failed outside a source (a meeting's own page) doesn't
+    fail the step, so it isn't a cause here.
+    - The step stopped at its time limit: the source being read then noted nothing. The calendars are read one
+      after another, so it's none that noted a failure: the tables the step's fallback names, less those
+      (step_tables()), else the step itself. A request's own timeout, noted by its source, is not this.
+    - Browser checks met on hosts no failed source noted one for. One on a host no table's URL is on (a reader
+      whose config names no address) is accounted for by any source that noted a browser check."""
+    error = step.get("error") or ""
+    done = {n["table"] for n in noted}
+    found = []
+    if "stopped after" in error:
+        fallback = step_tables(config, {**step, "browser_check": [], "fetch_errors": []})
+        found.append(([t for t in fallback if t not in done], "timeout", None))
+    checked = {n["table"] for n in noted if n["kind"] == "browser_check"}
+    by_host = hosts(config)
+    rest: list[str] = []
+    unmapped = False
+    for url in step.get("browser_check") or []:
+        tables = by_host.get(urlsplit(url).netloc.lower(), [])
+        if tables and not set(tables) & checked:
+            rest.extend(t for t in tables if t not in rest)
+        elif not tables and not checked:
+            unmapped = True
+    if rest or unmapped:
+        tables = rest or [t for t in step_tables(config, {**step, "fetch_errors": []}) if t not in done]
+        status = step.get("error_status") if step.get("error_kind") == "browser_check" else None
+        found.append((tables, "browser_check", status))
+    return found
+
+
 def step_tables(config: dict, step: dict) -> list[str]:
     """The source tables a failed step's refused addresses are on; else the reader's own table; else, for the
     city's meetings, its one [meetings] reader."""
@@ -248,12 +297,23 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     failed_names = {s["name"] for s in failed_steps}
     for step in failed_steps:
         kind, status = kind_of(step)
-        tables = step_tables(config, step)
-        failed_tables.update(tables)
-        key, words = subject(config, tables, step["name"], seen)
-        meetings = step["name"] == MEETINGS_STEP or any(t.startswith("meetings.") for t in tables)
-        add(problem(f"{key}|{kind}", words, kind, MEETINGS if meetings else DOCUMENT,
-                    f"{step['name']}: {step.get('error') or 'failed'}", status))
+        # The sources the step noted it couldn't read are a cause each, by their own kind of error: one source
+        # failing beside another is still its own platform's or reader's.
+        noted = noted_sources(config, step)
+        for source in noted:
+            failed_tables.add(source["table"])
+            key, words = subject(config, [source["table"]], step["name"], seen)
+            meetings = step["name"] == MEETINGS_STEP or source["table"].startswith("meetings.")
+            add(problem(f"{key}|{source['kind']}", words, source["kind"], MEETINGS if meetings else DOCUMENT,
+                        f"{step['name']}: {source['name']}: {kind_text(source['kind'], source['status'])}",
+                        source["status"]))
+        for tables, kind, status in (unnoted_causes(config, step, noted) if noted
+                                     else [(step_tables(config, step), kind, status)]):
+            failed_tables.update(tables)
+            key, words = subject(config, tables, step["name"], seen)
+            meetings = step["name"] == MEETINGS_STEP or any(t.startswith("meetings.") for t in tables)
+            add(problem(f"{key}|{kind}", words, kind, MEETINGS if meetings else DOCUMENT,
+                        f"{step['name']}: {step.get('error') or 'failed'}", status))
     for step in record.get("steps") or []:
         if not step.get("ok", True) and step["name"] in SITE_STEPS:
             add(problem(f"step:{step['name']}|site_failed", step["name"], "site_failed", MEETINGS, step["name"]))
