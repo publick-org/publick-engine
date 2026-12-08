@@ -80,7 +80,7 @@ def test_a_pdf_with_a_text_layer_is_sent_as_its_pages_text(tmp_path):
         assert text[start:].startswith("\n".join(r["text"] for r in rows if r["page"] == page))
     # The cost log has how it was sent.
     (entry,) = logged(tmp_path)
-    assert entry["sent"] == {"pages": count, "text_pages": count}
+    assert entry["sent"] == {"pages": count, "text_pages": count, "text_chars": len(text)}
 
 
 def test_a_pages_text_is_taken_only_when_a_second_reading_agrees():
@@ -175,6 +175,61 @@ def pages_of(pdf: bytes, numbers: list[int]) -> bytes:
 def test_a_pdf_that_cant_be_read_is_sent_whole():
     for pdf in (b"%PDF-1.4 not really", LEGISTAR[: len(LEGISTAR) // 2]):
         assert sources(summarize.document_blocks("minutes", pdf)) == ["application/pdf"]
+
+
+def test_a_pdf_sent_as_text_is_estimated_from_what_is_sent():
+    """Its text, at TEXT_ESTIMATE's characters a token, and its image pages at ESTIMATE's page; a scan as before."""
+    import math
+    text, images, count, as_text = summarize.text_and_images(LEGISTAR)
+    assert images is None and as_text == count
+    whole = summarize.estimated_cost("minutes", count, HAIKU)
+    sent = summarize.estimated_cost("minutes", count, HAIKU, LEGISTAR)
+    tokens = (summarize.TEXT_ESTIMATE["input_fixed"]["minutes"]
+              + math.ceil(len(text) / summarize.TEXT_ESTIMATE["chars_per_token"]["minutes"]))
+    output = min(2000 + 1200 * count, summarize.KINDS["minutes"]["max_tokens"])
+    assert sent == pytest.approx(summarize.cost({"input_tokens": tokens, "output_tokens": output}, HAIKU)) and sent < whole
+    # A page sent as an image is estimated as one.
+    lewiston = (FIXTURES / "lewiston_packet_pages.pdf").read_bytes()
+    text, _, count, as_text = summarize.text_and_images(lewiston)
+    tokens = (summarize.TEXT_ESTIMATE["input_fixed"]["agenda"]
+              + math.ceil(len(text) / summarize.TEXT_ESTIMATE["chars_per_token"]["agenda"])
+              + summarize.TEXT_ESTIMATE["image_page"] * (count - as_text))
+    assert summarize.estimated_cost("agenda", count, HAIKU, lewiston) == pytest.approx(
+        summarize.cost({"input_tokens": tokens, "output_tokens": 2500}, HAIKU))
+    scan = (FIXTURES / "civicplus_agenda_scanned.pdf").read_bytes()
+    assert summarize.estimated_cost("agenda", 1, HAIKU, scan) == summarize.estimated_cost("agenda", 1, HAIKU)
+
+
+def test_the_text_estimate_errs_high():
+    """Over what the eval sets' documents sent as text took, by a margin: Manchester's 79 pages of minutes, 194,439
+    characters, took 67,003 input tokens; Pawtucket's agenda, 8,350 characters, 7,159."""
+    measured = [("minutes", 194_439, 67_003), ("minutes", 126_909, 45_385), ("minutes", 17_851, 9_213),
+                ("minutes", 2_786, 3_444), ("agenda", 879, 3_488), ("agenda", 16_457, 9_834), ("agenda", 8_350, 7_159)]
+    for kind, chars, tokens in measured:
+        estimate = summarize.TEXT_ESTIMATE["input_fixed"][kind] + chars / summarize.TEXT_ESTIMATE["chars_per_token"][kind]
+        assert estimate >= 1.05 * tokens, (kind, chars)
+
+
+def test_a_run_counts_a_pdf_sent_as_text_at_its_text_estimate(tmp_path):
+    """The batch's documents are counted at their estimate until it's collected: a text PDF's, from its text."""
+    from test_summarize_steps import steps
+    config = with_council(load_config("gloucester"))
+    minutes_town(tmp_path)
+    run = steps(tmp_path, config)
+    run.choose(limit=50, batch=True, collecting=False)
+    (item,) = run.work[:1]
+    assert run.summarize(*item) and len(run.queued) == 1
+    pages = summarize.page_count(LEGISTAR)
+    estimate = summarize.estimated_cost("minutes", pages, run.settings, LEGISTAR) * summarize.BATCH_PRICE
+    assert run.queued_cost[item[2]["sha256"]] == pytest.approx(estimate)
+    assert estimate < summarize.estimated_cost("minutes", pages, run.settings) * summarize.BATCH_PRICE
+    run.result()
+
+
+def test_a_kind_without_text_figures_is_estimated_as_a_whole_pdf(monkeypatch):
+    monkeypatch.delitem(summarize.TEXT_ESTIMATE["chars_per_token"], "minutes")
+    pages = summarize.page_count(LEGISTAR)
+    assert summarize.estimated_cost("minutes", pages, HAIKU, LEGISTAR) == summarize.estimated_cost("minutes", pages, HAIKU)
 
 
 def test_a_scan_is_sent_as_a_pdf():
@@ -323,7 +378,7 @@ def test_new_documents_go_before_the_backlog(tmp_path):
 
 
 def test_backlog_gets_its_own_allowance(tmp_path, monkeypatch):
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST)
     config = with_minutes(tmp_path)
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, backlog_allowance=REQUEST * 1.5)
     # Every new document, then older ones while one more fits their allowance: one.
@@ -331,7 +386,7 @@ def test_backlog_gets_its_own_allowance(tmp_path, monkeypatch):
 
 
 def test_stops_at_the_networks_allowance(tmp_path, monkeypatch):
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST)
     config = with_minutes(tmp_path)
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, allowance=REQUEST * 2.5)
     # Two fit; a third would go over.
