@@ -1,5 +1,6 @@
-"""A summary run reads each saved record once (summarize.Records), and saving a summary reads its PDF once
-(pdftext.Pdf), with the same requests and the same files as reading them anew each time."""
+"""A summary run reads each saved record once (summarize.Records), its drafts of the town's text included, and
+saving a summary reads its PDF once (pdftext.Pdf); a build reads each record once for all its languages. With the
+same requests, files and pages as reading them anew each time."""
 
 import itertools
 import json
@@ -8,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FETCHED_AT
+from conftest import BUILT_AT, FETCHED_AT
 from fakes import FakeAnthropic
 from test_recording_summaries import NOW, recording_config, recording_town
 from test_summarize import COUNCIL, ROLL_CALLS, minutes_town, setup, with_council
 from test_summarize_batch import collect, first
 from test_translate import spanish_town
 
-from pipeline import factcheck, pdftext, summarize, translate
+from pipeline import build_site, factcheck, pdftext, summarize, translate
 from pipeline.config import load_config
 
 
@@ -135,27 +136,48 @@ def test_a_run_sends_and_saves_the_same_as_reading_each_time(tmp_path, monkeypat
     assert files(tmp_path / "kept") == files(tmp_path / "anew")
 
 
+def built(tmp_path, monkeypatch):
+    """The Spanish town's site: its summaries translated, one translation failing its check."""
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    file = sorted((tmp_path / "summaries" / "es").glob("*.json"))[0]
+    file.write_text(json.dumps({**json.loads(file.read_text()), "headline": "Sin números."}))
+    monkeypatch.setattr(build_site, "load_config", lambda town: config)
+    build_site.build("gloucester", tmp_path / "site", data_dir=tmp_path, now=BUILT_AT)
+    return files(tmp_path / "site")
+
+
+def test_a_build_makes_the_same_pages_as_reading_each_time(tmp_path, monkeypatch):
+    with monkeypatch.context() as m:
+        read_anew(m)
+        before = built(tmp_path / "anew", m)
+    after = built(tmp_path / "kept", monkeypatch)
+    assert after.keys() == before.keys() and len(after) > 100
+    assert after == before
+
+
+def test_a_build_reads_each_record_once_for_all_its_languages(tmp_path, monkeypatch):
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    monkeypatch.setattr(build_site, "load_config", lambda town: config)
+    # The town's words, read from every summary once a process (translate.town_words()), aren't the build's reads.
+    translate.town_words(tmp_path)
+    reads = record_reads(monkeypatch, tmp_path)
+    build_site.build("gloucester", tmp_path / "site", data_dir=tmp_path, now=BUILT_AT)
+    assert len(reads) == 16 and set(reads.values()) == {1}
+
+
 def record_reads(monkeypatch, data_dir: Path) -> dict[str, int]:
-    """How many times each saved record (summaries/<sha256>.json) is read from its file by the run's steps, as it's
-    read. Not by its drafts of the town's text (SummaryRun.draft_texts()), which reads the meetings as a build does
-    (build_site.needed_texts())."""
-    reads, drafting = {}, []
-    read_text, draft_texts = Path.read_text, summarize.SummaryRun.draft_texts
+    """How many times each saved record (summaries/<sha256>.json) is read from its file, as it's read."""
+    reads = {}
+    read_text = Path.read_text
 
     def counted(self, *args, **kwargs):
-        if self.parent == data_dir / "summaries" and not drafting:
+        if self.parent == data_dir / "summaries":
             reads[self.name] = reads.get(self.name, 0) + 1
         return read_text(self, *args, **kwargs)
 
-    def uncounted(run):
-        drafting.append(True)
-        try:
-            draft_texts(run)
-        finally:
-            drafting.pop()
-
     monkeypatch.setattr(Path, "read_text", counted)
-    monkeypatch.setattr(summarize.SummaryRun, "draft_texts", uncounted)
     return reads
 
 
@@ -175,8 +197,9 @@ def test_a_run_reads_each_record_once(tmp_path, monkeypatch):
     with monkeypatch.context() as m:
         read_anew(m)
         anew = translations_read(tmp_path / "anew", m)
-    # Read anew, each step of the run reads every record again.
-    assert len(anew) == 16 and min(anew.values()) > 1
+    # Read anew, each step of the run reads every record again, and its drafts of the town's text read an agenda once
+    # for each meeting that has it.
+    assert len(anew) == 16 and min(anew.values()) > 1 and max(anew.values()) > 10
     kept = translations_read(tmp_path / "kept", monkeypatch)
     assert len(kept) == 16 and set(kept.values()) == {1}
 

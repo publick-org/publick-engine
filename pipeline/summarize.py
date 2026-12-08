@@ -1642,7 +1642,7 @@ class SummaryRun:
                 break
             from pipeline.build_site import needed_texts
             try:
-                needed = needed_texts(self.config, self.data_dir, lang, self.now)
+                needed = needed_texts(self.config, self.data_dir, lang, self.now, self.records)
                 texts = needed["config"] + needed["data"] + translate.drafts_to_remake(self.data_dir, lang)
                 if texts:
                     # Past the budget too, up to DRAFT_FLOOR: a few texts cost a fraction of a cent, and

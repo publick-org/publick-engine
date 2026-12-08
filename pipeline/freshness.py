@@ -47,14 +47,14 @@ def last_update(data_dir: Path, source: dict) -> datetime | None:
     return datetime.fromisoformat(stamp) if stamp else None
 
 
-def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: float) -> list[str]:
+def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: float, records=None) -> list[str]:
     """New agendas and minutes (summarize.is_new) posted more than grace_days ago with no summary at all.
 
     New documents are summarized first, so one still waiting means the summary step
     isn't working. Older ones are left out: they're worked through a little each day,
     within the network's budget, and waiting is expected. A summary from an older
     prompt still shows on the site while its newer version waits, so only documents
-    with nothing to show are counted.
+    with nothing to show are counted. records: the build's summarize.Records, which reads each summary once.
     """
     model = config.get("summaries", {}).get("model")
     if not model:
@@ -62,18 +62,18 @@ def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: f
     cutoff = now - timedelta(days=grace_days)
     return [f"{doc_kind} for {meeting['body']}, {meeting['date']}"
             for doc_kind, meeting, doc in summarize.pending_documents(data_dir, now.date().isoformat(), model,
-                                                                      config["summaries"].get("since"))
+                                                                      config["summaries"].get("since"), records)
             if datetime.fromisoformat(doc["fetched_at"]) < cutoff
             and summarize.is_new((doc_kind, meeting, doc), now)
-            and not summarize.cached(data_dir, doc["sha256"], doc_kind, current=False)]
+            and not summarize.cached(data_dir, doc["sha256"], doc_kind, current=False, records=records)]
 
 
-def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dict]:
+def check(config: dict, data_dir: Path, now: datetime | None = None, records=None) -> list[dict]:
     """One row per source: its label, its data file, last update, and whether it is stale. A daily source's row has
     its allowed age (max_days); a figure source's has its latest period, the next and when it usually
     appears, why it's behind if it is, and failing (its run of failed checks, from three). The row of a source
     whose site answers with a browser check has browser_check, and one whose site's network refuses automated readers
-    network_block (pipeline/browser_checks.py)."""
+    network_block (pipeline/browser_checks.py). records: the build's summarize.Records (waiting_summaries())."""
     now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     # A source's file the town keeps in its bucket, not git (pipeline/bucket_data.py), such as the 311 scorecard.
     bucket_data.pull(config, data_dir)
@@ -93,7 +93,7 @@ def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dic
     if (review := officials.review(config, now.date())) is not None:
         rows.append(officials_row(review))
     if "summaries" in config:
-        waiting = waiting_summaries(config, data_dir, now, fresh["summary_grace_days"])
+        waiting = waiting_summaries(config, data_dir, now, fresh["summary_grace_days"], records)
         rows.append({"label": _("Meeting summaries"), "file": "summaries", "updated_at": None, "max_days": fresh["summary_grace_days"],
                      "stale": bool(waiting), "waiting": waiting})
     # A source whose site answers with a browser check, or refuses automated readers outright (a network block), is
