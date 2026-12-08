@@ -850,6 +850,10 @@ def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None
             shown.pop(field, None)
             if translated.get(field):
                 shown[field] = translated[field]
+        # A translation made before its English had a short headline (one still shown until its new one passes) has
+        # none: its row's line is then made from its own headline (pipeline/row_line.py), not shown whole.
+        if "short_headline" in record and "short_headline" not in shown:
+            shown["short_headline"] = ""
         return shown
     failed = translate.failed(data_dir, lang, doc["sha256"], record, kind, terms, translation_how)
     return {**record, "english": "failed" if failed else True}

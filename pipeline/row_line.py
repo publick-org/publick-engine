@@ -8,13 +8,16 @@ the same limit for the language (translate.py). The meeting page keeps the headl
 
 A row's line (line()), for a summary with a short headline, is the first of these that fits in limit():
 - the short headline, as the fact check leaves it;
+- the headline;
 - the decision the headline leads with, as its outcome and title ("Approved $200,000 for soil cleanup at 448 High
   Street", decision_line());
 - the short headline (or, where the check held it back, the headline) shortened at a word.
 A summary made before short headlines has its headline whole, as it was shown before them (the home page's "What
-happened" shows it in full: line()'s "headline")."""
+happened" shows it in full: line()'s "whole")."""
 
 from __future__ import annotations
+
+import re
 
 from markupsafe import Markup
 
@@ -58,22 +61,43 @@ def outcome_verb(outcome: str | None) -> str | None:
     return verbs.get(outcome or "")
 
 
+# A name: a word with a capital, not a text's first (which is capitalized whatever it is).
+NAME = re.compile(r"(?<!^)\b[A-ZÁÉÍÓÚÑ][\wáéíóúñ'’-]{2,}")
+# Where a Spanish headline's first clause ends, besides where an English one's does (factcheck.CLAUSES).
+CLAUSES = {"es": re.compile(r"\s+(?:y|e|pero)\s+")}
+
+
+def subject_words(text: str) -> set[str]:
+    """What a text is about, to match a headline to its decision: in English, factcheck.subject_words(); in another
+    language, whose common words that reads as words of substance ("para", "calle", "sobre"), only its names and its
+    numbers."""
+    if i18n.language() == "en":
+        return factcheck.subject_words(text)
+    return {w.lower() for w in NAME.findall(text.strip())} | {v for v, _, _ in factcheck.numbers(text) if len(v) > 1}
+
+
+def first_clause(headline: str) -> str:
+    first = factcheck.CLAUSES.split(headline, 1)[0]
+    extra = CLAUSES.get(i18n.language())
+    return extra.split(first, 1)[0] if extra else first
+
+
 def decision_line(meeting: dict, headline: str) -> str | None:
     """The decision the headline leads with, as a shorter headline: its outcome's verb and its title ("Approved
     $200,000 for soil cleanup at 448 High Street"), both in the language being built. The decision is the one, of those
     the meeting decided or recommended, not marked routine, with a title shown and an outcome with a verb
     (outcome_verb()), that shares the most of the headline's first clause's words and numbers, then of the whole
-    headline's (factcheck.subject_words()), at least two of the whole headline's: none where no decision does, rather
-    than one the headline isn't about."""
+    headline's (subject_words()), at least two of the whole headline's: none where no decision does, rather than one
+    the headline isn't about."""
     decisions = meeting.get("decisions") or {}
-    whole = factcheck.subject_words(headline)
-    first = factcheck.subject_words(factcheck.CLAUSES.split(headline, 1)[0])
+    whole = subject_words(headline)
+    first = subject_words(first_clause(headline))
     best, score = None, (0, 0)
     for d in [*decisions.get("decided", []), *decisions.get("recommended", [])]:
         title = getattr(d, "title", None)
         if not outcome_verb(getattr(d, "outcome", None)) or not title or getattr(d, "main", None) is False:
             continue
-        words = factcheck.subject_words(f"{title} {d}")
+        words = subject_words(f"{title}. {d}")
         if (found := (len(first & words), len(whole & words))) > score and found[1] >= 2:
             best, score = d, found
     if best is None:
@@ -91,8 +115,9 @@ def summary_of(meeting: dict, source: str | None) -> dict:
 def line(meeting: dict) -> tuple[str | None, bool, str | None]:
     """A meeting's line for a list's row (this module's docstring); whether it's in English on another language's page
     (its summary not translated yet), for the page to mark it so; and what it is: "short" (the short headline, or
-    one shortened), "decision" (decision_line(), which a list that shows the decisions doesn't repeat), or "headline"
-    (a summary's from before short headlines, whole). Its decisions' line only where the meeting's decisions are from
+    one shortened), "headline" (the headline, within the limit), "decision" (decision_line(), which a list that shows
+    the decisions doesn't repeat), or "whole" (the headline of a summary from before short headlines, whatever its
+    length). Its decisions' line only where the meeting's decisions are from
     the same document as its line (build_site.decisions_kind()); a summary still in English on another language's
     page has none (its decisions aren't in the page's language either)."""
     headline, source = meeting.get("preview_line"), meeting.get("preview_from")
@@ -100,13 +125,16 @@ def line(meeting: dict) -> tuple[str | None, bool, str | None]:
         return None, False, None
     record = summary_of(meeting, source)
     if "short_headline" not in record:
-        return headline, False, "headline"
+        return headline, False, "whole"
     english = bool(record.get("english"))
     most = limit()
     short = " ".join((record.get("short_headline") or "").split())
     if short and len(short) <= most:
         return short, english, "short"
     plain = headline.striptags() if isinstance(headline, Markup) else headline
+    if len(plain) <= most:
+        # As line_and_source() gave it (marked as English there, where it is).
+        return headline, False, "headline"
     if source in ("minutes", "recording") and meeting.get("decisions_from") == source and not english:
         from_decisions = decision_line(meeting, plain)
         if from_decisions and len(from_decisions) <= most:

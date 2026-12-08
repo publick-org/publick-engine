@@ -52,9 +52,16 @@ def test_the_short_headline_where_it_fits():
 
 def test_a_summary_made_before_short_headlines_keeps_its_headline_whole():
     """Its row shows the headline as before short headlines, whatever its length (in full under "What happened")."""
-    assert row_line.line(meeting("agenda")) == (HEADLINE, False, "headline")
+    assert row_line.line(meeting("agenda")) == (HEADLINE, False, "whole")
     decided = [decision("x", "approved", "$759,000 Magnolia Reserve conservation restriction")]
-    assert row_line.line(meeting(decided=decided)) == (HEADLINE, False, "headline")
+    assert row_line.line(meeting(decided=decided)) == (HEADLINE, False, "whole")
+
+
+def test_a_headline_that_fits_comes_before_a_decision_line():
+    """Where the short headline is over the limit, or held back by the check, a headline within it is the line."""
+    decided = [decision("Approved the FY27 budget, 5-0.", "approved", "FY27 budget of $98 million")]
+    m = meeting(short="", headline="Approved the FY27 budget of $98 million.", decided=decided)
+    assert row_line.line(m) == ("Approved the FY27 budget of $98 million.", False, "headline")
     assert row_line.line({"preview_line": None, "preview_from": None}) == (None, False, None)
 
 
@@ -127,10 +134,15 @@ def test_in_spanish():
         assert row_line.line(meeting(short="Recommended $759,000 for Magnolia", english=True))[:2] == (
             "Recommended $759,000 for Magnolia", True)
         long = "Recomendó aceptar una restricción de conservación de $759,000 para la Reserva Magnolia"
-        headline = "Recomendó aceptar una restricción de conservación de $759,000 y una subvención estatal de $425,000."
-        decided = [decision("x", "recommended", "Restricción de conservación de $759,000")]
+        headline = ("Recomendó aceptar una restricción de conservación de $759,000 para Magnolia Reserve y una "
+                    "subvención estatal de $425,000.")
+        decided = [decision("x", "recommended", "Restricción de $759,000, Magnolia Reserve")]
         assert row_line.line(meeting(short=long, headline=headline, decided=decided)) == (
-            "Recomendó restricción de conservación de $759,000", False, "decision")
+            "Recomendó restricción de $759,000, Magnolia Reserve", False, "decision")
+        # Spanish words of no substance ("para", "calle") don't match a decision: only names and numbers do.
+        other = "Aprobó $50,000 para la reparación del puente de la calle Pleasant, tras una larga audiencia pública."
+        filler = [decision("x", "approved", "Contrato para la limpieza de la calle Main")]
+        assert row_line.line(meeting(short=other, headline=other, decided=filler))[2] == "short"
         text, _english, kind = row_line.line(meeting(short=long, headline=headline))
         assert kind == "short" and len(text) <= ES
         assert row_line.line(meeting(short=long, headline=headline, decided=decided, english=True))[2] == "short"
@@ -268,19 +280,27 @@ def test_a_correction_reaches_the_short_headline():
 
 @pytest.fixture(scope="module")
 def with_short_headlines(data_dir):
-    """The fixture town with a short headline in every summary: every other one its headline whole, mostly over the
-    limit, as a model that didn't keep to it would give; the others its first words, within it."""
+    """The fixture town with a short headline in every summary over the limit (its headline twice), as a model that
+    didn't keep to it would give, so every row's line is made by the fallbacks; built in Spanish too, with each summary
+    translated (a stand-in for translate.shown(): the fixture has no saved translations) the same way."""
     base = Path(tempfile.mkdtemp(prefix="publick-rows-"))
     shutil.copytree(data_dir, base / "data")
-    for i, path in enumerate(sorted((base / "data" / "summaries").glob("*.json"))):
+    for path in sorted((base / "data" / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("headline"):
-            record["short_headline"] = record["headline"] if i % 2 else row_line.shortened(record["headline"], 40)
+            record["short_headline"] = f"{record['headline']} {record['headline']}"
             path.write_text(json.dumps(record), encoding="utf-8")
+
+    def translated(data_dir, lang, sha256, record, kind, terms=()):
+        spanish = lambda t: f"En español, {t}" if t else t  # noqa: E731
+        return {f: [spanish(t) for t in v] if isinstance(v := record.get(f), list) else spanish(v)
+                for f in translate.fields(kind, record)}
+
     config = load_config("gloucester")
     config["site"]["languages"] = ["en", "es"]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(build_site, "load_config", lambda slug: config)
+        mp.setattr(translate, "shown", translated)
         build_site.build("gloucester", base / "site", data_dir=base / "data", now=BUILT_AT)
     return base / "site"
 
@@ -297,6 +317,25 @@ def test_no_built_row_runs_past_its_limit(with_short_headlines, lang, pages):
     rows = [(cls, html.unescape(re.sub(r"<[^>]+>", "", text)).strip())
             for page in pages for cls, text in ROW.findall((with_short_headlines / page).read_text(encoding="utf-8"))]
     assert len(rows) >= 5
+    if lang == "es":
+        # Translated rows, not only English ones marked as English, are checked.
+        page = (with_short_headlines / pages[0]).read_text(encoding="utf-8")
+        assert [text for _cls, text in ROW.findall(page) if text.startswith("En español")]
     over = [text for cls, text in rows if len(text) > row_line.limit(lang)]
     assert not over, over
     assert all(cls == "meeting-preview" for cls, _text in rows), rows
+
+
+def test_a_translation_from_before_its_short_headline_has_its_row_made_from_its_headline(monkeypatch, tmp_path):
+    """A translation still shown from before its English had a short headline has none: its row is made from its own
+    headline (within the limit, or shortened), never the English short headline, nor its headline whole."""
+    record = {"headline": "Approved the budget.", "short_headline": "Approved the budget", "summary": "s",
+              "decisions": ["d"]}
+    monkeypatch.setattr(translate, "shown", lambda *a, **k: {"headline": "Aprobó el presupuesto.", "summary": "r",
+                                                             "decisions": ["d"]})
+    with i18n.use("es"):
+        shown = build_site.in_language(tmp_path, record, "minutes", {"sha256": "x"})
+        assert shown["short_headline"] == "" and shown["headline"] == "Aprobó el presupuesto."
+        m = {"preview_line": shown["headline"], "preview_from": "minutes", "minutes_summary": shown, "decisions": {},
+             "decisions_from": "minutes"}
+        assert row_line.line(m) == ("Aprobó el presupuesto.", False, "headline")
