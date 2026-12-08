@@ -713,3 +713,8 @@ main .ward-list > li + li { margin-top: 0; }
 }
 .callout p { margin: 0; }
 .callout .actions { margin: 0.8rem 0 0; }
+
+/* An agenda's consent agenda, one row of its list that opens in place to its items (agenda_list.html). */
+li.consent-items > details > summary { cursor: pointer; }
+li.consent-items > details > p { margin: 0.25rem 0; }
+li.consent-items > details > ul { margin: 0.25rem 0 0.5rem; }
