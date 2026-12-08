@@ -42,7 +42,7 @@ def judged(result, transcript=TRANSCRIPT):
 
 def test_the_set_is_well_formed():
     meetings = json.loads(evaluate_recordings.SET.read_text(encoding="utf-8"))["meetings"]
-    assert 8 <= len(meetings) <= 12 and len({m["name"] for m in meetings}) == len(meetings)
+    assert len(meetings) >= 8 and len({m["name"] for m in meetings}) == len(meetings)
     for m in meetings:
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", m["date"]) and m["title"] and m["body"] and m["town"]
         assert m["transcriber"] in ("gemini", "whisper") and isinstance(m.get("members"), list)
@@ -147,15 +147,6 @@ def test_times_are_reported_once_asked_for_and_never_fail(monkeypatch):
     if not evaluate_recordings.times_asked():
         assert "the recording prompt asks for no decision's time" in evaluate_recordings.report([judged(summary(FIRE))])[0]
     monkeypatch.setattr(evaluate_recordings, "times_asked", lambda: True)
-    # The summary as saved keeps each decision's time with its quote, once the prompt asks for it.
-    split = summarize.split_decisions
-
-    def with_times(result):
-        record = split(result)
-        for d, e in zip(result["decisions"], record["decision_evidence"]):
-            e.update({"time": d["time"]} if "time" in d else {})
-        return record
-    monkeypatch.setattr(summarize, "split_decisions", with_times)
     # The fire vote's time kept, at 0:43:02; the parking vote's dropped.
     r = judged(summary(FIRE, PARKING, approved="0:43:02", denied="0:52:00"))
     assert r["times"]["given"] == 2 and r["times"]["kept"] == 1
@@ -171,3 +162,34 @@ def test_times_are_reported_once_asked_for_and_never_fail(monkeypatch):
 def test_without_moments_the_import_is_none(monkeypatch):
     monkeypatch.setitem(sys.modules, "pipeline.moments", None)
     assert evaluate_recordings.moments() is None
+
+
+def test_a_wrong_match_held_back_beside_a_right_one_shown_shows_nothing_wrong():
+    wrong = {**PARKING, "decision": "Approved tabling the parking ordinance", "outcome": "approved"}
+    r = judged(summary(FIRE, PARKING, wrong))
+    row = r["expected"][1]
+    assert row["status"] == "wrong" and row["held_back"] == [3]
+    assert evaluate_recordings.totals_of([r])["wrong_shown"] == 0
+
+
+def test_a_decision_shown_for_a_meeting_that_decided_nothing_fails():
+    quiet = {**MEETING, "decisions": []}
+    r = evaluate_recordings.judge(quiet, summary(FIRE), 0.01, TRANSCRIPT.encode())
+    assert r["invented"] == [1]
+    text, failed = evaluate_recordings.report([r])
+    assert failed and "Decisions shown for a meeting written down as deciding nothing: 1." in text
+    r = evaluate_recordings.judge(quiet, summary(), 0.01, TRANSCRIPT.encode())
+    assert r["invented"] == [] and not evaluate_recordings.report([r])[1]
+
+
+def test_a_meeting_that_can_t_be_read_is_reported_and_the_set_goes_on(monkeypatch):
+    sets = {"meetings": [{**MEETING, "name": "changed", "sha256": "0" * 64}, MEETING]}
+    monkeypatch.setattr(evaluate_recordings, "SET", types.SimpleNamespace(read_text=lambda **k: json.dumps(sets)))
+    monkeypatch.setattr(evaluate, "fetch", lambda url: TRANSCRIPT.encode())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=FakeAnthropic))
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
+    assert evaluate_recordings.main(["--model", "claude-haiku-5-5"]) == 1
+    text = "\n".join(printed)
+    assert "## changed: **not run**: changed: the transcript at" in text and "## council (recording" in text

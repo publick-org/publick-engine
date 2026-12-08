@@ -26,8 +26,8 @@
 #   - a set or its runner: that set;
 #   - the pinned requirements (requirements.txt), above all the anthropic
 #     SDK that every set calls the model through, or this workflow, which
-#     names the models and runs the sets: every set. Of them only a change
-#     to the SDK's pin is held for a label (evaluate-label.yml).
+#     names the models and runs the sets: every set. Of the requirements
+#     only a change to the SDK's pin is held for a label (evaluate-label.yml).
 # Each with the models the network runs (its defaults/network.toml
 # [summaries]): MODEL and EFFORT for summaries and translation drafts, and
 # REVIEW_MODEL and REVIEW_EFFORT for the review of each translation; and
@@ -85,7 +85,8 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'evaluate') &&
       (github.event.action != 'labeled' || github.event.label.name == 'evaluate')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Every set, one after another, when the requirements or this workflow change.
+    timeout-minutes: 120
     # A new push to the pull request replaces a run still going. On the job, not the workflow: another label
     # added to the pull request starts this workflow too, with this job skipped, and shouldn't stop a run.
     concurrency:
@@ -157,7 +158,8 @@ jobs:
           exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.sets.outputs.sets != '' }}
+        # Also after a timeout, which stops the job as cancelled: the reports of the sets that finished are kept.
+        if: ${{ always() && steps.sets.outputs.sets != '' }}
         with:
           name: evaluation
           path: |

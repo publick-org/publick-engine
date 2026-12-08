@@ -19,8 +19,9 @@ report says, for the whole set and each meeting:
   time written down (in the same part); until then, that the prompt asks for none;
 - which model ran, at what effort, and for each meeting its length, tokens, seconds, and cost.
 
-A wrong outcome the site would show fails the run (exit status 1), and so do a summary cut off at the prompt's
-max_tokens, and fewer than RIGHT_AT_LEAST of the decisions written down given a right outcome (a prompt that stopped
+A wrong outcome the site would show fails the run (exit status 1), and so do a decision shown for a meeting written
+down as deciding nothing, a meeting whose transcript can't be read as checked by hand, a summary cut off at the
+prompt's max_tokens, and fewer than RIGHT_AT_LEAST of the decisions written down given a right outcome (a prompt that stopped
 giving decisions would otherwise pass). The times never fail it.
 
     ANTHROPIC_API_KEY=... python -m pipeline.evaluate --set recordings [--only NAME] [--model MODEL] [--effort EFFORT] [--json FILE]
@@ -124,15 +125,17 @@ def planted(record: dict, check, passed: list[int]) -> tuple[int, int]:
     return count, caught
 
 
-def timed(meeting: dict, record: dict, timed_text: str, rows: list[dict]) -> dict | None:
-    """The decisions' times: how many the model gave, how many moments.checked() keeps, and for each decision written
-    down with a time, whether one of its matching decisions' kept times is within NEAR seconds of it in its part. None
-    while the prompt asks for no times, or there's no pipeline/moments.py to check them."""
+def timed(meeting: dict, result: dict, record: dict, timed_text: str, rows: list[dict]) -> dict | None:
+    """The decisions' times: how many the model gave (read from its own decisions, whether or not the summary as saved
+    keeps them), how many moments.checked() keeps, and for each decision written down with a time, whether one of its
+    matching decisions' kept times is within NEAR seconds of it in its part. moments.checked() gives, for each decision,
+    [its time in seconds, its part counting from 1] where it keeps the time, else None; or None for a summary with no
+    times. None here while the prompt asks for no times, or there's no pipeline/moments.py to check them."""
     module = moments()
     if module is None or not times_asked():
         return None
     kept = module.checked(record, timed_text) or [None] * len(record.get("decisions") or [])
-    evidence = record.get("decision_evidence") or []
+    evidence = [d if isinstance(d, dict) else {} for d in result.get("decisions") or []]
     written = []
     for expected, row in zip(meeting["decisions"], rows):
         if not expected.get("time") or row["status"] == "missing":
@@ -166,7 +169,8 @@ def judge(meeting: dict, result: dict, paid: float, content: bytes) -> dict:
             "decisions": decisions, "evidence": evidence, "problems": record["fact_check"]["problems"],
             "held_back": sorted(held_back), "expected": rows, "planted": count, "caught": caught,
             "unmatched": [i + 1 for i in range(len(decisions)) if i + 1 not in matched],
-            "times": timed(meeting, record, timed_text, rows)}
+            "times": timed(meeting, result, record, timed_text, rows),
+            "invented": [] if meeting["decisions"] else [i + 1 for i in range(len(decisions)) if i + 1 not in held_back]}
 
 
 def evaluate(meeting: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -187,12 +191,14 @@ def evaluate(meeting: dict, client, model: str, prices: dict, get=None, effort: 
 
 
 def shown_wrong(r: dict, row: dict) -> bool:
-    """A decision written down that the model got wrong, and the site would show (not every match held back)."""
-    return row["status"] == "wrong" and r["source"] == "recording" and not all(i in r["held_back"] for i in row["entries"])
+    """A decision written down that the model got wrong, and the site would show: one of its matches with an outcome not
+    written down isn't held back (a right match shown beside a wrong one held back shows nothing wrong)."""
+    return row["status"] == "wrong" and r["source"] == "recording" and any(
+        o not in row["expected"] and i not in r["held_back"] for i, o in zip(row["entries"], row["given"]))
 
 
 def totals_of(results: list[dict]) -> dict:
-    t = {"meetings": len(results), "stopped": 0, "decisions": 0, "held_back": 0, "unmatched": 0, "right": 0, "wrong": 0,
+    t = {"meetings": len(results), "errors": 0, "invented": 0, "stopped": 0, "decisions": 0, "held_back": 0, "unmatched": 0, "right": 0, "wrong": 0,
          "wrong_caught": 0, "wrong_shown": 0, "missing": 0, "right_held": 0, "planted": 0, "caught": 0,
          "input_tokens": 0, "output_tokens": 0, "cost": 0.0, **{f"{k}_given": 0 for k in minutes_set.FACTS},
          **{f"{k}_graded": 0 for k in minutes_set.FACTS}, "times": None}
@@ -200,6 +206,9 @@ def totals_of(results: list[dict]) -> dict:
         t["cost"] += r.get("cost", 0.0)
         for key in ("input_tokens", "output_tokens"):
             t[key] += (r.get("spent") or {}).get(key, 0)
+        if "error" in r:
+            t["errors"] += 1
+            continue
         if "stopped" in r:
             t["stopped"] += 1
             continue
@@ -208,6 +217,7 @@ def totals_of(results: list[dict]) -> dict:
         t["decisions"] += len(r["decisions"])
         t["held_back"] += len(r["held_back"])
         t["unmatched"] += len(r["unmatched"])
+        t["invented"] += len(r.get("invented") or [])
         for row in r["expected"]:
             t[row["status"]] += 1
             t["right_held"] += row["status"] == "right" and bool(row["held_back"])
@@ -244,6 +254,9 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
     money = minutes_set.money
     lines = ["# Recording prompt against decisions checked by hand", ""]
     for r in results:
+        if "error" in r:
+            lines += [f"## {r['name']}: **not run**: {r['error']}", ""]
+            continue
         if "stopped" in r:
             lines.append(f"## {r['name']}: **{r['stopped']}** after {r['usage']['output_tokens']} tokens ({money(r['cost'], 3)})")
             lines.append(f"It had written: `{r['partial'][-600:]}`")
@@ -273,6 +286,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
                         (" (near)" if w["near"] else "")
             lines.append(f"- `{row['match']}`: {row['status']} (expected {'/'.join(row['expected'])}, "
                          f"given {', '.join(map(str, row['given'])) or 'none'}){note}")
+        if r.get("invented"):
+            lines.append(f"**{len(r['invented'])} decisions shown for a meeting that decided nothing.**")
         for i in r["unmatched"]:
             outcome = (r["evidence"][i - 1] or {}).get("outcome") if i - 1 < len(r["evidence"]) else None
             lines.append(f"  - decision {i}, matching none written down ({outcome}"
@@ -293,14 +308,17 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Planted errors caught: {t['caught']} of {t['planted']}.",
         "- Beyond the outcome, of those written down and found: " + "; ".join(
             f"{minutes_set.FACTS[kind]} {t[f'{kind}_given']} of {t[f'{kind}_graded']} given" for kind in minutes_set.FACTS) + ".",
+        f"- Decisions shown for a meeting written down as deciding nothing: {t['invented']}.",
         times_text(t),
+        *([f"- Meetings not run (their transcript couldn't be read as checked by hand): {t['errors']}."] if t["errors"] else []),
         f"- Meetings whose summary was cut off: {t['stopped']}.",
         f"- Right: {t['right']} of {written} written down (at least {RIGHT_AT_LEAST:.0%} to pass).",
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} a meeting).",
         *([minutes_set.tokens_text(results)] if rows else []),
         "",
     ]
-    return "\n".join(lines), bool(t["wrong_shown"] or t["stopped"] or t["right"] < RIGHT_AT_LEAST * written)
+    failed = t["wrong_shown"] or t["invented"] or t["stopped"] or t["errors"] or t["right"] < RIGHT_AT_LEAST * written
+    return "\n".join(lines), bool(failed)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -326,7 +344,12 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     for meeting in meetings:
         print(f"{meeting['name']}...", file=sys.stderr, flush=True)
-        results.append(evaluate(meeting, client, args.model, prices, effort=args.effort))
+        try:
+            results.append(evaluate(meeting, client, args.model, prices, effort=args.effort))
+        except (SystemExit, OSError, ValueError) as e:
+            # One meeting whose transcript can't be fetched, or isn't the one checked by hand, doesn't lose the
+            # others' results (already paid for): it's reported, and fails the run.
+            results.append({"name": meeting["name"], "error": str(e)})
     run = {"set": "recordings", "model": args.model, "effort": args.effort, "prices": prices}
     text, failed = report(results, run)
     print(text)

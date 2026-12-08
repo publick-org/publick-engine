@@ -37,8 +37,8 @@ SCRIPT = block(LABEL, "run")
 
 EVALUATE = text("evaluate.yml")
 # The pinned requirements: evaluated when a pull request is labeled for it, but held for a label only when the SDK's
-# pin changes (SDK_PIN), not by the file's name; and the Evaluate workflow itself.
-UNLABELED = {"requirements.txt", ".github/workflows/evaluate.yml"}
+# pin changes (SDK_PIN), not by the file's name.
+UNLABELED = {"requirements.txt"}
 # Named before it's in the repository: pipeline/moments.py, which checks a recording's decisions' times, which the
 # recording set reports once it's there.
 NOT_YET = {"pipeline/moments.py"}
@@ -53,6 +53,13 @@ def test_the_label_check_names_the_files_evaluate_runs_for():
     assert paths <= files | NOT_YET, "evaluate.yml names a file that isn't there"
     assert UNLABELED <= paths
     assert {f for f in files | NOT_YET if re.search(EVALUATED, f)} == paths - UNLABELED
+
+
+def test_every_file_evaluate_runs_for_runs_a_set():
+    """A file named in paths but in none of the step's patterns would start the workflow and run nothing."""
+    paths = {line[2:] for line in block(EVALUATE, "paths").splitlines()}
+    patterns = re.findall(r"grep -qxE? '([^']+)'", block(EVALUATE, "run"))
+    assert patterns and all(any(re.fullmatch(p, f) for p in patterns) for f in paths), paths
 
 
 def test_the_label_check_runs_again_when_a_label_is_added_or_taken_off():
@@ -126,10 +133,11 @@ def pull_request(tmp_path):
     ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "evaluate", True),
     ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "no evaluate", True),
     (["requirements.txt", "pipeline/summarize.py"], "", False),
-    # The recording set and what it runs for; not the Evaluate workflow, whose change is in its own diff.
+    # The recording set and what it runs for, and the Evaluate workflow, which names the models.
     (["pipeline/transcribe.py"], "", False),
     (["evals/recordings.json"], "", False),
-    ([".github/workflows/evaluate.yml"], "", True),
+    ([".github/workflows/evaluate.yml"], "", False),
+    ([".github/workflows/evaluate.yml"], "no evaluate", True),
 ])
 def test_the_label_check_asks_for_a_label_only_when_the_evaluated_files_change(pull_request, changed, labels, passes):
     result = pull_request(changed, labels)

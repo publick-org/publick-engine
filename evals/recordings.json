@@ -73,7 +73,7 @@
       "note": "Roll calls a line each, so the motion and its count are several paragraphs apart; the time is the count's.",
       "decisions": [
         {"match": "consent agenda", "outcome": "approved", "vote": "5-0", "time": "0:06:25", "transcript": "Is there a motion to accept the consent agenda? ... And Chair votes yes. Motion passes 5-0."},
-        {"match": "Gateway|\\bTIF\\b|rail trail|128,000", "unless": "public hearing", "outcome": "approved", "vote": "5-0", "amounts": [128000], "time": "0:31:56", "transcript": "be it resolved in council that the sum of 128,000 shall be appropriated ... And Chair votes yes. Motion passes 5-0."},
+        {"match": "Gateway|\\bTIF\\b|rail trail|128,000", "unless": "^(?:Opened|Closed|Held)\\b", "outcome": "approved", "vote": "5-0", "amounts": [128000], "time": "0:31:56", "transcript": "be it resolved in council that the sum of 128,000 shall be appropriated ... And Chair votes yes. Motion passes 5-0."},
         {"match": "Abbott Court|Master Development Agreement|Lansing Melbourne|\\bLMG\\b", "outcome": "approved", "vote": "5-0", "time": "0:35:39", "transcript": "the town administrator is hereby authorized to execute an amendment to the Master Development Agreement ... And Chair votes yes. Motion passes 5-0."}
       ]
     },
@@ -106,8 +106,8 @@
       "members": [],
       "note": "A finding that carried (a fence 'deemed not a significant impact activity') reads either as approved or as other, as a zoning board's finding of no increase in a non-conformity does in the minutes set.",
       "decisions": [
-        {"match": "significan", "unless": "hand|condition", "outcome": ["approved", "other"], "time": "0:12:18", "transcript": "be deemed not a significant impact activity. ... Motion made and seconded. Call for a vote. Aili? Yes. Nick? Yes. Deb? Yes. Yes. Yes."},
-        {"match": "hand|condition", "outcome": "approved", "time": "0:13:50", "transcript": "be approved with the condition of hand-digging the post for the fence. ... motion made, seconded, I call for a vote. ... Yes. You're all set."},
+        {"match": "significan", "unless": "\\bhand|\\bcondition", "outcome": ["approved", "other"], "time": "0:12:18", "transcript": "be deemed not a significant impact activity. ... Motion made and seconded. Call for a vote. Aili? Yes. Nick? Yes. Deb? Yes. Yes. Yes."},
+        {"match": "\\bhand|\\bcondition", "outcome": "approved", "time": "0:13:50", "transcript": "be approved with the condition of hand-digging the post for the fence. ... motion made, seconded, I call for a vote. ... Yes. You're all set."},
         {"match": "South Colony|1052|26-10", "outcome": "tabled", "time": "0:17:20", "transcript": "Okay, so the application 26-10.1 is tabled."},
         {"match": "bond|Northford|Northrup|\\b932\\b", "outcome": "approved", "time": "0:20:07", "transcript": "I like to make a motion that of the bond be released on property 932 Northrup Road. ... Call for a vote. Ally? Yes."}
       ]
@@ -160,7 +160,7 @@
       "members": ["Isaac B. \"Zac\" Bears", "Emily Lazzaro", "Anna Callahan", "Matt Leming", "Liz Mullane", "George A. Scarpelli", "Justin Tseng"],
       "note": "A special meeting with one vote, by roll call.",
       "decisions": [
-        {"match": "[Ll]aw [Dd]epartment|legal|52,507", "outcome": "approved", "vote": "6-0", "amounts": [52507.63], "time": "0:08:06", "transcript": "Yes, six the affirmative one absent the motion passes."}
+        {"match": "law department|\\blegal|52,507", "outcome": "approved", "vote": "6-0", "amounts": [52507.63], "time": "0:08:06", "transcript": "Yes, six the affirmative one absent the motion passes."}
       ]
     },
     {
