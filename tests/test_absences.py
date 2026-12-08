@@ -227,6 +227,21 @@ def test_section_behind_picks_the_sections_own_sources():
     assert absences.section_behind(rows, "housing") == [] and absences.section_behind(rows, None) == []
 
 
+def test_a_meetings_page_names_only_the_sources_that_list_its_meetings():
+    rows = [{"label": "Meetings (town website)", "file": "meetings/status.json", "stale": True, "browser_check": {"x": 1}},
+            {"label": "Board of Education meetings", "file": "meetings/finalsite_status.json", "stale": True},
+            {"label": "Meeting summaries", "file": "summaries", "stale": True, "waiting": ["agenda"]}]
+    council = {"source": "filelist", "listings": [{"source": "filelist"}]}
+    school = {"source": "finalsite", "listings": [{"source": "schedule"}, {"source": "finalsite"}]}
+    labels = lambda meetings: [r["label"] for r in absences.section_behind(rows, "meetings", meetings)]
+    # The town's own sources and the summaries are every meeting's; the district's site only its meetings'.
+    assert labels([council]) == ["Meetings (town website)", "Meeting summaries"]
+    assert labels([school]) == [r["label"] for r in rows]
+    assert labels([council, school]) == labels(None) == [r["label"] for r in rows]
+    # A record not yet put together with its listings: its own source.
+    assert labels([{"source": "finalsite"}]) == [r["label"] for r in rows]
+
+
 def test_not_covered_says_why_each_section_is_missing():
     from pipeline import states
     config = {"slug": "wallingford", "town": {"state": "Connecticut", "state_abbr": "CT"},

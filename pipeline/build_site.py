@@ -1192,6 +1192,16 @@ def correct_summaries(m: dict, corrections: list[dict], raw: dict, english: dict
 WITHHELD_KINDS = ("agenda", "minutes", "recording")
 
 
+def page_meetings(template: str, context: dict) -> list[dict] | None:
+    """The meetings a meeting's or a board's page is about, for the sources it says are behind; None for
+    any other page, which names every source of its section."""
+    if template == "meeting.html":
+        return [context["meeting"]]
+    if template == "board.html":
+        return context["board"]["meetings"]
+    return None
+
+
 def withheld_summaries(meetings: list[dict], withheld: list[dict]) -> set[tuple[str, str]]:
     """The summaries taken down by hand ([[summaries.withheld]]): a reader reported an error, and
     the summary stays down until it's fixed and the entry removed. Each entry names its meeting as
@@ -2492,7 +2502,7 @@ class LanguagePages:
             search_sort=sort, search_when=when,
             # Each term's first use on the page, linked to the glossary's page; a meeting's page links the terms it uses.
             gloss=glossary.Linker(context["meeting"]["glossary"] if "meeting" in context else self.terms, self.lang),
-            behind=absences.section_behind(common["data_status"], section_slug),
+            behind=absences.section_behind(common["data_status"], section_slug, page_meetings(template, context)),
             moved_to=prefix + canonical if canonical else None,
             lang=self.lang, versions=versions,
         )
