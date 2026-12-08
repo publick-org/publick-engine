@@ -53,3 +53,21 @@ def test_the_rows_decision_is_the_one_its_also_at_is_for():
     # Main decisions first.
     assert ms[2]["next_board"] == "Concejo Municipal"
     assert ms[3]["next_board"] is None
+
+
+def test_what_the_review_found_isnt_where_an_item_goes():
+    for text in ("Recommended Karen Buck to the City Council for a Public Works Commission term ending 2029.",
+                 "Recommended Ann Chiampa as a Cemetery Trustee alternate to the City Council.",
+                 "Recommended Russell Longendorfer to the Board of Aldermen, 4-0.",
+                 "Approved Bllu Catalano's application for membership and forwarded it to the City Council.",
+                 "Voted not to recommend that the City Council approve the article.",
+                 "Failed, 0-6, to recommend that the City Council decrease the budget.",
+                 "Recommended submitting written reports to the City Council every two months.",
+                 "Recommended adding $5,000 to the Planning Board budget line."):
+        assert next_step.named(text, "Conservation Commission", BOARDS) is None, text
+    # The deciding board's own name, not a shorter board inside it.
+    own = "City Council Budget & Finance Committee"
+    assert next_step.named("Referred it back to the City Council Budget & Finance Committee for a vote.", own, BOARDS) is None
+    # The first board after "to", where its name ends the phrase.
+    assert next_step.named("Recommended the overlay favorably to the City Council by unanimous vote.", "Planning Board",
+                           BOARDS) == "City Council"
