@@ -86,6 +86,7 @@ import tempfile
 import textwrap
 import tomllib
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from importlib import import_module
@@ -96,7 +97,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civicplus, dates, fetch_place, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
+    agendacenter, civicclerk, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
     wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -230,6 +231,10 @@ class NewTown:
     # Left for a person, outside the config.
     notes: list[tuple[int, str]] = field(default_factory=list)
     stopped: str | None = None
+    # The governing body chosen when the listings don't make it clear ("": none), and how to ask a person
+    # (input(), when the helper runs at a terminal): choose_governing_body().
+    governing: str | None = None
+    ask: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
 
     @property
     def slug(self) -> str:
@@ -611,8 +616,45 @@ def categories(town: NewTown) -> Counter:
 
 
 def governing_body(town: NewTown) -> str | None:
-    listed = {c.lower(): c for c in categories(town)}
-    return next((g for g in GOVERNING if g.lower() in listed), None)
+    """The board the listings name that is the governing body: the one chosen (choose_governing_body()), or
+    else the one board name that clearly is one (governing_check.clear_governing_body())."""
+    if town.governing is not None:
+        return town.governing or None
+    return governing_check.clear_governing_body(categories(town), town.name)
+
+
+def default_governing_body(town: NewTown) -> str:
+    """The config's governing body where the listings don't give one: the place's usual name for it."""
+    return "Town Council" if town.kind == "town" else "City Council"
+
+
+# Boards offered when no one board is clearly the governing body.
+GOVERNING_CHOICES = 5
+
+
+def choose_governing_body(town: NewTown) -> None:
+    """The governing body, when the listings' board names don't make it clear (none or several of them is one, by
+    governing_check's general terms): asked of the person running the helper (town.ask), from the boards most
+    like one; no answer keeps the place's default (default_governing_body()). Without anyone to ask, the report
+    says so."""
+    found = categories(town)
+    if not found or governing_check.clear_governing_body(found, town.name):
+        return
+    choices = [c["board"] for c in governing_check.closest(governing_check.DEFAULT, found, town.name, GOVERNING_CHOICES)]
+    default = default_governing_body(town)
+    if town.ask is None:
+        town.note(5, "No one board in the listings is clearly the governing body, so [meetings] governing_body is "
+                  f"the default, {default}; the boards most like one: {', '.join(choices)}. Set it to the "
+                  "governing body's name as its meetings are listed, or no meeting leads the home page.")
+        return
+    lines = ["No one board in the listings is clearly the governing body. Which is it?"]
+    lines += [f"  {i}. {name} ({found[name]} listed)" for i, name in enumerate(choices, 1)]
+    answer = town.ask("\n".join(lines) + f"\nNumber, or Enter to keep the default, {default}: ").strip()
+    if answer.isdigit() and 1 <= int(answer) <= len(choices):
+        town.governing = choices[int(answer) - 1]
+        town.found(5, "Governing body", town.governing, "chosen when the helper asked, from the listings' boards")
+    else:
+        town.governing = ""
 
 
 def school_board(town: NewTown) -> str | None:
@@ -1112,7 +1154,7 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     fetch_since = (town.today - timedelta(days=28)) if short else since
     summaries_since = first_of_month_back(town.today, 3)
     meetings = town_readers(town)
-    governing = governing_body(town) or ("Town Council" if place == "town" else "City Council")
+    governing = governing_body(town) or default_governing_body(town)
 
     c.comment(f"Site configuration for {where}. Everything town-specific lives here; the code is the Publick "
               "engine (github.com/publick-org/publick-engine).")
@@ -1709,6 +1751,8 @@ def run(town: NewTown, client, network: Path, out: Path, checks: bool = True, fu
             town.note(1, f"{e} answered with a browser check; never work around it.")
     town.site["resets"] = client.resets
     find_codes(town, client, network)
+    # Once the codes say whether it's a city or a town, for the default it offers.
+    choose_governing_body(town)
     find_wards(town, client)
     closest_town(town, network)
     town.network, town.inherited = network, inherited(network, town.state)
@@ -1738,7 +1782,7 @@ def main() -> int:
     state = args.state.upper()
     if state not in STATES:
         raise SystemExit(f"{args.state}: the helper knows the New England states ({', '.join(STATES)}).")
-    town = NewTown(args.town, state, args.url)
+    town = NewTown(args.town, state, args.url, ask=input if sys.stdin.isatty() else None)
     out = args.out or args.network / "towns" / town.folder
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} already exists: the helper starts a town, never changes one.")

@@ -22,7 +22,8 @@ a rebuild) records that it did in the same file. report writes one table of ever
 run. A run that fetches doesn't fail when a town does: behind lists the towns
 without a good update (published, with fresh data) in the last day or so, and
 those whose figure checks keep failing, or whose run counted many listings filed anew by their
-title or agenda item actions going wrong (filed_by_title(), agenda_actions()), for the one daily alert, above
+title or agenda item actions going wrong (filed_by_title(), agenda_actions()), or whose governing body matches no
+board in its listings (pipeline/governing_check.py), for the one daily alert, above
 which pipeline/alerts.py groups them by cause ("What broke"); alerts prints those causes, or with --json every one,
 new and worse marked. A run that only builds, as for a pull request, fails if
 any town does.
@@ -448,6 +449,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["fact_checks"] = fact_checks(town_dir / "data")
         result["recordings"] = recording_coverage(root, name)
         result["recording_share"] = recording_share(root, name)
+        result["governing_body"] = governing_body(root, name)
         result["documents"] = document_coverage(root, name)
         result["agendas"] = agenda_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
@@ -537,6 +539,18 @@ def recording_share(root: Path, name: str) -> dict | None:
         return recording_share.share(town_config(root, name), root / TOWNS / name / "data")
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: recording share not counted: {e}")
+        return None
+
+
+def governing_body(root: Path, name: str) -> dict | None:
+    """Whether the town's governing body is a board its recent meetings are listed under, and if not, the boards
+    closest to one (pipeline/governing_check.py), for the daily alert, which reads only run records. None, and
+    the run goes on, if it can't be checked."""
+    from pipeline import governing_check
+    try:
+        return governing_check.town_check(town_config(root, name), root / TOWNS / name / "data")
+    except Exception as e:  # a check for the alert; never a reason for the town's run to fail
+        print(f"::warning::{name}: governing body not checked: {e}")
         return None
 
 
@@ -884,7 +898,8 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     yet, but worth knowing about), that have run and still have no meetings, or with a correction its
     build didn't show ([[meetings.corrections]]: its summary made again, its listing changed), or whose last
     run counted something going wrong in its listings or agendas (filed_by_title_jumps(),
-    agenda_action_problems()), with what their last run says went wrong."""
+    agenda_action_problems()), or whose governing body matches no board its meetings are listed under
+    (governing_body()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
     for name in town_dirs(root):
@@ -893,8 +908,9 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         last = last_good(record)
         empty = no_meetings(root, name)
         watched = watched_problems(record, name)
+        governing = alerts.governing_text(record.get("governing_body"))
         if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections") and not watched):
+                and not empty and not record.get("corrections") and not watched and not governing):
             continue
         problems = [NO_MEETINGS] if empty else []
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
@@ -906,6 +922,8 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if len(corrections) > CORRECTIONS_LISTED:
             problems.append(f"and {len(corrections) - CORRECTIONS_LISTED} more corrections not shown")
         problems += watched
+        if governing:
+            problems.append("governing body: " + governing.replace("|", "\\|"))
         rows.append({"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"),
                      "problems": problems})
     return rows + failing_states(root) + gemini_refusals(root, hours, at)
