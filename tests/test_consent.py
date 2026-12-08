@@ -78,7 +78,7 @@ def test_the_consent_agenda_in_one_line_on_the_page(tmp_path):
     vote = page[page.index('<h3 id="agenda-items">Up for a vote</h3>'):page.index("<h3>Sent to committee or department</h3>")]
     assert vote.count('<li class="consent-items"><details>') == 1
     summary = vote[vote.index("<summary>"):vote.index("</summary>")]
-    assert "Consent agenda" in summary and "12 routine items, voted on together" in summary
+    assert "Consent agenda" in summary and "12 items, voted on together" in summary
     assert vote.index("Confirm the police chief") < vote.index("consent-items") < vote.index("Routine grant 1<")
     assert vote.index("Routine grant 12<") < vote.index("Special permit for Day Court")
     # Three rows: no "Show more", though the group has fourteen items.

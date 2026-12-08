@@ -3,7 +3,7 @@
    (folded: a meeting whose decisions are shown above).
 
    In the group up for a vote, the items the agenda lists on its consent agenda are one row (pipeline/consent.py),
-   where they sit in the agenda's order, that opens in place to them: "Consent agenda: 12 routine items, voted on
+   where they sit in the agenda's order, that opens in place to them: "Consent agenda: 12 items, voted on
    together". "Consent agenda" links to the glossary's definition where the town's glossary has the term, and the
    opened row says what one is where it doesn't. #}
 {% macro agenda_list(m, group, entries, folded) -%}
@@ -14,8 +14,8 @@
 {% if r.get("consent") %}<li class="consent-items"><details>
   {#- The term is linked here: the page's linker doesn't link it again. #}
   {% if term %}{% set __ = gloss.linked.add("consent-agenda") %}{% endif %}
-  <summary>{% if term %}{% trans count=r.consent | length, url="/meetings/glossary/#consent-agenda" %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} routine item, voted on together{% pluralize %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} routine items, voted on together{% endtrans %}
-  {%- else %}{% trans count=r.consent | length %}Consent agenda: {{ count }} routine item, voted on together{% pluralize %}Consent agenda: {{ count }} routine items, voted on together{% endtrans %}{% endif %}</summary>
+  <summary>{% if term %}{% trans count=r.consent | length, url="/meetings/glossary/#consent-agenda" %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} item, voted on together{% pluralize %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} items, voted on together{% endtrans %}
+  {%- else %}{% trans count=r.consent | length %}Consent agenda: {{ count }} item, voted on together{% pluralize %}Consent agenda: {{ count }} items, voted on together{% endtrans %}{% endif %}</summary>
   {% if not term %}<p>{{ _("The board votes on a consent agenda's items together, in one motion. Any member can ask to take one up on its own.") }}</p>{% endif %}
   <ul{{ english_attr(m.preview) }}>
     {% for item in r.consent %}<li>{{ gloss(item, english) }}</li>{% endfor %}

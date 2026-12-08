@@ -1241,14 +1241,14 @@ msgstr "Solicitudes de servicio 311"
 
 #: site/templates/agenda_list.html
 #, python-format
-msgid "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s routine item, voted on together"
-msgid_plural "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s routine items, voted on together"
+msgid "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s item, voted on together"
+msgid_plural "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s items, voted on together"
 msgstr[0] ""
-"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s punto de rutina, que "
-"se vota junto con los demás"
+"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s punto, que se vota "
+"junto con los demás"
 msgstr[1] ""
-"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s puntos de rutina, que "
-"se votan juntos"
+"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s puntos, que se votan "
+"juntos"
 
 #. %(listing)s is where the city lists meetings, such as "city calendar"; %(title)s is the listing's
 #. own title.
@@ -3162,10 +3162,10 @@ msgstr "Connecticut no publica una factura promedio."
 
 #: site/templates/agenda_list.html
 #, python-format
-msgid "Consent agenda: %(count)s routine item, voted on together"
-msgid_plural "Consent agenda: %(count)s routine items, voted on together"
-msgstr[0] "Agenda de consentimiento: %(count)s punto de rutina, que se vota junto con los demás"
-msgstr[1] "Agenda de consentimiento: %(count)s puntos de rutina, que se votan juntos"
+msgid "Consent agenda: %(count)s item, voted on together"
+msgid_plural "Consent agenda: %(count)s items, voted on together"
+msgstr[0] "Agenda de consentimiento: %(count)s punto, que se vota junto con los demás"
+msgstr[1] "Agenda de consentimiento: %(count)s puntos, que se votan juntos"
 
 #: pipeline/common_strings.py
 msgid "Conservation Commission"
