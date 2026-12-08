@@ -160,3 +160,24 @@ def test_unknown_kind_is_refused(tmp_path):
     pairs.write_text('[[pair]]\ntext = "--accent"\non = "--bg"\nkind = "body"\nwhere = ["x"]\n')
     with pytest.raises(SystemExit, match="kind 'body'"):
         load_pairs(pairs)
+
+
+def test_readable_darkens_only_as_far_as_it_needs():
+    assert contrast.readable("#581824", contrast.EMAIL_PANEL) == "#581824"
+    shade = contrast.readable(NEAR_ACCENT, contrast.EMAIL_PANEL)
+    assert ratio(shade, contrast.EMAIL_PANEL) >= 4.5
+    # Its hue kept: each channel scaled down by the same step.
+    r, g, b = (int(shade[i:i + 2], 16) for i in (1, 3, 5))
+    assert (r, g, b) != (0xcc, 0x4a, 0x32) and abs(r / 0xcc - b / 0x32) < 0.05
+    # One step lighter would fall short.
+    lighter = "#" + "".join(f"{min(255, round(int(shade[i:i + 2], 16) * 1.012)):02x}" for i in (1, 3, 5))
+    assert ratio(lighter, contrast.EMAIL_PANEL) < 4.5
+
+
+def test_the_emails_accent_label_uses_the_readable_shade():
+    config = {"site": {"colors": {"accent": NEAR_ACCENT}}}
+    palette_ = contrast.email_palette(config)
+    assert palette_["accent"] == NEAR_ACCENT and palette_["accent_text"] != NEAR_ACCENT
+    assert check("neartown", palette(config, stylesheet_colors()), load_pairs()) == []
+    template = (ENGINE / "site" / "templates" / "digest_email.html").read_text(encoding="utf-8")
+    assert "background:#f3f5f7" in template and "color:{{ palette.accent_text }}" in template

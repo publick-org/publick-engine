@@ -41,6 +41,7 @@ from pipeline import bucket_data
 from pipeline import freshness
 from pipeline import glossary
 from pipeline import common_strings
+from pipeline import contrast
 from pipeline import digest
 from pipeline import digest_subject
 from pipeline import dnn
@@ -2663,7 +2664,7 @@ def digest_pages(pages: LanguagePages) -> list[dict]:
                                                       + issue["minutes_posted"])]), today.isoformat())
         pages.render("digest.html", issue["url"], lastmod=issue["lastmod"], issue=issue)
         issue["email"] = pages.env.get_template("digest_email.html").render(**pages.common, issue=issue, ref=digest.EMAIL_REF,
-                                                                            palette=colors(config), shown=digest.EMAIL_MEETINGS,
+                                                                            palette=contrast.email_palette(config), shown=digest.EMAIL_MEETINGS,
                                                                             shown_decisions=digest.EMAIL_DECISIONS,
                                                                             mailing_address=digest.MAILING_ADDRESS,
                                                                             unsubscribe=digest.UNSUBSCRIBE_TAG)

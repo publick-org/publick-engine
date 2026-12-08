@@ -101,8 +101,37 @@ def town_color_uses(path: Path = STYLESHEET) -> set[tuple[str, str]]:
 
 
 def palette(config: dict, base: dict[str, str]) -> dict[str, str]:
-    """The stylesheet's colors with the town's own over them, as the build appends them."""
-    return {**base, **{f"--{name.replace('_', '-')}": value.lower() for name, value in colors(config).items()}}
+    """The stylesheet's colors with the town's own over them, as the build appends them, and the shades made
+    from them (shades())."""
+    town = {**colors(config), **shades(config)}
+    return {**base, **{f"--{name.replace('_', '-')}": value.lower() for name, value in town.items()}}
+
+
+# The weekly email's top story sits on this light gray panel (site/templates/digest_email.html).
+EMAIL_PANEL = "#f3f5f7"
+
+
+def readable(color: str, background: str, minimum: float = MINIMUM["text"]) -> str:
+    """The color as it is if it reaches minimum on background, else darkened (its red, green and blue scaled
+    down together, so its hue stays) by as little as it takes."""
+    rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    for step in range(100, -1, -1):
+        shade = "#" + "".join(f"{round(c * step / 100):02x}" for c in rgb)
+        if ratio(shade, background) >= minimum:
+            return shade
+    return "#000000"
+
+
+def shades(config: dict) -> dict[str, str]:
+    """Colors made from the town's own where a page needs one darker than the town's: accent_text, the accent
+    for text on the email's gray panel (some towns' accents pass on white and not on light gray)."""
+    town = colors(config)
+    return {"accent_text": readable(town["accent"], EMAIL_PANEL)}
+
+
+def email_palette(config: dict) -> dict[str, str]:
+    """The colors the weekly email's markup uses: the town's, and the shades made from them."""
+    return {**colors(config), **shades(config)}
 
 
 def luminance(hex_color: str) -> float:

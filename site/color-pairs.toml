@@ -5,7 +5,8 @@
 #
 # A change to site/static/css/site.css, a template, or a page that puts a town's color on a
 # background adds its pair here (or its selector to a pair already here). Colors are the
-# stylesheet's custom properties (its :root, then the town's [site.colors]), or a hex color.
+# stylesheet's custom properties (its :root, then the town's [site.colors], then the shades made from
+# them, such as --accent-text: pipeline/contrast.py shades()), or a hex color.
 # "where" lists, one to a line, the selectors of the rules in site.css that use the pair, exactly as
 # written there, or a template that sets the colors in its own markup (site/templates/...). The tests
 # check that every rule in site.css that uses a town's color, and every template that does, is listed
@@ -217,11 +218,20 @@ where = [
   "site/templates/digest_email.html",
 ]
 
-# The top story's label, in the town's accent, on the panel.
+# The top story's label on the panel, in the town's accent darkened as far as it needs
+# (pipeline/contrast.py shades()), and the panel's rule in the accent itself.
+[[pair]]
+text = "--accent-text"
+on = "#f3f5f7"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
 [[pair]]
 text = "--accent"
 on = "#f3f5f7"
-kind = "text"
+kind = "graphic"
 where = [
   "site/templates/digest_email.html",
 ]
