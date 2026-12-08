@@ -1068,48 +1068,87 @@ def page_range(pdf: bytes, first: int, last: int) -> bytes:
     return out.getvalue()
 
 
+def transcribe_request(model: str, kind: str, chunk: bytes, first: int, last: int, pages: int, title: str, date: str,
+                       effort: str | None = None) -> dict:
+    """The request for pages first..last of pages of a document (chunk: those pages, as a PDF), transcribed."""
+    return {
+        "model": model,
+        "max_tokens": TRANSCRIBE["max_tokens"],
+        "system": TRANSCRIBE["system"],
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "document", "source": pdf_source(chunk)},
+                {"type": "text", "text": TRANSCRIBE["prompt"].format(first=first, last=last, pages=pages,
+                                                                     kind=kind, title=title, date=date)},
+            ],
+        }],
+        "output_config": {**({"effort": effort} if effort else {}),
+                          "format": {"type": "json_schema", "schema": TRANSCRIBE["schema"]}},
+    }
+
+
+class Paused(RuntimeError):
+    """A transcription stopped between requests, its pages so far kept (transcribe_pdf()'s go_on)."""
+
+
+def transcript_of(response) -> str:
+    """A transcription request's text, from its answer; ValueError if it isn't the JSON asked for."""
+    try:
+        return json.loads(next(b.text for b in response.content if b.type == "text"))["transcript"].strip()
+    except (StopIteration, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ValueError(str(e) or type(e).__name__) from e
+
+
 def transcribe_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: str,
-                   effort: str | None = None, on_response=None) -> tuple[str, dict]:
+                   effort: str | None = None, on_response=None, done: dict | None = None,
+                   on_part=None, go_on=None) -> tuple[str, dict]:
     """The model's transcription of a whole document, a few pages a request, and its usage: the
     requests' tokens together, and each request's under "requests". Without an effort, the model's
     default. on_response, if given, is called with each request's response and tokens as it's
     answered, before anything else is done with it (so it's counted however the rest goes). Under "pages",
     where each request's text starts in the transcription, with its first and last page, so a quote found in
-    it can be given its page where a request read one page alone (pipeline/factcheck.py's page_at())."""
+    it can be given its page where a request read one page alone (pipeline/factcheck.py's page_at()).
+
+    done: the pages an earlier try already has, by their first page ({"<first>": {"last", "text"}}), which aren't
+    asked for again; on_part, if given, is called with each request's pages as they're read (first, last, text), so
+    a try stopped after some has them for the next (TRANSCRIPT_PARTS). The usage's tokens and "requests" are this
+    try's requests' alone, so after a resume "requests" has fewer entries than "pages", which has every request's
+    pages. A response that can't be read (not the JSON asked for) is StoppedEarly, as one cut off is: paid for, and
+    nothing to keep. go_on, if given, is asked before each request is sent; if it says no, Paused."""
     pages = page_count(pdf) or 1
     step = TRANSCRIBE["pages"]
+    done = done or {}
     # Each request's tokens too, under "requests", since a request is priced by its own prompt's length (cost()).
     parts, usage = [], {"input_tokens": 0, "output_tokens": 0, "requests": [], "pages": []}
     for first in range(1, pages + 1, step):
         last = min(first + step - 1, pages)
-        chunk = pdf if (first, last) == (1, pages) else page_range(pdf, first, last)
-        with client.messages.stream(
-            model=model,
-            max_tokens=TRANSCRIBE["max_tokens"],
-            system=TRANSCRIBE["system"],
-            messages=[{
-                "role": "user",
-                "content": [
-                    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
-                                                    "data": base64.standard_b64encode(chunk).decode("ascii")}},
-                    {"type": "text", "text": TRANSCRIBE["prompt"].format(first=first, last=last, pages=pages,
-                                                                         kind=kind, title=title, date=date)},
-                ],
-            }],
-            output_config={**({"effort": effort} if effort else {}),
-                           "format": {"type": "json_schema", "schema": TRANSCRIBE["schema"]}},
-        ) as stream:
-            response = stream.get_final_message()
-        if on_response:
-            on_response(response, {"input_tokens": response.usage.input_tokens,
-                                   "output_tokens": response.usage.output_tokens})
-        usage["input_tokens"] += response.usage.input_tokens
-        usage["output_tokens"] += response.usage.output_tokens
-        usage["requests"].append({"input_tokens": response.usage.input_tokens,
-                                  "output_tokens": response.usage.output_tokens})
-        if response.stop_reason != "end_turn":
-            raise StoppedEarly(stop_reason(response), usage)
-        parts.append(json.loads(next(b.text for b in response.content if b.type == "text"))["transcript"].strip())
+        kept = done.get(str(first))
+        if kept and kept.get("last") == last:
+            text = kept["text"]
+        else:
+            if go_on and not go_on():
+                raise Paused(f"stopped before pages {first} to {last}")
+            chunk = pdf if (first, last) == (1, pages) else page_range(pdf, first, last)
+            with client.messages.stream(**transcribe_request(model, kind, chunk, first, last, pages, title, date,
+                                                             effort)) as stream:
+                response = stream.get_final_message()
+            if on_response:
+                on_response(response, {"input_tokens": response.usage.input_tokens,
+                                       "output_tokens": response.usage.output_tokens})
+            usage["input_tokens"] += response.usage.input_tokens
+            usage["output_tokens"] += response.usage.output_tokens
+            usage["requests"].append({"input_tokens": response.usage.input_tokens,
+                                      "output_tokens": response.usage.output_tokens})
+            if response.stop_reason != "end_turn":
+                raise StoppedEarly(stop_reason(response), usage)
+            try:
+                text = transcript_of(response)
+            except ValueError as e:
+                raise StoppedEarly(f"its answer couldn't be read ({e})", usage) from e
+            if on_part:
+                on_part(first, last, text)
+        parts.append(text)
         usage["pages"].append([sum(len(p) + 2 for p in parts[:-1]), first, last])
     return "\n\n".join(parts), usage
 
@@ -1219,6 +1258,52 @@ def missing_prices(settings: dict) -> str | None:
 # What a model's transcription of a scan leaves in its document's record, with the plain text and note saved
 # before it (own_text()).
 TRANSCRIPTION = ("transcript", "transcript_source", "transcript_pages", "transcribed_at", "plain_text", "text_note")
+# A scan's transcription stopped before its last pages (an error, a request cut off, the run's budget): the pages
+# already read, in a file of its own in this folder of the town's data/ ("<document's hash>.json"), so the next try
+# asks only for the rest: {"model", "version", "effort", "parts": {"<first>": {"last", "text"}}}. A scan's file goes
+# once its transcription is saved, or once it no longer waits for one (transcribe_scans()); pages read with another
+# model, prompt version, or effort are read again.
+TRANSCRIPT_PARTS = "summary-transcript-parts"
+
+
+def transcript_parts(data_dir: Path, sha256: str) -> dict | None:
+    """The pages kept of the document's transcription, or None: none kept, or a file that can't be read (and is
+    then read again)."""
+    try:
+        found = json.loads((data_dir / TRANSCRIPT_PARTS / f"{sha256}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("parts"), dict) else None
+
+
+def save_transcript_parts(data_dir: Path, sha256: str, entry: dict) -> None:
+    folder = data_dir / TRANSCRIPT_PARTS
+    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(folder / f"{sha256}.json", json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def drop_transcript_parts(data_dir: Path, keep: set[str] = frozenset(), sha256: str | None = None) -> None:
+    """Delete the document's kept pages (sha256), or else every document's but those in keep; the folder too once
+    it's empty."""
+    folder = data_dir / TRANSCRIPT_PARTS
+    if not folder.is_dir():
+        return
+    for path in ([folder / f"{sha256}.json"] if sha256 else folder.glob("*.json")):
+        if sha256 or path.stem not in keep:
+            path.unlink(missing_ok=True)
+    if not any(folder.iterdir()):
+        folder.rmdir()
+
+
+def transient(error: Exception) -> bool:
+    """Whether a request failed for a reason of the moment (the API overloaded or out of reach, too many requests):
+    tried again next run without counting it, as the pages it had are kept. Any other error (a request the API
+    refuses, a PDF that can't be cut) would fail the same way each run, so it counts as a try."""
+    import anthropic
+    if isinstance(error, (anthropic.APIConnectionError, anthropic.APITimeoutError)):
+        return True
+    status = getattr(error, "status_code", None)
+    return isinstance(status, int) and (status in (408, 409, 429) or status >= 500)
 
 
 def kept_transcription(data_dir: Path, sha256: str, records: Records | None = None) -> dict:
@@ -2050,11 +2135,18 @@ class SummaryRun:
         if summaries_left or self.stopped:
             return
         settings = self.settings
-        for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records):
-            if not record.get("needs_transcript") or record.get("transcript"):
-                continue
-            if gave_up(self.data_dir, doc["sha256"], "transcript", settings["model"], TRANSCRIBE["version"]):
-                continue
+        tries_found = stopped_early(self.data_dir)
+        waiting = [(kind, meeting, doc, record)
+                   for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records)
+                   if record.get("needs_transcript") and not record.get("transcript")
+                   and not gave_up(self.data_dir, doc["sha256"], "transcript", settings["model"],
+                                   TRANSCRIBE["version"], tries_found)]
+        # Pages kept for a scan no longer waiting (transcribed, given up on, changed, gone) aren't needed.
+        try:
+            drop_transcript_parts(self.data_dir, keep={doc["sha256"] for _, _, doc, _ in waiting})
+        except OSError as e:
+            self.errors.append(f"transcripts' kept pages couldn't be cleared ({e})")
+        for kind, meeting, doc, record in waiting:
             if self.over_budget(older=True):
                 self.stopped = self.stopped or "transcriptions wait: this run's budget for them is spent"
                 break
@@ -2071,31 +2163,63 @@ class SummaryRun:
                 continue
 
             def log_pages(response, usage: dict) -> None:
-                """Each request logged as it's answered: some pages transcribed, or one that stopped early."""
-                self.log.request(response, "transcript" if response.stop_reason == "end_turn" else "failed",
-                                 cost(usage, settings), doc=doc["sha256"], model=settings["model"], usage=usage)
-            try:
-                text, usage = transcribe_pdf(self.client, settings["model"], kind, pdf, meeting["title"], meeting["date"],
-                                             settings.get("effort"), log_pages)
-            except StoppedEarly as e:
-                paid = cost(e.usage, settings)
+                """Each request logged, and counted in this run's spending, as it's answered, however the rest goes:
+                some pages transcribed, or one that stopped early."""
+                paid = cost(usage, settings)
+                try:
+                    read = response.stop_reason == "end_turn" and transcript_of(response) is not None
+                except ValueError:
+                    read = False
+                self.log.request(response, "transcript" if read else "failed",
+                                 paid, doc=doc["sha256"], model=settings["model"], usage=usage)
                 self.spent += paid
                 self.spent_backlog += paid
-                self.failed += 1
+                for k in self.tokens:
+                    self.tokens[k] += usage[k]
+
+            # The pages an earlier try read, with this model, prompt, and effort, kept as each request's are read.
+            asked = {"model": settings["model"], "version": TRANSCRIBE["version"], "effort": settings.get("effort")}
+            entry = transcript_parts(self.data_dir, doc["sha256"])
+            if not entry or {k: entry.get(k) for k in asked} != asked:
+                entry = {**asked, "parts": {}}
+
+            def keep_part(first: int, last: int, text: str) -> None:
+                entry["parts"][str(first)] = {"last": last, "text": text}
+                save_transcript_parts(self.data_dir, doc["sha256"], entry)
+
+            def tried(e) -> None:
+                """Count a try that failed in a way the next would too; past MAX_TRIES, its kept pages go (or, if
+                they can't, next run's transcribe_scans() clears them)."""
                 tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
                                              TRANSCRIBE["version"])
                 self.errors.append(f"transcript of {kind} {doc['id']}: {e}"
                                    + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+                if tries >= MAX_TRIES:
+                    try:
+                        drop_transcript_parts(self.data_dir, sha256=doc["sha256"])
+                    except OSError:
+                        pass
+            try:
+                text, usage = transcribe_pdf(self.client, settings["model"], kind, pdf, meeting["title"], meeting["date"],
+                                             settings.get("effort"), log_pages, entry["parts"], keep_part,
+                                             go_on=lambda: not self.over_budget(older=True))
+            except Paused:
+                # Its pages so far are kept for the next run; nothing failed.
+                self.stopped = self.stopped or "transcriptions wait: this run's budget for them is spent"
+                break
+            except StoppedEarly as e:
+                self.failed += 1
+                tried(e)
                 continue
             except Exception as e:
                 self.failed += 1
                 if self.out_of_credit(e):
                     break
-                self.errors.append(f"transcript of {kind} {doc['id']}: {e}")
+                if transient(e):
+                    self.errors.append(f"transcript of {kind} {doc['id']}: {e}")
+                else:
+                    tried(e)
                 continue
-            paid = cost(usage, settings)
-            self.spent += paid
-            self.spent_backlog += paid
             record = {**record, "transcript": text, "transcript_source": "ai", "transcript_pages": usage["pages"],
                       "transcribed_at": self.now.isoformat(timespec="seconds")}
             record.pop("needs_transcript", None)
@@ -2107,14 +2231,14 @@ class SummaryRun:
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1
-                tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
-                                             TRANSCRIBE["version"])
-                self.errors.append(f"transcript of {kind} {doc['id']}: it couldn't be saved ({e})"
-                                   + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+                tried(f"it couldn't be saved ({e})")
                 continue
-            for k in self.tokens:
-                self.tokens[k] += usage[k]
             self.transcribed += 1
+            # Saved: its pages aren't needed again.
+            try:
+                drop_transcript_parts(self.data_dir, sha256=doc["sha256"])
+            except OSError as e:
+                self.errors.append(f"transcript of {kind} {doc['id']}: its kept pages couldn't be cleared ({e})")
 
     def result(self) -> dict:
         """Close the cost log, and say what the run made, sent, and left."""
