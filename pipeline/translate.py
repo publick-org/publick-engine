@@ -188,12 +188,13 @@ def glossary_key(terms: list[dict], lang: str) -> str:
 def glossary_words(terms: list[dict]) -> frozenset:
     """The words of the glossary's English (each term, the other ways it's written, its definition), in
     lowercase: words of local government, so no one's name ("Selectboard", "Councillor", "abatement")."""
-    words: set[str] = set()
-    for e in terms:
-        column = e.get("languages", {}).get("en", {})
-        for text in (glossary.english(e), *column.get("also", []), e.get("definition", "")):
-            words.update(w.lower() for w in re.findall(r"[A-Za-z]+", text))
-    return frozenset(words)
+    return _glossary_words(tuple(text for e in terms for text in (
+        glossary.english(e), *e.get("languages", {}).get("en", {}).get("also", []), e.get("definition", ""))))
+
+
+@lru_cache(maxsize=64)
+def _glossary_words(texts: tuple[str, ...]) -> frozenset:
+    return frozenset(w.lower() for text in texts for w in re.findall(r"[A-Za-z]+", text))
 
 
 def terms_kept(en: str, tr: str, lang: str, terms: list[dict]) -> str | None:

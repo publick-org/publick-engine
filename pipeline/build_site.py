@@ -31,7 +31,7 @@ from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
 import markdown
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from jinja2 import BytecodeCache, Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup, escape
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
@@ -719,19 +719,28 @@ def emphasize_money(text: str) -> Markup:
     return Markup(MONEY.sub(lambda m: f"<strong>{m.group(0)}</strong>", str(escape(text))))
 
 
-def glossary_for(meeting: dict, entries: list[dict]) -> list[dict]:
+def glossary_for(meeting: dict, entries: list[dict], matched: dict | None = None) -> list[dict]:
     """Glossary entries whose term appears in a meeting's summaries or document text, in English
     (pipeline/glossary.py found()). An entry with "bodies" applies only to those boards, for terms
     that mean different things elsewhere.
-    """
+
+    matched, if given, keeps which entries were found in each text (Shared.glossary_matches), for the
+    town's other languages: their glossaries are the same entries in the same order (glossary.shown()), found
+    by the same English."""
     texts = []
     for doc in (meeting.get("preview"), meeting.get("minutes_summary"), meeting.get("recording_summary")):
         if doc:
             texts += [doc.get("summary") or "", doc_text(doc), *doc.get("items", []), *doc.get("decisions", []),
                       *doc.get("discussion", [])]
     text = "\n".join(texts)
-    return [e for e in entries
-            if not (e.get("bodies") and meeting["body"] not in e["bodies"]) and glossary.found(e, text)]
+    key = (meeting["body"], hashlib.sha256(text.encode()).hexdigest(), tuple(glossary.english(e) for e in entries))
+    found = matched.get(key) if matched is not None else None
+    if found is None:
+        found = [i for i, e in enumerate(entries)
+                 if not (e.get("bodies") and meeting["body"] not in e["bodies"]) and glossary.found(e, text)]
+        if matched is not None:
+            matched[key] = found
+    return [entries[i] for i in found]
 
 
 # Where each source lists a meeting, for sentences like "Not listed on the city calendar".
@@ -1220,10 +1229,11 @@ LISTED_AHEAD_DAYS = 30
 
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
-                  vote_members=None, translation_how: str | None = None) -> dict:
+                  vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None) -> dict:
     """The town's meetings, for its pages. vote_members, for a town that shows roll call votes ([votes] show):
     the members of the body whose meetings these are, by its English name (votes.members_for), the roll calls
-    read from its minutes are checked against."""
+    read from its minutes are checked against. glossary_matches, if given, keeps the glossary terms found in
+    each meeting for the town's other languages (glossary_for())."""
     status_path = data_dir / "meetings" / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else None
 
@@ -1371,7 +1381,7 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m["row_line"] = in_english(row) if row_english else row
         # How the summary that line comes from was checked, said beside it (factcheck.how_checked).
         m["preview_checked"] = factcheck.how_checked(*preview_source(m)) if m["preview_line"] else None
-        m["glossary"] = glossary_for(english, terms or [])
+        m["glossary"] = glossary_for(english, terms or [], glossary_matches)
 
     roll_call_coverage(meetings)
 
@@ -1961,6 +1971,30 @@ def preview_config(config: dict, domain: str) -> dict:
     return config
 
 
+class MemoryBytecodeCache(BytecodeCache):
+    """Compiled templates, kept in memory for one build."""
+
+    def __init__(self):
+        self.compiled: dict[str, bytes] = {}
+
+    def load_bytecode(self, bucket) -> None:
+        if bucket.key in self.compiled:
+            bucket.bytecode_from_string(self.compiled[bucket.key])
+
+    def dump_bytecode(self, bucket) -> None:
+        self.compiled[bucket.key] = bucket.bytecode_to_string()
+
+
+@dataclasses.dataclass
+class Shared:
+    """What a town's languages share in one build, worked out from the English once rather than for each language:
+    the glossary terms found in each meeting (glossary_for()), the templates compiled (page_environment()), and the
+    addresses in each document's text (mentions.find())."""
+    glossary_matches: dict = dataclasses.field(default_factory=dict)
+    templates: MemoryBytecodeCache = dataclasses.field(default_factory=MemoryBytecodeCache)
+    addresses: dict = dataclasses.field(default_factory=dict)
+
+
 def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | None = None,
           town_static: Path = TOWN_STATIC_DIR, missing: dict | None = None, share_cards: bool = False,
           problems: list | None = None, preview: str | None = None) -> dict[str, str | None]:
@@ -1986,11 +2020,12 @@ def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | N
     built_at = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     langs = languages(config)
     urls, redirects, search_records = {}, {}, []
+    shared = Shared()
     for lang in langs:
         tr = TownStrings(config, lang, translate.drafts(data_dir, lang))
         with i18n.use(lang, town_kind(config, data_dir)):
             urls.update(build_language(config, lang, langs, out_dir, data_dir, built_at, town_static, tr, share_cards, redirects,
-                                       problems if lang == "en" else None, search_records))
+                                       problems if lang == "en" else None, search_records, shared))
         if missing is not None and (tr.missing or tr.missing_data or tr.drafted):
             missing[lang] = {"config": sorted(tr.missing), "data": sorted(tr.missing_data), "drafted": sorted(tr.drafted)}
     write_support_files(out_dir, config["site"], f"https://{config['site']['domain']}", urls, redirects,
@@ -2003,11 +2038,11 @@ def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | N
 def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, data_dir: Path, built_at: datetime,
                    town_static: Path, tr: TownStrings, share_cards: bool = False,
                    redirects: dict[str, str] | None = None, problems: list | None = None,
-                   search_records: list[dict] | None = None) -> dict[str, str | None]:
+                   search_records: list[dict] | None = None, shared: Shared | None = None) -> dict[str, str | None]:
     """One language's pages, and with English the files every language shares. redirects, if given,
     gets each moved page's address, to the address it sends readers to (write_support_files). problems, if
     given, gets the corrections not shown. search_records, if given, gets each decision, for the site's search
-    (pipeline/search_index.py).
+    (pipeline/search_index.py). shared: what the town's languages share in this build (Shared).
 
     What the pages share is gathered first (LanguagePages); then each page type is written by a function of
     its own (section_pages, meeting_pages, ...), and each kind of file the pages link (feed_files, ...)."""
@@ -2015,6 +2050,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     english = lang == "en"
     prefix = language_prefix(lang)
     english_config = config
+    shared = shared or Shared()
     if not english:
         config = localize_config(config, tr)
     site = config["site"]
@@ -2023,7 +2059,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     base_url = f"https://{site['domain']}"
     # The town's glossary in this language (pipeline/glossary.py): its page, and the terms on meeting pages.
     terms = glossary.shown(config, lang, tr)
-    meetings = language_meetings(english_config, config, tr, terms, data_dir, built_at)
+    meetings = language_meetings(english_config, config, tr, terms, data_dir, built_at, shared)
     if problems is not None:
         problems.extend(meetings["correction_problems"])
     # A section folder is built only for a town that lists the section in its
@@ -2047,7 +2083,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     if english:
         copy_static(config, out_dir, town_static)
     env = page_environment(config, lang, state, out_static, data_dir, built_at,
-                           english_config.get("meetings", {}).get("governing_body", "City Council"))
+                           english_config.get("meetings", {}).get("governing_body", "City Council"), shared.templates)
     # An agenda item's "continued from" date, linked to the board's meeting that day (pipeline/continued.py).
     env.globals["continued_from"] = continued.linker(meetings["all"])
 
@@ -2055,7 +2091,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     permits_path = data_dir / "permits" / "permits.json"
     permits = json.loads(permits_path.read_text(encoding="utf-8")) if "permits" in config and permits_path.exists() else None
     streets = street_lookup(config, meetings["all"], permits, data_dir, built_at, prefix, tr,
-                            feeds="streets" in built_folders and documents)
+                            feeds="streets" in built_folders and documents, addresses=shared.addresses)
     # Who represents you: the Officials page, and its ward map's shapes.
     officials = (officials_page(config, data_dir, meetings["boards"], built_at, tr) if "officials" in built_folders
                  else OfficialsPage())
@@ -2138,7 +2174,7 @@ def require_state_sources(config: dict, state) -> None:
 
 
 def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms: list[dict], data_dir: Path,
-                      built_at: datetime) -> dict:
+                      built_at: datetime, shared: Shared | None = None) -> dict:
     """The meetings (load_meetings()) as this language's pages show them: each with its page's name and its
     board's name in this language, the home page's, and why a meeting's minutes, agenda or summary isn't here.
     config is the town's config in this language; english_config, in English, names the main boards and the
@@ -2150,7 +2186,7 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"), terms,
                              config.get("meetings", {}).get("corrections", []),
                              config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members,
-                             translate.asked_how(english_config))
+                             translate.asked_how(english_config), (shared or Shared()).glossary_matches)
     # A board's name alone in this language, for its pages' titles (the pages show its English name too),
     # unless another board's is the same: then with its English name after it, as elsewhere.
     alone = defaultdict(set)
@@ -2226,9 +2262,11 @@ def copy_static(config: dict, out_dir: Path, town_static: Path) -> None:
 
 
 def page_environment(config: dict, lang: str, state, out_static: Path, data_dir: Path, built_at: datetime,
-                     governing_body: str = "City Council") -> Environment:
+                     governing_body: str = "City Council", bytecode_cache: BytecodeCache | None = None) -> Environment:
     """The templates, with the filters and helpers the pages use, for one language's pages. config is the
-    town's config in that language."""
+    town's config in that language. bytecode_cache, if given, keeps each template compiled for the other
+    languages' environments (Shared.templates): they differ in their filters and globals, not in how a template
+    compiles."""
     site = config["site"]
     base_url = f"https://{site['domain']}"
     prefix = language_prefix(lang)
@@ -2240,6 +2278,10 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         lstrip_blocks=True,
         # The site's wording, translated for a language other than English (pipeline/i18n.py).
         extensions=["jinja2.ext.i18n"],
+        bytecode_cache=bytecode_cache,
+        # Not folded into the compiled template: a filter given a constant ("2026-09-27" | date) is the
+        # language's, so it runs as each language's page is rendered.
+        optimized=False,
     )
     env.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True,
                                   pgettext=i18n.pgettext, npgettext=i18n.npgettext)
@@ -2328,9 +2370,10 @@ class StreetLookup(NamedTuple):
 
 
 def street_lookup(config: dict, meetings: list[dict], permits: dict | None, data_dir: Path, built_at: datetime,
-                  prefix: str, tr: TownStrings, feeds: bool) -> StreetLookup:
+                  prefix: str, tr: TownStrings, feeds: bool, addresses: dict | None = None) -> StreetLookup:
     """The street lookup, from the meetings, the building permits, and the 311 requests, for the pages of the
-    language at prefix. feeds: whether the streets and addresses on agendas and minutes have feeds."""
+    language at prefix. feeds: whether the streets and addresses on agendas and minutes have feeds. addresses, if
+    given, keeps the addresses found in each document's text for the town's other languages (mentions.find())."""
     requests_path = data_dir / "311" / "requests.json"
     requests_311 = list(json.loads(requests_path.read_text(encoding="utf-8")).values()) if "seeclickfix" in config and requests_path.exists() else []
     # Which requests are shown only to the block is decided on the city's English category names, before they're translated.
@@ -2340,7 +2383,7 @@ def street_lookup(config: dict, meetings: list[dict], permits: dict | None, data
     localize_categories(requests_311, tr)
     # The addresses on agendas and minutes (pipeline/mentions.py), for the street lookup and its feeds, which
     # are in English: their lines are the documents' own.
-    found = mentions_mod.new(mentions_mod.find(meetings, config["town"], doc_text))
+    found = mentions_mod.new(mentions_mod.find(meetings, config["town"], doc_text, addresses))
     streets = street_index(meetings, (permits or {}).get("permits", []), requests_311, built_at.date(), config["town"], prefix,
                            sensitive_categories=sensitive_categories, found=found)
     street_feeds = mentions_mod.write_feeds(None, found, config, f"https://{config['site']['domain']}") if feeds else {}
