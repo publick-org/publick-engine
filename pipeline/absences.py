@@ -197,15 +197,27 @@ SECTION_FILES = {"meetings": ("meetings/", "summaries"), "311": ("311/",), "budg
 CALENDAR_FILE = "meetings/status.json"
 
 
-def section_behind(data_status: list[dict], section: str | None) -> list[dict]:
+# The status file of each meeting source with a reader of its own, and the `source` its meetings carry.
+SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.READERS}
+
+
+def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None) -> list[dict]:
     """The freshness rows (pipeline/freshness.check) of a section's sources that are behind, for
     its pages to say so; none for a page outside a section. The meetings calendar's row is left to the
     calendar's own note, unless a site's refusal of automated readers is why it's behind: then the row says
-    which listing, and the boards whose documents are behind (pipeline/browser_checks.py)."""
+    which listing, and the boards whose documents are behind (pipeline/browser_checks.py). meetings, for a
+    page of some meetings only (a meeting's, a board's): a source with a reader of its own (SOURCE_FILES) is
+    named only where one of them is listed by it, so a school district's site being behind isn't said on the
+    Town Council's pages."""
     prefixes = SECTION_FILES.get(section or "", ())
-    return [r for r in data_status if r.get("stale")
+    rows = [r for r in data_status if r.get("stale")
             and (r.get("file") != CALENDAR_FILE or any(r.get(f) for f in browser_checks.FIELDS))
             and str(r.get("file", "")).startswith(prefixes)] if prefixes else []
+    if meetings is None:
+        return rows
+    listed = {listing.get("source", "calendar") for m in meetings
+              for listing in (m.get("listings") or [{"source": m.get("source", "calendar")}])}
+    return [r for r in rows if SOURCE_FILES.get(r.get("file")) in (None, *listed)]
 
 
 # The sections every town can have, in the order the About page lists what a town lacks.
