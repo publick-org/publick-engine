@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{# For reporters (pipeline/reporters.py): the coming week's agenda items its rules pick, and how to cite and reuse
+   what the site publishes. Linked from the meetings page. #}
+{% set r = reporters %}
+{% block title %}{{ _("For reporters") }}{% endblock %}
+{# Translators: the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation, such as "MA". #}
+{% block head_title %}{% trans town=town.name, state=town.state_abbr %}{{ town }}, {{ state }} meetings: for reporters{% endtrans %}{% endblock %}
+{# Translators: %(town)s is the town's name. #}
+{% block description %}{% trans town=town.name %}The agenda items worth a look at {{ town }}'s public meetings this week, and how to cite and reuse what this site publishes.{% endtrans %}{% endblock %}
+{% block content %}
+<nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
+  <ol><li><a href="/meetings/">{{ _("Meetings") }}</a></li></ol>
+</nav>
+<h1>{{ _("For reporters") }}</h1>
+<p class="lede">{{ _("What's on this week's agendas that may be worth a story, and how to use what this site publishes.") }}</p>
+
+<h2 id="this-week">{{ _("Worth a look this week") }}</h2>
+{# No dates here: the page stays the same from one day to the next while no meeting enters or leaves the week. #}
+<p>{{ _("Agenda items for the meetings of today and the next six days, picked by the rules below from each agenda's summary. Each links its meeting's page and the city's agenda.") }}</p>
+{% if r.picked %}
+{% for p in r.picked %}{% set m = p.meeting %}
+<h3><a href="{{ m.url }}">{{ m.body if not m.get("same_day") else m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}</a></h3>
+<p class="meeting-meta"><time datetime="{{ m.date }}">{{ m.date | date }}</time>{% if m.start_time %} · {{ m.start_time | time }}{% endif %}
+{%- if m.agenda %} · <a href="{{ document_url('agendas', m.agenda.file) if m.agenda.get('converted_from') else m.agenda.source_url }}">{{ _("Agenda (PDF)") }}</a>{% endif %}</p>
+{% if p.revised %}
+{# Translators: %(when)s is the date and time a revised agenda was saved, such as "Dec 5, 2026, 9:14 AM". #}
+<p class="small">{% trans url=m.url ~ "#changes", iso=p.revised, when=p.revised | timestamp %}A revised agenda was posted <time datetime="{{ iso }}">{{ when }}</time>. Its page lists the <a href="{{ url }}">changes since posting</a> and each version saved.{% endtrans %}</p>
+{% endif %}
+{% if p.entries %}
+<ul class="picked-items">
+  {% for item in p.entries %}
+  <li><span{% if item.english and lang != "en" %} lang="en"{% endif %}>{{ item.text }}</span>
+    <span class="meeting-meta">{% for reason in item.reasons %}<span class="flag">
+    {%- if reason == "amount" %}{{ _("Large amount") }}
+    {%- elif reason == "hearing" %}{{ _("Public hearing") }}
+    {%- elif reason == "zoning" %}{{ _("Zoning or permit") }}
+    {%- elif reason == "continued" %}{{ _("Continued from an earlier meeting") }}{% endif %}</span>{% if not loop.last %} · {% endif %}{% endfor %}</span></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endfor %}
+{% elif not r.with_agenda %}
+<p>{{ _("No agendas have been posted for this week's meetings yet.") }} <a href="/meetings/">{{ _("This week's meetings") }}</a></p>
+{% elif not r.summarized %}
+<p>{{ _("This week's agendas haven't been summarized yet, so nothing is picked from them.") }} <a href="/meetings/">{{ _("This week's meetings") }}</a></p>
+{% else %}
+<p>{{ _("None of this week's agenda items meet these rules.") }} <a href="/meetings/">{{ _("This week's meetings") }}</a></p>
+{% endif %}
+{% if r.summarized and r.summarized < r.with_agenda %}
+{# Translators: %(count)s and %(total)s are numbers of agendas. #}
+<p class="small">{% trans count=r.with_agenda - r.summarized, total=r.with_agenda %}Agendas not summarized yet: {{ count }} of {{ total }}. Nothing is picked from them.{% endtrans %}</p>
+{% endif %}
+
+<h3 id="rules">{{ _("How items are picked") }}</h3>
+<ul>
+  {% if r.threshold is not none %}
+  {# Translators: %(amount)s is a dollar amount, such as "$250,000"; %(num)s a number of amounts; %(town)s the town. #}
+  <li>{% trans amount=r.threshold_text, num=r.amounts_counted | number, town=town.name %}<strong>Large amount:</strong> {{ amount }} or more, the largest tenth of the {{ num }} dollar amounts on {{ town }}'s agendas in the past year.{% endtrans %}</li>
+  {% else %}
+  {# Translators: %(town)s is the town's name. #}
+  <li>{% trans town=town.name %}<strong>Large amount:</strong> not used yet. It needs a year of {{ town }}'s agendas with enough dollar amounts to tell what's large for the town.{% endtrans %}</li>
+  {% endif %}
+  <li>{% trans %}<strong>Public hearing:</strong> a public hearing held at the meeting.{% endtrans %}</li>
+  <li>{% trans %}<strong>Zoning or permit:</strong> zoning, a special permit or a special or conditional use permit, a variance, a special exception, a site plan, or a subdivision.{% endtrans %}</li>
+  <li>{% trans %}<strong>Continued from an earlier meeting:</strong> an item the agenda says was carried over to this meeting.{% endtrans %}</li>
+</ul>
+<p class="small">{{ _("An item the agenda puts off to a later meeting isn't picked. A meeting whose agenda was revised after it was posted says so. The items are the agenda summaries' own words, written by AI, and can be wrong: the city's agenda is the official record.") }}</p>
+
+<h2 id="cite">{{ _("How to cite and reuse") }}</h2>
+{% if site.get("network") %}
+{# Translators: %(network)s is the network's name, such as "Publick". #}
+<p>{% trans network=site.network, license="https://creativecommons.org/licenses/by/4.0/" %}The summaries, headlines, decision lists, and data that {{ network }} compiles are free to reuse, even commercially, under the <a href="{{ license }}">Creative Commons Attribution 4.0 license</a> (CC BY 4.0). Please credit them like this, with a link to the document the summary came from:{% endtrans %}</p>
+{# Translators: the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its website, such as "publick.org". #}
+<blockquote class="credit-example"><p>{% if site.get("network_url") %}{% trans network=site.network, domain=site.network_url | replace("https://", "") %}Summary by {{ network }} ({{ domain }}), AI-generated from the city's agenda.{% endtrans %}
+  {%- else %}{% trans network=site.network %}Summary by {{ network }}, AI-generated from the city's agenda.{% endtrans %}{% endif %}</p></blockquote>
+{% if config.seeclickfix is defined or config.socrata_311 is defined %}
+<p>{% trans url="/about/#reuse" %}Some of what's here keeps its own terms, such as 311 requests: <a href="{{ url }}">what you can reuse, and how</a>.{% endtrans %}</p>
+{% endif %}
+{% endif %}
+<ul>
+  <li>{{ _("Each meeting has a page of its own, at an address that doesn't change, to link. It links the city's agenda and minutes, and the copies saved here in case the city replaces them.") }}</li>
+  <li>{{ _("A decision on a meeting's page links the page of the minutes it was found on, where that's known: cite the minutes, the official record.") }}</li>
+  <li>{% trans url="/data/" %}Every meeting, with its agenda, minutes, summaries, and decisions, is one file to download on the <a href="{{ url }}">Data page</a>.{% endtrans %}</li>
+</ul>
+{% endblock %}
