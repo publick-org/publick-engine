@@ -1145,3 +1145,17 @@ def test_a_zoom_share_its_listing_links_now_is_given_to_its_meeting(config, nash
     meetings = json.loads((nashua / "meetings" / "meetings.json").read_text())
     given, errors = fetch_recordings.fresh_links(config, client, meetings, {}, LINKED_NOW.date())
     assert given == 1 and meetings["civicclerk-7500"]["zoom_url"] == share
+
+
+def test_a_video_several_listings_link_stays_where_it_was_matched(config, nashua):
+    """youtube.linked() gives a video once per meeting linking it: it isn't moved from one to the other each run."""
+    store = json.loads((nashua / "meetings" / "meetings.json").read_text())
+    store["civicclerk-7511"]["video_id"] = store["civicclerk-7500"]["video_id"] = "shared"
+    store["civicclerk-7500"]["date"] = "2026-12-03"
+    (nashua / "meetings" / "meetings.json").write_text(json.dumps(store))
+    first = None
+    for _ in range(3):
+        fetch_recordings.run(config, FakeCivicClerk(), nashua, now=LINKED_NOW, find_only=True)
+        saved = recordings.load(nashua)["youtube-shared"]
+        first = first or (saved["meeting"], saved["matched_at"])
+        assert (saved["meeting"], saved["matched_at"]) == first and "rematched_to" not in saved

@@ -6997,6 +6997,12 @@ msgstr "Las reuniones grabadas aparecen al día siguiente."
 msgid "Recorded meetings show up the next day. Minutes follow a few weeks later."
 msgstr "Las reuniones grabadas aparecen al día siguiente. Las actas llegan unas semanas después."
 
+#. %(meeting)s is a link to the other meeting, such as "the Legislative Council meeting of Dec 1".
+#: site/templates/recorded_with.html
+#, python-format
+msgid "Recorded with %(meeting)s."
+msgstr "Grabada junto con %(meeting)s."
+
 #: site/templates/meeting.html
 msgid "Recording"
 msgstr "Grabación"
@@ -11121,6 +11127,13 @@ msgstr "portal de Reuniones Abiertas del estado"
 #: site/pages/search/index.html
 msgid "tax rate"
 msgstr "tasa de impuestos"
+
+#. %(board)s is another meeting's board, such as "Legislative Council", and %(date)s its date, such as
+#. "Dec 1"; this meeting was recorded in the same recording as that one.
+#: site/templates/recorded_with.html
+#, python-format
+msgid "the %(board)s meeting of %(date)s"
+msgstr "la reunión de %(board)s del %(date)s"
 
 #. the documents an AI summary was written from, when a school district posted them: %(docs)s is
 #. "minutes", "agenda" or both, %(by)s who posted them.

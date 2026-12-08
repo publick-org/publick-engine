@@ -850,3 +850,15 @@ def test_a_recording_goes_with_the_listing_its_posted_with_now(tmp_path, monkeyp
     saved = recordings.load(tmp_path)[name]
     assert saved["meeting"] == "civicclerk-8536" and saved["listing"] == "civicclerk-8536"
     assert saved["rematched_to"] == "civicclerk-8536"
+
+
+def test_a_link_that_cant_be_read_is_skipped():
+    page = (f'<p>October 20, 2026 - Select Board - <a href="{SELECT_BOARD}">Recording</a> '
+            '<a href="http://[bad">Agenda</a></p>')
+    assert [f["url"] for f in zoom.parse(page, SOURCE, near=date(2026, 12, 8))] == [SELECT_BOARD]
+    assert zoom.share_link("http://[bad") is None
+
+
+def test_committees_named_alone_the_board_thats_not_one_first():
+    finance, council = {"id": "a", "body": "Finance Committee"}, {"id": "b", "body": "Town Council"}
+    assert zoom.parent_first([finance, council])[0] is council

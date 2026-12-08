@@ -44,3 +44,13 @@ def test_wrapped_twice_and_not_wrapped():
     # A wrapper whose parameter isn't an address is left as it is.
     assert unwrap("https://linkprotect.cudasvc.com/url?a=javascript%3aalert(1)") == (
         "https://linkprotect.cudasvc.com/url?a=javascript%3aalert(1)")
+
+
+def test_government_wrappers_and_a_link_that_cant_be_read():
+    assert unwrap("https://gcc02.safelinks.protection.office365.us/?url=https%3A%2F%2Fa.zoom.us%2Frec%2Fshare%2Fx"
+                  "&data=05") == "https://a.zoom.us/rec/share/x"
+    assert unwrap("https://urldefense.us/v3/__https://a.zoom.us/rec/share/x__;!!abc$") == "https://a.zoom.us/rec/share/x"
+    # An address urlsplit can't read (an unclosed "[") is left as it is, wrapped or not, rather than raising.
+    assert unwrap("http://[bad") == "http://[bad"
+    wrapped = "https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2F%5Bbad&data=05"
+    assert unwrap(wrapped) == wrapped

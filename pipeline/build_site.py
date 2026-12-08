@@ -1224,6 +1224,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
     # own address (pipeline/identity.py).
     store, _moved = listings.read(data_dir, lambda m: _(LISTINGS.get(m.get("source", "calendar"), CALENDAR)), town)
     meetings = sorted(store.values(), key=lambda m: (m["date"], m.get("start_time") or "", m["body"], m["id"]))
+    # A meeting recorded with another that day (recordings.recorded_with()) links that one's page
+    # (site/templates/recorded_with.html).
+    by_id = {m["id"]: m for m in meetings}
+    for m in meetings:
+        m["recorded_with_meeting"] = by_id.get(m.get("recorded_with") or "")
     taken_down = withheld_summaries(meetings, withheld or [])
     fixes, problems = summary_corrections(meetings, corrections or [])
     optional = dict(start_time=None, end_time=None, location="", location_name="", address="",

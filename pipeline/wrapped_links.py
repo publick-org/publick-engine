@@ -21,9 +21,12 @@ import string
 from urllib.parse import parse_qs, unquote, urlsplit
 
 BARRACUDA = re.compile(r"(?:[\w-]+\.)*linkprotect\.cudasvc\.com", re.I)
-SAFE_LINKS = re.compile(r"(?:[\w-]+\.)*safelinks\.protection\.outlook\.com", re.I)
-PROOFPOINT_V2 = re.compile(r"urldefense\.proofpoint\.com", re.I)
-PROOFPOINT_V3 = re.compile(r"https?://urldefense(?:\.proofpoint)?\.com/v3/__(?P<url>.+?)__(?:;(?P<chars>[^!]*))?!", re.I)
+# Safe Links, and its government cloud's.
+SAFE_LINKS = re.compile(r"(?:[\w-]+\.)*safelinks\.protection\.(?:outlook\.com|office365\.us)", re.I)
+PROOFPOINT_V2 = re.compile(r"urldefense\.(?:proofpoint\.com|us)", re.I)
+# URL Defense v3, and its government service's (urldefense.us).
+PROOFPOINT_V3 = re.compile(r"https?://urldefense(?:\.proofpoint)?\.(?:com|us)/v3/__(?P<url>.+?)__(?:;(?P<chars>[^!]*))?!",
+                           re.I)
 # Proofpoint v3: "**" and a letter stands for a run of the encoded characters, 2 for "A", 3 for "B", and on.
 RUNS = {c: n for n, c in enumerate(string.ascii_uppercase + string.ascii_lowercase + string.digits + "-_", start=2)}
 # A wrapper can wrap another's link (a message forwarded between two towns' filters).
@@ -33,6 +36,14 @@ MAX_LAYERS = 3
 def _query(url: str, name: str) -> str | None:
     values = parse_qs(urlsplit(url).query).get(name)
     return values[0] if values and values[0] else None
+
+
+def _parts(url: str):
+    """urlsplit(), or None for an address it can't read (an unclosed "[" in its host)."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
 
 
 def _v3(found: re.Match) -> str | None:
@@ -59,13 +70,17 @@ def _v3(found: re.Match) -> str | None:
 
 
 def unwrap_once(url: str) -> str | None:
-    """The address one wrapper wraps, or None where url isn't a wrapper's link (or its parameter is missing)."""
-    host = urlsplit(url).hostname or ""
+    """The address one wrapper wraps, or None where url isn't a wrapper's link (or its parameter is missing,
+    or the link can't be read)."""
+    parts = _parts(url)
+    if parts is None:
+        return None
+    host = parts.hostname or ""
     if BARRACUDA.fullmatch(host):
         return _query(url, "a")
     if SAFE_LINKS.fullmatch(host):
         return _query(url, "url")
-    if PROOFPOINT_V2.fullmatch(host) and urlsplit(url).path.startswith("/v2/"):
+    if PROOFPOINT_V2.fullmatch(host) and parts.path.startswith("/v2/"):
         u = _query(url, "u")
         return unquote(u.replace("-", "%").replace("_", "/")) if u else None
     if found := PROOFPOINT_V3.match(url):
@@ -79,7 +94,7 @@ def unwrap(url: str) -> str:
     url = (url or "").strip()
     for _ in range(MAX_LAYERS):
         inner = unwrap_once(url)
-        if not inner or not re.match(r"https?://", inner, re.I):
+        if not inner or not re.match(r"https?://", inner, re.I) or _parts(inner) is None:
             break
         url = inner.strip()
     return url

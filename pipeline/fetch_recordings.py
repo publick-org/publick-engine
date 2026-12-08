@@ -40,11 +40,13 @@ import json
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline import coverage, listings, recording_meetings, recordings, transcribe
+from pipeline.absences import NOT_HELD
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
@@ -110,6 +112,9 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
         per_day = {}
         for item in kept:
             per_day.setdefault(board_day(item), set()).add("parts" if item.get("part") else item["id"])
+        # A recording a source gives more than once in a run (a video several meetings' listings link) isn't
+        # moved to its listing: which one comes last is the store's order, not the platform's choice.
+        ids = Counter(item["id"] for item in kept)
         for item in kept:
             counts["listed"] += 1
             recording = store.get(item["id"])
@@ -127,10 +132,11 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                 recording.pop("not_ready_since", None)
             meeting = meetings.get((moved or {}).get(recording.get("meeting"), recording.get("meeting")))
             listed = meetings.get((moved or {}).get(item.get("listing"), item.get("listing"))) if item.get("listing") else None
-            if meeting is not None and listed is not None and listed is not meeting:
+            if (meeting is not None and listed is not None and listed is not meeting and ids[item["id"]] == 1
+                    and listed.get("status") not in NOT_HELD):
                 # Posted with another listing now (a share a council's event links too, after its committee's):
                 # it goes there, its transcript with it.
-                recordings.rematch(recording, item["listing"], stamp)
+                recordings.rematch(recording, listed["id"], stamp)
                 meeting = listed
                 counts["matched"] += 1
             left = False

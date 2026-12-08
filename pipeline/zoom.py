@@ -362,15 +362,22 @@ def parse_agenda_center(page: str, source: dict, base_url: str) -> list[dict]:
     return out
 
 
+# A committee's or subcommittee's name.
+COMMITTEE = re.compile(r"committee\b", re.I)
+
+
 def parent_first(group: list[dict]) -> list[dict]:
     """Meetings linking one recording, the one whose board's name every other's contains first (a council's,
-    before the committees it met as that night), else by listing id, so each run picks the same one."""
+    before the committees it met as that night), else one whose name isn't a committee's, else by listing id,
+    so each run picks the same one. The others' pages say they were recorded with it
+    (recordings.recorded_with())."""
     group = sorted(group, key=lambda m: str(m.get("id", "")))
     names = [set(recordings.words(m.get("body", ""))) for m in group]
     for i, name in enumerate(names):
         if name and all(name <= other for other in names):
             return [group[i], *group[:i], *group[i + 1:]]
-    return group
+    # Committees named alone ("Finance Committee"): a board that isn't a committee first, the council.
+    return sorted(group, key=lambda m: bool(COMMITTEE.search(m.get("body", ""))))
 
 
 def one_day(group: list[dict]) -> list[dict]:
