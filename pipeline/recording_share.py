@@ -21,9 +21,9 @@ them: a public hearing and the regular meeting after it are recorded as one).
 The governing body is [meetings] governing_body. A town without it set takes
 the first of GOVERNING (meeting_names.py: City Council, the engine's default
 everywhere else, then Town Council, Board of Aldermen, Select Board and the
-rest) whose meetings its listings have, at any date, so a council with no
-meetings in the window is still found and flagged. A town with none of them has
-no governing-body figure and is never flagged for it. No board is named per town.
+rest) whose meetings its listings have, at any date, so the report names it even
+when it didn't meet in the window. A town with none of them has no
+governing-body figure and is never flagged for it. No board is named per town.
 
 A town is flagged (flags()) when its governing body held meetings in the window
 and none has a recording found, and when it held meetings and none at all has
@@ -78,24 +78,24 @@ def share(config: dict, data_dir: Path, today: date | None = None, days: int = W
     if governing and not any(same_board(governing, b) for b in boards):
         boards = [governing, *boards]
     out = {"since": since, "until": until, "governing_body": governing, **{k: {"held": 0, "found": 0} for k in KINDS}}
-    seen = set()
-    # A meeting with a recording first, so it's the one a board's day is counted by.
+    seen = {k: set() for k in KINDS}
+    # A meeting with a recording first, so it's the one a board's day is counted by. Each kind keeps its own:
+    # a committee listed under the council's name ("City Council - Ordinance Committee") the same day counts
+    # among all meetings, never in the council's place.
     for m in sorted(meetings.values(), key=lambda m: (m["date"], not m.get("recordings"), m["id"])):
         if not since <= m["date"] <= until or not held(m):
             continue
         key = (m["date"], " ".join(m["body"].lower().split()))
-        if key in seen:
-            continue
-        seen.add(key)
-        found = bool(m.get("recordings"))
         kinds = ["all"]
         if coverage.is_main(m, boards):
             kinds.append("main")
             if governing and coverage.is_main(m, [governing], planning=False):
                 kinds.append("governing")
         for k in kinds:
-            out[k]["held"] += 1
-            out[k]["found"] += found
+            if key not in seen[k]:
+                seen[k].add(key)
+                out[k]["held"] += 1
+                out[k]["found"] += bool(m.get("recordings"))
     return out
 
 

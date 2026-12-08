@@ -79,7 +79,7 @@ def test_a_town_with_no_recording_at_all_is_flagged_twice(tmp_path):
 
 
 def test_without_governing_body_set_the_first_governing_name_its_meetings_have_is_taken(tmp_path):
-    # The Select Board met only before the window: it's still found, and flagged for meeting with none recorded.
+    # Listed under a spelling of its own in the window, the Select Board is found, and flagged for no recording.
     config, data = town(tmp_path, [
         meeting("sb-old", "2026-09-01", "Select Board"),
         meeting("sb", "2026-11-20", "Select  board"),
@@ -129,6 +129,17 @@ def test_the_window_is_the_four_weeks_before_today(tmp_path):
     assert (result["since"], result["until"]) == (first.isoformat(), last.isoformat())
     assert counts(result)["all"] == (1, 2)
     assert recording_share.share(config, data, today=TODAY, days=21)["since"] == "2026-11-16"
+
+
+def test_a_committee_listed_under_the_councils_name_never_takes_its_place(tmp_path):
+    for committee in ("budget", "ord"):  # its id sorting before the council's, and after
+        config, data = town(tmp_path / committee, [
+            meeting("council", "2026-11-17", "City Council"),
+            meeting(committee, "2026-11-17", "City Council", title="City Council - Ordinance Committee"),
+        ], recorded=(committee,))
+        result = recording_share.share(config, data, today=TODAY)
+        assert counts(result) == {"all": (1, 1), "governing": (0, 1), "main": (0, 1)}
+        assert recording_share.flags(result) == ["governing"]
 
 
 def test_a_boards_meetings_one_day_count_once_by_the_one_recorded(tmp_path):
