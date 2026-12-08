@@ -752,6 +752,9 @@ class FakePrivateBucket:
     def __init__(self, objects=None):
         self.objects = dict(objects or {})
         self.puts = []
+        self.deletes = []
+        # Keys whose delete fails.
+        self.failing_deletes = set()
         self.failing = 0
         # Called once, just before the next put is applied (a write by another run in between).
         self.before_put = None
@@ -792,6 +795,12 @@ class FakePrivateBucket:
             raise self.Conflict(412)
         self.objects[Key] = Body
         self.puts.append(Key)
+
+    def delete_object(self, Bucket, Key):
+        if Key in self.failing_deletes:
+            raise ConnectionError("the bucket can't be reached")
+        self.objects.pop(Key, None)
+        self.deletes.append(Key)
 
     def list_objects_v2(self, Bucket, Prefix, Delimiter=None, ContinuationToken=None):
         keys = sorted(k for k in self.objects if k.startswith(Prefix))
