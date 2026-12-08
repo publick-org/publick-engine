@@ -939,8 +939,14 @@ def file_list_calendar(config: dict) -> Calendar:
             fetch_agenda(client, meeting, meeting, storage, stamp)
 
     def past_agenda(client, meeting, storage, stamp):
-        # A past meeting's agenda that wasn't saved while the meeting was upcoming, once (PAST_LINK_DAYS).
-        fetch_agenda(client, meeting, meeting, storage, stamp)
+        # A past meeting's agenda that wasn't saved while the meeting was upcoming, once (PAST_LINK_DAYS). A file
+        # that isn't an agenda the engine reads (not a PDF or a Word file) is reported once, not asked for each run.
+        try:
+            fetch_agenda(client, meeting, meeting, storage, stamp)
+        except FetchError as e:
+            if e.kind is None:
+                meeting["agenda_link_checked"] = stamp
+            raise
 
     def no_agenda(meeting, store):
         return bool(meeting.get("agenda_id")) and not meeting.get("agendas")

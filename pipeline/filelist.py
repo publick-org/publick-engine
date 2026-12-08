@@ -19,8 +19,9 @@ recording of the meeting (data-video="CyV9OIpJIT8", sometimes with "&t=9805s").
 File numbers go up as files are uploaded, so a meeting's newest version of a
 document is the one with the highest number. A meeting's agenda is its newest
 plain agenda (an amended or corrected one, or a special meeting's notice).
-An agenda with backup, which can run to a hundred scanned pages, is never
-saved or summarized: a meeting with no plain agenda links to it instead.
+A meeting with no plain agenda has its newest agenda with backup, one file
+that opens with the agenda ("Agenda and Backup of Regular Meeting", "Agenda
+Packet of Regular Meeting"), which can run to a hundred scanned pages.
 Addenda, backup on its own, applications and reports aren't agendas or
 minutes, and are left out.
 
@@ -128,6 +129,11 @@ def date_of(title: str, filename: str = "") -> str | None:
     return day.isoformat() if day else None
 
 
+# A title that says the file is the agenda with its backup ("Agenda and Backup of ...", "Agenda with backup
+# of ...", "Agenda Packet of ..."), not backup on its own ("Backup to Agenda of ...").
+WITH_AGENDA = re.compile(r"\bagenda\s+(?:(?:and|with|&)\s+backup|packet)\b", re.I)
+
+
 def parse_title(title: str, filename: str = "") -> dict | None:
     """A document's kind, meeting date, and whether it is for a special meeting,
     or None if it isn't a dated agenda, minutes or cancellation."""
@@ -135,7 +141,9 @@ def parse_title(title: str, filename: str = "") -> dict | None:
     if not kind or not day:
         return None
     return {"kind": kind, "date": day, "special": bool(re.search(r"\bspecial\b", title, re.I)),
-            "backup": bool(re.search(r"\b(?:backup|packet)\b", title, re.I))}
+            "backup": bool(re.search(r"\b(?:backup|packet)\b", title, re.I)),
+            # The agenda with its backup, as one file: the agenda where no plain one is posted.
+            "with_agenda": bool(WITH_AGENDA.search(title))}
 
 
 def folder_board(name: str, boards: list[str], aliases: dict) -> str | None:
@@ -178,8 +186,8 @@ def meeting_documents(files: list[dict], boards: list[str], aliases: dict, since
         for special, part in split_day(docs):
             part = sorted(part, key=lambda d: d["file_id"])
             agendas = [d for d in part if d["kind"] == "agenda"]
-            # The newest plain agenda; without one, the newest with backup, which opens with the agenda.
-            agenda = ([d for d in agendas if not d["backup"]] or agendas or [None])[-1]
+            # The newest plain agenda; without one, the newest with backup that opens with the agenda.
+            agenda = ([d for d in agendas if not d["backup"]] or [d for d in agendas if d["with_agenda"]] or [None])[-1]
             minutes = ([d for d in part if d["kind"] == "minutes"] or [None])[-1]
             video = next((d for d in (agenda, minutes, *reversed(part)) if d and d.get("video_id")), {})
             meetings.append({

@@ -322,6 +322,34 @@ def test_a_past_meeting_whose_only_agenda_has_backup(wallingford, tmp_path):
     assert not [u for u in again.urls if "DownloadFile" in u]
 
 
+def test_backup_on_its_own_is_never_the_agenda():
+    assert filelist.parse_title("Agenda and Backup of Regular Meeting - December 8, 2026")["with_agenda"]
+    assert filelist.parse_title("Agenda Packet of Regular Meeting - December 7, 2026")["with_agenda"]
+    backup = filelist.parse_title("Backup to Agenda of Regular Meeting - December 8, 2026")
+    assert backup["backup"] and not backup["with_agenda"]
+    page = with_files("Town Council", file_link(12151, "Backup to Agenda of Regular Meeting - September 8, 2026"))
+    meetings = {(m["body"], m["date"]): m for m in filelist.meeting_documents(
+        filelist.parse_documents(page, DOCUMENTS_URL), BOARDS, ALIASES, "2026-01-01")}
+    assert meetings["Town Council", "2026-09-08"]["agenda"] is None
+
+
+def test_a_past_agenda_that_cant_be_read_is_asked_for_once(wallingford, tmp_path):
+    class NotAPdf(FakeTownSite):
+        def get(self, url):
+            if url.endswith("FileID=12151"):
+                self.urls.append(url)
+                return FakeResponse(b"<html>not found</html>")
+            return super().get(url)
+
+    backup = with_files("Town Council", file_link(12151, "Agenda and Backup of Regular Meeting - September 8, 2026"))
+    first = NotAPdf(backup)
+    status = fetch_meetings.run(wallingford, first, tmp_path, now=NOW)
+    assert any("not a PDF" in e for e in status["errors"])
+    again = NotAPdf(backup)
+    status = fetch_meetings.run(wallingford, again, tmp_path, now=NOW.replace(day=2))
+    assert not [u for u in again.urls if u.endswith("FileID=12151")] and not status["errors"]
+
+
 def test_an_amended_agenda_is_a_new_version(wallingford, tmp_path):
     fetch_meetings.run(wallingford, FakeTownSite(), tmp_path, now=NOW)
     amended = with_files("Public Utilities Commission", file_link(12200, "Amended Agenda of Regular Meeting - October 6, 2026"))
