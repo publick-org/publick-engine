@@ -297,7 +297,7 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
     what its requests used and cost ("spent": each request priced on its own)."""
     pdf = document_pdf(document, get)
     recorder = Recorder(client)
-    extra = {"pages": summarize.page_count(pdf)}
+    extra = {"pages": summarize.page_count(pdf), "sent": summarize.sent_as("minutes", pdf)}
     try:
         result, usage = summarize.summarize_pdf(recorder, model, "minutes", pdf, document["title"], document["date"],
                                                 effort)
@@ -437,9 +437,12 @@ def price_text(prices: dict) -> str:
 
 
 def used_text(r: dict) -> str:
-    """A document's pages, tokens, seconds, and cost, in a line."""
+    """A document's pages (and how many were sent as their text: summarize.sent_as()), tokens, seconds, and cost, in a
+    line."""
     s = r["spent"]
-    text = (f"{r.get('pages') or '?'} pages; {s['requests']} requests, {s['input_tokens']:,} input and "
+    sent = r.get("sent") or {}
+    sent = (f" ({sent['text_pages']} sent as text)" if sent.get("text_pages") else " (sent whole, as a PDF)" if sent else "")
+    text = (f"{r.get('pages') or '?'} pages{sent}; {s['requests']} requests, {s['input_tokens']:,} input and "
             f"{s['output_tokens']:,} output tokens, {s['seconds']:.0f} s, {money(s['cost'], 4)}")
     if r.get("transcript"):
         text += f" (the transcription: {money(r['transcript']['cost'], 4)})"

@@ -23,6 +23,7 @@ clerk uses Legistar posts minutes that look the same.
 
 from __future__ import annotations
 
+import bisect
 import io
 import re
 from collections import Counter, defaultdict
@@ -63,6 +64,8 @@ class Pdf:
         self.data = data
         self._reader = None
         self._lines = None
+        # What each page shows beside its text, read with its lines (page_marks()).
+        self._marks = None
         self._plain_text = None
 
     def reader(self):
@@ -154,7 +157,7 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
     pdf = read(pdf)
     if pdf._lines is None:
         try:
-            pdf._lines = _lines(pdf.data)
+            pdf._lines, pdf._marks = _lines(pdf.data)
         except Exception as e:
             pdf._lines = e
     if isinstance(pdf._lines, Exception):
@@ -162,11 +165,72 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
     return [dict(row) for row in pdf._lines]
 
 
-def _lines(pdf: bytes) -> list[dict]:
-    import pdfplumber
+def page_marks(pdf: bytes | Pdf) -> list[dict]:
+    """What each page shows beside its text, read with its lines (lines(); raises as it does): "image_share", the share
+    of the page images cover; "pictures", the share images that aren't decoration cover (page_images()); "drawn",
+    whether it's a drawing of many vector shapes (DRAWN_SHAPES); "struck", how many of its characters a line crosses
+    through the middle (struck_through(); not counted on a drawing, which goes as its image anyway)."""
+    pdf = read(pdf)
+    lines(pdf)
+    return [dict(m) for m in pdf._marks]
+
+
+# A letterhead's or a footer's image lies in the page's top or bottom band (these shares of its height).
+BANDS = (0.2, 0.15)
+# An image with at least this many characters drawn over it is behind the text: a background, a watermark.
+TEXT_OVER = 20
+
+
+def page_images(page) -> list[tuple[float, bool]]:
+    """A pdfplumber page's images: (the share of the page it covers, clipped to the page; whether it's decoration). An
+    image is decoration when it lies in the top or bottom band (BANDS: a letterhead, a footer's seal) or has text drawn
+    over it (TEXT_OVER: a background, a watermark); a photo, a map or a chart has its text around it, not on it."""
+    width, height = float(page.width), float(page.height)
+    if width <= 0 or height <= 0:
+        return []
+    centers = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2) for c in page.chars if c["text"].strip()]
     out = []
+    for image in page.images:
+        x0, x1 = max(float(image["x0"]), 0.0), min(float(image["x1"]), width)
+        top, bottom = max(float(image["top"]), 0.0), min(float(image["bottom"]), height)
+        share = max(x1 - x0, 0.0) * max(bottom - top, 0.0) / (width * height)
+        banded = bottom <= BANDS[0] * height or top >= (1 - BANDS[1]) * height
+        under = sum(1 for x, y in centers if x0 <= x <= x1 and top <= y <= bottom) >= TEXT_OVER
+        out.append((share, banded or under))
+    return out
+
+
+def struck_through(page) -> int:
+    """How many of a pdfplumber page's characters a horizontal line, or a rectangle thin as one, crosses through the
+    middle of: a redline's deleted words. An underline, under the characters, isn't counted."""
+    segments = [((r["top"] + r["bottom"]) / 2, r["x0"], r["x1"]) for r in page.lines if abs(r["top"] - r["bottom"]) < 1.5]
+    segments += [((r["top"] + r["bottom"]) / 2, r["x0"], r["x1"]) for r in page.rects if r["height"] < 2 and r["width"] > 3]
+    if not segments:
+        return 0
+    segments.sort()
+    heights = [y for y, _, _ in segments]
+    struck = 0
+    for c in page.chars:
+        if not c["text"].strip():
+            continue
+        middle, height = (c["x0"] + c["x1"]) / 2, c["bottom"] - c["top"]
+        # Only the segments at the character's middle, found by their height on the page.
+        low, high = bisect.bisect_left(heights, c["top"] + 0.3 * height), bisect.bisect_right(heights, c["bottom"] - 0.25 * height)
+        if any(x0 <= middle <= x1 for _, x0, x1 in segments[low:high]):
+            struck += 1
+    return struck
+
+
+def _lines(pdf: bytes) -> tuple[list[dict], list[dict]]:
+    import pdfplumber
+    out, marks = [], []
     with pdfplumber.open(io.BytesIO(pdf)) as doc:
         for p, page in enumerate(doc.pages):
+            images = page_images(page)
+            drawn = len(page.curves) + len(page.lines) + len(page.rects) > DRAWN_SHAPES
+            marks.append({"image_share": min(sum(share for share, _ in images), 1.0),
+                          "pictures": min(sum(share for share, decoration in images if not decoration), 1.0),
+                          "drawn": drawn, "struck": 0 if drawn else struck_through(page)})
             rows = defaultdict(list)
             for w in page.extract_words(extra_attrs=["fontname", "size"]):
                 key = next((k for k in rows if abs(k - w["top"]) < 2.0), w["top"])
@@ -189,7 +253,75 @@ def _lines(pdf: bytes) -> list[dict]:
                     out.append({"page": p, "y": -top, "x": ws[0]["x0"], "tx": tx, "font": main[0], "size": main[1],
                                 "bold": "Bold" in main[0], "text": " ".join(w["text"] for w in ws),
                                 "xs": [w["x0"] for w in ws]})
+    return out, marks
+
+
+# A page's text layer is taken as its words when a second, independent reading of the page (pypdf's) agrees with it, each
+# finding at least this share of the other's letters and digits; when most of its characters are letters, digits and
+# spaces (MOSTLY_WORDS: not symbols or a font's private characters); and when it holds no glyph pdfplumber couldn't map
+# to a character ("(cid:12)").
+PAGE_READING_MIN = 0.9
+MOSTLY_WORDS = 0.6
+UNMAPPED = re.compile(r"\(cid:\d+\)")
+
+
+def pages(pdf: bytes | Pdf) -> list[dict] | None:
+    """Each page of a PDF made with text (not a scanner's: page_texts()), for sending as text: {"text": its every line,
+    top to bottom, running headers and footers kept; "image_share": what images cover; "pictures": what images that
+    aren't decoration cover (page_images()); "read": whether its text is its words (read_alike()); "drawn": whether it has
+    what its text doesn't hold: a drawing of many vector shapes (DRAWN_SHAPES: a plan, a chart, text turned to
+    outlines), or annotations other than links (a stamp, a form's fields, a note, a redaction); "struck": how many of
+    its characters are struck through (struck_through())}. None for a scanner's PDF, or one that can't be read."""
+    pdf = read(pdf)
+    if SCANNERS.search(made_by(pdf)):
+        return None
+    try:
+        rows, marks, second = lines(pdf), page_marks(pdf), pdf.reader().pages
+        if len(second) != len(marks):
+            return None
+        out = []
+        for p, mark in enumerate(marks):
+            text = "\n".join(r["text"] for r in rows if r["page"] == p)
+            out.append({"text": text, "image_share": mark["image_share"], "pictures": mark["pictures"],
+                        "read": read_alike(text, second[p].extract_text() or ""),
+                        "drawn": mark["drawn"] or annotated(second[p]), "struck": mark["struck"]})
+    except Exception:
+        return None
     return out
+
+
+def read_alike(text: str, second: str) -> bool:
+    """Whether a page's text holds its words: no unmapped glyphs, mostly letters, digits and spaces (MOSTLY_WORDS), and
+    the two readings' letters and digits each found in the other (PAGE_READING_MIN). A page with no text in either
+    reading has none to get wrong (and is sent as its image: pipeline/summarize.py's image_page())."""
+    if UNMAPPED.search(text):
+        return False
+    visible = [c for c in text if not c.isspace()]
+    if visible and sum(c.isalnum() or c in ".,;:'\"()-$%&/" for c in visible) / len(visible) < MOSTLY_WORDS:
+        return False
+    theirs = Counter(c for c in second.lower() if c.isalnum())
+    ours = Counter(c for c in text.lower() if c.isalnum())
+    if not theirs or not ours:
+        return not theirs and not ours
+    found = lambda a, b: sum(min(n, b[c]) for c, n in a.items()) / sum(a.values())
+    return found(theirs, ours) >= PAGE_READING_MIN and found(ours, theirs) >= PAGE_READING_MIN
+
+
+# A page with more vector shapes than this (curves, and lines and rectangles) is a drawing: a plan, a chart, a map, or
+# text turned to outlines, which its text layer doesn't hold. A table's rules, a form's boxes and a letterhead's lines
+# come to far fewer.
+DRAWN_SHAPES = 300
+
+
+def annotated(page) -> bool:
+    """Whether a pypdf page has annotations other than links (a stamp, a form's fields, a note, a redaction): what's
+    drawn there isn't in its text layer."""
+    try:
+        annots = page.get("/Annots")
+        annots = annots.get_object() if annots is not None else []
+        return any(a.get_object().get("/Subtype") not in ("/Link", "/Popup") for a in annots)
+    except Exception:
+        return True
 
 
 def words(text: str) -> list[str]:

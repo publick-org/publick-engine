@@ -41,6 +41,168 @@ def test_request_sends_pdf_and_asks_for_structured_output(tmp_path):
     assert call["output_config"]["format"]["type"] == "json_schema"
 
 
+def joined(*pdfs: bytes, repeat: int = 1) -> bytes:
+    """The PDFs' pages one after another, each PDF repeat times, as one PDF (made by pypdf: no scanner's)."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    writer = PdfWriter()
+    for pdf in pdfs:
+        for _ in range(repeat):
+            for page in PdfReader(io.BytesIO(pdf)).pages:
+                writer.add_page(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def sources(blocks: list[dict]) -> list[str]:
+    return [b["source"]["media_type"] for b in blocks]
+
+
+def test_a_pdf_with_a_text_layer_is_sent_as_its_pages_text(tmp_path):
+    import io
+    from pypdf import PdfReader
+    from pipeline import pdftext
+    config = with_council(load_config("gloucester"))
+    minutes_town(tmp_path)
+    client = FakeAnthropic()
+    summarize.run(config, client, tmp_path, limit=1, now=FETCHED_AT)
+    (document, prompt) = client.calls[0]["messages"][0]["content"]
+    assert document["source"]["media_type"] == "text/plain" and prompt["type"] == "text"
+    text = document["source"]["data"]
+    # Each of the PDF's pages, by its number, with every line of its text, its running header and footer too.
+    count = len(PdfReader(io.BytesIO(LEGISTAR)).pages)
+    rows = pdftext.lines(LEGISTAR)
+    for page in range(count):
+        marker = f"[Page {page + 1} of {count}]\n"
+        assert marker in text
+        start = text.index(marker) + len(marker)
+        assert text[start:].startswith("\n".join(r["text"] for r in rows if r["page"] == page))
+    # The cost log has how it was sent.
+    (entry,) = logged(tmp_path)
+    assert entry["sent"] == {"pages": count, "text_pages": count}
+
+
+def test_a_pages_text_is_taken_only_when_a_second_reading_agrees():
+    from pipeline import pdftext
+    assert pdftext.read_alike("Item 1. Fees for planning", "Item 1.\nFees for planning")
+    # Glyphs pdfplumber couldn't map, though pypdf reads the page.
+    assert not pdftext.read_alike("(cid:38)(cid:44)(cid:55)(cid:60) COUNCIL", "CITY COUNCIL")
+    # Words lost from one reading.
+    assert not pdftext.read_alike("Item 1.", "Item 1. Amending the Schedule of Fees")
+    # Words added in one reading.
+    assert not pdftext.read_alike("Item 1. Amending the Schedule of Fees XQZW garbled", "Item 1. Amending the Schedule")
+    # Symbols, or a font's private characters, though both readings agree.
+    assert not pdftext.read_alike("\ue001\ue002\ue003 \ue004\ue005 1", "\ue001\ue002\ue003 \ue004\ue005 1")
+    assert pdftext.read_alike("", "")
+    assert not pdftext.read_alike("words pypdf can't find", "")
+
+
+def test_a_page_is_read_from_its_image_when_its_text_cant_be_trusted_alone():
+    page = lambda text, share=0.0, pictures=0.0, read=True, drawn=False, struck=0: {
+        "text": text, "image_share": share, "pictures": pictures, "read": read, "drawn": drawn, "struck": struck}
+    words = "word " * 300
+    assert not summarize.image_page(page(words))
+    # A page of text over a letterhead, a seal or a background (decoration, not pictures) stays text; a scan with its
+    # text recognized doesn't.
+    assert not summarize.image_page(page(words, share=0.45))
+    assert summarize.image_page(page(words, share=0.95))
+    # A photo, a map or a chart beside the text, however much text there is.
+    assert summarize.image_page(page(words, share=0.2, pictures=0.16))
+    # A page with almost no text, whatever's on it: a divider, or a plan or a notice drawn in outlines.
+    assert summarize.image_page(page("NEW BUSINESS"))
+    assert summarize.image_page(page(""))
+    assert summarize.image_page(page(words, read=False))
+    # A drawing, a stamp, a form's fields: what the text doesn't hold.
+    assert summarize.image_page(page(words, drawn=True))
+    # A redline: its struck words would read as standing. A line through a character or two isn't one.
+    assert summarize.image_page(page(words, struck=40))
+    assert not summarize.image_page(page(words, struck=summarize.STRUCK_CHARS - 1))
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_pictures_go_as_images_and_decoration_doesnt():
+    """A council packet's pages (Lewiston's, November 2026): an exhibit's aerial photo; the police department's
+    letterhead; the finance office's letterheads; a law firm's memo with a watermark behind its text, on two pages; and
+    a redline whose deletions are struck through."""
+    from pipeline import pdftext
+    pages = pdftext.pages((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    photo, letterhead, finance, finance_memo, firm_memo, underlined, redline = pages
+    assert summarize.image_page(photo) and photo["pictures"] > summarize.PICTURES
+    for page in (letterhead, finance, finance_memo, firm_memo, underlined):
+        assert not summarize.image_page(page) and page["pictures"] == 0
+    # Insertions underlined aren't struck; deletions struck through are.
+    assert underlined["struck"] == 0
+    assert summarize.image_page(redline) and redline["struck"] >= summarize.STRUCK_CHARS
+    text, images, count, as_text = summarize.text_and_images((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    assert (count, as_text) == (7, 5)
+    assert "[Page 1 of 7: an image, page 1 of the PDF after this text]" in text
+    assert "[Page 7 of 7: an image, page 2 of the PDF after this text]" in text
+
+
+def test_a_background_behind_the_text_is_decoration():
+    """Malden's minutes, their text over a background image on each page: sent as text, a page alone too."""
+    from pipeline import pdftext
+    pdf = (FIXTURES / "malden_minutes.pdf").read_bytes()
+    pages = pdftext.pages(pdf)
+    assert pages[0]["image_share"] > 0.4 and not any(summarize.image_page(p) for p in pages)
+    assert summarize.text_and_images(pdf)[1:] == (None, 3, 3)
+    first = pages_of(pdf, [0])
+    assert not summarize.image_page(pdftext.pages(first)[0])
+
+
+def test_a_picture_shown_twice_is_a_picture_both_times():
+    """The same photo on two pages (a staff report and its exhibit), stored once in the PDF."""
+    from pipeline import pdftext
+    photo = pages_of((FIXTURES / "lewiston_packet_pages.pdf").read_bytes(), [0, 0])
+    assert [summarize.image_page(p) for p in pdftext.pages(photo)] == [True, True]
+
+
+def pages_of(pdf: bytes, numbers: list[int]) -> bytes:
+    """These pages (counting from 0) of the PDF, as a PDF of their own."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    reader, writer = PdfReader(io.BytesIO(pdf)), PdfWriter()
+    for n in numbers:
+        writer.add_page(reader.pages[n])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_pdf_that_cant_be_read_is_sent_whole():
+    for pdf in (b"%PDF-1.4 not really", LEGISTAR[: len(LEGISTAR) // 2]):
+        assert sources(summarize.document_blocks("minutes", pdf)) == ["application/pdf"]
+
+
+def test_a_scan_is_sent_as_a_pdf():
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    assert sources(summarize.document_blocks("agenda", scan)) == ["application/pdf"]
+
+
+def test_a_page_that_is_an_image_is_sent_as_one():
+    """A scanned page among pages of text (a letter, a plan, a slide): the text, and the image in a PDF after it."""
+    import base64
+    import io
+    from pypdf import PdfReader
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    pages = len(PdfReader(io.BytesIO(LEGISTAR)).pages)
+    blocks = summarize.document_blocks("minutes", joined(LEGISTAR, scan))
+    assert sources(blocks) == ["text/plain", "application/pdf"]
+    last = pages + 1
+    assert f"[Page {last} of {last}: an image, page 1 of the PDF after this text]" in blocks[0]["source"]["data"]
+    images = PdfReader(io.BytesIO(base64.b64decode(blocks[1]["source"]["data"]))).pages
+    assert len(images) == 1 and images[0].images
+
+
+def test_a_pdf_mostly_of_images_is_sent_whole():
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    pdf = joined(LEGISTAR, joined(scan, repeat=20))
+    assert sources(summarize.document_blocks("minutes", pdf)) == ["application/pdf"]
+
+
 def test_saved_preview_records_source_and_model(tmp_path):
     config = setup(tmp_path)
     summarize.run(config, FakeAnthropic(), tmp_path, limit=1, now=FETCHED_AT)
