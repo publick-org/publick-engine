@@ -16,6 +16,10 @@ import re
 
 from pipeline.civicplus import board_part, clean_text, status_of, town_meeting, without_status
 
+# Names a city's governing body goes by; the engine assumes "City Council" unless told otherwise
+# ([meetings] governing_body). Its order is the order recording_share.governing_body() tries them in.
+GOVERNING = ("City Council", "Town Council", "Board of Mayor and Aldermen", "Board of Aldermen", "Select Board",
+             "Board of Selectmen", "Selectboard")
 # What a meeting is, as opposed to who is meeting: "Planning Board Public Hearings".
 KIND_SUFFIX = re.compile(r"\s+(?:(?:regular|business|organizational)\s+)?"
                          r"(?:meeting|public hearings?|hearing|work session|workshop)$", re.I)

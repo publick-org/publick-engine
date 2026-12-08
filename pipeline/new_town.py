@@ -104,7 +104,7 @@ from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_con
 from pipeline.fetch_meetings import BOARD_WORD, matches, pdf_has_text
 from pipeline.http import FetchError, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
-from pipeline.meeting_names import parse_name, words
+from pipeline.meeting_names import GOVERNING, parse_name, words
 
 # Names Publick, with an address to write to, as BLS asks of automated requests.
 USER_AGENT = "Publick town helper (+https://publick.org; hello@publick.org)"
@@ -145,9 +145,6 @@ MIN_MEETINGS = 2
 # The most of the homepage's links to its agendas or minutes read for a link to a Laserfiche repository.
 LASERFICHE_PAGES = 3
 AGENDAS_LINK = re.compile(r"\b(?:agendas?|minutes)\b", re.I)
-# Names a city's governing body goes by; the engine assumes "City Council" unless told otherwise.
-GOVERNING = ("City Council", "Town Council", "Board of Mayor and Aldermen", "Board of Aldermen", "Select Board",
-             "Board of Selectmen", "Selectboard")
 SCHOOL_BOARDS = ("School Committee", "Board of Education", "School Board")
 
 # Colors in CivicPlus's own stylesheets, the same on every CivicPlus site (its link blue, its error

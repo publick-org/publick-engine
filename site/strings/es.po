@@ -403,6 +403,13 @@ msgstr "%(first)s, %(second)s y %(third)s"
 msgid "%(graduated)s of %(cohort)s"
 msgstr "%(graduated)s de %(cohort)s"
 
+#. a meeting in a list of those held lately; %(meeting)s is its board, linked, and %(date)s its date,
+#. such as "Nov 24".
+#: site/templates/home_happened.html
+#, python-format
+msgid "%(meeting)s (%(date)s)"
+msgstr "%(meeting)s del %(date)s"
+
 #. %(name)s is a school district, such as "Burlington School District".
 #: site/templates/meeting.html
 #, python-format
@@ -461,10 +468,24 @@ msgid_plural "%(num)s meetings"
 msgstr[0] "%(num)s reunión"
 msgstr[1] "%(num)s reuniones"
 
+#: site/templates/home_happened.html
+#, python-format
+msgid "%(num)s more"
+msgid_plural "%(num)s more"
+msgstr[0] "%(num)s más"
+msgstr[1] "%(num)s más"
+
 #: site/pages/311/index.html
 #, python-format
 msgid "%(num)s more categories"
 msgstr "%(num)s categorías más"
+
+#: site/templates/home_happened.html
+#, python-format
+msgid "%(num)s more meeting from the last two weeks"
+msgid_plural "%(num)s more meetings from the last two weeks"
+msgstr[0] "%(num)s reunión más de las últimas dos semanas"
+msgstr[1] "%(num)s reuniones más de las últimas dos semanas"
 
 #: site/pages/311/index.html
 #, python-format
@@ -2206,10 +2227,6 @@ msgstr "Comisión del Aeropuerto"
 msgid "All"
 msgstr "Todo"
 
-#: site/pages/index.html
-msgid "All decisions"
-msgstr "Todas las decisiones"
-
 #: site/states/ct/schools.html
 #, python-format
 msgid ""
@@ -2277,7 +2294,7 @@ msgstr "Todas las reuniones"
 msgid "All of {street}"
 msgstr ""
 
-#: site/pages/meetings/index.html
+#: site/pages/meetings/index.html site/templates/home_happened.html
 msgid "All past meetings"
 msgstr "Todas las reuniones pasadas"
 
@@ -2292,6 +2309,27 @@ msgstr "Todos los términos del glosario"
 #: site/pages/meetings/decisions/index.html
 msgid "All topics"
 msgstr "Todos los temas"
+
+#: site/templates/home_happened.html
+#, python-format
+msgid "Also met since %(since)s, with no minutes yet: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no minutes yet: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin actas todavía: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin actas todavía: %(meetings)s."
+
+#: site/templates/home_happened.html
+#, python-format
+msgid "Also met since %(since)s, with no recording found and no minutes yet: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no recording found and no minutes yet: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin grabación ni actas todavía: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin grabación ni actas todavía: %(meetings)s."
+
+#: site/templates/home_happened.html
+#, python-format
+msgid "Also met since %(since)s, with no recording found: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no recording found: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin grabación: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin grabación: %(meetings)s."
 
 #: site/pages/officials/index.html
 msgid "Also representing you, elected citywide:"
@@ -3053,7 +3091,7 @@ msgstr "Impuesto recaudado"
 msgid "Committee on Aging"
 msgstr "Comité de Personas Mayores"
 
-#: site/templates/macros.html
+#: site/templates/home_happened.html site/templates/macros.html
 msgid "Committee recommendation"
 msgstr "Recomendación de comité"
 
@@ -4220,32 +4258,20 @@ msgstr ""
 msgid "From the city's PDF, word for word."
 msgstr "Del PDF de la ciudad, palabra por palabra."
 
-#: site/pages/index.html
-msgid ""
-"From the latest minutes the city has posted, and from meetings' recordings until their minutes "
-"come. Minutes come out after a board approves them, usually a few weeks after the meeting."
-msgstr ""
-"De las últimas actas que publicó la ciudad, y de las grabaciones de las reuniones hasta que "
-"lleguen sus actas. Las actas salen después de que una junta las aprueba, por lo general unas "
-"semanas después de la reunión."
-
-#: site/pages/index.html
-msgid ""
-"From the latest minutes the city has posted. Minutes come out after a board approves them, "
-"usually a few weeks after the meeting."
-msgstr ""
-"De las actas más recientes que ha publicado la ciudad. Las actas salen después de que una junta "
-"las aprueba, por lo general unas semanas después de la reunión."
-
 #: site/templates/meeting.html
 msgid "From the meeting's recording: the debate and public comment, which the minutes don't give in full."
 msgstr ""
 "De la grabación de la reunión: el debate y los comentarios del público, que las actas no recogen "
 "completos."
 
+#: site/templates/home_happened.html
+msgid "From the minutes"
+msgstr "De las actas"
+
 #. a meeting's name when its board meets more than once that day: %(name)s is the meeting, such as
 #. "Planning Board", %(when)s the date, and %(part)s which meeting it is, such as "1 of 2".
-#: site/templates/held.html site/templates/macros.html site/templates/meeting.html
+#: site/templates/held.html site/templates/home_happened.html site/templates/macros.html
+#: site/templates/meeting.html
 msgid "From the recording"
 msgstr "De la grabación"
 
@@ -5612,6 +5638,12 @@ msgstr ""
 "Las actas están publicadas. El archivo es demasiado grande para resumirlo automáticamente; el "
 "enlace a las actas está abajo."
 
+#: site/templates/home_happened.html
+msgid "Minutes come out after a board approves them, usually a few weeks after the meeting."
+msgstr ""
+"Las actas salen después de que una junta las aprueba, por lo general unas semanas después de la "
+"reunión."
+
 #. %(council)s is the town's governing body, such as "City Council".
 #: site/pages/meetings/past/index.html
 #, python-format
@@ -5628,6 +5660,10 @@ msgstr ""
 #, python-format
 msgid "Minutes haven't been posted on the <a href=\"%(url)s\">%(where)s</a> yet."
 msgstr "Las actas todavía no se han publicado. Dónde se publicarán: <a href=\"%(url)s\">%(where)s</a>."
+
+#: site/templates/home_happened.html
+msgid "Minutes not out yet"
+msgstr "Actas aún no publicadas"
 
 #: site/templates/held.html site/templates/macros.html
 msgid "Minutes not posted yet"
@@ -5659,7 +5695,7 @@ msgstr "Actas en %(where)s (en inglés)"
 msgid "Minutes on %(where)s (PDF)"
 msgstr "Actas en %(where)s (PDF, en inglés)"
 
-#: site/templates/held.html site/templates/macros.html
+#: site/templates/held.html site/templates/home_happened.html site/templates/macros.html
 msgid "Minutes posted"
 msgstr "Actas publicadas"
 
@@ -6829,10 +6865,6 @@ msgstr "Recientes"
 msgid "Recent months will change as requests close."
 msgstr "Las cifras de los meses recientes cambiarán a medida que se cierren solicitudes."
 
-#: site/pages/index.html
-msgid "Recently decided"
-msgstr "Decisiones recientes"
-
 #: site/templates/macros.html
 msgctxt "decision outcome"
 msgid "Recommended"
@@ -6842,6 +6874,14 @@ msgstr "Recomendado"
 #, python-format
 msgid "Recorded back to %(since)s."
 msgstr "Registradas desde el %(since)s."
+
+#: site/templates/home_happened.html
+msgid "Recorded meetings show up the next day."
+msgstr "Las reuniones grabadas aparecen al día siguiente."
+
+#: site/templates/home_happened.html
+msgid "Recorded meetings show up the next day. Minutes follow a few weeks later."
+msgstr "Las reuniones grabadas aparecen al día siguiente. Las actas llegan unas semanas después."
 
 #: site/templates/meeting.html
 msgid "Recording"
@@ -7935,7 +7975,8 @@ msgstr ""
 "Fuentes: <a href=\"%(rates)s\">Departamento de Impuestos de Vermont</a>; <a "
 "href=\"%(population)s\">estimaciones de población de la Oficina del Censo de EE. UU.</a>"
 
-#: site/templates/held.html site/templates/macros.html site/templates/meeting.html
+#: site/templates/held.html site/templates/home_happened.html site/templates/macros.html
+#: site/templates/meeting.html
 msgid "Special meeting"
 msgstr "Reunión especial"
 
@@ -10078,6 +10119,10 @@ msgstr ""
 #, python-format
 msgid "What %(site)s is, where its data comes from, and how to report a mistake."
 msgstr "Qué es %(site)s, de dónde vienen sus datos y cómo informar un error."
+
+#: site/templates/home_happened.html
+msgid "What happened"
+msgstr "Lo que pasó"
 
 #: site/pages/data/index.html
 msgid "What it holds"

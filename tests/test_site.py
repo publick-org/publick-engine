@@ -163,7 +163,7 @@ def test_meeting_pages(site_dir):
 
 def test_home_lists_this_weeks_meetings(site_dir):
     home = (site_dir / "index.html").read_text()
-    assert "Coming up" in home and "Recently decided" in home
+    assert "Coming up" in home and "What happened" in home
     for label in ("Open 311 requests", "Time to acknowledge a 311 request", "Average single-family tax bill", "Unemployment rate"):
         assert label in home
     assert "↓ 0.5 pts from July 2025" in home and "↑ 3.0% from last year" in home
@@ -465,8 +465,9 @@ def test_decisions_page_and_csv(site_dir):
     assert {r[2] for r in rows[1:]} <= {"decided", "recommended", "procedural"}
     # The download is on the Decisions page, not the Past meetings page.
     assert 'href="/meetings/data/decisions.csv" download' in decisions and "decisions.csv" not in page
+    # The home page's "What happened" links every past meeting, those without decisions too.
     home = (site_dir / "index.html").read_text()
-    assert ('href="/meetings/decisions/">All decisions' in home) == (len(rows) > 1)
+    assert 'href="/meetings/past/">All past meetings' in home
 
 
 def test_saved_pdfs_pages(site_dir):
@@ -556,7 +557,7 @@ def test_summaries_in_lists_say_they_are_ai(site_dir):
     assert rows and any("meeting-preview" in r for r in rows)
     # The fixture's documents are scans, checked against their transcription, so no row has a label.
     assert not any("AI summary" in r for r in rows)
-    assert any("Agenda posted" in r for r in rows) and any("Minutes posted" in r for r in rows)
+    assert any("Agenda posted" in r for r in rows) and any("From the minutes" in r for r in rows)
     footer = home[home.index('<footer class="site-footer">'):]
     about = home[home.index('<h2 id="about-page">'):home.index('<footer class="site-footer">')]
     assert about.count("Meeting summaries are written by AI") == 1 and 'href="/about/#ai"' in about
@@ -880,7 +881,7 @@ def test_home_shows_the_main_boards_and_what_can_be_read_now():
 def test_home_page_layout(site_dir):
     import re
     home = (site_dir / "index.html").read_text()
-    week = home[home.index('id="coming-up"'):home.index('id="decided"') if 'id="decided"' in home else home.index('id="numbers"')]
+    week = home[home.index('id="coming-up"'):home.index('id="happened"') if 'id="happened"' in home else home.index('id="find"')]
     count = re.search(r"(\d+) public meetings? this week", week)
     assert count
     shown = week.count('class="meeting-item"')
@@ -890,10 +891,8 @@ def test_home_page_layout(site_dir):
     if "more-meetings" in week:
         assert week.count('class="meeting-item"', week.index("more-meetings")) >= 2
         assert re.search(r"Show \d+ more meetings? this week", week)
-    decided = home[home.index('id="decided"'):home.index('id="numbers"')] if 'id="decided"' in home else ""
-    assert decided.count('class="meeting-item"') <= 3
-    # Decisions, then the numbers, then the ways to keep up; the menu has the site's pages, so no row of them here.
-    assert home.index('id="coming-up"') < home.index('id="numbers"') < home.index('id="keep-up"')
+    # What happened, then the numbers, then the ways to keep up; the menu has the site's pages, so no row of them here.
+    assert home.index('id="coming-up"') < home.index('id="happened"') < home.index('id="find"') < home.index('id="numbers"') < home.index('id="keep-up"')
     assert 'id="explore"' not in home
     assert 'class="meeting-item single"' not in home
 

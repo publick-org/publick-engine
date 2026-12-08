@@ -444,6 +444,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["activity"] = activity(town_dir / "data")
         result["fact_checks"] = fact_checks(town_dir / "data")
         result["recordings"] = recording_coverage(root, name)
+        result["recording_share"] = recording_share(root, name)
         result["documents"] = document_coverage(root, name)
         result["agendas"] = agenda_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
@@ -513,6 +514,18 @@ def recording_coverage(root: Path, name: str) -> dict | None:
         return coverage.coverage(town_config(root, name), root / TOWNS / name / "data")
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: recordings coverage not counted: {e}")
+        return None
+
+
+def recording_share(root: Path, name: str) -> dict | None:
+    """How many of the town's meetings of the last four weeks have a recording found, all of them, the governing
+    body's, and the main boards' (pipeline/recording_share.py), for the network's report (recordings_text()) and
+    status page, which read only run records. None, and the run goes on, if it can't be counted."""
+    from pipeline import recording_share
+    try:
+        return recording_share.share(town_config(root, name), root / TOWNS / name / "data")
+    except Exception as e:  # a count for the report; never a reason for the town's run to fail
+        print(f"::warning::{name}: recording share not counted: {e}")
         return None
 
 
@@ -1004,15 +1017,19 @@ def recordings_text(root: Path, at: datetime | None = None) -> str:
     boards most often read by no source, and the towns with the most meetings missed. Its length
     doesn't grow with the network: COVERAGE_TOWNS towns are named, and the rest counted."""
     at = at or datetime.now(timezone.utc)
-    counted, uncounted = [], []
+    counted, uncounted, shares = [], [], []
     for name in town_dirs(root):
         path = root / TOWNS / name / "data" / RUN_RECORD
         record = json.loads(path.read_text()) if path.exists() else {}
         cov, finished = record.get("recordings"), record.get("finished_at")
-        if cov and finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS):
+        recent = finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS)
+        if cov and recent:
             counted.append((name, cov))
         else:
             uncounted.append(name)
+        # Each town's meetings with a recording found (pipeline/recording_share.py), from the same record.
+        if record.get("recording_share") and recent:
+            shares.append((name, record["recording_share"]))
     held = sum(c["held"] for _, c in counted)
     steps = {s: sum(c["steps"].get(s, 0) for _, c in counted) for s in COVERAGE_STEPS}
     next_day = sum(c.get("next_day", 0) for _, c in counted)
@@ -1051,6 +1068,12 @@ def recordings_text(root: Path, at: datetime | None = None) -> str:
     if uncounted:
         lines += ["", f"Not counted (no run record with a count from the last {COVERAGE_HOURS} hours): "
                   f"{len(uncounted)} towns" + (f": {', '.join(uncounted)}." if len(uncounted) <= 25 else ".")]
+    # recording_share imports the readers' packages only when it counts, so its report runs with the standard
+    # library, as this one does.
+    from pipeline import recording_share
+    if shares:
+        lines += ["", f"## Meetings with a recording found, last {recording_share.WINDOW_DAYS // 7} weeks", "",
+                  recording_share.report_text(shares).rstrip("\n")]
     return "\n".join(lines) + "\n"
 
 
@@ -1354,7 +1377,8 @@ def main() -> int:
     b.add_argument("--new-since", type=Path, metavar="FILE",
                    help="print only a comment naming the towns not in this earlier text of the issue")
     rc = sub.add_parser("recordings", help="the main boards' meetings of the last week by how far each got "
-                                           "toward a summary from its recording, from the run records")
+                                           "toward a summary from its recording, and each town's meetings of the "
+                                           "last four weeks with a recording found, from the run records")
     rc.add_argument("--root", type=Path, default=Path.cwd())
     dc = sub.add_parser("documents", help="the last 90 days' meetings missing their agendas and minutes, from the "
                                           "run records")
