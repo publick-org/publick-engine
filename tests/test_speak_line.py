@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from pipeline import build_site, hearings, translate
+from pipeline import build_site, factcheck, hearings, translate
 
 # Gloucester's City Council of 2026-12-08, as its agenda summary gives it: two hearings held that night, one continued.
 COUNCIL = {
@@ -18,7 +18,12 @@ COUNCIL = {
               "Public hearing on shopping cart regulations, moved to January 12, 2027",
               "HarborWalk wayfinding grant of $132,000", "Snow and ice deficit spending authorization"],
     "item_actions": ["hearing", "hearing", "continued", "vote", "vote"],
+    # How its agenda says to comment, as the fact check keeps it (factcheck.comment_shown()).
+    "comment": {"deadline_words": "Written comments to clerk@gloucester-ma.gov by noon on December 8",
+                "deadline_date": "2026-12-08", "deadline_time": "12:00", "send_to": "clerk@gloucester-ma.gov",
+                "remote_words": "Members of the public may speak during public comment by Zoom"},
 }
+NO_COMMENT = {key: "" for key in COUNCIL["comment"]}
 SPANISH_ITEMS = ["Audiencia pública sobre el estacionamiento en Wheeler Street",
                  "Audiencia pública sobre los mandatos del Comité de Preservación Comunitaria",
                  "Audiencia pública sobre las normas de carritos de compras, aplazada al 12 de enero de 2027",
@@ -26,10 +31,14 @@ SPANISH_ITEMS = ["Audiencia pública sobre el estacionamiento en Wheeler Street"
                  "Autorización de gasto deficitario para nieve y hielo"]
 ONLY_CONTINUED = {**COUNCIL, "summary": "Public hearings, both moved to later meetings.",
                   "items": [COUNCIL["items"][2], "Public hearing on Deacon Farm Lane, moved to January 12, 2027", "Minutes"],
-                  "item_actions": ["continued", "continued", "vote"]}
+                  "item_actions": ["continued", "continued", "vote"],
+                  "comment": {**NO_COMMENT, "send_to": "planning@gloucester-ma.gov"}}
 MANY = {**COUNCIL, "items": [f"Public hearing on zoning amendment {n} for the Rocky Neck Cultural District and its "
                              "surrounding marine industrial parcels" for n in range(1, 6)] + ["Minutes"],
-        "item_actions": ["hearing"] * 5 + ["vote"]}
+        "item_actions": ["hearing"] * 5 + ["vote"],
+        # A deadline past when the site is built (conftest.BUILT_AT, October 2).
+        "comment": {**NO_COMMENT, "deadline_words": "by noon on October 1", "deadline_date": "2026-10-01",
+                    "deadline_time": "12:00", "send_to": "zba@gloucester-ma.gov"}}
 
 
 def test_held_items_follow_has_public_hearing():
@@ -101,7 +110,9 @@ def built(tmp_path_factory, data_dir, config):
                                                ("2026-09-22", "City Council", COUNCIL))):
         sha = f"{n + 1:064x}"
         summary = {**template, **preview, "source_sha256": sha,
-                   "item_action_words": [""] * len(preview["items"])}
+                   "item_action_words": [""] * len(preview["items"]),
+                   "fact_check": {**template["fact_check"], "source": "pdf",
+                                  "comment_version": factcheck.COMMENT_VERSION}}
         (data / "summaries" / f"{sha}.json").write_text(json.dumps(summary))
         slug = f"{date}-{build_site.slugify(body)}"
         meeting = copy.deepcopy(model)
@@ -141,7 +152,8 @@ def line(page: str) -> str | None:
 def test_an_upcoming_meeting_with_hearings_says_so_under_its_date(built):
     page = built("2026-12-08", "City Council")
     assert line(page) == ("You can speak at this meeting. Public hearings on Wheeler Street parking and Community "
-                          "Preservation Committee terms. How to take part")
+                          "Preservation Committee terms. Written comments by noon Dec 8 to clerk@gloucester-ma.gov. "
+                          "How to take part")
     # Under the date and the meeting's links, before the agenda; it links down to "How to take part".
     assert page.index('class="lede"') < page.index('class="doc-links"') < page.index('class="speak-line"') < page.index('id="agenda"')
     assert '<a href="#take-part">' in page[page.index('class="speak-line"'):] and 'id="take-part"' in page
@@ -167,5 +179,30 @@ def test_many_hearings_stay_one_short_line(built):
 def test_spanish_page_shows_the_line_in_spanish(built):
     page = built("2026-12-08", "City Council", "es")
     assert line(page) == ("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en Wheeler Street "
-                          "y los mandatos del Comité de Preservación Comunitaria. Cómo participar")
+                          "y los mandatos del Comité de Preservación Comunitaria. Comentarios por escrito hasta el mediodía "
+                          "del 8 dic, a clerk@gloucester-ma.gov. Cómo participar")
     assert 'lang="en"' not in page[page.index('class="speak-line"'):page.index("</p>", page.index('class="speak-line"'))]
+
+
+def take_part(page: str) -> list[str]:
+    found = page[page.index('id="take-part"'):]
+    found = found[:found.index("</ul>")]
+    return [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", li)).strip() for li in re.findall(r"<li>(.*?)</li>", found, re.S)]
+
+
+def test_how_to_comment_from_the_agenda(built):
+    page = built("2026-12-08", "City Council")
+    # In the line, the address to write to; and in "How to take part", the same, and that remote comment is taken.
+    speak = page[page.index('class="speak-line"'):page.index("</p>", page.index('class="speak-line"'))]
+    assert '<a href="mailto:clerk@gloucester-ma.gov">clerk@gloucester-ma.gov</a>' in speak
+    items = take_part(page)
+    assert "Written comments by noon Dec 8 to clerk@gloucester-ma.gov. From the posted agenda." in items
+    assert "The posted agenda says public comment can be given remotely." in items
+    # An address alone, on a meeting with no hearing to speak at: in "How to take part" only.
+    page = built("2026-10-14", "Planning Board")
+    assert line(page) is None and "Written comments to planning@gloucester-ma.gov. From the posted agenda." in take_part(page)
+    # A deadline already past says nothing, nor where to send what was due by it.
+    page = built("2026-10-15", "Zoning Board of Appeals")
+    assert "Written comments" not in page and "zba@gloucester-ma.gov" not in page
+    # A held meeting's page keeps nothing between its date and its decisions.
+    assert "Written comments" not in built("2026-09-22", "City Council")

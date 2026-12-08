@@ -49,7 +49,7 @@ PROMPTS = {
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (9, "3a88af4992fc8b4f"),
+    "summary of an agenda (summarize.KINDS)": (10, "2d1fd2615c91f30c"),
     "summary of minutes (summarize.KINDS)": (6, "39703cc72fdd10b9"),
     "summary of a recording's transcript (summarize.KINDS)": (6, "451310692cb94c33"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),

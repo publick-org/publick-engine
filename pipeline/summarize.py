@@ -152,6 +152,19 @@ ITEM_LABELS = """
 ITEM_LABEL_PROPERTIES = {"item": {"type": "string"}, "action": {"type": "string", "enum": list(ITEM_ACTIONS)},
                          "action_words": {"type": "string"}}
 
+# How an agenda says the public can comment in writing or remotely, for the meeting page to say it where a reader looks
+# for it (pipeline/written_comment.py). Each part is checked against the agenda's text (pipeline/factcheck.py
+# comment_problems()): a deadline's date and time must be in its words, or its date named by the meeting's in them
+# ("1 p.m. the day of the meeting"), and the address must be in the agenda.
+COMMENT_LABELS = """
+  - deadline_words: the agenda's own words that give the deadline for written comments, copied exactly as written, at most 30 words (for example "Public comments will be accepted up to 1 p.m. the day of the meeting").
+  - deadline_date: that deadline's date, in YYYY-MM-DD form: the date its words give, or the one they name by the meeting's date ({date}): "the day of the meeting" is the meeting's date, and "the day before the meeting" the day before it. An empty string where the agenda gives no deadline, or one that can't be read as a date (such as "2 business days in advance" or "the close of the hearing").
+  - deadline_time: that deadline's time of day, in 24-hour HH:MM form (12:00 for noon). An empty string where its words give no time.
+  - send_to: where the agenda says to send written comments: an email address, or a postal address with its street number, copied exactly as written. Not a phone number, a website, or an office named without its address.
+  - remote_words: where the agenda says the public can comment or speak at the meeting remotely (by Zoom, by phone, online), its own words that say so, copied exactly as written, at most 30 words. Not words that only say how to watch or listen to the meeting."""
+COMMENT_PROPERTIES = {key: {"type": "string"} for key in ("deadline_words", "deadline_date", "deadline_time", "send_to",
+                                                         "remote_words")}
+
 # Run limits for a town whose [summaries] table leaves them out.
 DEFAULT_MAX_PER_RUN = 50
 DEFAULT_MAX_COST_PER_RUN = 5.0
@@ -196,9 +209,11 @@ KINDS = {
         # meeting is "continued", not a public hearing held that night (Gloucester's City Council of 2026-11-24
         # continued both of its hearings, and its page listed them as public hearings). Version 9: an item put off
         # to a later meeting says it's moved, with its date, in its phrase and the headline ("Continued public
-        # hearings on ..." read as held that night). Agendas of meetings before remake_since keep the version they have.
-        "version": 9,
-        "remake_since": "2026-11-24",
+        # hearings on ..." read as held that night). Version 10: how the agenda says to comment in writing or remotely
+        # (COMMENT_LABELS), for the meeting page to say it. Agendas of meetings before remake_since keep the version
+        # they have.
+        "version": 10,
+        "remake_since": "2026-12-08",
         "folder": "agendas",
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
@@ -214,7 +229,8 @@ Return:
 - summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items. Do not repeat the board's name, the date, the time, or the place.
 - items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
-- location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.""",
+- location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
+- comment: what the agenda says about commenting in writing or remotely. Each part is an empty string where the agenda doesn't say it:""" + COMMENT_LABELS,
         "schema": {
             "type": "object",
             "properties": {
@@ -228,8 +244,10 @@ Return:
                 }},
                 "start_time": {"type": "string"},
                 "location": {"type": "string"},
+                "comment": {"type": "object", "properties": COMMENT_PROPERTIES, "required": list(COMMENT_PROPERTIES),
+                            "additionalProperties": False},
             },
-            "required": ["headline", "summary", "items", "start_time", "location"],
+            "required": ["headline", "summary", "items", "start_time", "location", "comment"],
             "additionalProperties": False,
         },
     },

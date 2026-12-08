@@ -1,0 +1,46 @@
+{# How an upcoming meeting's agenda says to comment in writing or remotely (pipeline/written_comment.py for_page()): only
+   what the fact check found in the agenda, and no deadline already past. c is None where the agenda says nothing. #}
+
+{# When written comment is due: "noon Dec 8", "1:00 PM Dec 8", or "Dec 8" where the agenda gives no time, each its own
+   message for languages that say them with different words before them. #}
+{% macro due(c) -%}
+{% set day = c.due | date("mon_day") %}
+{% if c.at == "12:00" %}
+{# Translators: when written comment is due, in "Written comments by %(when)s": noon on a short date ("Dec 8"). #}
+{% trans day=day %}noon {{ day }}{% endtrans %}
+{% elif c.at %}
+{# Translators: when written comment is due, in "Written comments by %(when)s": %(time)s is a time of day ("1:00 PM"), %(day)s a short date ("Dec 8"); the count is the time's hour on a 12-hour clock, for languages whose article changes with it (Spanish "la 1:00", "las 4:00"). #}
+{% trans count=(c.at[:2] | int % 12) or 12, time=c.at | time, day=day %}{{ time }} {{ day }}{% pluralize %}{{ time }} {{ day }}{% endtrans %}
+{% else %}
+{# Translators: when written comment is due, in "Written comments by %(when)s": a short date ("Dec 8"), for languages that put an article before it. #}
+{% trans day=day %}{{ day }}{% endtrans %}
+{% endif %}
+{%- endmacro %}
+
+{# Where to send it: an email address as a link to write to it, a postal address as it's written. #}
+{% macro address(c) -%}
+{% if c.email %}<a href="mailto:{{ c.send_to }}">{{ c.send_to }}</a>{% else %}{{ c.send_to }}{% endif %}
+{%- endmacro %}
+
+{# The sentence: "Written comments by noon Dec 8 to clerk@gloucester-ma.gov." Empty where there's no deadline or address. #}
+{% macro written_comment(c) -%}
+{% if c and c.due and c.send_to %}
+{# Translators: %(when)s is when written comment is due ("noon Dec 8"); %(to)s an email or postal address. #}
+{% trans when=due(c), to=address(c) %}Written comments by {{ when }} to {{ to }}.{% endtrans %}
+{% elif c and c.due %}
+{# Translators: %(when)s is when written comment is due ("noon Dec 8"). #}
+{% trans when=due(c) %}Written comments by {{ when }}.{% endtrans %}
+{% elif c and c.send_to %}
+{# Translators: %(to)s is an email or postal address. #}
+{% trans to=address(c) %}Written comments to {{ to }}.{% endtrans %}
+{% endif %}
+{%- endmacro %}
+
+{# The same in "How to take part", with whether the agenda takes comment remotely, each a list item. #}
+{% macro take_part_items(c) -%}
+{% if c %}
+{% set written = written_comment(c) | trim %}
+{% if written %}<li>{{ written }} {{ _("From the posted agenda.") }}</li>{% endif %}
+{% if c.remote %}<li>{{ _("The posted agenda says public comment can be given remotely.") }}</li>{% endif %}
+{% endif %}
+{%- endmacro %}

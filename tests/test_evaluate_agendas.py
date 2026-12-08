@@ -67,3 +67,45 @@ def test_the_set_names_actions_the_prompt_gives():
     for d in documents:
         for item in d["items"]:
             assert item["action"] and set(item["action"]) <= set(summarize.ITEM_ACTIONS), item
+
+
+COMMENT_AGENDA = AGENDA + ("PUBLIC COMMENT INFORMATION: To submit written public comment on an agenda item, email "
+                           "planningboard@portlandmaine.gov. Submissions must be received by 12:00 pm the day before the "
+                           "Planning Board meeting.\n")
+
+
+def with_comment(**parts):
+    return {**result(("referred", ""), ("referred", "refer B&F"), ("vote", ""), ("hearing", "")),
+            "comment": {**{key: "" for key in summarize.COMMENT_PROPERTIES}, **parts}}
+
+
+def test_how_to_comment_right_missed_and_wrong():
+    document = {**DOCUMENT, "date": "2026-12-08",
+                "comment": {"deadline": "2026-12-07 12:00", "send_to": "planningboard@portlandmaine.gov", "remote": False}}
+    deadline = {"deadline_words": "Submissions must be received by 12:00 pm the day before the Planning Board meeting",
+                "deadline_date": "2026-12-07", "deadline_time": "12:00"}
+    judged = evaluate_agendas.judge(document, with_comment(**deadline, send_to="planningboard@portlandmaine.gov"), 0.01,
+                                    None, [COMMENT_AGENDA])
+    assert [r["status"] for r in judged["comment"]] == ["right", "right", "right"]
+    text, failed = evaluate_agendas.report([judged])
+    assert not failed and "How to comment, written down by hand: 3 right, 0 missed, 0 wrong and shown." in text
+    # A wrong date the check drops is missed, not shown; an address the agenda doesn't give is dropped too.
+    judged = evaluate_agendas.judge(document, with_comment(**{**deadline, "deadline_date": "2026-12-08"},
+                                                           send_to="clerk@portlandmaine.gov"), 0.01, None, [COMMENT_AGENDA])
+    assert [(r["status"], r["taken_away"]) for r in judged["comment"][:2]] == [("missed", True), ("missed", True)]
+    assert not evaluate_agendas.report([judged])[1]
+    # Something shown where the agenda gives nothing fails the run.
+    judged = evaluate_agendas.judge({**document, "comment": {"deadline": None, "send_to": None}},
+                                    with_comment(**deadline), 0.01, None, [COMMENT_AGENDA])
+    assert [r["status"] for r in judged["comment"]] == ["wrong", "right"]
+    assert evaluate_agendas.report([judged])[1]
+
+
+def test_the_sets_comments_are_written_as_the_runner_reads_them():
+    documents = json.loads(evaluate_agendas.SET.read_text(encoding="utf-8"))["documents"]
+    written = [d["comment"] for d in documents if "comment" in d]
+    assert any(c.get("deadline") for c in written) and any(c.get("send_to") and not c.get("deadline") for c in written)
+    assert any(c.get("deadline", "") is None and c.get("send_to", "") is None for c in written)
+    for c in written:
+        assert set(c) <= {"deadline", "send_to", "remote"}, c
+        assert c.get("deadline") is None or len(c["deadline"]) in (10, 16), c

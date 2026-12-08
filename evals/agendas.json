@@ -1,5 +1,5 @@
 {
-  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it.",
+  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it. Where read by hand, comment: how the agenda says to comment in writing or remotely (summarize.COMMENT_LABELS), each part null where the agenda gives none and left out where it reads either way: deadline (YYYY-MM-DD HH:MM, or YYYY-MM-DD without a time), send_to, remote (whether it takes public comment remotely); comment_agenda, the agenda's words for it.",
   "documents": [
     {
       "name": "gloucester-council-2026-11-24",
@@ -8,6 +8,7 @@
       "title": "City Council",
       "date": "2026-11-24",
       "scan": true,
+      "comment": {"deadline": null, "send_to": null},
       "items": [
         {"match": "Carola|Chief of Police", "unless": "GCO|Sec\\.|17-18|rules|manner", "action": ["referred"], "agenda": "Mayoral Appointment Chief of Police Scott A. Carola TTE 11/29/2029 (refer O&A)"},
         {"match": "Republic Services", "action": ["referred"], "agenda": "approval to pay FY2026 invoices with FY2027 funds for Republic Services in the amount of $292,223.95. (refer B&F)"},
@@ -29,6 +30,7 @@
       "title": "City Council",
       "date": "2026-11-24",
       "scan": true,
+      "comment": {"deadline": null, "send_to": null},
       "items": [
         {"match": "Carola|Chief of Police", "unless": "GCO|Sec\\.|17-18|rules|manner", "action": ["referred"], "agenda": "Mayoral Appointment Chief of Police Scott A. Carola TTE 11/29/2029 (refer O&A)"},
         {"match": "Republic Services", "action": ["referred"], "agenda": "approval to pay FY2026 invoices with FY2027 funds for Republic Services in the amount of $292,223.95. (refer B&F)"},
@@ -49,6 +51,7 @@
       "sha256": "a9b37a631da9d108949a146bdbfdab6503d5460e75b3cc88fa0b318800e85e99",
       "title": "Planning Board",
       "date": "2026-11-18",
+      "comment": {"deadline": null, "send_to": null, "remote": false},
       "items": [
         {"match": "Palm Street", "action": ["continued"], "agenda": "3 Palm Street ... (PL-MIS-2026-0049) (Continued to the date certain of March 17, 2027, at the request of the applicant)"},
         {"match": "Locke Road|[Mm]icro-data", "action": ["continued"], "agenda": "52 Locke Road ... (2026-087) (Continued to the date certain of December 16, 2026, at the request of the applicant)"},
@@ -62,6 +65,7 @@
       "sha256": "d4b5eb41a6e505385a8301ef0256002f9e34697293b4028d988ccca0493d1c33",
       "title": "City Council",
       "date": "2026-11-10",
+      "comment": {"deadline": "2026-11-10 16:00", "send_to": "cityclerk@pawtucketri.gov"},
       "items": [
         {"match": "Piccadilly|Beecher", "action": ["referred"], "agenda": "Piccadilly LLC Tax Stabilization Agreement Request for 30 Beecher Street – TO BE REFERRED TO THE FINANCE COMMITTEE"},
         {"match": "22,312", "action": ["referred"], "agenda": "IN THE TOTAL AMOUNT OF $22,312.67. – TO BE REFERRED TO THE FINANCE COMMITTEE"},
@@ -79,6 +83,7 @@
       "sha256": "001337292cc517fe3bbc34a36fc57c0503c19ade141715fce2149e43f680785b",
       "title": "City Council",
       "date": "2026-11-23",
+      "comment": {"deadline": null, "send_to": null, "remote": true},
       "items": [
         {"match": "[Tt]obacco", "action": ["vote"], "agenda": "Category 7. Consent Agenda ... Type Action (Consent) ... Recommended Action approve the 2026-2027 Tobacco License ... Renewals"},
         {"match": "SS4A|Main Street Signals", "action": ["vote"], "agenda": "Type Action (Consent) ... to approve and authorize the Director of Public Works to establish the SS4A Main Street Signals project budget"},
@@ -111,6 +116,7 @@
       "sha256": "da3a1aab639feb46d5a8cbd45cc6c9f5233b192a49610688aeedc24648e4edf5",
       "title": "City Council",
       "date": "2026-11-17",
+      "comment": {"deadline": null, "send_to": null, "remote": false},
       "items": [
         {"match": "Brann", "action": ["vote"], "agenda": "CONSENT AGENDA: All items with an asterisk (*) are considered routine and will be enacted by one motion. *1. Amendment to the Traffic Schedule to prohibit parking on a portion of Brann Avenue."},
         {"match": "Crestview", "action": ["vote"], "agenda": "*3. Order, Authorizing Execution of a Municipal Quitclaim Deed for Real Estate located at 10 Crestview Drive."},
@@ -118,6 +124,36 @@
         {"match": "[Ss]olid [Ww]aste|curbside", "action": ["hearing", "vote"], "agenda": "7. Public Hearing and Final Passage regarding an amendment to the Solid Waste Ordinance"},
         {"match": "Charter Commission", "action": ["information", "vote"], "agenda": "12. Presentation regarding the newly established Charter Commission and review of next steps ... REQUESTED ACTION: To receive the presentation from the City Administrator and to determine a course of action."}
       ]
+    },
+    {
+      "name": "hamden-board-of-education-2026-12-08",
+      "url": "https://files.publick.org/hamden-ct/agendas/fef93e023df0706c-aa7d520c.pdf",
+      "sha256": "aa7d520c62df598be078690fbff47c0e4df80874a1805b0ab94c3ddcb8ec70e6",
+      "title": "Board of Education",
+      "date": "2026-12-08",
+      "comment": {"deadline": "2026-12-08 13:00", "send_to": "PublicInput@hamden.org"},
+      "comment_agenda": "Public comments should be sent to PublicInput@hamden.org ... Public comments will be accepted up to 1 p.m. the day of the meeting.",
+      "items": []
+    },
+    {
+      "name": "portland-planning-board-2026-12-08",
+      "url": "https://files.publick.org/portland-me/agendas/civicclerk-20732.pdf",
+      "sha256": "fc67c527d98df56abf8f1e40d94dadfad5eb57bf2d07622bb9e401856b6b56f2",
+      "title": "Planning Board",
+      "date": "2026-12-08",
+      "comment": {"deadline": "2026-12-07 12:00", "send_to": "planningboard@portlandmaine.gov", "remote": true},
+      "comment_agenda": "For public comment via Zoom, you will need to use the “raise your hand” feature. ... To submit written public comment on an agenda item, email planningboard@portlandmaine.gov. Submissions must be received by 12:00 pm the day before the Planning Board meeting",
+      "items": []
+    },
+    {
+      "name": "medford-public-health-committee-2026-12-08",
+      "url": "https://files.publick.org/medford-ma/agendas/civicclerk-1054.pdf",
+      "sha256": "d821c4417d9198122a9ac1b9ad178903b52f2657e5b4c80c781be9150549b9da",
+      "title": "Council Public Health and Community Safety Committee",
+      "date": "2026-12-08",
+      "comment": {"deadline": null, "send_to": "ccmembers@medford-ma.gov"},
+      "comment_agenda": "To submit written comments, please email ccmembers@medford-ma.gov.",
+      "items": []
     }
   ]
 }

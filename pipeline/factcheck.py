@@ -148,9 +148,10 @@ import re
 import unicodedata
 from pathlib import Path
 
-from datetime import date
+from datetime import date, timedelta
 
 from pipeline import dates as written_dates, i18n, translate
+from pipeline import streets as streets_mod
 from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 
 # 4: an "other" outcome where the motion failed, and the headline's outcome. 5: how the motion ended, read
@@ -176,9 +177,13 @@ RECORDING_VERSION = 2
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
 # characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
 ITEM_ACTION_VERSION = 2
+# What only an agenda's comment (how to comment in writing or remotely, summarize.COMMENT_LABELS) is checked for
+# (comment_problems()): an agenda with one is checked again when it changes. 1: its deadline, address and remote comment,
+# against the agenda's text layer only.
+COMMENT_VERSION = 1
 
 # What's noted, not failed (see check() and shown()).
-NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action")
+NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action", "comment")
 
 FIELDS = {"agenda": ("headline", "summary", "items"), "minutes": ("headline", "summary", "decisions"),
           "recording": ("headline", "summary", "decisions", "discussion")}
@@ -728,6 +733,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
                 (evidence or {}).get("quote") or "" for evidence in record["decision_evidence"]])]
     if kind == "agenda":
         problems += item_action_problems(record, doc, meeting_date, pages)
+        problems += comment_problems(record, doc, meeting_date)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
     hard = [p for p in problems if p["kind"] not in NOTED and p["field"] != "decision_titles"]
@@ -735,7 +741,8 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
     return {"version": VERSION, "source": source, "result": result, "problems": problems,
             **({"pages": on_page} if on_page is not None else {}),
             **({"recording_version": RECORDING_VERSION} if kind == "recording" else {}),
-            **({"item_action_version": ITEM_ACTION_VERSION} if kind == "agenda" and record.get("item_actions") else {})}
+            **({"item_action_version": ITEM_ACTION_VERSION} if kind == "agenda" and record.get("item_actions") else {}),
+            **({"comment_version": COMMENT_VERSION} if kind == "agenda" and record.get("comment") else {})}
 
 
 def recording_checks(kind: str, text: str, streets: frozenset[str], agenda: Agenda | None, noted: bool) -> list[dict]:
@@ -1402,12 +1409,14 @@ def current(record: dict, agendas: list[str] | None = None) -> bool:
     checked before it had the model's transcription, not since given one. A recording's, also made
     with this RECORDING_VERSION, against the agendas its meeting has now (agendas: their sha256s, as
     pipeline/summarize.py's meeting_agendas() gives them), where they're given. An agenda's with item actions, also
-    with this ITEM_ACTION_VERSION."""
+    with this ITEM_ACTION_VERSION, and one with a comment (summarize.COMMENT_LABELS) with this COMMENT_VERSION."""
     fc = record.get("fact_check") or {}
     if record.get("kind") == "recording" and (fc.get("recording_version") != RECORDING_VERSION
                                               or (agendas is not None and fc.get("agendas", []) != agendas)):
         return False
     if record.get("item_actions") and fc.get("item_action_version") != ITEM_ACTION_VERSION:
+        return False
+    if record.get("comment") and fc.get("comment_version") != COMMENT_VERSION:
         return False
     return fc.get("version") == VERSION and not (fc.get("source") == "none" and record.get("transcript_source") == "ai")
 
@@ -1548,6 +1557,157 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
                     and SAYS_ACTION["hearing"].search(items[i] if i < len(items) else ""))):
             out.append({"field": "item_actions", "entry": i + 1, "kind": "action", "what": f"{action}: {words}"})
     return out
+
+
+# ---- How an agenda says to comment in writing or remotely --------------------------------
+
+# A time of day in a deadline's words: "noon", "12:00 pm", "1 p.m.", "1pm", "4:30 PM", "17:00". A bare "4:30" is read
+# only where it can't be the morning's or the afternoon's (0:00 to 0:59, 13:00 on); "midnight" isn't read, since it can
+# be the start of the day it names or the end.
+CLOCK = re.compile(r"(?i)\b(?P<word>noon|midday|midnight)\b|\b(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<half>[ap])\.?\s*m\b\.?|"
+                   r"\b(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)\b")
+# A deadline's day named by the meeting's: its own ("1 p.m. the day of the meeting", "noon on meeting day"), or the day
+# before ("12:00 pm the day before the Planning Board meeting", "the day prior to the meeting"). Not "2 business days" or
+# "48 hours" before it, which take a calendar to read.
+SAME_DAY = re.compile(r"(?i)\bday\s+of\s+the\s+(?:[\w&'’-]+\s+){0,5}?meeting\b|\bmeeting\s+day\b")
+DAY_BEFORE = re.compile(r"(?i)\b(?:the|one|1)\s+day\s+(?:before|prior\s+to)\b")
+# What a deadline's words must be about: written comment, not an interpreter's request or a filing.
+ABOUT_COMMENT = re.compile(r"(?i)\b(?:comments?|written|writing|submissions?|testimony|correspondence|input|letters?)\b")
+# An email address, whole: not part of a longer one ("clerk@town.gov" in "deputyclerk@town.gov").
+EMAIL = re.compile(r"(?i)(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![a-z0-9-]|\.[a-z0-9])")
+# A postal address: a street number and a street's name and kind ("9 Dale Avenue", streets.ADDRESS_IN_TEXT), or a post
+# office box. Not a phone number or a room.
+PO_BOX = re.compile(r"(?i)\bP\.?\s*O\.?\s*Box\s+\d+")
+# What remote comment's words say, in one sentence: a way to take part from afar, and that the public speaks or comments
+# by it; not that the meeting can be watched or listened to.
+REMOTE = re.compile(r"(?i)\b(?:zoom|remote(?:ly)?|virtual(?:ly)?|tele(?:phone|conference)|phone|call[\s-]*in|dial|webex|"
+                    r"microsoft\s+teams|video\s*conferenc(?:e|ing))\b")
+SPEAKS = re.compile(r"(?i)\b(?:comments?|commenting|speak(?:ing)?|testimony|testify|input|participat(?:e|ion)|be\s+heard|"
+                    r"raise\s+(?:your|their)\s+hand)\b")
+WATCH_ONLY = re.compile(r"(?i)\b(?:stream(?:ed|ing)?|broadcast|watch(?:ed|ing)?|view(?:ed|ing)?|listen(?:ing)?|televised)\b")
+
+
+def clock_times(words: str) -> set[str]:
+    """The times of day in a deadline's words, as HH:MM."""
+    out = set()
+    for m in CLOCK.finditer(words or ""):
+        if m["word"]:
+            if m["word"].lower() != "midnight":
+                out.add("12:00")
+        elif m["h"] and 1 <= int(m["h"]) <= 12:
+            out.add(f"{int(m['h']) % 12 + (12 if m['half'].lower() == 'p' else 0):02d}:{m['m'] or '00'}")
+        elif m["h24"] and (int(m["h24"]) == 0 or int(m["h24"]) >= 13):
+            out.add(f"{int(m['h24']):02d}:{m['m24']}")
+    return out
+
+
+def named_days(words: str, meeting_date: str | None) -> set[str]:
+    """The days a deadline's words name (YYYY-MM-DD): the dates they give, a date without its year read in the meeting's,
+    and the meeting's day, or the day before it, where they name it by the meeting (SAME_DAY, DAY_BEFORE)."""
+    near = date.fromisoformat(meeting_date) if meeting_date else None
+    out = {d.day.isoformat() for d in written_dates.find_dates(words, near=near)}
+    if near and SAME_DAY.search(words or ""):
+        out.add(near.isoformat())
+    if near and DAY_BEFORE.search(words or ""):
+        out.add((near - timedelta(days=1)).isoformat())
+    return out
+
+
+def in_text(words: str, text: str) -> bool:
+    """Whether an agenda's words, of at least ACTION_WORDS_PLAIN letters and digits, are in its text (letters_only())."""
+    plain = letters_only(words or "")
+    return len(plain) >= ACTION_WORDS_PLAIN and plain in text
+
+
+def emails(doc: str) -> set[str]:
+    """Every email address in a document's text, lowercase: as written, and as a PDF's text may break one at a line's
+    end, where the line ends in "@", "." or "-", or the next starts with "@" or "." ("PublicInput@ham-\nden.org" is
+    PublicInput@hamden.org or PublicInput@ham-den.org)."""
+    kept = re.sub(r"(?<=[@.-])[ \t]*\n[ \t]*(?=\w)|(?<=\w)[ \t]*\n[ \t]*(?=[@.]\w)", "", doc)
+    dropped = re.sub(r"(?<=\w)-[ \t]*\n[ \t]*(?=\w)", "", doc)
+    return {m.group(0).casefold() for text in (doc, kept, dropped) for m in EMAIL.finditer(text)}
+
+
+def postal(send_to: str) -> bool:
+    """Whether send_to is a postal address: a street number and a street ("9 Dale Avenue"), or a post office box."""
+    return bool(streets_mod.ADDRESS_IN_TEXT.search(send_to) or PO_BOX.search(send_to))
+
+
+def remote_said(words: str) -> bool:
+    """Whether remote comment's words say, in one sentence, that the public comments or speaks from afar, and not only
+    that the meeting can be watched."""
+    return any(REMOTE.search(s) and SPEAKS.search(s) and not WATCH_ONLY.search(s)
+               for s in re.split(r"(?<=[.;!?])\s+", words))
+
+
+def comment_problems(record: dict, doc: str, meeting_date: str | None = None) -> list[dict]:
+    """Each part of an agenda's comment (summarize.COMMENT_LABELS) its text doesn't bear out, kind "comment", part naming
+    it ("deadline", "send_to", "remote"):
+    - a deadline whose words aren't in the agenda or aren't about written comment (ABOUT_COMMENT), whose words don't name
+      exactly its day (a date, or the meeting's day or the day before: named_days()), or name another time than its own,
+      or a time it leaves out (clock_times()), or that falls after the meeting;
+    - an address that isn't an email address found whole in the agenda (emails()), or a postal address (postal()) found
+      in it;
+    - remote comment whose words aren't in the agenda, or don't say in one sentence that the public comments or speaks
+      from afar (remote_said()).
+    Noted, never failed: the meeting page leaves the part out (comment_shown()). A part that isn't a string is a problem."""
+    comment = record.get("comment")
+    if not isinstance(comment, dict):
+        return [{"field": "comment", "kind": "comment", "part": part, "what": f"{part}: not read"}
+                for part in ("deadline", "send_to", "remote")] if comment else []
+    text = letters_only(doc)
+    out = []
+
+    def problem(part: str, what: str) -> None:
+        out.append({"field": "comment", "kind": "comment", "part": part, "what": f"{part}: {what}"[:300]})
+
+    def string(key: str) -> str | None:
+        value = comment.get(key)
+        return (value or "").strip() if value is None or isinstance(value, str) else None
+
+    words, day, time = string("deadline_words"), string("deadline_date"), string("deadline_time")
+    if day is None or time is None or words is None:
+        problem("deadline", "not text")
+    elif day or time:
+        times = clock_times(words)
+        if (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or not in_text(words, text) or not ABOUT_COMMENT.search(words)
+                or named_days(words, meeting_date) != {day} or times != ({time} if time else set())
+                or (meeting_date and day > meeting_date)):
+            problem("deadline", f"{day} {time} ({words})")
+    send_to = string("send_to")
+    if send_to is None:
+        problem("send_to", "not text")
+    elif send_to:
+        found = (send_to.casefold() in emails(doc) if EMAIL.fullmatch(send_to)
+                 else postal(send_to) and in_text(send_to, text))
+        if not found:
+            problem("send_to", send_to)
+    remote = string("remote_words")
+    if remote is None:
+        problem("remote", "not text")
+    elif remote and not (in_text(remote, text) and remote_said(remote)):
+        problem("remote", remote)
+    return out
+
+
+def comment_shown(record: dict, fc: dict) -> dict | None:
+    """An agenda's comment as the site shows it: its deadline (deadline_date, and deadline_time or None), send_to, and
+    remote (True or absent), each only where the fact check found it in the agenda's own text layer (comment_problems());
+    None for one with nothing left, or an agenda checked against a scan's transcription (a misread address would be a
+    working link to the wrong inbox) or nothing at all."""
+    comment = record.get("comment")
+    if (not isinstance(comment, dict) or fc.get("source") not in ("pdf", "partial")
+            or fc.get("comment_version") != COMMENT_VERSION):
+        return None
+    doubted = {p.get("part") for p in fc.get("problems", []) if p["field"] == "comment"}
+    out = {}
+    if comment.get("deadline_date") and "deadline" not in doubted:
+        out.update(deadline_date=comment["deadline_date"], deadline_time=comment.get("deadline_time") or None)
+    if comment.get("send_to") and "send_to" not in doubted:
+        out["send_to"] = comment["send_to"].strip()
+    if comment.get("remote_words") and "remote" not in doubted:
+        out["remote"] = True
+    return out or None
 
 
 # ---- A recording's votes: a committee's, and those left out ------------------------------
@@ -1742,12 +1902,16 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     - each decision shown has its page and the quote found there under "decision_pages" ([page,
       quote], or [None, None] where the page isn't known), where the check gave them;
     - a recording's decision shown has its time in the recording under "decision_times" ([seconds, part],
-      or None where it wasn't kept), where the check gave them (pipeline/moments.py).
+      or None where it wasn't kept), where the check gave them (pipeline/moments.py);
+    - an agenda's comment (how to comment in writing or remotely) keeps only the parts the check found in the agenda
+      (comment_shown()).
     Weaker checks (scanned pages, a transcription) hide nothing else: what they can't find may be
     on a page they can't read."""
     if not display or not record or not record.get("fact_check"):
-        # An item's action is shown only where the agenda's words for it were found.
-        return {k: v for k, v in display.items() if k != "item_actions"} if display and "item_actions" in display else display
+        # An item's action, and how to comment, are shown only where the agenda's words for them were found.
+        unchecked = ("item_actions", "comment")
+        return ({k: v for k, v in display.items() if k not in unchecked} if display and any(k in display for k in unchecked)
+                else display)
     fc = record["fact_check"]
     out = dict(display)
     english = (lang == "en") if lang else (display is record or display.get("headline") == record.get("headline"))
@@ -1811,6 +1975,10 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
                                if j + 1 not in hidden.get("items", set())]
     else:
         out.pop("item_actions", None)
+    # How the agenda says to comment in writing or remotely, each part only where the check found it (comment_shown()).
+    out.pop("comment", None)
+    if kind == "agenda" and (comment := comment_shown(record, fc)):
+        out["comment"] = comment
     # Each decision's page and quote (check()), for the site to cite it, kept beside the decisions shown.
     on_page = fc.get("pages")
     if on_page and len(on_page) == len(record.get("decisions") or []) == len(out.get("decisions") or []):
