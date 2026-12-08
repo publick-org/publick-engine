@@ -125,7 +125,7 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
     """One agenda of the set, summarized (and transcribed, if it's a scan) and checked."""
     pdf = minutes_set.document_pdf(document, get)
     recorder = minutes_set.Recorder(client)
-    extra = {"pages": summarize.page_count(pdf)}
+    extra = {"pages": summarize.page_count(pdf), "sent": summarize.sent_as("agenda", pdf)}
     try:
         result, _ = summarize.summarize_pdf(recorder, model, "agenda", pdf, document["title"], document["date"], effort)
     except summarize.StoppedEarly as e:

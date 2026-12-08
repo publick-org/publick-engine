@@ -264,6 +264,20 @@ def test_a_translation_whose_english_changed_while_its_batch_was_out_isnt_saved(
     assert [e["kind"] for e in lines_for(tmp_path, sha)] == ["failed"]
 
 
+def test_how_a_batch_sent_each_document_is_logged_as_it_was_sent(tmp_path, monkeypatch):
+    """Noted when the batch is sent, so a document is logged as it was sent, whatever the code that collects it."""
+    config = load_config("gloucester")
+    minutes_town(tmp_path)
+    client = FakeAnthropic()
+    first(config, client, tmp_path)
+    (entry,) = json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"]
+    assert entry["sent"] == {"pages": 3, "text_pages": 3}
+    monkeypatch.setattr(summarize, "sent_as", lambda kind, content: {"pages": 3, "text_pages": 0})
+    collect(config, client, tmp_path)
+    (logged_entry,) = [e for e in logged(tmp_path) if e["kind"] == "summary"]
+    assert logged_entry["sent"] == {"pages": 3, "text_pages": 3}
+
+
 def test_a_long_document_is_estimated_at_half_price_in_the_batch(tmp_path):
     config = load_config("gloucester")
     minutes_town(tmp_path, blank_pdf(120))

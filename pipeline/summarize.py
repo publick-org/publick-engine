@@ -889,14 +889,92 @@ def members_note(members: list[str] | None) -> str:
     return f"\n\nThe board's members: {', '.join(members)}." if members else ""
 
 
+# A page of a PDF made with text is sent as its text unless it's read from its image (image_page()): its text isn't
+# its words (pdftext.pages()' "read"); it holds what its text doesn't ("drawn": a drawing, a stamp, a form's fields);
+# an image covers it nearly whole (FULL_PAGE: a scan with its text recognized); images cover some of it (IMAGE_SHARE)
+# beside little text (IMAGE_TEXT_CHARS: a plan, a chart, a slide, where a page of text over a background or letterhead
+# stays text); or it has almost no text (IMAGE_PAGE_CHARS: a divider, a picture, a page drawn in outlines).
+FULL_PAGE = 0.9
+IMAGE_SHARE = 0.15
+IMAGE_TEXT_CHARS = 1000
+IMAGE_PAGE_CHARS = 200
+# A document whose pages are images more than this share of the time is sent whole, as a PDF.
+MOST_IMAGES = 0.5
+
+
+def pdf_source(pdf: bytes) -> dict:
+    return {"type": "base64", "media_type": "application/pdf", "data": base64.standard_b64encode(pdf).decode("ascii")}
+
+
+def image_page(page: dict) -> bool:
+    """Whether a page (pdftext.pages()) is sent as its image rather than its text."""
+    chars, share = len(page["text"].strip()), page["image_share"]
+    return (not page["read"] or page["drawn"] or share >= FULL_PAGE or (share >= IMAGE_SHARE and chars < IMAGE_TEXT_CHARS)
+            or chars < IMAGE_PAGE_CHARS)
+
+
+@functools.lru_cache(maxsize=2)
+def text_and_images(content: bytes) -> tuple[str, bytes | None, int, int] | None:
+    """A PDF as its summary request sends it on the text path: (each page's text, marked with its number, or a note
+    that it's an image; a PDF of the image pages, or None; how many pages; how many as text). None for a PDF sent
+    whole: a scan (pdftext.pages()), one mostly of images (MOST_IMAGES), or one that can't be read. Kept for the
+    document being sent, whose request and cost log entry are made from the same bytes."""
+    try:
+        pdf = pdftext.Pdf(content)
+        pages = pdftext.pages(pdf)
+        if not pages:
+            return None
+        images = [i for i, page in enumerate(pages, 1) if image_page(page)]
+        if len(images) > MOST_IMAGES * len(pages):
+            return None
+        count = len(pages)
+        marked = [f"[Page {i} of {count}: an image, page {images.index(i) + 1} of the PDF after this text]" if i in images
+                  else f"[Page {i} of {count}]\n{page['text'].strip()}" for i, page in enumerate(pages, 1)]
+        return "\n\n".join(marked), pages_of(pdf, images) if images else None, count, count - len(images)
+    except Exception:
+        return None
+
+
+def document_blocks(kind: str, content: bytes) -> list[dict]:
+    """A document as its summary request gives it. A recording's transcript, as text. A PDF made with text, as its
+    pages' text, each marked with its number, with the pages read from their image (image_page()) in a PDF of their
+    own after it (text_and_images()): the model reads a page of text for a fraction of what it reads a page's image
+    for. Any other PDF whole, as before, which the model reads as each page's image and text."""
+    if KINDS[kind].get("text"):
+        return [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": content.decode("utf-8")}}]
+    found = text_and_images(bytes(content))
+    if not found:
+        return [{"type": "document", "source": pdf_source(content)}]
+    text, images, _, _ = found
+    return [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": text}},
+            *([{"type": "document", "source": pdf_source(images)}] if images else [])]
+
+
+def sent_as(kind: str, content: bytes) -> dict | None:
+    """How a PDF's summary request sends it, for the cost log: its pages, and how many as text. None for a transcript."""
+    if KINDS[kind].get("text"):
+        return None
+    found = text_and_images(bytes(content))
+    return {"pages": found[2], "text_pages": found[3]} if found else {"pages": page_count(content), "text_pages": 0}
+
+
+def pages_of(pdf: pdftext.Pdf, numbers: list[int]) -> bytes:
+    """These pages (counting from 1) of the PDF, in order, as a PDF of their own."""
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    for n in numbers:
+        writer.add_page(pdf.reader().pages[n - 1])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, effort: str | None = None,
                     members: list[str] | None = None) -> dict:
     """The request for a document's summary: as a run sends it, or as one request of a batch
-    (pipeline/evaluate_batch.py). Without an effort, the model's default. A recording's transcript is
-    sent as text, with the board's members (votes.members_for()), whose names it mishears."""
+    (pipeline/evaluate_batch.py). Without an effort, the model's default. The document as document_blocks() gives
+    it; a recording's transcript with the board's members (votes.members_for()), whose names it mishears."""
     spec = KINDS[kind]
-    source = ({"type": "text", "media_type": "text/plain", "data": pdf.decode("utf-8")} if spec.get("text") else
-              {"type": "base64", "media_type": "application/pdf", "data": base64.standard_b64encode(pdf).decode("ascii")})
     return {
         "model": model,
         "max_tokens": spec["max_tokens"],
@@ -904,7 +982,7 @@ def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, ef
         "messages": [{
             "role": "user",
             "content": [
-                {"type": "document", "source": source},
+                *document_blocks(kind, pdf),
                 {"type": "text", "text": spec["prompt"].format(title=title, date=date, members=members_note(members))},
             ],
         }],
@@ -1115,7 +1193,7 @@ def kept_transcription(data_dir: Path, sha256: str, records: Records | None = No
 
 def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: dict, pdf: bytes, result: dict,
                  usage: dict, paid: float, settings: dict, now: datetime, words: set[str], log: cost_log.Log,
-                 key: str, version: int | None = None, records: Records | None = None) -> bool:
+                 key: str, version: int | None = None, records: Records | None = None, sent: dict | None = None) -> bool:
     """Save a summary just made, with the document's own text, its roll calls, and its fact check, once
     its request (key) is in the cost log as a summary. Returns whether the log didn't have it yet. If the
     record can't be made (its PDF can't be read), it raises before anything is logged or saved.
@@ -1123,7 +1201,9 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
     It's saved as the prompt version its request was sent with (version; the kind's current one by
     default): a batch sent before a new prompt and collected after it is saved as the older version, and
     made again as any older summary is. records: a run's Records, which keeps the record as it's saved. A PDF is
-    read once for its text, roll calls and check (pdftext.Pdf)."""
+    read once for its text, roll calls and check (pdftext.Pdf). sent: how its request sent it (sent_as()), as a batch
+    noted when it was sent; worked out now for one sent alone."""
+    sent = sent or sent_as(kind, pdf)
     record = {
         **as_saved(result),
         "kind": kind,
@@ -1147,7 +1227,8 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
-    new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
+    new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage,
+                  sent=sent)
     save_record(data_dir, doc["sha256"], record, records)
     return new
 
@@ -1287,11 +1368,13 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
         # Each with the prompt version it was sent with, which its summary is saved as (save_summary()).
         "documents": [{"custom_id": f"doc-{i}", "kind": kind, "version": KINDS[kind]["version"],
                        "older": doc["sha256"] in older,
+                       # How its request sent it, for the cost log when it's collected, whatever the code then.
+                       **({"sent": sent_as(kind, pdf)} if not KINDS[kind].get("text") else {}),
                        "meeting": {**{k: meeting[k] for k in ("title", "date", "body") if k in meeting},
                                    **({"agendas": [{"sha256": d["sha256"]} for d in meeting.get("agendas") or []]}
                                       if kind == "recording" else {})},
                        "doc": {k: doc[k] for k in ("id", "sha256", "file", "source_url", "parts") if k in doc}}
-                      for i, (kind, meeting, doc, _) in enumerate(queued)] + [
+                      for i, (kind, meeting, doc, pdf) in enumerate(queued)] + [
             {"custom_id": f"tr-{i}", "type": request["type"], "lang": lang, "kind": kind, "older": doc["sha256"] in older,
              "source_hash": translate.source_hash(record, kind), "model": request["model"], "prices": request["prices"],
              **({"tries_as": request["tries_as"]} if "tries_as" in request else {}),
@@ -1417,7 +1500,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         try:
             paid_for(save_summary(config, data_dir, kind, meeting, doc, pdf, made, usage, paid,
                                   {**settings, "model": model}, now, translate.town_words(data_dir), log, key,
-                                  version, records), paid)
+                                  version, records, entry.get("sent")), paid)
         except Exception as e:  # one bad document must not stop the rest
             failed(paid, usage)
             out["failed"] += 1
