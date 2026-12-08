@@ -260,8 +260,8 @@ def check_line(line: str, form_id: str, lang: str = "en") -> None:
 
 
 def test_the_signup_is_where_readers_are(site_dir):
-    """Most readers never reach /digest/: the form is on the home page as one line, under the heading, once, at the
-    end of each meeting's page, and in the footer of the other pages."""
+    """Most readers never reach /digest/: the form is on the home page as one line, under the heading, once, and in
+    the footer of every other page, a meeting's too, so no page shows it twice."""
     home = (site_dir / "index.html").read_text()
     [top] = lines(home)
     check_line(top, "home-signup")
@@ -270,15 +270,15 @@ def test_the_signup_is_where_readers_are(site_dir):
     assert home.index("<h1>") < home.index('id="home-signup"') < home.index('id="coming-up"') < home.index('id="home-street"')
     keep_up = home[home.index('id="keep-up"'):home.index("<footer")]
     assert "<form" not in keep_up and 'href="/feed.xml"' in keep_up and 'href="/digest/">' not in keep_up
+    assert "footer-signup" not in home
     for meeting_page in sorted((site_dir / "meetings").glob("20*/index.html")):
         page = meeting_page.read_text()
         if 'http-equiv="refresh"' in page:
             continue
+        # Not in the middle of the meeting's content: in the footer, after "About this page".
         [line] = lines(page)
-        check_line(line, "meeting-signup")
-        # After the meeting's own content, so it never moves it down; not in the footer too.
-        assert page.index('id="agenda"') < page.index('id="meeting-signup"') < page.index('id="source"')
-        assert page.index('id="meeting-signup"') < page.index("<footer")
+        check_line(line, "footer-signup")
+        assert page.index('id="source"') < page.index("<footer") < page.index('id="footer-signup"')
     for url in ("meetings", "meetings/boards/city-council", "about", "311", "digest/2026-09-28"):
         page = (site_dir / url / "index.html").read_text()
         [line] = lines(page)

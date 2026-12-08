@@ -8,6 +8,8 @@
 {% block head %}<meta name="robots" content="noindex">{% endblock %}
 {# The signup is this page's own, or where it leads: not in the footer. #}
 {% block footer_signup %}{% endblock %}
+{# Nothing of its own to say, or report. #}
+{% block about_page %}{% endblock %}
 {% block content %}
 <nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
   <ol><li><a href="/digest/"{% if lang != "en" %} hreflang="en"{% endif %}>{{ _("Weekly digest") }}</a></li></ol>

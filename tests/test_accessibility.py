@@ -414,9 +414,9 @@ def test_sample_town_pages(browser, axe, town, viewport, request):
                 test_reflows_without_horizontal_scroll(browser, url, path)
 
 
-# The weekly digest's signup where it's placed (site/templates/digest_line.html): under the home page's heading, at
-# the end of a meeting's page, and in the footer of the others.
-SIGNUP_PAGES = {"/": "home-signup", "/meetings/2026-08-25-city-council/": "meeting-signup", "/about/": "footer-signup"}
+# The weekly digest's signup where it's placed (site/templates/digest_line.html): under the home page's heading, and
+# in the footer of every other page, a meeting's too.
+SIGNUP_PAGES = {"/": "home-signup", "/meetings/2026-08-25-city-council/": "footer-signup", "/about/": "footer-signup"}
 
 
 @pytest.mark.parametrize("viewport", VIEWPORTS)
@@ -447,7 +447,8 @@ LAYOUT_SHIFTS = """new Promise((done) => {
 @pytest.mark.parametrize("path, form_id", SIGNUP_PAGES.items())
 def test_the_signup_moves_nothing_on_a_phone(browser, server_url, path, form_id):
     """The signup is in the page as it's served, so nothing shifts as it loads; its field is named by its label;
-    on a meeting's page it's after the meeting's own content, so it never moves that down."""
+    on a meeting's page it's in the footer, after the meeting's own content and its "About this page", so it never moves
+    them down."""
     context = browser.new_context(viewport=VIEWPORTS["phone"])
     page = context.new_page()
     # The fonts are linked with ?v=<content version>, so the pattern takes a query too.
@@ -456,15 +457,15 @@ def test_the_signup_moves_nothing_on_a_phone(browser, server_url, path, form_id)
     page.wait_for_load_state("load")
     shifts = page.evaluate(LAYOUT_SHIFTS)
     box = page.locator(f"#{form_id}").bounding_box()
-    agenda = page.locator("#agenda").bounding_box() if form_id == "meeting-signup" else None
+    about = page.locator("#about").bounding_box() if path.startswith("/meetings/") else None
     field = page.locator(f"#{form_id}").get_by_label("Get the week ahead by email")
     named = field.count() == 1 and field.get_attribute("id") == f"{form_id}-email"
     context.close()
     assert not shifts, f"{path}: layout shifts {shifts}"
     assert box and box["width"] <= VIEWPORTS["phone"]["width"]
     assert named
-    if agenda:
-        assert box["y"] > agenda["y"]
+    if about:
+        assert box["y"] > about["y"]
 
 
 def test_the_signup_works_without_javascript(browser, server_url):
@@ -479,8 +480,8 @@ def test_the_signup_works_without_javascript(browser, server_url):
         route.fulfill(status=303, headers={"Location": server_url + "/digest/thanks/"})
     page.route("**/digest/subscribe", worker)
     page.goto(server_url + "/meetings/2026-08-25-city-council/")
-    page.fill("#meeting-signup-email", "reader@example.org")
-    page.click("#meeting-signup button[type=submit]")
+    page.fill("#footer-signup-email", "reader@example.org")
+    page.click("#footer-signup button[type=submit]")
     page.wait_for_url("**/digest/thanks/")
     heading = page.locator("h1").inner_text()
     context.close()

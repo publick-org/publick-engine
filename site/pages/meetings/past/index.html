@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import report_button, share_link %}
+{% from "macros.html" import share_link %}
 {% from "held.html" import held_meeting with context %}
 {# Every meeting held, newest first, by month, each with the decisions that matter from it and a link to the rest: the
    page for a reader who comes for a meeting. Decisions across meetings, by topic, are on the Decisions page (its own
@@ -98,7 +98,6 @@
   {% endif %}
   {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
   <p>{% trans council=meeting_links.governing_body %}Minutes come out after a board approves them, usually a few weeks after the meeting. Committee recommendations are listed separately. They become final only when the {{ council }} votes.{% endtrans %}</p>
-  <p>{{ report_button(report_link(page_url, "Past meetings page" if not past.year else "Past meetings page, " ~ past.year), _("Report an error in a decision")) }}</p>
 </div>
 {% endif %}
 {# Where the minutes come from: each source's note, from its own entry (meeting_sources.minutes_sources). #}

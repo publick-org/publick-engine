@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import report_button, outcome_word, topic_name, share_link %}
+{% from "macros.html" import outcome_word, topic_name, share_link %}
 {# What the City Council, boards, and committees decided, newest first, by month: each meeting's final decisions that
    matter (build_site.key_decisions), one row each, linking its meeting. The Past meetings page lists the meetings
    themselves; this page is for a reader who comes for a topic or a street, across meetings. It keeps the same months as
@@ -152,7 +152,6 @@
   {% endif %}
   {#- Translators: %(council)s is the town's governing body, such as "City Council". -#}
   <p>{% trans council=meeting_links.governing_body %}Each meeting's routine votes and its committee recommendations are on its own page: a recommendation becomes final only when the {{ council }} votes on it.{% endtrans %}</p>
-  <p>{{ report_button(report_link(page_url, "Decisions page" if not decisions.year else "Decisions page, " ~ decisions.year), _("Report an error in a decision")) }}</p>
 </div>
 {% endif %}
 {# Where the minutes come from: each source's note, from its own entry (meeting_sources.minutes_sources). #}

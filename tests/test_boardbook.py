@@ -264,8 +264,8 @@ def test_site_shows_the_districts_meetings(config, data_dir, tmp_path, monkeypat
     build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
     shown = {m["id"]: m for m in build_site.load_meetings(data, BUILT_AT.date())["all"]}
     page = (out / "meetings" / shown["boardbook-773033"]["slug"] / "index.html").read_text()
-    assert "Agenda posted on BoardBook" in page
-    assert "This meeting on the Bristol Public Schools meeting portal<" in page and "</a> (BoardBook)." in page
+    assert "Agenda on BoardBook (PDF)" in page
+    assert "Bristol Public Schools meeting portal<" in page[page.index('<h2 id="about">'):]
     past = (out / "meetings" / shown["boardbook-766802"]["slug"] / "index.html").read_text()
     assert "This site doesn't collect this board's minutes. They may be on the <a" in past
     about = (out / "about" / "index.html").read_text()

@@ -246,7 +246,7 @@ def test_site_says_where_the_minutes_come_from(springfield_site):
     assert "School Committee minutes:</strong> Springfield Public Schools, from the library of minutes" in about
     page = (springfield_site / "meetings" / "2026-09-10-school-committee" / "index.html").read_text()
     assert "Springfield Public Schools website" in page and "GetFile.ashx?key=9UzKDsC9" in page
-    assert "Minutes posted on the Springfield Public Schools website" in page
+    assert "Minutes on the Springfield Public Schools website (PDF)" in page
 
 
 # ---- Agendas from a second library (agendas_url) ---------------------------------------

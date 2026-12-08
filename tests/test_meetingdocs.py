@@ -258,7 +258,7 @@ def test_site_says_where_the_meetings_come_from(somerville_site):
     about = (somerville_site / "about" / "index.html").read_text()
     assert "School Committee meetings, agendas, and minutes:" in about and "events calendar" in about
     page = (somerville_site / "meetings" / "2026-10-19-school-committee" / "index.html").read_text()
-    assert "This meeting on the city&#39;s events calendar" in page or "This meeting on the city's events calendar" in page
+    assert "City events calendar<" in page
     assert "Minutes haven&#39;t been posted on the" in page or "Minutes haven't been posted on the" in page
     august = (somerville_site / "meetings" / "2026-08-31-school-committee" / "index.html").read_text()
     assert "cfMSuzjnEfM" in august

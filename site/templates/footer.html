@@ -1,0 +1,24 @@
+{# The site's footer, after the weekly digest's signup (base.html's footer_signup block): the site's name, what it is
+   in a sentence, and its links. How summaries are made, and the way to report an error, are under each page's "About
+   this page"; the date is in the strip at the top, and a source that's behind is said here (pipeline/freshness.py).
+   Its text keeps the footer's own colors, which pass on its light gray (site/color-pairs.toml). #}
+<p class="footer-brand">{{ site.name }}</p>
+{% set network = ('<a href="%s">%s</a>' | safe) % (site.network_url, site.network) if site.get("network_url") else site.get("network") %}
+<p>{% trans town=town.name %}An independent site, not affiliated with the City of {{ town }}.{% endtrans %}
+{%- if network %} {% trans url="/about/#reuse" %}Part of {{ network }}, free to <a href="{{ url }}">reuse with credit</a>.{% endtrans %}{% endif %}
+{%- if data_status | selectattr("stale") | list %} {% trans url="/about/#data-status" %}Some of this site's data is behind: see <a href="{{ url }}">Data status</a>.{% endtrans %}{% endif %}</p>
+{% if lang != "en" and versions %}
+{# On a page in another language: no person checks its translation. #}
+<p>{% trans url=versions[0].path %}This page was translated from English automatically with AI and may have errors. <a href="{{ url }}" hreflang="en">Read it in English</a>.{% endtrans %}</p>
+{% endif %}
+<ul class="footer-links">
+  <li><a href="/about/">{{ _("About") }}</a></li>
+  {# The For reporters page, where the town has it (pipeline/reporters.py). #}
+  {% if reporters_url %}
+  <li><a href="{{ reporters_url }}">{{ _("For reporters") }}</a></li>
+  {% endif %}
+  <li><a href="/about/accessibility/">{{ _("Accessibility") }}</a></li>
+  <li><a href="{{ site.repo_url }}">{{ _("Source code and data") }}</a></li>
+  {# The town's government's own website ([town] official_site). #}
+  <li><a href="{{ town.official_site }}">{{ _("City website") }}</a></li>
+</ul>

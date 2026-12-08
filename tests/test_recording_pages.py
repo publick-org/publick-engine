@@ -75,8 +75,8 @@ def test_before_the_minutes_the_recording_is_what_was_decided(built):
     assert '<p class="source-line">' not in page
     # How it was made, what isn't shown, and why there are no minutes: together, under "About this page", after it.
     about = page[page.index('<h2 id="about">'):]
-    assert "Checked against the transcript." in about and 'data-gap="not_posted"' in about
-    assert "Checked against the transcript." not in decided and page.count('class="report-link"') == 1
+    assert "machine transcript of the meeting's" in about and "and checked against them." in about and 'data-gap="not_posted"' in about
+    assert "checked against" not in decided and page.count('class="report-link"') == 1
     # Each decision a row: its outcome and the vote count it ends with beside it, then the decision without the count.
     assert re.search(r'<span class="outcome">Approved <span class="tally">10–0</span></span>\s*'
                      r'<span class="decision-text">A \$1.5 million supplemental appropriation for the Fire Department\.<', decided)
