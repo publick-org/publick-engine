@@ -1,0 +1,15 @@
+{# The home page's public hearings box, in "Coming up": each hearing that's still on (a cancelled or postponed one has
+   no "How to take part" for residents to use), its short date and time, and its summary line. hearings is the list
+   index.html shows here; its rows in the week's list below say "Public hearing" in place of that line, so no
+   meeting's text is on the page twice. #}
+{% from "macros.html" import unchecked_note %}
+{% if hearings %}
+<div class="notice">
+  <h3>{% trans count=hearings | length %}Public hearing: you can speak{% pluralize %}Public hearings: you can speak{% endtrans %}</h3>
+  <ul class="plain-list">
+    {% for m in hearings %}
+    <li><a href="{{ m.url }}">{{ m.body }}</a><span class="item-detail"><time datetime="{{ m.date }}">{{ m.date | date("short") }}</time>{% if m.start_time %} · {{ m.start_time | time }}{% endif %}</span>{% if m.preview_line %}<span class="item-detail">{{ m.preview_line }}</span>{% if unchecked_note(m.preview_checked) %}<span class="meeting-meta">{{ unchecked_note(m.preview_checked) }}</span>{% endif %}{% endif %}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}

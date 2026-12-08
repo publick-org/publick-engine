@@ -260,17 +260,16 @@ def check_line(line: str, form_id: str, lang: str = "en") -> None:
 
 
 def test_the_signup_is_where_readers_are(site_dir):
-    """Most readers never reach /digest/: the form is on the home page as one line, under the heading and again
-    in "Stay up to date", at the end of each meeting's page, and in the footer of the other pages."""
+    """Most readers never reach /digest/: the form is on the home page as one line, under the heading, once, at the
+    end of each meeting's page, and in the footer of the other pages."""
     home = (site_dir / "index.html").read_text()
-    top, end = lines(home)
+    [top] = lines(home)
     check_line(top, "home-signup")
-    check_line(end, "home-signup-end")
-    # The first under the heading, before the week's meetings and the street lookup; the second with the ways to
-    # keep up, which don't link the digest the form signs up for.
+    # Under the heading, before the week's meetings and the street lookup; "Other ways to follow" has links only,
+    # and not to the digest the form signs up for.
     assert home.index("<h1>") < home.index('id="home-signup"') < home.index('id="coming-up"') < home.index('id="home-street"')
     keep_up = home[home.index('id="keep-up"'):home.index("<footer")]
-    assert 'id="home-signup-end"' in keep_up and 'href="/feed.xml"' in keep_up and 'href="/digest/">' not in keep_up
+    assert "<form" not in keep_up and 'href="/feed.xml"' in keep_up and 'href="/digest/">' not in keep_up
     for meeting_page in sorted((site_dir / "meetings").glob("20*/index.html")):
         page = meeting_page.read_text()
         if 'http-equiv="refresh"' in page:

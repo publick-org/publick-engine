@@ -1,0 +1,31 @@
+{# The home page's "Find what affects you": the street lookup, then the site's search. The lookup's line says what it
+   finds: every agenda a street has been on where agendas are searched, and the email alerts only where its pages have
+   the follow form (alerts: [alerts] follow, on the English pages, worker/alerts.js); otherwise the sources it has
+   ("building permits and 311 requests"). A town without a street lookup (no street_sources) has the search alone,
+   under its own label. The search is for a town with meetings, as before. #}
+{% from "macros.html" import search_form %}
+{% set search = config.meetings is defined %}
+{% if street_sources or search %}
+<div class="section-head">
+  <h2 id="find">{{ _("Find what affects you") }}</h2>
+</div>
+{% if street_sources %}
+<form class="line-form" role="search" action="/streets/" method="get" aria-labelledby="home-street-label">
+  <div class="line-row">
+    <label id="home-street-label" for="home-street">{{ _("Your street") }}</label>
+    <div class="search-row">
+      <input id="home-street" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="{{ _('Street or address') }}" aria-describedby="home-street-note">
+      <button class="button button-primary" type="submit">{{ _("Look up") }}</button>
+    </div>
+  </div>
+  <p class="small" id="home-street-note">
+  {%- if meeting_links.documents and alerts and lang == "en" %}{{ _("See every agenda your street has been on, and get an email when it comes up again.") }}
+  {%- elif meeting_links.documents %}{{ _("See every agenda your street has been on.") }}
+  {#- Translators: %(sources)s is what the street lookup has, such as "building permits and 311 requests". #}
+  {%- else %}{{ _("See the %(sources)s on your street.", sources=street_sources) }}{% endif %}</p>
+</form>
+{% endif %}
+{% if search %}
+{{ search_form("home-search", site.name, meeting_links.documents, label=_("Or search the whole site") if street_sources else none, note=not street_sources) }}
+{% endif %}
+{% endif %}
