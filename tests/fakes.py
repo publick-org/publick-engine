@@ -795,6 +795,7 @@ class FakePrivateBucket:
             raise self.Conflict(412)
         self.objects[Key] = Body
         self.puts.append(Key)
+        return {"ETag": self.etag(Body)}
 
     def delete_object(self, Bucket, Key):
         if Key in self.failing_deletes:

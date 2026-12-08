@@ -4,6 +4,7 @@ town's own folder (out of git) without the private store's keys, and in the priv
 bucket) with them."""
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import shutil
 import subprocess
@@ -718,6 +719,8 @@ def test_a_months_runs_are_merged_once_there_are_many(tmp_path, monkeypatch, pri
     """MERGE_AT runs' objects become one at the next run's open, and the month's lines and row don't change."""
     bucket = private(monkeypatch) if private_store else None
     monkeypatch.setattr(cost_log, "MERGE_AT", 3)
+    # Every earlier run closed: none was started in the last OPEN_HOURS.
+    monkeypatch.setattr(cost_log, "OPEN_HOURS", 0)
     config = with_minutes(tmp_path)
     store = cost_log.open_store(config, tmp_path)
     for i in range(3):
@@ -747,6 +750,8 @@ def test_a_merge_stopped_partway_keeps_the_months_order(tmp_path, monkeypatch, c
     same, when a delete fails partway through a merge."""
     bucket = private(monkeypatch)
     monkeypatch.setattr(cost_log, "MERGE_AT", 3)
+    # Every earlier run closed: none was started in the last OPEN_HOURS.
+    monkeypatch.setattr(cost_log, "OPEN_HOURS", 0)
     config = with_minutes(tmp_path)
     store = cost_log.open_store(config, tmp_path)
     for key, doc, cost in (("a", "D", 1.0), ("b", "X", 5.0), ("c", "D", 2.0)):
@@ -760,3 +765,126 @@ def test_a_merge_stopped_partway_keeps_the_months_order(tmp_path, monkeypatch, c
     assert "weren't merged" in capsys.readouterr().out
     assert cost_log.totals(cost_log.read_month(store, MONTH)) == row == {
         "cost": 7.0, "documents": 2, "replaced_cost": 1.0}
+
+
+# Two runs of a town with its log open at once (a recordings run beside the daily one).
+
+@pytest.mark.parametrize("private_store", [False, True])
+def test_two_runs_of_a_town_at_once_both_count_in_the_ledger_and_the_total(tmp_path, monkeypatch, private_store):
+    bucket = private(monkeypatch) if private_store else None
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    daily, recordings = cost_log.Log(store, MONTH), cost_log.Log(store, MONTH)
+    daily.add("summary", "s-1", 0.25, doc="doc-1")
+    recordings.add("recording", "g-1", 0.5, doc="youtube-a")
+    daily.add("summary", "s-2", 0.25, doc="doc-2")
+    # The last writer's row has the other's lines too.
+    ledger = stored_ledger(bucket, config) if bucket else json.loads((tmp_path / summarize.LEDGER).read_text())
+    assert ledger[MONTH]["cost"] == 0.5 and ledger[MONTH]["recording_cost"] == 0.5
+    recordings.add("recording", "g-2", 0.5, doc="youtube-a")
+    daily.close()
+    recordings.close()
+    ledger = stored_ledger(bucket, config) if bucket else json.loads((tmp_path / summarize.LEDGER).read_text())
+    assert cost_log.month_cost(ledger[MONTH]) == 1.5
+    if bucket:
+        total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
+        assert total["towns"][cost_log.town_prefix(config)] == 1.5
+
+
+def test_a_ledger_written_by_another_run_between_its_read_and_write_is_read_again(tmp_path, monkeypatch):
+    bucket = private(monkeypatch)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    daily, recordings = cost_log.Log(store, MONTH), cost_log.Log(store, MONTH)
+    daily.add("summary", "s-1", 0.25, doc="doc-1")
+    # The recordings run's line lands, and its ledger is written, after the daily run read the ledger.
+    bucket.before_put = lambda: recordings.add("recording", "g-1", 0.5, doc="youtube-a")
+    daily.add("summary", "s-2", 0.25, doc="doc-2")
+    assert cost_log.month_cost(stored_ledger(bucket, config)[MONTH]) == 1.0
+
+
+def test_a_merge_leaves_out_runs_that_may_still_be_open(tmp_path, monkeypatch):
+    bucket = private(monkeypatch)
+    monkeypatch.setattr(cost_log, "MERGE_AT", 3)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    old = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    for i in range(3):
+        name = cost_log.run_name(old + timedelta(hours=i))
+        store.put(MONTH, name, cost_log.lines_text([{"kind": "summary", "key": f"old-{i}", "doc": "d", "cost": 0.1}]))
+    # A run still open, started an hour ago: its object is written again after the merge.
+    live = cost_log.Log(store, MONTH)
+    live.add("summary", "live-1", 0.2, doc="e")
+    cost_log.Log(store, MONTH)
+    names = [name for name, _ in store.named_logs(MONTH)]
+    assert live.name in names and sum(n.endswith(cost_log.MERGED) for n in names) == 1
+    live.add("summary", "live-2", 0.2, doc="f")
+    live.close()
+    assert {e["key"] for e in cost_log.read_month(store, MONTH)} == {"old-0", "old-1", "old-2", "live-1", "live-2"}
+    assert any(key.endswith(cost_log.MERGED + ".jsonl") for key in bucket.objects)
+
+
+def test_a_run_that_logged_nothing_doesnt_take_the_total_back_at_its_close(tmp_path, monkeypatch):
+    bucket = private(monkeypatch)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    idle, daily = cost_log.Log(store, MONTH), cost_log.Log(store, MONTH)
+    daily.add("summary", "s-1", 0.25, doc="doc-1")
+    daily.close()
+    idle.close()
+    total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
+    assert total["towns"][cost_log.town_prefix(config)] == 0.25 and stored_ledger(bucket, config)[MONTH]["cost"] == 0.25
+
+
+def test_another_runs_open_copy_on_the_machine_is_left_to_it_and_a_vanished_one_is_skipped(tmp_path, monkeypatch):
+    bucket = private(monkeypatch)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    live = cost_log.Log(store, MONTH)
+    live.add("summary", "live-1", 0.2, doc="e")
+    puts = len(bucket.puts)
+    cost_log.Log(store, MONTH)
+    # Its copy isn't uploaded by the other run, nor deleted.
+    assert live.copy.exists() and f"{prefix(config)}{MONTH}/{live.name}.jsonl" not in bucket.puts[puts:]
+    live.add("summary", "live-2", 0.2, doc="f")
+    live.close()
+    assert {e["key"] for e in cost_log.read_month(store, MONTH)} == {"live-1", "live-2"}
+    # A copy listed and gone before it's read (its run closed meanwhile) is passed over.
+    gone = tmp_path / "costs" / "pending" / MONTH / "20260901T000000.000000Z-gone.jsonl"
+    monkeypatch.setattr(store, "leftovers", lambda: [(MONTH, gone.stem, gone)])
+    cost_log.Log(store, MONTH)
+
+
+def test_a_log_open_half_of_open_hours_goes_on_in_a_new_object(tmp_path, monkeypatch):
+    private(monkeypatch)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    log = cost_log.Log(store, MONTH)
+    log.add("summary", "a", 0.1, doc="d")
+    first = log.name
+    log.name = cost_log.run_name(datetime.now(timezone.utc) - timedelta(hours=cost_log.OPEN_HOURS))
+    log.copy.rename(store.copy(MONTH, log.name))
+    log.copy = store.copy(MONTH, log.name)
+    log.add("summary", "b", 0.1, doc="e")
+    log.close()
+    assert log.name not in (first,) and {e["key"] for e in cost_log.read_month(store, MONTH)} == {"a", "b"}
+    assert not cost_log.lock_file(log.copy).exists()
+
+
+def test_a_save_reads_the_month_again_only_when_another_run_wrote_the_ledger(tmp_path, monkeypatch):
+    bucket = private(monkeypatch)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    log = cost_log.Log(store, MONTH)
+    log.add("summary", "a", 0.1, doc="d")
+    reads = []
+    real = bucket.get_object
+    bucket.get_object = lambda **kw: reads.append(kw["Key"]) or real(**kw)
+    log.add("summary", "b", 0.1, doc="e")
+    # The ledger alone: no run wrote it since this one did.
+    assert [k for k in reads if k.endswith(".jsonl")] == []
+    other = cost_log.Log(store, MONTH)
+    other.add("recording", "g", 0.5, doc="y")
+    reads.clear()
+    log.add("summary", "c", 0.1, doc="f")
+    assert [k for k in reads if k.endswith(".jsonl")] and cost_log.month_cost(stored_ledger(bucket, config)[MONTH]) == 0.8
