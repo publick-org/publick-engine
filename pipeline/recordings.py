@@ -271,6 +271,47 @@ def short_names(name: str, bodies: list[list[str]]) -> list[str]:
     return [name] + [" ".join(own[len(b):]) for b in bodies if len(own) > len(b) and own[:len(b)] == b]
 
 
+def after_bodies(title: str, bodies: list[list[str]], town: list[str], day: str = "",
+                 meetings: dict | None = None) -> list[list[str]]:
+    """What a title says after a council's name, where that name comes first (after only the town's name,
+    the date and the kind of meeting, own_lead()): "Springfield City Council | Public Safety 11/12/26" says
+    "Public Safety 11/12/26" after the City Council's name, the council's committee titled under the
+    council's. Only a council's (COUNCIL), whose committees are listed by their own names; and not on a day
+    the council meets itself, nor where what follows joins another body to it ("City Council and School
+    Committee", "City Council & School Committee", a "joint" meeting), nor where the kind of meeting comes
+    first ("City Council November 16, 2026 Regular Meeting - Finance Committee Report"): the title is then
+    the council's own."""
+    # "&" and "+" join bodies; a slash does only between words, not in a date ("11/17/26").
+    title_words = words(re.sub(r"[&+]|(?<!\d)/|/(?!\d)", " and ", title or ""))
+    meets = {" ".join(words(n)) for m in (meetings or {}).values()
+             if m["date"] == day and m.get("status") != "cancelled" for n in [m["body"], *m.get("body_names", [])]}
+    out = []
+    for body in bodies:
+        n = len(body)
+        if COUNCIL not in body or " ".join(body) in meets:
+            continue
+        start = next((i for i in range(len(title_words) - n) if title_words[i:i + n] == body), None)
+        if start is None or not own_lead(title_words[:start], town):
+            continue
+        rest = title_words[start + n:]
+        lead = next((i for i, w in enumerate(rest) if not (NUMBER.fullmatch(w) or w in LEAD)), len(rest))
+        if (lead == len(rest) or rest[lead] in JOINING or set(rest[:lead]) & (SITTING_KIND | JOINING)
+                or "joint" in rest):
+            continue
+        out.append(rest)
+    return out
+
+
+# The kind of body whose committees a title can name after it: a city or town council's.
+COUNCIL = "council"
+# Words that, right after a body's name in a title, join another body to it: a joint meeting's.
+JOINING = frozenset("and with joint".split())
+# Words that, after a body's name (and its date), say the title is that body's own meeting: what the rest
+# names is on its agenda ("City Council Meeting: Finance Committee Report").
+SITTING_KIND = frozenset("meeting meetings mtg regular reg special rescheduled emergency annual workshop session "
+                         "hearing hearings".split())
+
+
 def board_from_listings(title: str, day: str, meetings: dict, town: str = "") -> str | None:
     """The board of the meeting listed on day whose name the title gives (body or body_names, or what
     follows another listed body's name it starts with), the fullest name first ("School Committee of the
@@ -278,9 +319,28 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     town is the town's name, which a board's name can have and its recordings' titles leave out ("Derry
     School Board", "School Board Meeting"). A title that names no kind of body can name a board without
     its last word, if it names nothing else (name_score(), bare): "Gloucester Budget & Finance Meeting"
-    for the "City Council Budget & Finance Committee"."""
+    for the "City Council Budget & Finance Committee". Where the whole title names no board listed that
+    day, what it says after another listed body's name it starts with can (after_bodies()): "Springfield
+    City Council | Public Safety Committee 11/17/26" for the "Public Safety Committee", listed by its own
+    name."""
     title_words, town_words = words(title), words(town)
     bodies = [words(b) for b in {n for m in meetings.values() for n in [m["body"], *m.get("body_names", [])]}]
+    scored = scores(title_words, day, meetings, town_words, bodies)
+    if not scored:
+        scored = [s for rest in after_bodies(title, bodies, town_words, day, meetings)
+                  for s in scores(rest, day, meetings, town_words, bodies)]
+    if not scored:
+        return None
+    top = max(score for score, _ in scored)
+    boards = {body for score, body in scored if score == top}
+    first = next(iter(boards))
+    return first if all(same_board(first, b) for b in boards) else None
+
+
+def scores(title_words: list[str], day: str, meetings: dict, town_words: list[str],
+           bodies: list[list[str]]) -> list[tuple[int, str]]:
+    """Each board listed on day whose name the title's words give, with how many of its words they have
+    (name_score()): by its full name, or else without its kind (bare)."""
     scored = []
     for m in meetings.values():
         if m["date"] != day or m.get("status") == "cancelled":
@@ -293,12 +353,7 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
                         if s is not None), default=None)
         if best is not None:
             scored.append((best, m["body"]))
-    if not scored:
-        return None
-    top = max(score for score, _ in scored)
-    boards = {body for score, body in scored if score == top}
-    first = next(iter(boards))
-    return first if all(same_board(first, b) for b in boards) else None
+    return scored
 
 
 # A town's Town Meeting, whose sessions a [recording_meetings] table makes from their recordings
@@ -460,10 +515,17 @@ def chosen(group: list[dict]) -> list[dict]:
     """Of one meeting's recordings, those its transcript is made from: the one it was transcribed from, or
     else its first one found that can be read, one whose transcript is read (reads_transcript()) before one
     whose transcript is made, and not a backup platform's (BACKUP) unless no other has it; and where that's
-    one part of several ("Part 2"), every part from the same source, in order."""
-    group = sorted(group, key=lambda r: (r.get("found_at", ""), r["id"]))
+    one part of several ("Part 2"), every part from the same source, in order. One its platform has had no
+    audio for yet (not_ready_since: a live stream yet to run, or deleted before it did) comes after one it
+    has, so a stream scheduled and never used doesn't keep its meeting's upload waiting; and so do the parts
+    of a source one of whose parts has none."""
+    waiting = {r.get("source") for r in group if "not_ready_since" in r and r.get("part")}
+    group = sorted(group, key=lambda r: ("not_ready_since" in r or bool(r.get("part")) and r.get("source") in waiting,
+                                         r.get("found_at", ""), r["id"]))
     readable = [r for r in group if r.get("transcript") or usable(r)]
-    done = [r for r in readable if r.get("transcript")]
+    # The one transcribed for this meeting first: one matched to it again later (its title renamed) after it.
+    done = sorted((r for r in readable if r.get("transcript")),
+                  key=lambda r: (r.get("matched_at") or r.get("found_at", ""), r["id"]))
     own = sorted((r for r in readable if r["platform"] not in BACKUP), key=lambda r: not reads_transcript(r["platform"]))
     first = (done or own or readable or [None])[0]
     if first is None:

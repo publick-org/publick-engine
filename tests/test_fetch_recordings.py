@@ -694,3 +694,149 @@ def test_youtube_videos_linked_from_every_boards_meetings(config, data_dir, monk
     fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
     assert {k: (v["meeting"], v["board"]) for k, v in recordings.load(data_dir).items()} == {
         "youtube-council1027": ("ac-1", "City Council"), "youtube-school1026": ("ac-3", "School Committee")}
+
+
+@pytest.mark.parametrize("title,board", [
+    # Springfield's channel titles the City Council's committees under the council's name, and the city lists
+    # them by their own.
+    ("Springfield City Council | Public Safety Committee 11/17/26", "Public Safety Committee"),
+    ("Springfield City Council┃ Public Safety 11/17/26", "Public Safety Committee"),
+    ("Springfield City Council | Audit Subcommittee 11/17/26", "Audit Subcommittee"),
+    # A joint meeting's title names two bodies: neither alone.
+    ("Springfield City Council and Public Safety Committee 11/17/26", None),
+    ("Springfield City Council & Public Safety Committee 11/17/26", None),
+    ("Springfield City Council with the Audit Subcommittee 11/17/26", None),
+    # A date written with slashes right after the council's name.
+    ("Springfield City Council 11/17/26 Public Safety Committee", "Public Safety Committee"),
+    # Another place's council comes first: not the town's.
+    ("Chicopee City Council | Public Safety Committee 11/17/26", None),
+    # What follows the council's name must name a board listed that day.
+    ("Springfield City Council | Ordinance Committee 11/17/26", None),
+])
+def test_a_committee_titled_under_its_council(title, board):
+    meetings = listed_meetings(("a", "City Council", "2026-11-16"), ("b", "Public Safety Committee", "2026-11-17"),
+                               ("c", "Audit Subcommittee", "2026-11-17"), ("d", "Ordinance Committee", "2026-11-18"))
+    assert recordings.board_from_listings(title, "2026-11-17", meetings, "Springfield") == board
+
+
+def test_a_council_meeting_title_naming_a_committee_is_the_councils():
+    """What follows another body's name is read only when the whole title names no board listed that day,
+    and not when it starts with the kind of meeting: the title is then that body's own meeting."""
+    meetings = listed_meetings(("a", "City Council", "2026-11-16"), ("b", "Finance Committee", "2026-11-16"))
+    assert recordings.board_from_listings("Springfield City Council 11/16/2026 Public Speak Out & Regular Meeting",
+                                          "2026-11-16", meetings, "Springfield") == "City Council"
+    for title in ("City Council Meeting: Finance Committee Report 11/16/26",
+                  "City Council 11-16-26 Special Meeting - Finance Committee Budget",
+                  "City Council November 16, 2026 Regular Meeting - Finance Committee Report",
+                  "City Council - Monday Special Meeting: Finance Committee Report 11-16-26",
+                  # The council meets that day: a title naming it and a committee is its meeting's.
+                  "City Council | Finance Committee Report and Votes 11/16/26"):
+        assert recordings.board_from_listings(title, "2026-11-16", meetings, "Springfield") is None, title
+    # A committee whose title names it bare, on a day the council meets too, is taken for the council's: as before.
+    assert recordings.board_from_listings("Springfield City Council | Finance 11/16/26", "2026-11-16", meetings,
+                                          "Springfield") == "City Council"
+
+
+def test_only_a_councils_committees_are_read_past_its_name():
+    """Not another body's name ("School Committee | Finance Subcommittee" isn't the council's Finance
+    Subcommittee), nor a joint meeting's."""
+    meetings = listed_meetings(("a", "Finance Subcommittee", "2026-11-17"), ("b", "School Committee", "2026-11-10"),
+                               ("c", "Planning Board", "2026-11-10"), ("d", "Conservation Commission", "2026-11-17"),
+                               ("e", "City Council", "2026-11-10"))
+    for title in ("Springfield School Committee | Finance Subcommittee 11/17/26",
+                  "Planning Board | Conservation Commission Joint Site Walk 11/17/26",
+                  "City Council | Conservation Commission Joint Site Walk 11/17/26"):
+        assert recordings.board_from_listings(title, "2026-11-17", meetings, "Springfield") is None, title
+
+
+def test_a_stream_renamed_once_it_ran_is_matched_again(config, data_dir, monkeypatch):
+    """A live stream scheduled under the last meeting's title, and renamed for its own once it ran, goes to
+    the meeting its title now gives, with its transcript; one matched through its listing stays."""
+    stale = {**found("1", "School Committee", "2026-10-26"), "title": "School Committee 10/26/2026"}
+    use(monkeypatch, FakePlatform([stale]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    store = recordings.load(data_dir)
+    assert store["fake-1"]["meeting"] == "ac-3"
+    store["fake-1"]["transcript"] = {"file": "fake-1.txt", "sha256": "x", "bytes": 10, "words": 2, "seconds": 3600,
+                                     "transcribed_at": NOW.isoformat(timespec="seconds")}
+    recordings.save(data_dir, store)
+    use(monkeypatch, FakePlatform([{**stale, "board": "City Council", "date": "2026-10-27",
+                                    "title": "City Council 10/27/2026"}]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    recording = recordings.load(data_dir)["fake-1"]
+    assert recording["meeting"] == "ac-1" and recording["transcript"]["sha256"] == "x"
+    assert status["recordings_matched"] == 1
+
+
+def test_a_recording_matched_through_its_listing_stays_matched(config, data_dir, monkeypatch):
+    linked = {**found("1", "City Council", "2026-10-27"), "listing": "ac-3"}
+    use(monkeypatch, FakePlatform([linked]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert recordings.load(data_dir)["fake-1"]["meeting"] == "ac-3"
+
+
+def test_a_meeting_waiting_on_one_recording_is_transcribed_from_another_ready(config, data_dir, monkeypatch):
+    """A stream scheduled and never used (deleted before it ran) waits for ever; the meeting's upload, found
+    after it, is transcribed instead."""
+    stream = {**found("1", "City Council", "2026-10-27", seconds=None), "platform": "youtube"}
+    upload = {**found("2", "City Council", "2026-10-27"), "platform": "youtube"}
+
+    class Platform(FakeTranscribingPlatform):
+        def transcript(self, client, source, recording, storage=None, today=None):
+            return None if recording["id"] == "fake-1" else ("[0:00:05] Said.\n", {"model": "gemini-x"})
+
+    use(monkeypatch, Platform([stream]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("no Whisper"))
+    assert status["not_ready"] == ["fake-1"]
+    assert recordings.load(data_dir)["fake-1"]["not_ready_since"] == NOW.isoformat(timespec="seconds")
+    use(monkeypatch, Platform([stream, upload]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("no Whisper"))
+    assert status["transcribed"] == ["fake-2"] and status["not_ready"] == []
+    store = recordings.load(data_dir)
+    assert "not_ready_since" not in store["fake-2"]
+    # Once transcribed from the upload, the meeting keeps it, whatever comes of the stream.
+    assert recordings.chosen([store["fake-1"], store["fake-2"]]) == [store["fake-2"]]
+
+
+def test_a_recording_waiting_on_its_transcriber_keeps_its_place(config, data_dir, monkeypatch):
+    """One whose platform has its audio (a length), but whose transcriber is unavailable for now (Gemini's
+    day used up), isn't marked: a clip found later isn't chosen over it. Once a marked stream has a length,
+    its mark goes."""
+    use(monkeypatch, FakeTranscribingPlatform([{**found("1", "City Council", "2026-10-27"), "platform": "youtube"}],
+                                              ready=False))
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("no Whisper"))
+    assert "not_ready_since" not in recordings.load(data_dir)["fake-1"]
+    stream = {**found("2", "School Committee", "2026-10-26", seconds=None), "platform": "youtube"}
+    use(monkeypatch, FakeTranscribingPlatform([stream], ready=False))
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("no Whisper"))
+    assert "not_ready_since" in recordings.load(data_dir)["fake-2"]
+    use(monkeypatch, FakeTranscribingPlatform([{**stream, "seconds": 3600}], ready=False))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert "not_ready_since" not in recordings.load(data_dir)["fake-2"]
+
+
+def test_a_match_whose_board_no_longer_reads_is_kept(config, data_dir, monkeypatch):
+    """A recording matched to a meeting through a name its listing has since dropped (body_names), on the
+    same day, keeps its match: it's matched again only where its title gives another day, or another meeting."""
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    use(monkeypatch, FakePlatform([found("1", "Town Council", "2026-10-27")]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert recordings.load(data_dir)["fake-1"]["meeting"] == "ac-1"
+
+
+def test_a_meeting_keeps_its_transcript_when_another_is_matched_to_it():
+    own = {"id": "youtube-2", "platform": "youtube", "found_at": "2026-10-28T06:00", "matched_at": "2026-10-28T06:00",
+           "source": 1, "transcript": {"sha256": "b"}}
+    moved = {"id": "youtube-1", "platform": "youtube", "found_at": "2026-10-20T06:00", "matched_at": "2026-10-29T06:00",
+             "source": 1, "transcript": {"sha256": "a"}}
+    assert recordings.chosen([moved, own]) == [own]
+
+
+def test_parts_of_a_source_with_a_part_never_ready_come_after_a_whole_recording():
+    part1 = {"id": "youtube-1", "platform": "youtube", "found_at": "2026-10-27T06:00", "source": 1, "part": 1,
+             "not_ready_since": "2026-10-27T06:00"}
+    part2 = {"id": "youtube-2", "platform": "youtube", "found_at": "2026-10-27T06:00", "source": 1, "part": 2}
+    whole = {"id": "youtube-3", "platform": "youtube", "found_at": "2026-10-28T06:00", "source": 2}
+    assert recordings.chosen([part1, part2, whole]) == [whole]
