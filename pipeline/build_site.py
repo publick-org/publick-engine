@@ -906,7 +906,7 @@ def matching_meetings(meetings: list[dict], entry: dict) -> list[dict]:
 SUMMARY_FIXES = ("replaces", "remove_decision", "add_decision")
 LISTING_FIXES = ("doubtful", "start_time")
 # A summary's text, and its lists of entries, where the words a correction replaces are looked for.
-SUMMARY_TEXTS = ("headline", "summary")
+SUMMARY_TEXTS = ("headline", "short_headline", "summary")
 SUMMARY_LISTS = ("decisions", "items", "discussion", "decision_titles")
 # Lists kept beside a summary's decisions, one entry each, which follow them when one is taken off or added.
 BESIDE_DECISIONS = ("decision_titles", "decision_main", "decision_topics", "decision_pages", "decision_outcomes",

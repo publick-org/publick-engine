@@ -71,6 +71,14 @@ def test_a_decision_the_headline_isnt_about_isnt_its_line():
     assert row_line.line(meeting("recording", headline=headline, decided=decided))[0] == \
         "Approved Reservoir Point at 195 Mill Street"
     assert row_line.line(meeting("recording", headline=headline, decided=decided[:1])) == (headline, False, "headline")
+    # One word in common isn't enough; nor is a decision marked routine.
+    headline = "Approved the school budget of $98 million after a long public hearing on class sizes and staffing."
+    assert row_line.line(meeting(headline=headline, decided=[decision("x", "approved", "Budget transfer to DPW")]))[2] \
+        == "headline"
+    routine = [decision("x", "approved", "School budget of $98 million", main=False)]
+    assert row_line.line(meeting(headline=headline, decided=routine))[2] == "headline"
+    assert row_line.line(meeting(headline=headline, decided=routine[:0] + [
+        decision("x", "approved", "School budget of $98 million")]))[0] == "Approved school budget of $98 million"
 
 
 def test_a_short_headline_over_the_length_is_shortened_without_a_decision_title():
@@ -171,10 +179,10 @@ def test_the_short_headline_is_translated_where_a_summary_has_one():
 
 
 def test_the_digest_doesnt_repeat_a_decision_as_its_line():
-    """A row line made from the first main decision isn't the digest's line for "What was decided" (the decision is a
-    row there); a short headline that reports a decision is."""
+    """A row line made from a decision isn't the digest's line for "What was decided" (the decision is a row there):
+    the headline is; a short headline that reports a decision is."""
     assert digest.decided_line({"row_line": "Approved pier repairs", "row_from": "decision",
-                                "preview_line": "Approved pier repairs, and more."}) is None
+                                "preview_line": "Approved pier repairs, and more."}) == "Approved pier repairs, and more."
     assert digest.decided_line({"row_line": "Approved pier repairs", "row_from": "short",
                                 "preview_line": "Approved pier repairs, and more."}) == "Approved pier repairs"
 
@@ -216,3 +224,13 @@ def test_the_sets_main_matters_find_a_headline_that_leads_with_them():
     t = evaluate_short_headlines.totals([{"short_headline": g} for g in (graded, dropped, over)])
     assert (t["graded"], t["fit"], t["main_written"], t["main_led"]) == (3, 2, 2, 1)
     assert f"2 within {ROW_CHARS} characters" in evaluate_short_headlines.total_line(t)
+
+
+def test_a_correction_reaches_the_short_headline():
+    """A correction's words ([[meetings.corrections]] replaces) are replaced in the short headline too, so the row
+    isn't left with what the headline was corrected from."""
+    record = {"headline": "Recommended $795,000 for the Magnolia Reserve.", "short_headline": "Recommended $795,000 for "
+              "Magnolia Reserve", "summary": ""}
+    out, found = build_site.replace_words(record, "$795,000", "$759,000", "#corrections")
+    assert found == 2
+    assert out["short_headline"] == "Recommended $759,000 for Magnolia Reserve"

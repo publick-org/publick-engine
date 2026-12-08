@@ -164,10 +164,9 @@ DECIDED_WORDS = re.compile(
 
 def decided_line(m: dict) -> str | None:
     """A meeting's line (its row's, pipeline/row_line.py) where it reports what was decided (DECIDED_WORDS), for "What
-    was decided"; else None, as for a line made from its first main decision, which is listed as a row."""
-    if m.get("row_from") == "decision":
-        return None
-    line = m.get("row_line", m.get("preview_line"))
+    was decided"; else None. Where the row's line is made from one of its decisions, which "What was decided" lists as a
+    row, the headline instead."""
+    line = m.get("preview_line") if m.get("row_from") == "decision" else m.get("row_line", m.get("preview_line"))
     return line if line and DECIDED_WORDS.search(line) else None
 
 

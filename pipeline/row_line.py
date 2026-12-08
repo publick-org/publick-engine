@@ -44,21 +44,22 @@ OUTCOME_VERBS = {**digest.OUTCOME_VERBS, "recommended": "Recommended"}
 def decision_line(meeting: dict, headline: str) -> str | None:
     """The decision the headline leads with, as a shorter headline: its outcome's verb and its title ("Approved
     $200,000 for soil cleanup at 448 High Street"), for a row in English. The decision is the one, of those the meeting
-    decided or recommended, with a title shown and an outcome with a verb (OUTCOME_VERBS), that shares the most of
-    the headline's first clause's words and numbers, then of the whole headline's (factcheck.subject_words()), at
-    least two of them: none where no decision does, rather than one the headline isn't about."""
+    decided or recommended, not marked routine, with a title shown and an outcome with a verb (OUTCOME_VERBS), that
+    shares the most of the headline's first clause's words and numbers, then of the whole headline's
+    (factcheck.subject_words()), at least two of the whole headline's: none where no decision does, rather than one
+    the headline isn't about."""
     if i18n.language() != "en":
         return None
     decisions = meeting.get("decisions") or {}
     whole = factcheck.subject_words(headline)
     first = factcheck.subject_words(factcheck.CLAUSES.split(headline, 1)[0])
-    best, score = None, (0, 1)
+    best, score = None, (0, 0)
     for d in [*decisions.get("decided", []), *decisions.get("recommended", [])]:
         outcome, title = getattr(d, "outcome", None), getattr(d, "title", None)
-        if outcome not in OUTCOME_VERBS or not title:
+        if outcome not in OUTCOME_VERBS or not title or getattr(d, "main", None) is False:
             continue
         words = factcheck.subject_words(f"{title} {d}")
-        if (found := (len(first & words), len(whole & words))) > score:
+        if (found := (len(first & words), len(whole & words))) > score and found[1] >= 2:
             best, score = d, found
     if best is None:
         return None
