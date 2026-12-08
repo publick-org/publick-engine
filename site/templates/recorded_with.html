@@ -1,0 +1,12 @@
+{# A meeting recorded with another of the same day (recordings.recorded_with()): its listing links the recording
+   matched to that one, as a council's committees link the council's recording of the night they met as it. The
+   recording is summarized once, for that meeting, so this one's page says so in one quiet line under "About this
+   page", linking that meeting's page, instead of saying no recording was found. Plain muted text, in no town
+   color. other: the meeting it was recorded with. #}
+{% macro recorded_with(other) -%}
+<p class="source-note recorded-with">
+{#- Translators: %(board)s is another meeting's board, such as "Legislative Council", and %(date)s its date, such as "Dec 1"; this meeting was recorded in the same recording as that one. -#}
+{% set link %}<a href="{{ other.url }}">{% trans board=other.body, date=other.date | date("mon_day") %}the {{ board }} meeting of {{ date }}{% endtrans %}</a>{% endset %}
+{#- Translators: %(meeting)s is a link to the other meeting, such as "the Legislative Council meeting of Dec 1". -#}
+{% trans meeting=link %}Recorded with {{ meeting }}.{% endtrans %}</p>
+{%- endmacro %}

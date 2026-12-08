@@ -136,7 +136,8 @@ def coverage(config: dict, data_dir: Path, today: date | None = None, days: int 
     seen = set()
     # A board's meetings one day are counted once: by the one its recordings are matched to, where one is
     # (the main meeting of a sitting, recordings.sitting()).
-    for m in sorted(meetings.values(), key=lambda m: (m["date"], m["body"], not grouped.get(m["id"]), m["id"])):
+    for m in sorted(meetings.values(), key=lambda m: (m["date"], m["body"],
+                                                      not (grouped.get(m["id"]) or m.get("recorded_with")), m["id"])):
         if not since <= m["date"] <= until or m.get("status") == "cancelled" or not m.get("listed", True):
             continue
         if not is_main(m, boards):
@@ -145,12 +146,15 @@ def coverage(config: dict, data_dir: Path, today: date | None = None, days: int 
         if key in seen:
             continue
         seen.add(key)
-        group = grouped.get(m["id"], [])
+        # A meeting recorded with another that day (recordings.recorded_with()) is where that one is: its
+        # recording, summarized once, for that meeting.
+        source = meetings.get(m.get("recorded_with") or "", m)
+        group = grouped.get(source["id"], [])
         unmatched = [r for r in loose if r.get("date") == m["date"]
                      and any(recordings.same_board(r.get("board", ""), n) for n in names(m))]
         watched = watched_boards is None or any(recordings.same_board(b, n) for b in watched_boards
                                                 for n in names(m))
-        reached, detail = step(m, group, unmatched, watched, reads, recording_summary(data_dir, m))
+        reached, detail = step(m, group, unmatched, watched, reads, recording_summary(data_dir, source))
         out["held"] += 1
         counts[reached] += 1
         if reached == "summarized":

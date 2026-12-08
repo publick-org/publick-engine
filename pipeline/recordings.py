@@ -72,6 +72,7 @@ import importlib
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pipeline import dates
 from pipeline.files import write_atomic
@@ -651,12 +652,60 @@ def transcript_doc(parts: list[dict]) -> dict:
                if len(parts) > 1 else {})}
 
 
+def linked_keys(meeting: dict) -> set[tuple]:
+    """The recordings a meeting's own listing links, as keys shared with the recordings that are them
+    (recording_keys()): a Zoom share by its address's path, a YouTube video by its id and start."""
+    keys = set()
+    if meeting.get("zoom_url"):
+        keys.add(("zoom", urlsplit(meeting["zoom_url"]).path))
+    if meeting.get("video_id"):
+        keys.add(("youtube", meeting["video_id"], meeting.get("video_start") or 0))
+    return keys
+
+
+def recording_keys(recording: dict) -> set[tuple]:
+    if recording.get("platform") == "zoom" and recording.get("url"):
+        return {("zoom", urlsplit(recording["url"]).path)}
+    if recording.get("platform") == "youtube" and recording.get("video_id"):
+        return {("youtube", recording["video_id"], recording.get("video_start") or 0)}
+    return set()
+
+
+def recorded_with(meetings: dict, store: dict, moved: dict | None = None) -> dict[str, str]:
+    """Each meeting with no recording of its own whose listing links a recording matched to another meeting
+    of the same day (a council's committees, which met as the council did that night and link its
+    recording), by id, and that meeting's id. The recording is transcribed and summarized once, for the
+    meeting it's matched to; the other's page says it was recorded with that one, and it isn't counted as
+    unrecorded (pipeline/recording_line.py, coverage.py, recording_share.py)."""
+    grouped = by_meeting(store, meetings, moved)
+    matched = {}
+    for meeting_id, group in grouped.items():
+        for r in group:
+            for key in recording_keys(r):
+                matched.setdefault(key, meeting_id)
+    from pipeline.absences import NOT_HELD
+    out = {}
+    for m in meetings.values():
+        # Its own recording, or not held (cancelled, postponed, rescheduled): not recorded with another.
+        if m["id"] in grouped or m.get("status") in NOT_HELD:
+            continue
+        for key in sorted(linked_keys(m)):
+            other = matched.get(key)
+            if other and other != m["id"] and meetings[other]["date"] == m["date"]:
+                out[m["id"]] = other
+                break
+    return out
+
+
 def attach(meetings: dict, data_dir: Path, moved: dict | None = None) -> None:
     """Give each meeting its recordings ("recordings": each one matched to it, for its page to link)
     and its transcript ("transcripts", as its documents are listed, once every part is transcribed),
-    from data/meetings/recordings.json. moved maps a record's id to the meeting it was put together into
+    from data/meetings/recordings.json; and a meeting recorded with another, that one's id ("recorded_with",
+    recorded_with()). moved maps a record's id to the meeting it was put together into
     (listings.combined())."""
     store = load(data_dir)
+    for meeting_id, other in recorded_with(meetings, store, moved).items():
+        meetings[meeting_id]["recorded_with"] = other
     for meeting_id, group in by_meeting(store, meetings, moved).items():
         meeting = meetings[meeting_id]
         meeting["recordings"] = [{k: r[k] for k in ("id", "platform", "title", "url", "seconds", "part") if r.get(k)}

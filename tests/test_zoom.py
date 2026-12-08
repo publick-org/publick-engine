@@ -37,7 +37,9 @@ class FakeZoom:
                   (f"{HOST}/rec/play/PLAY-ID.REDACTED", lambda: (FIXTURES / "zoom_play.html").read_bytes()),
                   (f"{HOST}/nws/recording/1.0/play/info/PLAY-FILE-ID.REDACTED?originDomain=rockportma-gov.zoom.us",
                    lambda: json.dumps(self.play_info).encode()),
-                  (f"{HOST}/rec/play/vtt?type=cc&fid=REDACTED", lambda: (FIXTURES / "zoom_captions.vtt").read_bytes())]
+                  (f"{HOST}/rec/play/vtt?type=cc&fid=REDACTED", lambda: (FIXTURES / "zoom_captions.vtt").read_bytes()),
+                  (f"{HOST}/rec/play/vtt?type=transcript&fid=REDACTED",
+                   lambda: b"WEBVTT\n\n1\n00:00:07.000 --> 00:00:09.000\nKen Good: Okay, it's 5:30.\n")]
         for start, body in routes:
             if url.startswith(start):
                 response = FakeResponse(body())
@@ -93,11 +95,22 @@ def test_listed_boards_are_found_from_the_towns_meetings():
     assert recordings.board_from_listings(select["title"], select["date"], meetings, "Rockport") == "Select Board"
 
 
-def test_check_needs_the_page():
+def test_check_a_page_source_and_one_reading_the_listings_links():
     zoom.check(SOURCE, "source 1")
-    with pytest.raises(SystemExit, match="needs page"):
+    with pytest.raises(SystemExit, match="page .or pages. is the address"):
+        zoom.check({**SOURCE, "page": None, "pages": ["rockportma.gov/598"]}, "source 1")
+    # An empty page, or a key misspelt, is a page source missing its page, not one reading the listings.
+    with pytest.raises(SystemExit, match="page .or pages. is the address"):
         zoom.check({**SOURCE, "page": ""}, "source 1")
+    with pytest.raises(SystemExit, match="unknown key url"):
+        zoom.check({"platform": "zoom", "boards": "listed", "url": PAGE}, "source 1")
     recordings.check({"recordings": {"sources": [SOURCE]}})
+    # Without a page, the shares the town's listings link: its boards only named, or every board's.
+    listed = {"platform": "zoom", "boards": "listed"}
+    assert zoom.from_meetings(listed) and zoom.boards_by_name(listed) and not zoom.from_meetings(SOURCE)
+    recordings.check({"recordings": {"sources": [listed, {**listed, "boards": ["Legislative Council"]}]}})
+    with pytest.raises(SystemExit, match="boards must list the boards"):
+        recordings.check({"recordings": {"sources": [{**listed, "boards": {"Select Board": "Select"}}]}})
 
 
 def test_the_transcript_is_the_recordings_captions():
@@ -128,6 +141,17 @@ def test_a_recording_with_no_caption_track_is_a_failed_try():
     with pytest.raises(FetchError, match="no caption track"):
         zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 4))
     assert not any("vtt" in u for u in client.urls)
+
+
+def test_without_captions_zooms_transcript_of_the_audio():
+    """A host that saved no captions still has Zoom's transcript of the recording's audio (transcriptUrl), read
+    the same way; it's named as that, not as captions. No audio is asked for."""
+    client = FakeZoom(play_info="zoom_play_info_transcript.json")
+    text, how = zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "date": "2026-12-03"}, today=date(2026, 12, 8))
+    assert how == {"model": "Zoom transcript"}
+    assert text == "[0:00:07] Ken Good: Okay, it's 5:30.\n"
+    assert client.urls[-1].startswith(f"{HOST}/rec/play/vtt?type=transcript")
+    assert not any(".mp4" in u or "ssrweb" in u for u in client.urls)
 
 
 def test_a_share_that_asks_for_a_passcode_names_the_printed_one():
@@ -672,3 +696,169 @@ def test_a_meetings_youtube_recording_is_transcribed_once_its_zoom_one_has_no_ca
     assert last["transcribed"] == ["youtube-sb1020"]
     saved = recordings.load(tmp_path)
     assert saved["youtube-sb1020"]["transcript"]["model"] == "gemini-x" and saved[name]["tries"] == recordings.MAX_TRIES
+
+
+# ---- Shares the town's meeting listings link (a CivicClerk portal's) ------------------------------------
+
+TOKEN = "DDE35HlHVcohhmJQYAAAIAAAAPT45gD_eP69"
+LINKED = f"{SELECT_BOARD}?pwd={TOKEN}"
+
+
+def listing(id_, body, day, **extra):
+    return {"id": id_, "date": day, "body": body, "title": f"{body} Regular Meeting", "status": "scheduled",
+            "source": "civicclerk", **extra}
+
+
+def test_a_share_link_is_only_a_recordings_address():
+    assert zoom.share_link(f" {LINKED} ") == LINKED
+    assert zoom.share_link("http://hamden.zoom.us/rec/play/abc") == "https://hamden.zoom.us/rec/play/abc"
+    # Through a mail filter's wrapper, the address it wraps (pipeline/wrapped_links.py).
+    assert zoom.share_link("https://linkprotect.cudasvc.com/url?a=https%3a%2f%2fhamden.zoom.us%2frec%2fshare%2fx"
+                           "%3fpwd%3dT&c=E,1,abc,,&typo=1") == "https://hamden.zoom.us/rec/share/x?pwd=T"
+    # A live meeting's link (wrapped or not), a YouTube video, nothing: not a recording.
+    for text in ("https://hamden.zoom.us/j/81223955364?pwd=x", "https://www.youtube.com/watch?v=T0wJJCwzNfc",
+                 "https://linkprotect.cudasvc.com/url?a=https%3a%2f%2fhamden.zoom.us%2fj%2f8122", "", None):
+        assert zoom.share_link(text) is None
+
+
+def test_a_wrapped_link_on_a_page_and_in_an_agenda_centers_media_cell():
+    wrapped = ("https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Frockportma-gov.zoom.us%2Frec%2Fshare"
+               "%2Fabc.def&data=05%7C01&reserved=0")
+    page = f'<p>October 20, 2026 - Select Board - <a href="{wrapped.replace("&", "&amp;")}">Recording</a></p>'
+    found = zoom.parse(page, SOURCE, near=date(2026, 12, 8))
+    assert [(f["board"], f["date"], f["url"]) for f in found] == [
+        ("Select Board", "2026-10-20", "https://rockportma-gov.zoom.us/rec/share/abc.def")]
+
+
+def test_the_shares_the_listings_link_each_with_its_meeting():
+    meetings = {m["id"]: m for m in [
+        # The council and the committees it met as that night link one recording: it's the council's.
+        listing("civicclerk-8541", "Legislative Council Human Services Committee", "2026-09-14", zoom_url=LINKED),
+        listing("civicclerk-8536", "Legislative Council", "2026-09-14", zoom_url=LINKED),
+        listing("civicclerk-8540", "Legislative Council Finance Committee", "2026-09-14", zoom_url=LINKED),
+        listing("civicclerk-7547", "Energy Use & Climate Change Commission", "2026-09-14",
+                zoom_url="https://hamden.zoom.us/rec/share/energy"),
+        # Cancelled, before since, or linking nothing: not read.
+        listing("civicclerk-1", "Board of Ethics", "2026-10-13", zoom_url="https://hamden.zoom.us/rec/share/e",
+                status="cancelled"),
+        listing("civicclerk-2", "Tree Commission", "2026-08-30", zoom_url="https://hamden.zoom.us/rec/share/t"),
+        listing("civicclerk-3", "Fire Commission", "2026-09-20"),
+    ]}
+    found = zoom.find(None, {"platform": "zoom", "boards": "listed"}, "2026-09-01", "America/New_York",
+                      meetings=meetings)
+    assert {f["listing"]: (f["board"], f["url"]) for f in found} == {
+        "civicclerk-8536": ("Legislative Council", LINKED),
+        "civicclerk-7547": ("Energy Use & Climate Change Commission", "https://hamden.zoom.us/rec/share/energy")}
+    council = next(f for f in found if f["listing"] == "civicclerk-8536")
+    assert council["id"] == zoom.recording_id(SELECT_BOARD) and council["date"] == "2026-09-14"
+    # Named boards: only theirs, the committee's where the council isn't named.
+    named = zoom.find(None, {"platform": "zoom", "boards": ["Legislative Council Finance Committee"]}, "2026-09-01",
+                      "America/New_York", meetings=meetings)
+    assert [(f["listing"], f["board"]) for f in named] == [("civicclerk-8540", "Legislative Council Finance Committee")]
+
+
+def test_parent_first_else_as_listed():
+    a, b = {"body": "Arts Commission"}, {"body": "Library Board"}
+    assert zoom.parent_first([a, b]) == [a, b]
+    council, committee = {"body": "Legislative Council"}, {"body": "Legislative Council Audit Committee"}
+    assert zoom.parent_first([committee, council]) == [council, committee]
+
+
+def test_a_links_own_passcode_is_sent_as_the_link_sends_it():
+    client = FakeZoom()
+    recording = {"id": zoom.recording_id(LINKED), "url": LINKED, "title": "Legislative Council"}
+    text, _ = zoom.transcript(client, {"platform": "zoom", "boards": "listed"}, recording)
+    assert text.startswith("[0:00:05] ")
+    share_info, player = client.urls[1], client.urls[2]
+    assert share_info.endswith(f"?originDomain=rockportma-gov.zoom.us&pwd={TOKEN}")
+    assert player == f"{HOST}/rec/play/PLAY-ID.REDACTED?pwd={TOKEN}"
+    # Only to the share's and the player's requests, as the link sends it.
+    assert not any("pwd" in u for u in client.urls[3:])
+    # A link without one sends none.
+    client = FakeZoom()
+    zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
+    assert not any("pwd" in u for u in client.urls)
+    assert zoom.link_passcode(f"{SELECT_BOARD}?startTime=1&pwd=") is None
+
+
+def test_the_run_reads_the_share_a_meetings_listing_links(tmp_path, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    meetings = {m["id"]: m for m in [
+        listing("civicclerk-8536", "Legislative Council", "2026-11-30", zoom_url=LINKED),
+        listing("civicclerk-8540", "Legislative Council Finance Committee", "2026-11-30", zoom_url=LINKED)]}
+    monkeypatch.setattr(fetch_recordings.listings, "read", lambda data_dir: (meetings, {}))
+    storage = Storage()
+    monkeypatch.setattr(fetch_recordings, "open_documents", lambda config, data_dir: storage)
+    settings = {**config(), "town": {"name": "Hamden"}}
+    settings["recordings"] = {"since": "2026-11-01", "sources": [{"platform": "zoom", "boards": "listed"}]}
+    status = fetch_recordings.run(settings, FakeZoom(), tmp_path,
+                                  now=datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("America/New_York")), hours=1,
+                                  load_model=lambda: pytest.fail("Whisper isn't needed"))
+    name = zoom.recording_id(LINKED)
+    assert status["transcribed"] == [name] and status["errors"] == []
+    saved = recordings.load(tmp_path)[name]
+    assert saved["meeting"] == "civicclerk-8536" and saved["transcript"]["model"] == "Zoom captions"
+
+
+def test_a_share_on_another_days_meeting_and_no_parent():
+    meetings = {m["id"]: m for m in [
+        listing("civicclerk-9", "Library Board", "2026-11-10", zoom_url=LINKED),
+        listing("civicclerk-5", "Arts Commission", "2026-11-10", zoom_url=LINKED),
+        # Pasted onto the next month's meeting by mistake.
+        listing("civicclerk-1", "Tree Commission", "2026-12-15", zoom_url=LINKED)]}
+    found = zoom.find(None, {"platform": "zoom", "boards": "listed"}, "2026-09-01", "America/New_York",
+                      meetings=meetings)
+    # The day most link it; no board's name holds the other's: the first by listing id, whatever the order.
+    assert [(f["listing"], f["date"]) for f in found] == [("civicclerk-5", "2026-11-10")]
+    again = zoom.find(None, {"platform": "zoom", "boards": "listed"}, "2026-09-01", "America/New_York",
+                      meetings=dict(reversed(list(meetings.items()))))
+    assert again[0]["listing"] == "civicclerk-5"
+
+
+def test_the_links_token_as_written_and_only_to_its_own_host():
+    assert zoom.link_passcode(f"{SELECT_BOARD}?startTime=1&pwd=a%2Bb+c") == "a%2Bb+c"
+
+    class OtherHost(FakeZoom):
+        def get(self, url):
+            if url.startswith("https://other.zoom.us/"):
+                self.urls.append(url)
+                return FakeResponse((FIXTURES / "zoom_play.html").read_bytes())
+            return super().get(url)
+
+    client = OtherHost(share_info={"status": True, "result": {"redirectUrl": "https://other.zoom.us/rec/play/PLAY-ID.REDACTED"}})
+    zoom.transcript(client, SOURCE, {"url": LINKED})
+    # The player on another Zoom host is asked for as share-info gave it, without the token.
+    assert client.urls[2] == "https://other.zoom.us/rec/play/PLAY-ID.REDACTED"
+
+
+def test_a_recording_goes_with_the_listing_its_posted_with_now(tmp_path, monkeypatch):
+    """Linked first from the committee's event, then from the council's too: it goes to the council's
+    meeting, its transcript with it."""
+    (tmp_path / "meetings").mkdir()
+    committee = listing("civicclerk-8540", "Legislative Council Finance Committee", "2026-11-30", zoom_url=LINKED)
+    meetings = {committee["id"]: committee}
+    monkeypatch.setattr(fetch_recordings.listings, "read", lambda data_dir: (meetings, {}))
+    monkeypatch.setattr(fetch_recordings, "open_documents", lambda config, data_dir: Storage())
+    settings = {**config(), "town": {"name": "Hamden"}}
+    settings["recordings"] = {"since": "2026-11-01", "sources": [{"platform": "zoom", "boards": "listed"}]}
+    now = datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("America/New_York"))
+    fetch_recordings.run(settings, FakeZoom(), tmp_path, now=now, hours=1, load_model=lambda: None)
+    name = zoom.recording_id(LINKED)
+    assert recordings.load(tmp_path)[name]["meeting"] == "civicclerk-8540"
+    meetings["civicclerk-8536"] = listing("civicclerk-8536", "Legislative Council", "2026-11-30", zoom_url=LINKED)
+    fetch_recordings.run(settings, FakeZoom(), tmp_path, now=now, hours=1, load_model=lambda: None)
+    saved = recordings.load(tmp_path)[name]
+    assert saved["meeting"] == "civicclerk-8536" and saved["listing"] == "civicclerk-8536"
+    assert saved["rematched_to"] == "civicclerk-8536"
+
+
+def test_a_link_that_cant_be_read_is_skipped():
+    page = (f'<p>October 20, 2026 - Select Board - <a href="{SELECT_BOARD}">Recording</a> '
+            '<a href="http://[bad">Agenda</a></p>')
+    assert [f["url"] for f in zoom.parse(page, SOURCE, near=date(2026, 12, 8))] == [SELECT_BOARD]
+    assert zoom.share_link("http://[bad") is None
+
+
+def test_committees_named_alone_the_board_thats_not_one_first():
+    finance, council = {"id": "a", "body": "Finance Committee"}, {"id": "b", "body": "Town Council"}
+    assert zoom.parent_first([finance, council])[0] is council

@@ -82,7 +82,8 @@ def share(config: dict, data_dir: Path, today: date | None = None, days: int = W
     # A meeting with a recording first, so it's the one a board's day is counted by. Each kind keeps its own:
     # a committee listed under the council's name ("City Council - Ordinance Committee") the same day counts
     # among all meetings, never in the council's place.
-    for m in sorted(meetings.values(), key=lambda m: (m["date"], not m.get("recordings"), m["id"])):
+    for m in sorted(meetings.values(), key=lambda m: (m["date"], not (m.get("recordings") or m.get("recorded_with")),
+                                                      m["id"])):
         if not since <= m["date"] <= until or not held(m):
             continue
         key = (m["date"], " ".join(m["body"].lower().split()))
@@ -95,7 +96,8 @@ def share(config: dict, data_dir: Path, today: date | None = None, days: int = W
             if key not in seen[k]:
                 seen[k].add(key)
                 out[k]["held"] += 1
-                out[k]["found"] += bool(m.get("recordings"))
+                # Recorded with another meeting that day (recordings.recorded_with()): its recording was found.
+                out[k]["found"] += bool(m.get("recordings") or m.get("recorded_with"))
     return out
 
 

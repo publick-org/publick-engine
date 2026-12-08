@@ -135,8 +135,11 @@ def unrecorded(config: dict, meetings: dict, store: dict, moved: dict, today: da
         ms.sort(key=lambda m: m["date"], reverse=True)
         counted = [m for m in ms if m["date"] <= last][:n]
         newer = [m for m in ms if m["date"] > last]
-        if counted and not any(readable(r) for m in newer + counted for r in grouped.get(m["id"], [])):
-            out[slug] = (counted[-1]["date"], last, {m["id"] for m in ms if grouped.get(m["id"])})
+        # A meeting recorded with another (recordings.recorded_with()) has that one's recording.
+        def of(m):
+            return grouped.get(m["id"]) or grouped.get(m.get("recorded_with") or "", [])
+        if counted and not any(readable(r) for m in newer + counted for r in of(m)):
+            out[slug] = (counted[-1]["date"], last, {m["id"] for m in ms if of(m)})
     return out
 
 
@@ -169,5 +172,5 @@ def checker(config: dict, data_dir: Path, today: date):
             return True
         first, last, recorded = boards[slug]
         return (held(meeting) and first <= meeting["date"] <= last and meeting["id"] not in recorded
-                and not meeting.get("recordings"))
+                and not meeting.get("recordings") and not meeting.get("recorded_with"))
     return shows
