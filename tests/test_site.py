@@ -1641,16 +1641,23 @@ def test_a_public_hearing_is_said_once_on_the_home_page(tmp_path):
     assert re.search(r"<h3>Public hearings?: you can speak</h3>", box)
     hearings = re.findall(r'<li><a href="([^"]+)">.*?</li>', box, re.S)
     assert hearings
-    for when in re.findall(r'<span class="item-detail">(<time[^>]*>[^<]*</time>[^<]*)</span>', box):
+    times = re.findall(r'<span class="item-detail">(<time[^>]*>[^<]*</time>[^<]*)</span>', box)
+    assert len(times) == len(hearings)
+    for when in times:
         assert re.fullmatch(r'<time datetime="[\d-]+">[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}</time>( · \d{1,2}:\d\d [AP]M)?', when)
     # (The fixture's meetings share their summaries, so each hearing's row is found by its link.)
     week = home[home.index('id="coming-up"'):home.index('id="find"')]
     rows = re.findall(r'<li class="meeting-item">.*?</li>', week, re.S)
     flagged = [r for r in rows if '<span class="flag">Public hearing</span>' in r]
     assert flagged
+    lines = dict(re.findall(r'<li><a href="([^"]+)">.*?</time>[^<]*</span><span class="item-detail">([^<]+)</span>', box, re.S))
+    assert lines
     for row in flagged:
+        url = re.search(r'href="([^"]+)"', row).group(1)
+        assert url in hearings
         assert 'class="meeting-preview"' not in row
-        assert re.search(r'href="([^"]+)"', row).group(1) in hearings
+        # The box's line for this hearing isn't in its row: the row's summary line is the only place it could be.
+        assert url not in lines or lines[url] not in row
     for row in rows:
         if re.search(r'href="([^"]+)"', row).group(1) not in hearings:
             assert "Public hearing</span>" not in row
@@ -1679,7 +1686,7 @@ def test_the_street_lookup_and_the_search_are_one_section(site_dir):
     ("es", True, True, "puntos de la agenda y solicitudes al 311", "Vea cada agenda en la que ha aparecido su calle."),
     ("en", False, True, "agenda items", "See every agenda your street has been on."),
     # Without agendas, the lookup says what it has.
-    ("en", True, False, "building permits and 311 requests", "See the building permits and 311 requests on your street."),
+    ("en", False, False, "building permits and 311 requests", "See the building permits and 311 requests on your street."),
     ("es", False, False, "solicitudes al 311", "Vea lo que hay en su calle: solicitudes al 311."),
 ])
 def test_the_street_lookup_says_what_it_does_for_the_town(lang, alerts, documents, sources, line):

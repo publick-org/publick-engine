@@ -9,6 +9,7 @@
   <li><a href="{{ calendar_url }}">{{ _("Meetings calendar for your calendar app") }}</a></li>
   {% if meeting_links.notify %}<li><a href="{{ meeting_links.notify }}">{{ _("Email or text alerts from the city") }}</a></li>{% endif %}
 {% endset %}
-<h2 id="keep-up">{{ _("Other ways to follow") }}</h2>
+{# "Other" ways besides the signup above; a town without one has only these. #}
+<h2 id="keep-up">{% if digest_signup %}{{ _("Other ways to follow") }}{% else %}{{ _("Ways to follow") }}{% endif %}</h2>
 <ul class="link-row">{{ keep_up }}</ul>
 {% endif %}

@@ -9822,6 +9822,10 @@ msgstr "Vea o participe en línea: <a href=\"%(url)s\">únase por Zoom</a>."
 msgid "Watch the recording"
 msgstr "Ver la grabación"
 
+#: site/templates/home_follow.html
+msgid "Ways to follow"
+msgstr "Formas de seguir las novedades"
+
 #: site/pages/about/index.html
 msgid "We count visits so we know which pages are useful. That's all."
 msgstr "Contamos las visitas para saber qué páginas son útiles. Nada más."
