@@ -64,6 +64,7 @@ from pipeline import listings
 from pipeline import meeting_calendar
 from pipeline import meeting_names
 from pipeline import recording_line
+from pipeline import row_line
 from pipeline import mentions as mentions_mod
 from pipeline import moments
 from pipeline.meeting_names import words
@@ -847,10 +848,16 @@ def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None
     if translated:
         shown = {**record, **{f: translated[f] for f in translate.FIELDS[kind]}, "translated": True,
                  "translated_at": translated.get("generated_at")}
-        # The decisions' titles in this language, or none: the English ones aren't shown with a translation.
-        shown.pop("decision_titles", None)
-        if translated.get("decision_titles"):
-            shown["decision_titles"] = translated["decision_titles"]
+        # The decisions' titles, and the short headline (pipeline/row_line.py), in this language, or none: the English
+        # ones aren't shown with a translation.
+        for field in ("decision_titles", "short_headline"):
+            shown.pop(field, None)
+            if translated.get(field):
+                shown[field] = translated[field]
+        # A translation made before its English had a short headline (one still shown until its new one passes) has
+        # none: its row's line is then made from its own headline (pipeline/row_line.py), not shown whole.
+        if "short_headline" in record and "short_headline" not in shown:
+            shown["short_headline"] = ""
         return shown
     failed = translate.failed(data_dir, lang, doc["sha256"], record, kind, terms, translation_how)
     return {**record, "english": "failed" if failed else True}
@@ -907,7 +914,7 @@ def matching_meetings(meetings: list[dict], entry: dict) -> list[dict]:
 SUMMARY_FIXES = ("replaces", "remove_decision", "add_decision")
 LISTING_FIXES = ("doubtful", "start_time")
 # A summary's text, and its lists of entries, where the words a correction replaces are looked for.
-SUMMARY_TEXTS = ("headline", "summary")
+SUMMARY_TEXTS = ("headline", "short_headline", "summary")
 SUMMARY_LISTS = ("decisions", "items", "discussion", "decision_titles")
 # Lists kept beside a summary's decisions, one entry each, which follow them when one is taken off or added.
 BESIDE_DECISIONS = ("decision_titles", "decision_main", "decision_topics", "decision_pages", "decision_outcomes",
@@ -1359,6 +1366,9 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         # The hearings held, named on the line under an upcoming meeting's date (site/templates/speak_line.html).
         m["hearing_names"] = hearings.names(pv_en, m["preview"]) if m["public_hearing"] else []
         m["preview_line"], m["preview_from"] = line_and_source(m)
+        # The line a list's row shows, in two lines on a phone (pipeline/row_line.py); the meeting page shows preview_line.
+        row, row_english, m["row_from"] = row_line.line(m)
+        m["row_line"] = in_english(row) if row_english else row
         # How the summary that line comes from was checked, said beside it (factcheck.how_checked).
         m["preview_checked"] = factcheck.how_checked(*preview_source(m)) if m["preview_line"] else None
         m["glossary"] = glossary_for(english, terms or [])
@@ -2909,7 +2919,7 @@ def write_feed(path: Path, meetings: list[dict], config: dict, base_url: str, bu
 
     def text(record: dict | None) -> str | None:
         record = record or {}
-        return None if record.get("english") else record.get("headline") or record.get("summary")
+        return None if record.get("english") else record.get("short_headline") or record.get("headline") or record.get("summary")
 
     # A feed reader shows the description on its own, so a summary says it was written by AI.
     for m in meetings:

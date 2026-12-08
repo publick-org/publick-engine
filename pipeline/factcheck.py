@@ -709,6 +709,13 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
                 problems.append({"field": "decision_titles", "entry": i + 1, **p})
         problems += [{"field": "decision_titles", "entry": i + 1, **p}
                      for p in recording_checks(kind, title or "", streets, on_agenda, False)]
+    # The short headline, for a list's row (pipeline/row_line.py), held to the document as a decision's title is: one
+    # with a number or name the document doesn't have, or that says yes where its decision didn't carry (below), isn't
+    # shown, wherever the summary was checked, and the row has another line (shown()). It never fails the summary.
+    if record.get("short_headline"):
+        problems += [{"field": "short_headline", **p} for p in check_text(record["short_headline"], doc, *found[:3], words, *found[3:])]
+        problems += [{"field": "short_headline", **p}
+                     for p in recording_checks(kind, record["short_headline"], streets, on_agenda, False)]
     on_page = None
     if kind in QUOTED and "decision_evidence" in record:
         located = Located(doc)
@@ -726,6 +733,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             # carry, not to the outcome the model gave it.
             outcomes.append("denied" if any(didnt_carry(p) for p in found) else labeled(text, (evidence or {}).get("outcome")))
         problems += [{"field": "headline", **p} for p in says_outcome(record, record.get("headline") or "", outcomes)]
+        problems += [{"field": "short_headline", **p} for p in says_outcome(record, record.get("short_headline") or "", outcomes)]
         problems += [{"field": "summary", **p} for sentence in sentences(record.get("summary") or "")
                      for p in says_outcome(record, sentence, outcomes)]
         if kind == "recording":
@@ -736,7 +744,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         problems += comment_problems(record, doc, meeting_date)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
-    hard = [p for p in problems if p["kind"] not in NOTED and p["field"] != "decision_titles"]
+    hard = [p for p in problems if p["kind"] not in NOTED and p["field"] not in ("decision_titles", "short_headline")]
     result = "ok" if not hard else ("failed" if source in ("pdf", "recording") else "weak")
     return {"version": VERSION, "source": source, "result": result, "problems": problems,
             **({"pages": on_page} if on_page is not None else {}),
@@ -1879,8 +1887,11 @@ def sentences(text: str) -> list[str]:
 
 def hides(fc: dict, p: dict) -> bool:
     """Whether a problem keeps its entry, or its headline or summary, off the site (shown()): one found
-    against the document's full text that isn't only noted. A decision's title is shown without its own."""
-    return fc["result"] == "failed" and p["kind"] not in NOTED and p["field"] != "decision_titles"
+    against the document's full text that isn't only noted. A decision's title is shown without its own. A short
+    headline with one isn't shown wherever it was checked, as a title isn't (check())."""
+    if p["kind"] in NOTED or p["field"] == "decision_titles":
+        return False
+    return fc["result"] == "failed" or p["field"] == "short_headline"
 
 
 def shown(display: dict | None, record: dict | None, kind: str, lang: str | None = None) -> dict | None:

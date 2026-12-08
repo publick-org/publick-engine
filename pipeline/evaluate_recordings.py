@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 from pipeline import evaluate as minutes_set
+from pipeline import evaluate_short_headlines as short_headlines
 from pipeline import summarize, transcribe
 
 SET = Path(__file__).resolve().parent.parent / "evals" / "recordings.json"
@@ -170,7 +171,8 @@ def judge(meeting: dict, result: dict, paid: float, content: bytes) -> dict:
             "held_back": sorted(held_back), "expected": rows, "planted": count, "caught": caught,
             "unmatched": [i + 1 for i in range(len(decisions)) if i + 1 not in matched],
             "times": timed(meeting, result, record, timed_text, rows),
-            "invented": [] if meeting["decisions"] else [i + 1 for i in range(len(decisions)) if i + 1 not in held_back]}
+            "invented": [] if meeting["decisions"] else [i + 1 for i in range(len(decisions)) if i + 1 not in held_back],
+            "short_headline": short_headlines.grade(record, meeting)}
 
 
 def evaluate(meeting: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -233,6 +235,7 @@ def totals_of(results: list[dict]) -> dict:
             times["written"] += sum(bool(w["kept"]) for w in r["times"]["written"])
             times["near"] += sum(w["near"] for w in r["times"]["written"])
     t["cost"] = round(t["cost"], 4)
+    t["short_headlines"] = short_headlines.totals(results)
     return t
 
 
@@ -269,6 +272,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
                      f"none written down; planted errors caught {r['caught']} of {r['planted']}.")
         if r.get("spent"):
             lines.append(minutes_set.used_text(r))
+        if short := short_headlines.document_line(r.get("short_headline")):
+            lines.append(short)
         for row in r["expected"]:
             note = ""
             if row["status"] == "right" and row["held_back"]:
@@ -311,6 +316,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Decisions shown for a meeting written down as deciding nothing: {t['invented']}.",
         times_text(t),
         *([f"- Meetings not run (their transcript couldn't be read as checked by hand): {t['errors']}."] if t["errors"] else []),
+        short_headlines.total_line(t["short_headlines"]),
         f"- Meetings whose summary was cut off: {t['stopped']}.",
         f"- Right: {t['right']} of {written} written down (at least {RIGHT_AT_LEAST:.0%} to pass).",
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} a meeting).",

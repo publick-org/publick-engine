@@ -48,7 +48,7 @@ import sys
 import time
 from pathlib import Path
 
-from pipeline import factcheck, summarize
+from pipeline import evaluate_short_headlines as short_headlines, factcheck, summarize
 
 SET = Path(__file__).resolve().parent.parent / "evals" / "minutes.json"
 DEFAULT_MODEL = "claude-sonnet-5"
@@ -337,7 +337,7 @@ def judge(document: dict, pdf: bytes, result: dict, paid: float, transcript: str
     return {"name": document["name"], "source": record["fact_check"]["source"], "cost": round(paid, 4),
             "decisions": record["decisions"], "evidence": record.get("decision_evidence", []),
             "problems": record["fact_check"]["problems"], "held_back": sorted(held_back), "expected": rows,
-            "planted": count, "caught": caught}
+            "planted": count, "caught": caught, "short_headline": short_headlines.grade(record, document)}
 
 
 def fetch(url: str) -> bytes:
@@ -379,6 +379,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
             lines.append(used_text(r))
         if r.get("transcript_stopped"):
             lines.append(f"Its transcription **{r['transcript_stopped']}**, so it wasn't checked.")
+        if short := short_headlines.document_line(r.get("short_headline")):
+            lines.append(short)
         for row in r["expected"]:
             totals[row["status"]] += 1
             note = ""
@@ -412,6 +414,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Planted errors caught: {totals['caught']} of {totals['planted']}.",
         "- Beyond the outcome, of those written down and found: " + "; ".join(
             f"{FACTS[kind]} {graded[kind][0]} of {graded[kind][1]} given" for kind in FACTS) + ".",
+        short_headlines.total_line(short_headlines.totals(results)),
         f"- Documents whose summary was cut off: {totals['stopped']}.",
         f"- Cost: {money(totals['cost'])} ({money(totals['cost'] / max(len(results), 1), 4)} a document).",
         *([tokens_text(results)] if any(r.get("spent") for r in results) else []),
@@ -477,6 +480,7 @@ def totals_of(results: list[dict]) -> dict:
                 t[f"{kind}_graded"] += 1
     t["cost"] = round(t["cost"], 4)
     t["cost_per_document"] = round(t["cost"] / max(len(results), 1), 4)
+    t["short_headlines"] = short_headlines.totals(results)
     return t
 
 

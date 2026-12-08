@@ -1,6 +1,7 @@
 {# The home page's "What happened" (pipeline/home_happened.py): the meetings held lately with a summary from their
    minutes or their recording, by meeting date, newest first, each saying which; the same row changes when the
-   minutes come. The summary's line in full. Then one line naming the meetings held since with neither yet. A
+   minutes come. The summary's row line (pipeline/row_line.py), in two lines at most, or the headline of a summary
+   made before short headlines, in full. Then one line naming the meetings held since with neither yet. A
    recording's summary never has a roll call's names (the meeting page says so), and its line is the headline. A town
    without minutes or recordings (a calendar only) has no section; the note and the line say only what the town has. #}
 {% set happened = meetings.happened %}
@@ -22,7 +23,7 @@
     <span class="meeting-when"><time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span>
     <div class="meeting-main">
       <a class="meeting-link" href="{{ m.url }}">{% if not m.get("same_day") %}{{ m.body }}{% else %}{{ m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}{% endif %}</a>
-      <p class="meeting-preview meeting-preview-full">{{ m.preview_line }}</p>
+      <p class="meeting-preview{% if m.get("row_from", "whole") == "whole" %} meeting-preview-full{% endif %}">{{ m.get("row_line", m.preview_line) }}</p>
       {{ row_lines(m) }}
       {% set meta = [] %}
       {# Only where the board's minutes are collected (absences.minutes_gap): none posted or linked yet, or posted and

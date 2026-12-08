@@ -101,8 +101,9 @@ from pipeline.config import network_dir
 from pipeline.files import write_atomic
 
 # The translation prompt's version, saved with each translation. Raise it when the prompt changes
-# (tests/test_prompt_versions.py); that alone makes nothing again (current()).
-VERSION = 7
+# (tests/test_prompt_versions.py); that alone makes nothing again (current()). 8: a summary's short headline
+# (pipeline/row_line.py) is asked for within its row's length in the language (SHORT_HEADLINE).
+VERSION = 8
 # Translations made with a prompt version below this are made again, even those that pass the checks:
 # raise it, with VERSION, only when what the older prompts made is known to be wrong in a way the checks
 # can't catch. Each stays shown until its new translation passes.
@@ -209,6 +210,12 @@ PROMPT = """Translate this summary of the {kind} of a meeting ({title}, {date}) 
 {boards}
 {summary}"""
 
+# Added to the prompt for a summary with a short headline (pipeline/row_line.py): a list's row shows it in two lines on
+# a phone, which in Spanish hold fewer characters than in English (row_line.ROW_CHARS), and Spanish runs longer.
+SHORT_HEADLINE = """
+
+The short_headline is shown in a list of meetings on a phone: write it in at most {chars} characters, counting spaces. Keep its most important fact, with its name, address, or amount; say less rather than run over."""
+
 # Added to the prompt for a second try: the first translation, and what the checks found wrong with it.
 CORRECT = """
 
@@ -229,9 +236,11 @@ LISTS = ("items", "decisions", "discussion", "decision_titles")
 
 
 def fields(kind: str, record: dict | None = None) -> tuple:
-    """The parts of a summary of this kind that are translated: FIELDS, and its decisions' titles where it has
-    them (summarize.DECISION_LABELS), so a summary made before them is translated as it was."""
-    return FIELDS[kind] + (("decision_titles",) if kind != "agenda" and (record or {}).get("decision_titles") else ())
+    """The parts of a summary of this kind that are translated: FIELDS, its short headline where it has one
+    (pipeline/row_line.py), and its decisions' titles where it has them (summarize.DECISION_LABELS), so a summary
+    made before them is translated as it was."""
+    return (FIELDS[kind] + (("short_headline",) if (record or {}).get("short_headline") else ())
+            + (("decision_titles",) if kind != "agenda" and (record or {}).get("decision_titles") else ()))
 
 
 def english(record: dict, kind: str) -> dict:
@@ -419,7 +428,7 @@ PREVIOUS = ("source_hash", "check", "review", "model", "prompt_version", "glossa
 
 
 def previous_of(found: dict, kind: str) -> dict:
-    return {key: found[key] for key in (*FIELDS[kind], "decision_titles", *PREVIOUS) if key in found}
+    return {key: found[key] for key in (*FIELDS[kind], "short_headline", "decision_titles", *PREVIOUS) if key in found}
 
 
 def what_failed(data_dir: Path, found: dict, record: dict, kind: str, lang: str, terms: list[dict] = ()) -> str | None:
@@ -965,6 +974,9 @@ def translation_params(config: dict, lang: str, kind: str, record: dict, meeting
     prompt = PROMPT.format(kind=kind, title=meeting["title"], date=meeting["date"], language=LANGUAGE_NAMES[lang],
                            boards=board_names(names, lang, meeting["body"], source),
                            summary=json.dumps(source, ensure_ascii=False, indent=1))
+    if "short_headline" in source:
+        from pipeline import row_line
+        prompt += SHORT_HEADLINE.format(chars=row_line.limit(lang))
     if previous:
         prompt += CORRECT.format(previous=json.dumps({f: previous.get(f) for f in source}, ensure_ascii=False, indent=1),
                                  problems=problems)
