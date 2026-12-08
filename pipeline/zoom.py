@@ -57,10 +57,14 @@ with are signed and expire within hours: they're read in the same run, one
 recording at a time, and none is kept.
 
 A recording with no caption track (its host didn't save captions) waits,
-without a failed try, CAPTION_WAIT_DAYS after its meeting, since captions
-can be added after the recording is posted; after that it's a failed try,
-"no caption track", stopped after recordings.MAX_TRIES. A broken link or a
-refused share is a failed try the same way.
+without a failed try, on its meeting's day (CAPTION_WAIT_DAYS, a day): Zoom
+makes the recording that evening, and its captions come with it or not at
+all. From the next day it's a failed try, "no caption track", each run, and
+once it's had recordings.MAX_TRIES the run transcribes the meeting's next
+recording (another platform's, YouTube's) in the same run
+(fetch_recordings.run()). A broken link or a refused share is a failed try
+the same way. Zoom's answers give no sign that captions won't come: their
+hasTranscript and showCcDropDown are false whether or not a track is there.
 
   [[recordings.sources]]
   platform = "zoom"
@@ -95,8 +99,9 @@ LIKELY_SECONDS = 60
 # Its transcript is read, from the captions, not made: of a meeting's recordings, it's the one transcribed
 # (recordings.chosen()).
 READS_TRANSCRIPT = True
-# Days after its meeting a recording with no caption track waits for one, without a failed try.
-CAPTION_WAIT_DAYS = 3
+# Days after its meeting a recording with no caption track waits for one, without a failed try: a day, its
+# meeting's own.
+CAPTION_WAIT_DAYS = 1
 # fetch_recordings.find() gives find() the run's day, for dates written without their year.
 READS_TODAY = True
 # A share or player link to a recording in Zoom's cloud (a town's own Zoom address, rockportma-gov.zoom.us, or
@@ -476,14 +481,14 @@ def transcript_text(vtt: str, pause: float = transcribe.PAUSE_SECONDS,
 
 def transcript(client, source: dict, recording: dict, storage=None, today: date | None = None) -> tuple[str, dict] | None:
     """The recording's transcript, from its captions, and how it was made; None while it has no caption
-    track, up to CAPTION_WAIT_DAYS after its meeting. FetchError where it has none after that, or its link
+    track on its meeting's day (CAPTION_WAIT_DAYS). FetchError where it has none after that, or its link
     or share can't be read: a failed try (fetch_recordings)."""
     try:
         vtt, seconds = caption_track(client, recording)
     except NoCaptions:
         today = today or date.today()
         meeting = recording.get("date")
-        if meeting and today - date.fromisoformat(meeting) <= timedelta(days=CAPTION_WAIT_DAYS):
+        if meeting and today - date.fromisoformat(meeting) < timedelta(days=CAPTION_WAIT_DAYS):
             return None
         raise
     if seconds:

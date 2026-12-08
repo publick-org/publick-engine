@@ -122,10 +122,11 @@ def test_the_transcript_is_the_recordings_captions():
 def test_a_recording_with_no_caption_track_is_a_failed_try():
     client = FakeZoom(play_info="zoom_play_info_no_captions.json")
     recording = {"url": SELECT_BOARD, "date": "2026-12-03"}
-    # Its host can add captions after it's posted: it waits, without a failed try, a few days.
-    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 3 + zoom.CAPTION_WAIT_DAYS)) is None
+    # On its meeting's day it waits, without a failed try; from the next day, each run is a failed try.
+    assert zoom.CAPTION_WAIT_DAYS == 1
+    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 3)) is None
     with pytest.raises(FetchError, match="no caption track"):
-        zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 4 + zoom.CAPTION_WAIT_DAYS))
+        zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 4))
     assert not any("vtt" in u for u in client.urls)
 
 
@@ -581,7 +582,7 @@ def test_the_newer_player_with_no_caption_track(tmp_path):
     (tmp_path / "features.json").write_text(json.dumps(features))
     client = FakeUnified(features=str(tmp_path / "features.json"))
     recording = {"url": UNIFIED_SHARE, "date": "2026-11-03"}
-    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 11, 4)) is None
+    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 11, 3)) is None
     with pytest.raises(FetchError, match="no caption track"):
         zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 8))
     assert not any("vtt" in u for u in client.urls)
@@ -622,3 +623,52 @@ def test_an_answer_giving_neither_the_recording_nor_a_page(tmp_path):
 def test_an_agenda_center_categorys_alias():
     row = {"category": "BOH", "title": "Agenda"}
     assert zoom.agenda_center_title(row, {"BOH": "Board of Health"}) == "Board of Health - Agenda"
+
+
+class FakeYouTube:
+    """A backup platform with the same meeting's recording, whose transcript it makes."""
+    READS_TRANSCRIPT = False
+
+    def __init__(self):
+        self.made = []
+
+    def find(self, client, source, since, timezone):
+        return [{"id": "youtube-sb1020", "platform": "youtube", "board": "Select Board", "date": "2026-10-20",
+                 "title": "Select Board October 20, 2026", "url": "https://www.youtube.com/watch?v=sb1020",
+                 "seconds": 2431}]
+
+    def media(self, client, source, recording):
+        return None
+
+    def transcript(self, client, source, recording, storage=None, today=None):
+        self.made.append(recording["id"])
+        return "[0:00:05] Made from the video.\n", {"model": "gemini-x"}
+
+
+def test_a_meetings_youtube_recording_is_transcribed_once_its_zoom_one_has_no_captions(tmp_path, monkeypatch):
+    """The Zoom recording, chosen first, has no caption track: it waits on the meeting's day, fails each run
+    from the next, and in the run it's out of tries the YouTube recording is transcribed."""
+    (tmp_path / "meetings").mkdir()
+    sb = {"id": "sb-1020", "date": "2026-10-20", "body": "Select Board", "status": "held"}
+    monkeypatch.setattr(fetch_recordings.listings, "read", lambda data_dir: ({"sb-1020": sb}, {}))
+    monkeypatch.setattr(fetch_recordings, "open_documents", lambda config, data_dir: Storage())
+    youtube = FakeYouTube()
+    monkeypatch.setattr(recordings, "platform", lambda name: youtube if name == "youtube" else zoom)
+    settings = {**config(), "recordings": {"since": "2026-10-01", "max_age_days": 60,
+                                           "sources": [SOURCE, {"platform": "youtube", "boards": "listed"}]}}
+
+    def run(day, hour):
+        return fetch_recordings.run(settings, FakeZoom("zoom_play_info_no_captions.json"), tmp_path,
+                                    now=datetime(2026, 10, day, hour, tzinfo=ZoneInfo("America/New_York")),
+                                    load_model=lambda: pytest.fail("Whisper isn't needed"))
+
+    name = zoom.recording_id(SELECT_BOARD)
+    first = run(20, 23)
+    assert first["not_ready"] == [name] and first["transcribed"] == [] and youtube.made == []
+    for _ in range(recordings.MAX_TRIES - 1):
+        status = run(21, 6)
+        assert any("no caption track" in e for e in status["errors"]) and youtube.made == []
+    last = run(21, 12)
+    assert last["transcribed"] == ["youtube-sb1020"]
+    saved = recordings.load(tmp_path)
+    assert saved["youtube-sb1020"]["transcript"]["model"] == "gemini-x" and saved[name]["tries"] == recordings.MAX_TRIES

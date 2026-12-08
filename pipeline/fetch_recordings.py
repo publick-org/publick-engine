@@ -157,6 +157,13 @@ def to_transcribe(store: dict, meetings: dict, since: str, main=lambda meeting: 
                                       -(r.get("part") or 0), r["id"]), reverse=True)
 
 
+def next_recordings(store: dict, meetings: dict, recording: dict) -> list[dict]:
+    """The recordings a meeting's transcript is made from now that one of them is out of tries
+    (recordings.chosen()), those not yet transcribed."""
+    group = recordings.by_meeting(store, meetings).get(recording.get("meeting"), [])
+    return [r for r in recordings.chosen(group) if not r.get("transcript")]
+
+
 def likely_seconds(recording: dict) -> float:
     """How long the recording is likely to take to read and transcribe: by Whisper here, or by Gemini (a
     fraction of that, YOUTUBE_SPEED)."""
@@ -256,6 +263,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
             errors.append(f"{recording['id']} ({recording['board']} {recording['date']}): {e}")
             if recording.get("refused_at") == today:
                 refused.append(recording["id"])
+            if not recordings.usable(recording):
+                # Out of tries (a Zoom recording with no captions): the meeting's next recording, this run.
+                todo += [r for r in next_recordings(store, meetings, recording) if r not in todo]
         recordings.save(data_dir, store)
 
     status = {
