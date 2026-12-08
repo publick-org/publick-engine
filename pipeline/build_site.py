@@ -2154,7 +2154,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
         b["name"] = tr.board(b["name"])
     # Each decision's item at other meetings, and each item number's page (pipeline/threads.py).
     meetings["threads"] = threads.attach(meetings["all"], config["town"]["name"],
-                                         english_config.get("meetings", {}).get("item_number"))
+                                         english_config.get("meetings", {}).get("item_number"),
+                                         pages_built=bool(meeting_links(config)["documents"]))
     meetings["home"] = home_meetings(meetings["this_week"], main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())
@@ -2660,7 +2661,7 @@ def meeting_pages(pages: LanguagePages, search_records: list[dict] | None = None
     there. search_records, if given, gets each of its decisions, each a result of the site's search, linking
     them on its page."""
     for m in pages.meetings["all"]:
-        pages.render("meeting.html", m["url"], lastmod=pages.changed[id(m)], meeting=m, share_card=m.get("share_card"))
+        pages.render("meeting.html", m["url"], lastmod=threads.lastmod(m, pages.changed), meeting=m, share_card=m.get("share_card"))
         if search_records is not None:
             taken: set[str] = set()
             decisions = [d for kind in ("decided", "recommended") for d in m.get("decisions", {}).get(kind, [])]

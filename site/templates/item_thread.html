@@ -19,7 +19,7 @@
   {% for r in t.rows %}
   {% set m = r.meeting %}
   <li class="meeting-item">
-    <span class="meeting-when"><time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span>
+    <span class="meeting-when"><time datetime="{{ m.date }}">{{ m.date | date("mon_day_year" if t.years else "mon_day") }}</time></span>
     <div class="meeting-main">
       <a class="meeting-link" href="{{ m.url }}">{{ m.body }}</a>
       {% for e in r.lines %}

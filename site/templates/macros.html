@@ -308,8 +308,8 @@
     <span class="decision-text"{% if english %} lang="en"{% endif %}>{% if title and not adds_to(title, body) %}<strong class="decision-title">{{ title }}</strong>{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}
     {%- elif title %}<strong class="decision-title">{{ title }}</strong> <span class="decision-detail">{{ link(text, english) if link else text }}{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}</span>
     {%- elif untitled %}<strong class="decision-title">{{ link(text, english) if link else text }}</strong>{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}
-    {%- else %}{{ link(text, english) if link else text }}{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}{% endif %}
-    {%- if also and d.also is defined and d.also %}{% from "also_at.html" import also_at %}{{ also_at(d.also) }}{% endif %}</span></li>
+    {%- else %}{{ link(text, english) if link else text }}{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}{% endif %}</span>
+    {%- if also and d.also is defined and d.also %}{% from "also_at.html" import also_at %}{{ also_at(d.also) }}{% endif %}</li>
   {% endfor %}
 </ul>
 {%- endmacro %}
