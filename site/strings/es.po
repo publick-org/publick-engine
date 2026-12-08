@@ -6028,6 +6028,13 @@ msgstr "Próxima reunión: %(when)s a las %(time)s"
 msgid "Next meeting: %(when)s."
 msgstr "Próxima reunión: %(when)s."
 
+#. under a meeting's line on the home page, the board its decision sends the item to next, as the
+#. minutes say; %(board)s is the board, such as "City Council".
+#: site/templates/also_at.html
+#, python-format
+msgid "Next: %(board)s"
+msgstr "Pasa a: %(board)s"
+
 #: site/states/ma/schools.html
 msgid ""
 "No MCAS tests were given in 2020. In spring 2021, tests for grades 3 to 8 were shortened and "

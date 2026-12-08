@@ -46,6 +46,7 @@ from pipeline import continued
 from pipeline import glossary
 from pipeline import hearings
 from pipeline import threads
+from pipeline import next_step
 from pipeline import common_strings
 from pipeline import contrast
 from pipeline import digest
@@ -2156,6 +2157,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     meetings["threads"] = threads.attach(meetings["all"], config["town"]["name"],
                                          english_config.get("meetings", {}).get("item_number"),
                                          pages_built=bool(meeting_links(config)["documents"]))
+    # Where the row's decision sends its item next, as the minutes say it (pipeline/next_step.py).
+    next_step.attach(meetings["all"])
     meetings["home"] = home_meetings(meetings["this_week"], main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())

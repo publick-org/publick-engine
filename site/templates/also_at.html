@@ -12,3 +12,11 @@
 {#- Translators: under a decision, the other meetings that took up the same item; %(meetings)s is a list of them, such as "Planning Board, Nov 18 and Budget & Finance Committee, Nov 19". -#}
 <span class="also-at" data-pagefind-ignore><span aria-hidden="true">↳ </span>{% trans meetings=list_text(parts) %}Also at {{ meetings }}{% endtrans %}</span>
 {%- endmacro %}
+
+{# A home page row's quiet lines (pipeline/threads.py, pipeline/next_step.py): its decision's "Also at", then where the
+   minutes send it next, plain, only where they say so: "→ Next: City Council". #}
+{% macro row_lines(m) -%}
+{% if m.get("also_at") %}{{ also_at(m.also_at) }}{% endif %}
+{#- Translators: under a meeting's line on the home page, the board its decision sends the item to next, as the minutes say; %(board)s is the board, such as "City Council". -#}
+{% if m.get("next_board") %}<span class="also-at" data-pagefind-ignore><span aria-hidden="true">→ </span>{% trans board=m.next_board %}Next: {{ board }}{% endtrans %}</span>{% endif %}
+{%- endmacro %}
