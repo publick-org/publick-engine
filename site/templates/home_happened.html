@@ -1,0 +1,48 @@
+{# The home page's "What happened" (pipeline/home_happened.py): the meetings held lately with a summary from their
+   minutes or their recording, by meeting date, newest first, each saying which; the same row changes when the
+   minutes come. The summary's line in full. Then one line naming the meetings held since with neither yet. A
+   recording's summary never has a roll call's names (the meeting page says so), and its line is the headline. A town
+   without minutes or recordings (a calendar only) has no section; the note and the line say only what the town has. #}
+{% set happened = meetings.happened %}
+{% from "macros.html" import unchecked_note %}
+{% set recorded = config.recordings is defined %}
+{% set documents = meeting_links.documents %}
+{# A town with neither minutes nor recordings (a calendar only) has nothing to say here. #}
+{% if (happened.rows or happened.named) and (documents or recorded) %}
+<div class="section-head">
+  <h2 id="happened">{{ _("What happened") }}</h2>
+  <a href="/meetings/past/">{{ _("All past meetings") }}</a>
+</div>
+<p class="small">{% if recorded and documents %}{{ _("Recorded meetings show up the next day. Minutes follow a few weeks later.") }}{% elif recorded %}{{ _("Recorded meetings show up the next day.") }}{% else %}{{ _("Minutes come out after a board approves them, usually a few weeks after the meeting.") }}{% endif %}</p>
+{% if happened.rows %}
+<ul class="meeting-list">
+  {% for m in happened.rows %}
+  <li class="meeting-item">
+    <span class="meeting-when"><time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span>
+    <div class="meeting-main">
+      <a class="meeting-link" href="{{ m.url }}">{% if not m.get("same_day") %}{{ m.body }}{% else %}{{ m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}{% endif %}</a>
+      <p class="meeting-preview meeting-preview-full">{{ m.preview_line }}</p>
+      {% set meta = [] %}
+      {% if m.preview_from == "recording" %}{% set __ = meta.append(_("Minutes posted") if m.minutes_doc else _("Minutes not out yet")) %}{% endif %}
+      {% if unchecked_note(m.preview_checked) %}{% set __ = meta.append(unchecked_note(m.preview_checked)) %}{% endif %}
+      {# A committee's recommendations aren't final until the governing body votes. #}
+      {% if m.get("decisions") and m.decisions.recommended and not m.decisions.decided %}{% set __ = meta.append(_("Committee recommendation")) %}{% endif %}
+      {% if m.special %}{% set __ = meta.append(_("Special meeting")) %}{% endif %}
+      <span class="meeting-meta">{% if m.preview_from == "recording" %}<span class="flag">{{ _("From the recording") }}</span>{% else %}{{ _("From the minutes") }}{% endif %}{% for x in meta %} · {{ x }}{% endfor %}</span>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if happened.named %}
+{% set parts = [] %}
+{% for m in happened.named %}{% set link %}<a href="{{ m.url }}">{{ m.body }}</a> ({{ m.date | date("mon_day") }}){% endset %}{% set __ = parts.append(link) %}{% endfor %}
+{% if happened.more %}{% set __ = parts.append(ngettext("%(num)s more", "%(num)s more", happened.more)) %}{% endif %}
+{% set since = happened.since | date("mon_day") %}
+<p class="also-met">
+{%- if recorded and documents %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no recording found and no minutes yet: {{ meetings }}.{% endtrans %}
+{%- elif recorded %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no recording found: {{ meetings }}.{% endtrans %}
+{%- else %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no minutes yet: {{ meetings }}.{% endtrans %}{% endif -%}
+</p>
+{% endif %}
+{% endif %}

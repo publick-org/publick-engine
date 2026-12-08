@@ -319,13 +319,13 @@ def test_a_town_without_a_digest_shows_no_signup(data_dir, monkeypatch):
     assert not (out / "digest" / "thanks").exists() and not (out / "es" / "digest").exists()
 
 
-def test_recently_decided_says_what_was_decided_not_when(site_dir):
-    """On the home page, a decided meeting's line says its minutes are posted and marks a committee's
-    recommendation, without the weekday and time beside its date."""
+def test_what_happened_says_where_it_is_from_not_when(site_dir):
+    """On the home page, a held meeting's line says whether it's from the minutes or the recording, without the
+    weekday and time beside its date."""
     home = (site_dir / "index.html").read_text()
-    decided = home[home.index('id="decided"'):home.index('id="numbers"')]
-    assert "Minutes posted" in decided and "Minutes posted by" not in decided
-    assert not re.search(r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)[,·<]", decided)
+    happened = home[home.index('id="happened"'):home.index('id="find"')]
+    assert "From the minutes" in happened and "Minutes posted by" not in happened
+    assert not re.search(r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)[,·<]", happened)
 
 
 def test_the_about_page_says_what_the_signup_keeps(site_dir):

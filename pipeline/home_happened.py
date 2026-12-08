@@ -1,0 +1,63 @@
+"""The home page's "What happened": the meetings held lately that have a summary from their minutes or their
+recording, by meeting date, newest first, and one line naming the others held since, which have neither yet.
+
+A meeting with a recording is summarized from it the next day (pipeline/recordings.py), and from its minutes when
+they're posted, a few weeks later: its row says which (the meeting's preview_from), and the same row changes when
+the minutes come. Every list here is built from the town's own meetings."""
+
+from datetime import date, timedelta
+
+from pipeline.meeting_names import words
+
+# The rows cover this many days back, and at least MIN_ROWS meetings however far back that reaches.
+DAYS = 14
+MIN_ROWS = 3
+# The meetings with neither summary that the "Also met" line names; the rest it counts.
+NAMED = 3
+
+# Meetings that didn't take place as listed: never in "What happened", nor said to have met.
+NOT_HELD = ("cancelled", "postponed")
+
+
+def lead_rank(m: dict, main: list[str]) -> tuple[int, int]:
+    """Which meetings lead the home page's lists: the main boards' (build_site.main_boards(), the governing body
+    first, in that order), then those with something to read (an agenda summary, a public hearing), then the rest."""
+    main_words = [words(b) for b in main]
+    body = words(m["body_en"])
+    if body in main_words:
+        return 0, main_words.index(body)
+    return (1 if m.get("preview") or m.get("public_hearing") else 2), 0
+
+
+def held(m: dict) -> bool:
+    """A meeting that took place: still on the city's listing, not cancelled or moved, and not one Publick has
+    found most likely wrong."""
+    return (m["status"] not in NOT_HELD and m.get("listed", True)
+            and not (m.get("correction") or {}).get("doubtful"))
+
+
+def summarized(m: dict) -> bool:
+    """A meeting whose list line is from its minutes or its recording (build_site.line_and_source())."""
+    return bool(m.get("preview_line")) and m.get("preview_from") in ("minutes", "recording")
+
+
+def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
+    """The rows and the "Also met" line, from the meetings before today (newest first, as build_site lists them).
+    {"rows": the summarized meetings of the last DAYS days, at least MIN_ROWS of them; "since": the date the line
+    counts from, the oldest row's (or DAYS ago, with no rows); "named": up to NAMED of the meetings held since then
+    with no recording found and no minutes, the ones that lead (lead_rank), then the newest; "more": how many
+    others}."""
+    meetings = [m for m in past if held(m)]
+    with_summary = [m for m in meetings if summarized(m)]
+    start = (today - timedelta(days=DAYS)).isoformat()
+    rows = [m for m in with_summary if m["date"] >= start]
+    if len(rows) < MIN_ROWS:
+        rows = with_summary[:MIN_ROWS]
+    since = min((m["date"] for m in rows), default=start)
+    shown = {id(m) for m in rows}
+    # Neither summary, and nothing to make one from yet: no minutes posted and no recording found.
+    others = [m for m in meetings if m["date"] >= since and id(m) not in shown and not summarized(m)
+              and not m.get("minutes_doc") and not m.get("recordings") and not m.get("transcript_doc")]
+    others.sort(key=lambda m: m["date"], reverse=True)
+    others.sort(key=lambda m: lead_rank(m, main))
+    return {"rows": rows, "since": since, "named": others[:NAMED], "more": len(others[NAMED:])}
