@@ -1,23 +1,26 @@
-"""Notes marked data-about are gathered under "About this page" at the end of a page's content (build_site.gather_notes)."""
+"""Notes marked data-about are gathered under "About this page" at the end of a page's content (build_site.gather_notes),
+where site/templates/about_page.html marks their place."""
 from pipeline import build_site
 from pipeline.seeclickfix import category_label
 
 PAGE = ('<main><div class="wrap"><h1>Budget</h1><p class="source-note" data-about>Checked October 1.</p>'
         '<table></table><p class="small">Not adjusted for inflation.</p>'
         '<p class="small" data-about>Source: <a href="https://example.org">DLS</a>.</p>\n'
-        '<!--about-page-->\n</div></main>')
+        '<section class="about-page"><h2 id="about-page">About this page</h2><div class="about-notes">\n'
+        '<!--about-page-->\n<p>Report</p></div></section>\n</div></main>')
 
 
 def test_notes_move_in_order_to_the_end_of_the_content():
-    html = build_site.gather_notes(PAGE, "About this page")
+    html = build_site.gather_notes(PAGE)
     assert "data-about" not in html and "<!--about-page-->" not in html
     about = html.index('<h2 id="about-page">About this page</h2>')
     assert html.index("Not adjusted for inflation") < about < html.index("Checked October 1") < html.index("Source:")
-    assert html.index("Source:") < html.index("</div></main>")
+    # Before the way to report an error, which ends the section.
+    assert html.index("Source:") < html.index("<p>Report</p>") < html.index("</div></main>")
 
 
-def test_a_page_without_notes_has_no_section_or_marker():
-    html = build_site.gather_notes("<main><h1>Hi</h1>\n<!--about-page-->\n</main>", "About this page")
+def test_a_page_without_notes_keeps_no_marker():
+    html = build_site.gather_notes("<main><h1>Hi</h1>\n<!--about-page-->\n</main>")
     assert html == "<main><h1>Hi</h1>\n</main>"
 
 

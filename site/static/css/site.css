@@ -196,8 +196,6 @@ main .link-row li + li { margin-top: 0; }
 .line-form label { font-family: var(--serif); font-size: 1.1rem; font-weight: 700; color: var(--primary-dark); }
 .line-form .search-row { flex: 1 1 20rem; }
 .line-form .small { margin: 0.4rem 0 0; }
-/* The signup at the end of a meeting's page, set apart from the meeting as a section is */
-.signup-after { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
 
 /* A form on its own lines: the street lookup and the digest's own page */
 .search-form { margin: 1.25rem 0 0; }
@@ -384,6 +382,10 @@ h4.decision-group { margin: 1rem 0 0; font-size: 0.9375rem; }
 .about-notes p, .about-notes ul { margin: 0 0 0.6rem; }
 .about-notes .credit { margin: 0 0 0.6rem; font-size: inherit; }
 .about-notes details.expand { margin-top: 0; }
+/* A meeting's sources in one row of links (about_meeting.html), then its full texts (each disclosure drawing its own
+   thin rule above it) and its changes. */
+.about-notes .source-links .sep { color: var(--muted); }
+.about-notes .about-more { margin: 0.9rem 0 0; }
 /* "Show earlier years" under a folded table of years (tables.js), as plain as a link. */
 button.fold-more { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; border: 0; background: none;
   color: var(--primary); font: inherit; font-size: 0.9375rem; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }

@@ -224,7 +224,7 @@ def test_manchester_civicclerk_meeting_has_its_agenda_and_minutes(manchester_sit
     # (pipeline/factcheck.py) leaves the count out, and the decision in.
     assert "What was decided" in board and ">The site plan for 12 Main St<" in board
     assert "ADA compliance with Joe Lucido" in board  # the agenda's summary
-    assert "(CivicClerk)" in board
+    assert "City meeting portal<" in board
 
 
 def test_manchester_city_calendar_meeting_has_its_agenda(manchester_site):
@@ -279,9 +279,9 @@ def test_malden_cancelled_meeting(malden_site):
 def test_malden_meeting_time_and_place_come_from_its_agenda(malden_site):
     finance = meeting_page(malden_site, "agendacenter-4453")
     assert "6:30 PM" in finance and "Room 105" in finance
-    assert "From the posted agenda." in finance
+    assert "Place and time from the posted agenda." in finance
     assert "Not listed on the" not in finance and "calendar" not in finance
-    assert "This meeting's agenda in the City of Malden's Agenda Center" in finance
+    assert "City Agenda Center<" in finance
     # Its description is the agenda's summary; the time read from the agenda is the event's for search engines.
     assert ('<meta name="description" content="ADA compliance with the city&#39;s operations director and a draft plan '
             'for recruiting a student member.">') in finance
@@ -321,10 +321,10 @@ def test_wallingford_board_of_education_from_the_district_website(wallingford_si
     committee = meeting_page(wallingford_site, "finalsite-1698")
     assert "<h1>Board of Education Operations Committee – Sep 14, 2026</h1>" in committee
     assert f"https://docs.google.com/document/d/{MINUTES_DOC}/edit?usp=sharing" in committee
-    assert "Minutes posted on Google Docs" in committee and "Agenda posted on Google Docs" in committee
+    assert "Minutes on Google Docs" in committee and "Agenda on Google Docs (PDF)" in committee
     assert 'href="/meetings/minutes/' in committee and "What was decided" in committee
     assert "minutes posted by Wallingford Public Schools" in committee
-    assert f'known from the <a href="{FakeFinalsite.PAGE_URL}"' in committee and "Wallingford Public Schools website" in committee
+    assert f'<a href="{FakeFinalsite.PAGE_URL}"' in committee and "Wallingford Public Schools website<" in committee
     assert "Not listed on the" not in committee and "town calendar" not in committee
     cancelled = meeting_page(wallingford_site, "finalsite-1707")
     assert "Cancelled" in cancelled and "Agenda not recorded here." in cancelled

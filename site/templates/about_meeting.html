@@ -1,0 +1,92 @@
+{# A meeting page's "About this page", short: one sentence on how its summaries were made and checked, naming their
+   sources; its other notes run together after it; one row of links to its sources; the full texts and the changes
+   since it was posted; and the way to report an error. meeting.html gathers what goes in it (an "about" namespace)
+   as the page is written. #}
+{% from "macros.html" import and_list, report_button %}
+
+{# A source's word in the sentence, and in a link to it. #}
+{% macro doc_word(doc) -%}
+{%- if doc == "minutes" %}{{ pgettext("summary source", "minutes") }}
+{%- elif doc == "recording" %}{{ pgettext("summary source", "recording") }}
+{%- else %}{{ pgettext("summary source", "agenda") }}{% endif -%}
+{%- endmacro %}
+
+{# The sentence on how the page's summaries were made: "Summary written by AI from the city's minutes and agenda, and
+   checked against them." Each source is {"doc": "minutes", "agenda" or "recording", "url", "by": who posted it when
+   not the city, "how": factcheck.how_checked()}. A summary not checked says so first, as its credit did; one checked
+   in part says which. english_url: the English page, on a page whose summaries were translated. #}
+{% macro summary_credit(sources, english_url=none) -%}
+{%- set link = '<a href="%s">%s</a>' | safe -%}
+{%- set parts = [] -%}
+{%- set city = sources | selectattr("doc", "ne", "recording") | rejectattr("by") | list -%}
+{#- Translators: the documents an AI summary was written from, %(docs)s being "minutes", "agenda", or both as links: "the city's minutes and agenda". -#}
+{%- if city %}{% set links = [] %}{% for s in city %}{% set __ = links.append(link % (s.url, doc_word(s.doc))) %}{% endfor %}
+{%- set __ = parts.append(_("the city's %(docs)s", docs=and_list(links))) %}{% endif -%}
+{%- for by, group in sources | selectattr("doc", "ne", "recording") | selectattr("by") | groupby("by") -%}
+{#- Translators: the documents an AI summary was written from, when a school district posted them: %(docs)s is "minutes", "agenda" or both, %(by)s who posted them. -#}
+{%- set links = [] %}{% for s in group %}{% set __ = links.append(link % (s.url, doc_word(s.doc))) %}{% endfor %}
+{%- set __ = parts.append(_("the %(docs)s posted by %(by)s", docs=and_list(links), by=by)) -%}
+{%- endfor -%}
+{%- for s in sources | selectattr("doc", "eq", "recording") -%}
+{#- Translators: the source of an AI summary of a meeting's recording; %(recording)s is the word "recording", as a link. -#}
+{%- set __ = parts.append(_("a machine transcript of the meeting's %(recording)s, which can mishear words and names", recording=link % (s.url, doc_word("recording")))) -%}
+{%- endfor -%}
+{%- set checked = sources | selectattr("how", "in", ("pdf", "partial", "ai", "recording")) | list -%}
+{%- set checked_words = [] %}{% for s in checked %}{% set __ = checked_words.append(doc_word(s.doc)) %}{% endfor -%}
+{%- set partly = checked | selectattr("how", "eq", "partial") | list -%}
+{%- set said = and_list(parts) -%}
+{%- set n_sources = sources | length -%}
+<p class="credit-line" data-checked="{{ sources | map(attribute='how') | map('default', 'none', true) | join(' ') }}">
+{%- if not checked %}<strong>{{ _("Not checked.") }}</strong> {% trans sources=said %}Summary written by AI from {{ sources }}.{% endtrans %}
+{%- elif checked | length == n_sources and partly %}{% trans sources=said, count=n_sources %}Summary written by AI from {{ sources }}, and partly checked against it.{% pluralize count %}Summary written by AI from {{ sources }}, and partly checked against them.{% endtrans %}
+{%- elif checked | length == n_sources %}{% trans sources=said, count=n_sources %}Summary written by AI from {{ sources }}, and checked against it.{% pluralize count %}Summary written by AI from {{ sources }}, and checked against them.{% endtrans %}
+{#- Translators: %(checked)s is the documents a summary was checked against, such as "minutes", when it wasn't checked against all of them. -#}
+{%- else %}{% trans sources=said, checked=and_list(checked_words) %}Summary written by AI from {{ sources }}, and checked against the {{ checked }} only.{% endtrans %}{% endif %}
+{#- A scan's summary is checked against the model's transcription of it, not the city's own text; minutes summarized
+    before the check that anchors each decision aren't checked, and say why. -#}
+{%- if checked | selectattr("how", "eq", "ai") | list %} {{ _("A scanned document is checked against a transcription of the scan.") }}{% endif %}
+{%- if sources | selectattr("doc", "eq", "minutes") | selectattr("older") | rejectattr("how", "in", ("pdf", "partial", "ai", "recording")) | list %} {{ _("The minutes' summary is older than the check that matches each decision to the minutes' own words.") }}{% endif %}
+{%- if english_url %} {% trans url=english_url %}Translated automatically from the <a href="{{ url }}" hreflang="en">English summary</a>.{% endtrans %}{% endif %}
+ <a href="/about/#checks">{{ _("How summaries are checked") }}</a></p>
+{%- endmacro %}
+
+{# The whole section. about: the namespace meeting.html filled: sources (as summary_credit takes them), notes (short
+   sentences, said together after the credit), links (the row of source links, each {"url", "label"}), saved (the
+   copies saved here, each {"url", "label"}), texts (the full texts' disclosures), english_url, and blocks (a note
+   that needs its own paragraph or list, such as the listings a meeting was found in). history: the meeting's
+   changes since it was posted, or none. #}
+{% macro about_section(about, history, describe_change, listing, report_url) -%}
+<h2 id="about"><span id="source"></span>{{ _("About this page") }}</h2>
+<div class="about-notes">
+{% if about.sources %}{{ summary_credit(about.sources, about.english_url) }}{% endif %}
+{% if about.notes %}<p>{% for n in about.notes %}{{ n | trim }}{% if not loop.last %} {% endif %}{% endfor %}</p>{% endif %}
+{% for b in about.blocks %}{{ b }}{% endfor %}
+{% set saved = about.saved %}
+{% if about.links or saved %}
+<p class="source-links">
+  {%- for l in about.links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% endfor %}
+  {%- if saved %}{% if about.links %}<span class="sep" aria-hidden="true"> · </span>{% endif %}
+  {%- if saved | length == 1 %}<a href="{{ saved[0].url }}">{{ _("Saved copy") }}</a>
+  {#- Translators: before links to the copies of a meeting's documents saved by this site, such as "minutes, agenda". -#}
+  {%- else %}{{ _("Saved copies:") }} {% for c in saved %}<a href="{{ c.url }}">{{ c.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+  {%- endif %}</p>
+{% endif %}
+{% if about.texts or history %}
+<div class="about-more">
+{% for t in about.texts %}{{ t }}{% endfor %}
+{# The meeting's changes since it was posted, the newest first; the newest of an upcoming one is also under its date. #}
+{% if history %}
+<div id="changes">
+<p>{{ _("Changes since it was posted:") }}</p>
+<ul class="plain-list">
+  {% for h in history | reverse %}
+  <li><time datetime="{{ h.at }}">{{ h.at | timestamp }}</time>: {{ describe_change(h, h.get("listing") or listing) }}</li>
+  {% endfor %}
+</ul>
+</div>
+{% endif %}
+</div>
+{% endif %}
+<p>{{ report_button(report_url, _("Report an error on this page")) }}</p>
+</div>
+{%- endmacro %}

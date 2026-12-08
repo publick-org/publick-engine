@@ -226,7 +226,7 @@ def test_spanish_pages_show_the_translation(tmp_path, monkeypatch):
     # Said plainly: translated by AI, with the English it came from one link away.
     path = "/" + str(minutes[0].relative_to(out / "es").parent) + "/"
     assert f'Traducido automáticamente del <a href="{path}" hreflang="en">resumen en inglés</a>' in page
-    assert ", en inglés)." in page and ">Copia guardada<" in page
+    assert "en inglés)" in page and "Copia guardada (en inglés)<" in page
     english = (out / minutes[0].relative_to(out / "es")).read_text()
     assert "Translated automatically" not in english and "en inglés" not in english
     assert "<p class=\"summary\">The board approved a site plan for 12 Main St.</p>" in english and "ES " not in english

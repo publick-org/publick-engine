@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import day_group, calendar_behind_note, report_button, checked_short, decision_rows %}
+{% from "macros.html" import day_group, calendar_behind_note, checked_short, decision_rows %}
 {# One issue of the weekly digest (pipeline/digest.py): the week's meetings, and what was decided at the meetings whose
    minutes, or recordings, came the week before. #}
 {# Translators: the title of one week's digest; %(when)s is its Monday, such as "October 12, 2026". #}
@@ -85,5 +85,4 @@
 {% endif %}
 
 {% if digest_signup %}<p><a href="/digest/#signup">{{ _("Get the weekly digest by email") }}</a></p>{% endif %}
-{{ report_button(report_link(page_url, "Weekly digest"), _("Report an error in this digest")) }}
 {% endblock %}

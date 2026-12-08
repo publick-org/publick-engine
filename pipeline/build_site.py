@@ -668,21 +668,20 @@ def roll_call_coverage(meetings: list[dict]) -> None:
 
 
 # A note a page's template marks to be said at the end of the page, not where it's written (data-about): when its
-# figures were checked, where they're from. What a reader needs to read a chart or table stays beside it.
+# figures were checked, where they're from. What a reader needs to read a chart or table stays beside it. They go
+# under "About this page" (site/templates/about_page.html), where it marks their place.
 ABOUT_PLACE = "<!--about-page-->"
 ABOUT_NOTE = re.compile(r"<p\b[^>]*\bdata-about\b[^>]*>.*?</p>\s*", re.S)
 
 
-def gather_notes(html: str, heading: str) -> str:
-    """The page with its notes marked data-about moved, in order, under one heading at the end of its
-    content, where base.html marks it (ABOUT_PLACE)."""
+def gather_notes(html: str) -> str:
+    """The page with its notes marked data-about moved, in order, to the end of its content, under "About this
+    page", where its template marks their place (ABOUT_PLACE). A page without that place keeps them where they are."""
     notes = ABOUT_NOTE.findall(html)
     if not notes or ABOUT_PLACE not in html:
         return html.replace(ABOUT_PLACE + "\n", "").replace(ABOUT_PLACE, "")
     html = ABOUT_NOTE.sub("", html)
-    section = (f'<section class="about-page" aria-labelledby="about-page"><h2 id="about-page">{escape(heading)}</h2>'
-               f'<div class="about-notes">{"".join(n.replace(" data-about", "") for n in notes)}</div></section>')
-    return html.replace(ABOUT_PLACE, section, 1)
+    return html.replace(ABOUT_PLACE, "".join(n.replace(" data-about", "") for n in notes), 1)
 
 
 def decision_text(text: str) -> Markup:
@@ -2041,6 +2040,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   addresses=officials.addresses and {"year": officials.addresses["year"], "url": officials.addresses_url, "page": f"{prefix}/officials/"},
                   streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at),
                   not_covered=absences.not_covered(config, state), digest_signup=digest.signup(config),
+                  # The For reporters page, which the footer links where the town has it.
+                  reporters_url=reporters.URL if "meetings" in config and documents and reporters.shown(config) else None,
                   # Address alerts' follow form, on the street lookup's English pages for now (worker/alerts.js).
                   alerts=documents and mentions_mod.alerts(config),
                   built_at=built_at, meetings=meetings, scorecard=figures["scorecard"], schools=figures["schools"], budget=figures["budget"], tax_bill=figures["tax_bill"], housing=figures["housing"],
@@ -2440,7 +2441,7 @@ class LanguagePages:
             moved_to=prefix + canonical if canonical else None,
             lang=self.lang, versions=versions,
         )
-        html = gather_notes(html, _("About this page"))
+        html = gather_notes(html)
         html = mark_new_tab_links(html, {site["domain"], "www." + site["domain"]})
         if prefix:
             html = localize_links(html, prefix)

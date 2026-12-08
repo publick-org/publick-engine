@@ -169,11 +169,13 @@ def test_versions_variants_and_calendar_meetings(tmp_path):
 def test_site_shows_school_committee_documents(site_dir):
     pages = {p.parent.name: p.read_text() for p in (site_dir / "meetings").glob("2026-09-09-school-committee*/index.html")}
     page = pages["2026-09-09-school-committee"]
-    assert "Minutes posted on the School Committee&#39;s Google Drive" in page
-    assert "Agenda posted on the School Committee&#39;s Google Drive" in page
-    assert "Gloucester Public Schools posted this as a scanned image." in page
-    assert "known from the <a" in page and "Gloucester Public Schools website" in page
-    assert "minutes posted by Gloucester Public Schools<span" in page and "city&#39;s minutes" not in page
+    assert "Minutes on the School Committee&#39;s Google Drive (PDF)" in page
+    assert "Agenda on the School Committee&#39;s Google Drive (PDF)" in page
+    assert "Gloucester Public Schools posted the agenda as a scanned image." in page
+    assert "Gloucester Public Schools website<" in page and "isn't on the City of Gloucester calendar" in page
+    credit = page[page.index('<p class="credit-line"'):]
+    credit = credit[:credit.index("</p>")]
+    assert "</a> posted by Gloucester Public Schools" in credit and "the city's" not in credit
     assert "Not listed on the city calendar" not in page
     about = (site_dir / "about" / "index.html").read_text()
     assert "School Committee agendas and minutes:" in about
@@ -251,7 +253,7 @@ def test_site_lists_upcoming_school_committee_meetings(site_dir):
     assert "/meetings/2026-10-14-school-committee/" in upcoming
     page = (site_dir / "meetings" / "2026-10-14-school-committee" / "index.html").read_text()
     assert "No agenda posted yet." in page
-    assert "known from the <a" in page
+    assert "Gloucester Public Schools website<" in page[page.index('<h2 id="about">'):]
 
 
 # Lewiston's School Committee: a folder a school year, and in it a folder a meeting.

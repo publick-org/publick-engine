@@ -124,34 +124,17 @@
       </div>
       {% endif %}
       {% block content %}{% endblock %}
-<!--about-page-->
+      {# "About this page", with the notes the page marks data-about and the way to report an error (about_page.html);
+         a page with its own, a meeting's, empties this block. #}
+      {% block about_page %}{% with report_title = self.title() %}{% include "about_page.html" %}{% endwith %}{% endblock %}
     </div>
   </main>
 
   <footer class="site-footer">
     <div class="wrap">
-      {# The weekly digest's signup (digest_line.html); a page with its own empties this block. #}
+      {# The weekly digest's signup (digest_line.html), on every page but one with its own form, which empties this block. #}
       {% block footer_signup %}{% with form_id="footer-signup" %}{% include "digest_line.html" %}{% endwith %}{% endblock %}
-      <p class="footer-brand">{{ site.name }}</p>
-      {# What the site is, in a sentence or two; the date is in the strip at the top, and a source that's behind is
-         said here (pipeline/freshness.py). #}
-      {% set network = ('<a href="%s">%s</a>' | safe) % (site.network_url, site.network) if site.get("network_url") else site.get("network") %}
-      <p>{% trans town=town.name %}An independent site, not affiliated with or endorsed by the City of {{ town }}.{% endtrans %}
-      {%- if network %} {% trans url="/about/#reuse" %}Part of {{ network }}, a network of independent sites publishing the public record of towns and cities, free to <a href="{{ url }}">reuse with credit</a>.{% endtrans %}{% endif %}
-      {%- if config.summaries is defined %} {% trans url="/about/#ai" %}Meeting summaries are written by AI from the city's documents. <a href="{{ url }}">How they're checked</a>.{% endtrans %}{% endif %}
-      {%- if data_status | selectattr("stale") | list %} {% trans url="/about/#data-status" %}Some of this site's data is behind: see <a href="{{ url }}">Data status</a>.{% endtrans %}{% endif %}</p>
-      {% if lang != "en" and versions %}
-      {# On a page in another language: no person checks its translation. #}
-      <p>{% trans url=versions[0].path %}This page was translated from English automatically with AI and may have errors. <a href="{{ url }}" hreflang="en">Read it in English</a>.{% endtrans %}</p>
-      {% endif %}
-      <ul class="footer-links">
-        <li><a href="/about/">{{ _("About") }}</a></li>
-        <li><a href="{{ report_link(page_url, self.title()) }}">{{ _("Report a problem with this page") }}</a></li>
-        <li><a href="/about/accessibility/">{{ _("Accessibility") }}</a></li>
-        <li><a href="{{ site.repo_url }}">{{ _("Source code and data") }}</a></li>
-        {# Translators: %(town)s is the town's name; the link is to its government's own website. #}
-        <li><a href="{{ town.official_site }}">{% trans town=town.name %}City of {{ town }} website{% endtrans %}</a></li>
-      </ul>
+      {% include "footer.html" %}
     </div>
   </footer>
 </body>

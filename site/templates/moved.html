@@ -4,6 +4,8 @@
    (build_site.MOVED_PAGES, page_name). The network's Worker answers its address with a
    permanent redirect (redirects.json, pipeline/deploy.py); on any other host this page sends readers on. #}
 {% set m = meeting %}
+{# A page that sends readers on has nothing to say about itself. #}
+{% block about_page %}{% endblock %}
 {% block title %}{% if board is defined %}
 {#- Translators: the title of a board's page that has moved; %(board)s is a board's name, such as "City Council". -#}
 {% trans board=board.name %}{{ board }} meetings: moved{% endtrans %}

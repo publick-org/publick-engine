@@ -82,7 +82,7 @@ def test_footer_names_the_network(page_files, config):
     network = config["site"]["network"]
     for page in page_files:
         html = page.read_text()
-        assert f"Part of {network}, a network of independent sites" in html, page
+        assert f"Part of {network}, free to" in html, page
 
 
 def test_share_image(site_dir, config):
@@ -548,8 +548,8 @@ def test_decisions_are_sorted_for_residents():
 
 
 def test_summaries_in_lists_say_they_are_ai(site_dir):
-    """A list's summaries aren't labeled one by one: the footer says once that they're written by AI, and links how
-    they're checked. A summary not checked would be marked in its row. The feed, whose items are read one at a time,
+    """A list's summaries aren't labeled one by one: the page's "About this page" says once that they're written by AI,
+    and links how they're checked, and the footer doesn't say it again. A summary not checked would be marked in its row. The feed, whose items are read one at a time,
     says so in each."""
     home = (site_dir / "index.html").read_text()
     rows = re.findall(r'<li class="meeting-item">.*?</li>', home, re.S)
@@ -558,7 +558,9 @@ def test_summaries_in_lists_say_they_are_ai(site_dir):
     assert not any("AI summary" in r for r in rows)
     assert any("Agenda posted" in r for r in rows) and any("Minutes posted" in r for r in rows)
     footer = home[home.index('<footer class="site-footer">'):]
-    assert footer.count("Meeting summaries are written by AI") == 1 and 'href="/about/#ai"' in footer
+    about = home[home.index('<h2 id="about-page">'):home.index('<footer class="site-footer">')]
+    assert about.count("Meeting summaries are written by AI") == 1 and 'href="/about/#ai"' in about
+    assert "written by AI" not in footer
     feed = (site_dir / "feed.xml").read_text()
     for item in re.findall(r"<description>(.*?)</description>", feed)[1:]:
         assert item in ("Agenda posted.", "Minutes posted.") or re.search(
@@ -676,8 +678,12 @@ def test_report_links_name_the_page(site_dir, config):
     assert github.startswith(config["site"]["repo_url"] + "/issues/new?") and "example.org%2Fmeetings%2Fx%2F" in github
     email = report_link(dict(site, contact_email="fix@example.org"), "https://example.org", "/x/", "Page")
     assert email.startswith("mailto:fix@example.org?subject=Correction%3A%20Page") and "https://example.org/x/" in unquote(email)
-    page = next((site_dir / "meetings").glob("*/index.html")).read_text()
-    assert "Report a problem with this page" in page
+    # Once on each page, under "About this page", and not in the footer.
+    for path in (next((site_dir / "meetings").glob("*/index.html")), site_dir / "index.html", site_dir / "about" / "index.html"):
+        page = path.read_text()
+        assert page.count("Report an error on this page") == 1, path
+        assert page.index('id="about') < page.index("Report an error on this page") < page.index("<footer"), path
+        assert "Report a problem" not in page, path
 
 
 # ---- Officials ----------------------------------------------------------------
@@ -1584,8 +1590,8 @@ def test_the_footer(site_dir, config):
     at the top, written there by today.js in the town's time zone, not into the page."""
     home = (site_dir / "index.html").read_text()
     footer = home[home.index("<footer"):]
-    assert "An independent site, not affiliated with or endorsed by the City of Gloucester." in footer
-    assert f'href="{config["town"]["official_site"]}"' in footer and "City of Gloucester website" in footer
+    assert "An independent site, not affiliated with the City of Gloucester." in footer
+    assert f'href="{config["town"]["official_site"]}"' in footer and ">City website<" in footer
     assert "Updated <time" not in footer
     assert '<span class="topline-date" data-timezone="America/New_York"></span>' in home[:home.index("<main")]
     assert '/static/js/today.' in home

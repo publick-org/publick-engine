@@ -4,6 +4,7 @@
 {% from "recording_meeting.html" import known_from_recording %}
 {% from "speak_line.html" import speak_line %}
 {% from "latest_change.html" import change_line %}
+{% from "about_meeting.html" import about_section %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
 {% set m = meeting %}
 {# A meeting's name: its board's, and the kind of meeting where its listing says (pipeline/meeting_names.py). #}
@@ -35,7 +36,7 @@
 <p class="summary"{{ english_attr(rs) }}>{{ gloss(rs.summary, rs.get("english")) }}</p>
 {% endif %}
 {% set shown = primary or rs.summary or rs.get("discussion") %}
-{% if not primary and shown %}{% set n %}<p>{{ _("From the meeting's recording: the debate and public comment, which the minutes don't give in full.") }}</p>{% endset %}{% set __ = about.notes.append(n) %}{% endif %}
+{% if not primary and shown %}{% set __ = about.notes.append(_("From the meeting's recording: the debate and public comment, which the minutes don't give in full.")) %}{% endif %}
 {% if rs.get("discussion") %}
 <h3 id="discussed">{{ _("What was discussed") }}</h3>
 <div class="discussion"{{ english_attr(rs) }}>
@@ -44,15 +45,23 @@
 {% endif %}
 {% if shown %}
 {% set nothing_shown = primary and not rs.summary and not rs.decisions and not rs.get("discussion") %}
-{% set n %}
-{{ ai_credit("recording", m.recordings[0].url if m.recordings else rs.source_url, none, none, english_url, rs) }}
-{% if rs.get("not_shown") %}
+{% set recording_url = m.recordings[0].url if m.recordings else rs.source_url %}
 {# Something the transcript doesn't have (pipeline/factcheck.py) isn't shown. #}
-<p>{% trans count=rs.not_shown %}{{ count }} item isn't shown: it couldn't be matched to the transcript.{% pluralize %}{{ count }} items aren't shown: they couldn't be matched to the transcript.{% endtrans %}</p>
+{% set held_back %}{% if rs.get("not_shown") %}{% trans count=rs.not_shown %}{{ count }} item isn't shown: it couldn't be matched to the transcript.{% pluralize %}{{ count }} items aren't shown: they couldn't be matched to the transcript.{% endtrans %}{% endif %}{% endset %}
+{% set in_english %}{% if rs.get("english") == "failed" %}{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}
+{%- elif rs.get("english") %}{{ _("This summary hasn't been translated yet, so it's shown in English.") }}{% endif %}{% endset %}
+{# With nothing of the summary shown, its credit stays here, so the section says why it's empty; otherwise it's said
+   under "About this page" (about_meeting.html). #}
+{% if nothing_shown %}
+{{ ai_credit("recording", recording_url, none, none, english_url, rs) }}
+{% if held_back | trim %}<p>{{ held_back }}</p>{% endif %}
+{% if in_english | trim %}<p>{{ in_english }}</p>{% endif %}
+{% else %}
+{% set __ = about.sources.append({"doc": "recording", "url": recording_url, "how": how_checked(rs, "recording")}) %}
+{% if english_url %}{% set about.english_url = english_url %}{% endif %}
+{% if held_back | trim %}{% set __ = about.notes.append(held_back) %}{% endif %}
+{% if in_english | trim %}{% set __ = about.notes.append(in_english) %}{% endif %}
 {% endif %}
-{% if rs.get("english") == "failed" %}<p>{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}</p>
-{%- elif rs.get("english") %}<p>{{ _("This summary hasn't been translated yet, so it's shown in English.") }}</p>{% endif %}
-{% endset %}{% if nothing_shown %}{{ n }}{% else %}{% set __ = about.notes.append(n) %}{% endif %}
 {% endif %}
 {%- endmacro %}
 
@@ -177,11 +186,12 @@
 {% block structured_data %}{{ structured(event(m, canonical_url, meeting_name(event_name, m.date | date("mon_day_year")), self.description()),
   breadcrumbs([(_("Meetings"), site_url ~ "/meetings/"), (m.body, site_url ~ m.body_url), (self.title(), canonical_url)])) }}{% endblock %}
 {% block head %}<script src="{{ "/static/js/share.js" | versioned }}" defer></script>{% endblock %}
-{% block footer_signup %}{% endblock %}
+{# Its own "About this page", at the end of its content (about_meeting.html). #}
+{% block about_page %}{% endblock %}
 {% block content %}
 {# Notes on how the page's summaries were made, what isn't shown, and where its documents are saved: gathered as the
    page is written, and said once, under "About this page". #}
-{% set about = namespace(notes=[]) %}
+{% set about = namespace(notes=[], sources=[], links=[], saved=[], texts=[], blocks=[], english_url=none) %}
 {# Meetings known only from their documents, from a school district's website, or from their recording, not from the city calendar. #}
 {% set district = m.source in ("drive", "finalsite", "page", "sharpschool", "diligent", "boardbook", "opengov", "ical", "schedule") %}
 {% set documents_only = m.source in ("archive", "laserfiche", "recording") or district %}
@@ -255,20 +265,21 @@
 {% set decided_first = not upcoming and ((shown_ms and shown_ms.get("decisions")) or (not shown_ms and shown_rs and shown_rs.get("decisions"))) %}
 {% set logistics %}
 {% set has_where = m.location_name or m.address or m.location %}
-{% if has_where or m.remote_url or not documents_only %}
+{% if has_where or not documents_only %}
 {# Translators: %(listing)s is where the meeting is listed, such as "city calendar". #}
 {% set unlisted = _("Not listed on the %(listing)s", listing=m.listing) if not documents_only else pgettext("meeting place", "Not listed") %}
 <dl class="facts">
   <div><dt>{{ _("Where") }}</dt><dd>{% if m.location_name %}{{ m.location_name }}{% if m.address or m.location %}<br>{{ m.address or m.location }}{% endif %}{% else %}{{ m.address or m.location or unlisted }}{% endif %}</dd></div>
-  {% if m.remote_url %}<div><dt>{{ _("Online") }}</dt><dd><a href="{{ m.remote_url }}">{{ _("Join by Zoom") }}</a></dd></div>{% endif %}
+  {# No "Online" row: a meeting to come has its Join button at the top, and one held has no meeting to join. #}
   {# Translators: %(time)s is a start time, such as "3:30 AM"; %(listing)s is where the meeting is listed, such as "city calendar". #}
   {% if m.listed_time and not m.correction %}<div><dt>{{ _("Time") }}</dt><dd>{% trans time=m.listed_time | time, listing=m.listing %}Not clear: the {{ listing }} says {{ time }}, which is most likely a typo. Check the agenda or with the board.{% endtrans %}</dd></div>
   {% elif not m.start_time and not documents_only %}<div><dt>{{ _("Time") }}</dt><dd>{{ pgettext("meeting time", "Not listed") }}</dd></div>{% endif %}
   {% if m.end_time %}<div><dt>{{ _("Scheduled until") }}</dt><dd>{{ m.end_time | time }}</dd></div>{% endif %}
 </dl>
-{% if m.from_agenda %}<p class="small">{{ _("From the posted agenda.") }}</p>
+{# Where the place and time are from, said under "About this page". #}
+{% if m.from_agenda %}{% set __ = about.notes.append(_("Place and time from the posted agenda.")) %}
 {# Translators: %(listing)s is where the meeting is listed, such as "city calendar". #}
-{% elif not documents_only and m.agenda and has_where %}{% set n %}<p>{% trans listing=m.listing %}Location from the {{ listing }}.{% endtrans %}</p>{% endset %}{% if upcoming %}<p class="small">{{ n | striptags }}</p>{% else %}{% set __ = about.notes.append(n) %}{% endif %}{% endif %}
+{% elif not documents_only and m.agenda and has_where %}{% set __ = about.notes.append(_("Location from the %(listing)s.", listing=m.listing)) %}{% endif %}
 {% endif %}
 {% endset %}
 
@@ -352,19 +363,27 @@
 <p>{{ _("The minutes do not record any votes or decisions.") }}</p>
 {% endif %}
 {% if m.roll_calls or m.roll_calls_held %}{{ roll_call_votes(m) }}{% endif %}
-{% set n %}
-{{ ai_credit("minutes", ms.source_url, none, m.minutes_doc.get("posted_by"), versions[0].path if ms.get("translated") else none, ms) }}
-{% if ms.get("is_minutes") != false and ms.get("not_shown") %}
+{% set english_url = versions[0].path if ms.get("translated") else none %}
 {# A decision with something the minutes' own text doesn't have (pipeline/factcheck.py) isn't shown. #}
-<p>{% trans count=ms.not_shown %}{{ count }} decision isn't shown: it couldn't be matched to the minutes.{% pluralize %}{{ count }} decisions aren't shown: they couldn't be matched to the minutes.{% endtrans %}</p>
-{% endif %}
-{% if ms.get("english") == "failed" %}<p>{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}</p>
-{%- elif ms.get("english") %}<p>{{ _("This summary hasn't been translated yet, so it's shown in English.") }}</p>{% endif %}
-{{ full_text("minutes", ms) }}
-{% endset %}
+{% set held_back %}{% if ms.get("is_minutes") != false and ms.get("not_shown") %}{% trans count=ms.not_shown %}{{ count }} decision isn't shown: it couldn't be matched to the minutes.{% pluralize %}{{ count }} decisions aren't shown: they couldn't be matched to the minutes.{% endtrans %}{% endif %}{% endset %}
+{% set in_english %}{% if ms.get("english") == "failed" %}{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}
+{%- elif ms.get("english") %}{{ _("This summary hasn't been translated yet, so it's shown in English.") }}{% endif %}{% endset %}
 {# With none of the summary shown (every decision held back, and the summary too, as can be in a translation), its
-   notes stay here, so the section says why it's empty. #}
-{% if ms.get("is_minutes") != false and not ms.summary and not ms.decisions and ms.get("not_shown") %}{{ n }}{% else %}{% set __ = about.notes.append(n) %}{% endif %}
+   notes stay here, so the section says why it's empty; otherwise they're said under "About this page". A document
+   that isn't minutes has no summary shown, and nothing to credit. #}
+{% if ms.get("is_minutes") != false and not ms.summary and not ms.decisions and ms.get("not_shown") %}
+{{ ai_credit("minutes", ms.source_url, none, m.minutes_doc.get("posted_by"), english_url, ms) }}
+{% if held_back | trim %}<p>{{ held_back }}</p>{% endif %}
+{% if in_english | trim %}<p>{{ in_english }}</p>{% endif %}
+{{ full_text("minutes", ms) }}
+{% else %}
+{% if ms.get("is_minutes") != false %}{% set __ = about.sources.append({"doc": "minutes", "url": ms.source_url, "by": m.minutes_doc.get("posted_by"), "how": how_checked(ms, "minutes"),
+   "older": (ms.get("fact_check") or {}).get("source") in ("pdf", "partial", "ai")}) %}{% endif %}
+{% if english_url %}{% set about.english_url = english_url %}{% endif %}
+{% if held_back | trim %}{% set __ = about.notes.append(held_back) %}{% endif %}
+{% if in_english | trim %}{% set __ = about.notes.append(in_english) %}{% endif %}
+{% set __ = about.texts.append(full_text("minutes", ms, brief=true)) %}
+{% endif %}
 {% elif m.get("withheld", {}).get("minutes") %}
 {# Taken down by hand after a reader reported an error ([[summaries.withheld]]), until it's fixed. #}
 <p>{{ _("Minutes are posted and linked below. Their summary was taken down while a reported error is checked.") }}</p>
@@ -378,28 +397,23 @@
 {% else %}
 <p>{{ _("Minutes are posted. A plain-English summary will be added: new minutes are summarized first, and older ones a few each day.") }}</p>
 {% endif %}
-{% set n %}
-{% if m.minutes_doc.get("converted_from") %}
-{# Posted as another kind of file, which the button above doesn't link: its PDF is the saved copy. #}
-<ul>
-  {# Translators: %(where)s is where the minutes were posted, such as "the city website". #}
-  <li>{% trans url=m.minutes_doc.source_url, where=m.minutes_doc.get("posted_on") or _("the city website") %}<a href="{{ url }}">Minutes on {{ where }}</a>{% endtrans %}</li>
-  <li>{% trans url=document_url('minutes', m.minutes_doc.file), iso=m.minutes_doc.fetched_at, when=m.minutes_doc.fetched_at | timestamp %}<a href="{{ url }}">Saved copy of the minutes</a> · saved <time datetime="{{ iso }}">{{ when }}</time>{% endtrans %}</li>
-</ul>
-{% else %}
-{# The city's PDF is the button at the top of the page; here, where it's posted, and the copy saved in case it changes. #}
-{# Translators: %(where)s is where the minutes were posted, such as "the city website"; %(size)s is the file's size, such as "257 KB". #}
-<p>{% trans where=m.minutes_doc.get("posted_on") or _("the city website"), size=m.minutes_doc.bytes | filesize %}Minutes posted on {{ where }} (PDF, {{ size }}).{% endtrans %} {% trans url=document_url('minutes', m.minutes_doc.file), iso=m.minutes_doc.fetched_at, when=m.minutes_doc.fetched_at | timestamp %}<a href="{{ url }}">Saved copy</a>, saved <time datetime="{{ iso }}">{{ when }}</time>.{% endtrans %}</p>
-{% endif %}
-{% if m.minutes | length > 1 %}
-<p>{{ _("Earlier versions of these minutes:") }}</p>
-<ul>
-  {% for d in m.minutes[:-1] | reverse %}
-  <li>{% trans url=document_url('minutes', d.file), iso=d.fetched_at, when=d.fetched_at | timestamp %}<a href="{{ url }}">Version saved <time datetime="{{ iso }}">{{ when }}</time></a>{% endtrans %} (PDF, {{ d.bytes | filesize }})</li>
-  {% endfor %}
-</ul>
-{% endif %}
-{% endset %}{% set __ = about.notes.append(n) %}
+{# Where the minutes are posted, under "About this page", and the copy saved here in case they change, with any
+   earlier version. A file posted as another kind than a PDF has its PDF as the saved copy. #}
+{% set where = m.minutes_doc.get("posted_on") %}
+{% set label %}{% if m.minutes_doc.get("converted_from") and where %}
+{#- Translators: a link to a meeting's minutes where they're posted, when that isn't the city website; %(where)s is where, such as "Google Drive". -#}
+{% trans %}Minutes on {{ where }}{% endtrans %}
+{%- elif m.minutes_doc.get("converted_from") %}{{ _("Minutes") }}
+{%- elif where %}
+{#- Translators: a link to a meeting's minutes, a PDF, where they're posted, when that isn't the city website; %(where)s is where, such as "Google Drive". -#}
+{% trans %}Minutes on {{ where }} (PDF){% endtrans %}
+{%- else %}{{ _("Minutes (PDF)") }}{% endif %}{% endset %}
+{% set __ = about.links.append({"url": m.minutes_doc.source_url, "label": label}) %}
+{% set __ = about.saved.append({"url": document_url('minutes', m.minutes_doc.file), "label": pgettext("summary source", "minutes")}) %}
+{% for d in m.minutes[:-1] | reverse %}
+{# Translators: a link to an earlier saved version of a meeting's minutes; %(when)s is the date it was saved, such as "Nov 20, 2026". #}
+{% set __ = about.saved.append({"url": document_url('minutes', d.file), "label": _("minutes saved %(when)s", when=d.fetched_at | timestamp)}) %}
+{% endfor %}
 {% if rs and not from_recording %}{{ recording_part(rs, false, report_url, versions[0].path if rs.get("translated") else none, about) }}{% endif %}
 {% elif m.minutes_gap or from_recording %}
 <h2 id="minutes">{{ _("What was decided") }}</h2>
@@ -435,7 +449,7 @@
 {% else %}
 <p>{% trans url=town.get("official_site") or meeting_links.calendar %}This site doesn't collect this board's minutes. They may be on the <a href="{{ url }}">city website</a>.{% endtrans %}</p>
 {% endif %}
-{% endset %}{% if from_recording %}{% set __ = about.notes.append(gap) %}{% else %}{{ gap }}{% endif %}
+{% endset %}{% if from_recording %}{% set __ = about.blocks.append(gap) %}{% else %}{{ gap }}{% endif %}
 {% endif %}
 {% endif %}
 
@@ -501,15 +515,24 @@
 {% endif %}
 {% endif %}
 {% endif %}
-{% set n %}
-{{ ai_credit("agenda", m.preview.source_url, none, m.agenda.get("posted_by") if m.agenda else none, versions[0].path if m.preview.get("translated") else none, m.preview) }}
-{% if m.preview.get("not_shown") %}
-<p>{% trans count=m.preview.not_shown %}{{ count }} agenda item isn't shown: it couldn't be matched to the agenda.{% pluralize %}{{ count }} agenda items aren't shown: they couldn't be matched to the agenda.{% endtrans %}</p>
-{% endif %}
-{% if m.preview.get("english") == "failed" %}<p>{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}</p>
-{%- elif m.preview.get("english") %}<p>{{ _("This summary hasn't been translated yet, so it's shown in English.") }}</p>{% endif %}
+{% set english_url = versions[0].path if m.preview.get("translated") else none %}
+{% set posted_by = m.agenda.get("posted_by") if m.agenda else none %}
+{% set held_back %}{% if m.preview.get("not_shown") %}{% trans count=m.preview.not_shown %}{{ count }} agenda item isn't shown: it couldn't be matched to the agenda.{% pluralize %}{{ count }} agenda items aren't shown: they couldn't be matched to the agenda.{% endtrans %}{% endif %}{% endset %}
+{% set in_english %}{% if m.preview.get("english") == "failed" %}{{ _("This summary is shown in English: its automatic translation didn't pass our checks.") }}
+{%- elif m.preview.get("english") %}{{ _("This summary hasn't been translated yet, so it's shown in English.") }}{% endif %}{% endset %}
+{# With nothing of the summary shown, its credit stays here, so the section says why it's empty. #}
+{% if not m.preview.summary and not m.preview["items"] %}
+{{ ai_credit("agenda", m.preview.source_url, none, posted_by, english_url, m.preview) }}
+{% if held_back | trim %}<p>{{ held_back }}</p>{% endif %}
+{% if in_english | trim %}<p>{{ in_english }}</p>{% endif %}
 {{ full_text("agenda", m.preview) }}
-{% endset %}{% if not m.preview.summary and not m.preview["items"] %}{{ n }}{% else %}{% set __ = about.notes.append(n) %}{% endif %}
+{% else %}
+{% set __ = about.sources.append({"doc": "agenda", "url": m.preview.source_url, "by": posted_by, "how": how_checked(m.preview, "agenda")}) %}
+{% if english_url %}{% set about.english_url = english_url %}{% endif %}
+{% if held_back | trim %}{% set __ = about.notes.append(held_back) %}{% endif %}
+{% if in_english | trim %}{% set __ = about.notes.append(in_english) %}{% endif %}
+{% set __ = about.texts.append(full_text("agenda", m.preview, brief=true)) %}
+{% endif %}
 {% endif %}
 {% if m.agenda and not m.preview %}
 {# Why a saved agenda has no summary (pipeline/absences.py summary_gap); a town without summaries says nothing. #}
@@ -519,22 +542,22 @@
 {% elif not m.summary_gap and not m.agenda_gave_up %}<p>{{ _("A plain-English summary of the agenda will be added: agendas for upcoming meetings are summarized first, and older ones a few each day.") }}</p>{% endif %}
 {% endif %}
 {% if m.agenda %}
-{# The city's PDF is the button at the top of the page; here, where it's posted, and the copy saved in case it changes. #}
-{# Translators: %(where)s is where the agenda was posted, such as "the city website"; %(size)s is the file's size, such as "257 KB". #}
-{% set n %}<p>{% trans where=m.agenda.get("posted_on") or _("the city website"), size=m.agenda.bytes | filesize %}Agenda posted on {{ where }} (PDF, {{ size }}).{% endtrans %} {% trans url=document_url('agendas', m.agenda.file), iso=m.agenda.fetched_at, when=m.agenda.fetched_at | timestamp %}<a href="{{ url }}">Saved copy</a>, saved <time datetime="{{ iso }}">{{ when }}</time>.{% endtrans %}</p>
+{# Where the agenda is posted, under "About this page", and the copy saved here in case it changes, with any earlier version. #}
+{% set where = m.agenda.get("posted_on") %}
+{% set label %}{% if where %}
+{#- Translators: a link to a meeting's agenda, a PDF, where it's posted, when that isn't the city website; %(where)s is where, such as "Google Drive". -#}
+{% trans %}Agenda on {{ where }} (PDF){% endtrans %}
+{%- else %}{{ _("Agenda (PDF)") }}{% endif %}{% endset %}
+{% set __ = about.links.append({"url": m.agenda.source_url, "label": label}) %}
+{% set __ = about.saved.append({"url": document_url('agendas', m.agenda.file), "label": pgettext("summary source", "agenda")}) %}
+{% for a in m.agendas[:-1] | reverse %}
+{# Translators: a link to an earlier saved version of a meeting's agenda; %(when)s is the date it was saved, such as "Nov 20, 2026". #}
+{% set __ = about.saved.append({"url": document_url('agendas', a.file), "label": _("agenda saved %(when)s", when=a.fetched_at | timestamp)}) %}
+{% endfor %}
 {% if m.agenda.has_text == false %}
 {# Translators: %(who)s is who posted the agenda: "The city" or a school district's name. #}
-<p>{% trans who=m.agenda.get("posted_by") or _("The city") %}{{ who }} posted this as a scanned image.{% endtrans %}</p>
+{% set __ = about.notes.append(_("%(who)s posted the agenda as a scanned image.", who=m.agenda.get("posted_by") or _("The city"))) %}
 {% endif %}
-{% if m.agendas | length > 1 %}
-<p>{{ _("Earlier versions of this agenda:") }}</p>
-<ul>
-  {% for a in m.agendas[:-1] | reverse %}
-  <li>{% trans url=document_url('agendas', a.file), iso=a.fetched_at, when=a.fetched_at | timestamp %}<a href="{{ url }}">Version saved <time datetime="{{ iso }}">{{ when }}</time></a>{% endtrans %} (PDF, {{ a.bytes | filesize }})</li>
-  {% endfor %}
-</ul>
-{% endif %}
-{% endset %}{% set __ = about.notes.append(n) %}
 {% elif m.date >= built_at.date().isoformat() %}
 <p>{{ _("No agenda posted yet.") }}{% if m.notice_url %} {% trans url=m.notice_url %}The city posted a <a href="{{ url }}">notice of this meeting</a>.{% endtrans %}{% endif %}{% if m.board_documents_url %} {% trans url=m.board_documents_url %}The city's listing links to <a href="{{ url }}">the board's documents</a>, which aren't this meeting's agenda.{% endtrans %}{% endif %}</p>
 {% elif m.board_documents_url %}
@@ -565,10 +588,6 @@
 {{ logistics }}{{ take_part }}
 {% endif %}
 
-{# The weekly digest's signup, for a reader who came for one meeting: after the meeting's own content, so it never
-   moves it down (digest_line.html), and so not in the footer too. #}
-<div class="signup-after">{% with form_id="meeting-signup" %}{% include "digest_line.html" %}{% endwith %}</div>
-
 {% if m.glossary %}
 <h2 id="terms">{{ _("Terms used here") }}</h2>
 <dl class="defs">
@@ -577,35 +596,27 @@
 <p class="small"><a href="/meetings/glossary/">{{ _("All the terms in the glossary") }}</a></p>
 {% endif %}
 
-<h2 id="about"><span id="source"></span>{{ _("About this page") }}</h2>
-<div class="about-notes">
-{% for n in about.notes %}{{ n }}{% endfor %}
-{# The meeting's changes since it was posted, the newest first; the newest of an upcoming one is also under its date. #}
-{% if m.history %}
-<div id="changes">
-<p>{{ _("Changes since it was posted:") }}</p>
-<ul class="plain-list">
-  {% for h in m.history | reverse %}
-  <li><time datetime="{{ h.at }}">{{ h.at | timestamp }}</time>: {{ describe_change(h, h.get("listing") or m.listing) }}</li>
-  {% endfor %}
-</ul>
-</div>
-{% endif %}
+{# Where the meeting is listed, as a link in the row of sources under "About this page", or, where that takes more
+   words (a meeting listed in more than one place, or not on the city's calendars), as a note. #}
+{# When this site first saw the meeting: when it was posted, or soon after. #}
+{# Translators: %(site)s is this website's name. #}
+{% set recorded %}{% trans site=site.name, iso=m.first_seen, when=m.first_seen | timestamp %}First recorded by {{ site }} on <time datetime="{{ iso }}">{{ when }}</time>.{% endtrans %}{% endset %}
+{% if m.source != "recording" %}{% set __ = about.notes.append(recorded) %}{% endif %}
 {# Publick's corrections of this meeting's summaries ([[meetings.corrections]]), one line each. #}
 {% for c in m.summary_corrections %}
 {# Translators: %(old)s is the words an AI summary of a meeting had wrong, %(new)s the words that replace them. #}
-<p{% if loop.first %} id="corrections"{% endif %}>{% if c.get("replaced") %}{% trans old=c.replaced, new=c.replaced_with %}Corrected “{{ old }}” to “{{ new }}”.{% endtrans %}
+{% set b %}<p{% if loop.first %} id="corrections"{% endif %}>{% if c.get("replaced") %}{% trans old=c.replaced, new=c.replaced_with %}Corrected “{{ old }}” to “{{ new }}”.{% endtrans %}
 {%- elif c.get("removed") %}{% trans text=c.removed.rstrip(".") %}Removed: “{{ text }}”.{% endtrans %}
-{%- elif c.get("added") %}{% trans text=c.added.rstrip(".") %}Added: “{{ text }}”.{% endtrans %}{% endif %} {{ c.note }}{% if c.evidence %} {% trans url=c.evidence %}<a href="{{ url }}">How we know</a>.{% endtrans %}{% endif %}</p>
+{%- elif c.get("added") %}{% trans text=c.added.rstrip(".") %}Added: “{{ text }}”.{% endtrans %}{% endif %} {{ c.note }}{% if c.evidence %} {% trans url=c.evidence %}<a href="{{ url }}">How we know</a>.{% endtrans %}{% endif %}</p>{% endset %}
+{% set __ = about.blocks.append(b) %}
 {% endfor %}
-{# Translators: %(site)s is this website's name. #}
-{% set recorded %}{% trans site=site.name, iso=m.first_seen, when=m.first_seen | timestamp %}First recorded by {{ site }} on <time datetime="{{ iso }}">{{ when }}</time>.{% endtrans %}{% endset %}
 {% if m.get("unplaced") %}
 {# A listing without a time for a board with more than one meeting that day (pipeline/identity.py). #}
-<p>{{ _("This listing gives no time, and the board has more than one meeting this day, so it can't be told which one this is. It is shown here on its own.") }}</p>
+{% set __ = about.notes.append(_("This listing gives no time, and the board has more than one meeting this day, so it can't be told which one this is. It is shown here on its own.")) %}
 {% endif %}
 {% if m.get("listings") %}
 {# A meeting the city lists in more than one place (pipeline/listings.py). #}
+{% set b %}
 <p>{% if m.same_as == "same_time" %}{{ _("This meeting is listed in more than one place: the same board, on the same day, at the same time. The listings are shown here as one meeting.") }}
 {%- elif m.same_as == "only_meeting" %}{{ _("This meeting is listed in more than one place, named a little differently in each (as a special meeting, or a hearing). It's the only meeting of the board this day that they could be, so the listings are shown here as one meeting.") }}
 {%- elif m.same_as == "agenda_time" %}{{ _("This meeting is listed in more than one place, named differently in each: the same board, on the same day, at the same time (a listing that gives no time has its agenda's). The listings are shown here as one meeting.") }}
@@ -617,34 +628,32 @@
   <li>{% trans url=x.source_url, listing=x.listing, title=x.title %}<a href="{{ url }}">{{ title }}</a>, on the {{ listing }}{% endtrans %}{% if x.status != "scheduled" or not x.listed %} ({{ meeting_flags(x) }}){% endif %}</li>
   {% endfor %}
 </ul>
-<p>{{ recorded }}</p>
-{% elif m.source == "archive" and m.minutes_doc %}
-<p>{% trans url=m.minutes_doc.source_url, town=town.name %}This meeting is known from its <a href="{{ url }}">minutes in the City of {{ town }} Archive Center</a>.{% endtrans %} {{ recorded }}</p>
-{% elif m.source == "archive" and m.agenda %}
-<p>{% trans url=m.agenda.source_url, town=town.name %}This meeting is known from its <a href="{{ url }}">agenda in the City of {{ town }} Archive Center</a>.{% endtrans %} {{ recorded }}</p>
+{% endset %}{% set __ = about.blocks.append(b) %}
+{% elif m.source == "archive" and (m.minutes_doc or m.agenda) %}
+{# Known from its documents in the Archive Center, which the row already links. #}
+{% set __ = about.notes.append(_("This meeting is known from its documents in the City of %(town)s Archive Center.", town=town.name)) %}
 {% elif m.source == "opengov" %}
-<p>{% trans url=m.source_url %}<a href="{{ url }}">This meeting on the state's Open Meetings portal</a>, where every public body in the state files its notices and minutes.{% endtrans %} {{ recorded }}</p>
+{% set __ = about.links.append({"url": m.source_url, "label": _("State's Open Meetings portal")}) %}
 {% elif m.source == "laserfiche" %}
-<p>{% trans url=m.source_url, town=town.name %}This meeting is known from its agendas and minutes in the City of {{ town }}'s records portal (Laserfiche), linked from <a href="{{ url }}">its website</a>.{% endtrans %} {{ recorded }}</p>
+{# The town's page that links its records portal (laserfiche.page_url()): the portal's own pages ask a visitor to sign in. #}
+{% set __ = about.links.append({"url": m.source_url, "label": _("City page linking its records portal")}) %}
 {% elif m.source == "meetingdocs" %}
-<p>{% trans url=m.source_url %}<a href="{{ url }}">This meeting on the city's events calendar</a>, where its agendas, minutes and recordings are posted.{% endtrans %} {{ recorded }}</p>
-{% elif m.source == "diligent" %}
+{% set __ = about.links.append({"url": m.source_url, "label": _("City events calendar")}) %}
+{% elif m.source in ("diligent", "boardbook") %}
 {# Translators: %(name)s is a school district, such as "Burlington School District". #}
-<p>{% trans url=m.source_url, name=m.source_name %}<a href="{{ url }}">This meeting on the {{ name }} meeting portal</a> (Diligent Community).{% endtrans %} {{ recorded }}</p>
-{% elif m.source == "boardbook" %}
-{# Translators: %(name)s is a school district, such as "Bristol Public Schools". #}
-<p>{% trans url=m.source_url, name=m.source_name %}<a href="{{ url }}">This meeting on the {{ name }} meeting portal</a> (BoardBook).{% endtrans %} {{ recorded }}</p>
+{% set __ = about.links.append({"url": m.source_url, "label": _("%(name)s meeting portal", name=m.source_name)}) %}
 {% elif m.source == "recording" %}
-{{ known_from_recording(m, recorded) }}
+{% set __ = about.blocks.append(known_from_recording(m, recorded)) %}
 {% elif district %}
-<p>{% trans url=m.source_url, name=m.source_name, town=town.name %}This meeting is known from the <a href="{{ url }}">{{ name }} website</a>. It was not found on the City of {{ town }} calendar.{% endtrans %} {{ recorded }}</p>
+{# Translators: %(name)s is a school district, such as "Beverly Public Schools". #}
+{% set __ = about.links.append({"url": m.source_url, "label": _("%(name)s website", name=m.source_name)}) %}
+{% set __ = about.notes.append(_("This meeting isn't on the City of %(town)s calendar.", town=town.name)) %}
 {% elif m.source == "agendacenter" %}
-<p>{% trans url=m.source_url, town=town.name %}<a href="{{ url }}">This meeting's agenda in the City of {{ town }}'s Agenda Center</a>.{% endtrans %} {{ recorded }}</p>
-{% elif m.source == "civicclerk" %}
-<p>{% trans url=m.source_url, town=town.name %}<a href="{{ url }}">This meeting on the City of {{ town }}'s meeting portal</a> (CivicClerk).{% endtrans %} {{ recorded }}</p>
-{% else %}
-<p>{% trans url=m.source_url, town=town.name %}<a href="{{ url }}">This meeting on the City of {{ town }} calendar</a>.{% endtrans %} {{ recorded }}</p>
+{% set __ = about.links.append({"url": m.source_url, "label": _("City Agenda Center")}) %}
+{% elif m.source in ("civicclerk", "legistar", "primegov") %}
+{% set __ = about.links.append({"url": m.source_url, "label": _("City meeting portal")}) %}
+{% elif m.source_url %}
+{% set __ = about.links.append({"url": m.source_url, "label": _("City calendar")}) %}
 {% endif %}
-<p>{{ report_button(report_url, _("Report an error on this page")) }}</p>
-</div>
+{{ about_section(about, m.history, describe_change, m.listing, report_url) }}
 {% endblock %}

@@ -403,11 +403,13 @@ msgstr "%(first)s, %(second)s y %(third)s"
 msgid "%(graduated)s of %(cohort)s"
 msgstr "%(graduated)s de %(cohort)s"
 
+#. %(name)s is a school district, such as "Burlington School District".
 #: site/templates/meeting.html
 #, python-format
 msgid "%(name)s meeting portal"
 msgstr "portal de reuniones de %(name)s"
 
+#. %(name)s is a school district, such as "Beverly Public Schools".
 #: site/templates/meeting.html
 #, python-format
 msgid "%(name)s website"
@@ -1011,8 +1013,8 @@ msgstr "%(who)s publicó aquí una agenda en vez de las actas. Las actas pueden 
 #. %(who)s is who posted the agenda: "The city" or a school district's name.
 #: site/templates/meeting.html
 #, python-format
-msgid "%(who)s posted this as a scanned image."
-msgstr "%(who)s publicó esto como una imagen escaneada."
+msgid "%(who)s posted the agenda as a scanned image."
+msgstr "%(who)s publicó el orden del día como una imagen escaneada."
 
 #: pipeline/build_site.py
 msgid "(AI summary of the agenda.)"
@@ -1231,80 +1233,6 @@ msgid ""
 msgstr ""
 "<a href=\"%(url)s\">Calendario de reuniones</a> (.ics): agregue su dirección a su aplicación de "
 "calendario para seguir las reuniones de todas las juntas."
-
-#. %(where)s is where the minutes were posted, such as "the city website".
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">Minutes on %(where)s</a>"
-msgstr "<a href=\"%(url)s\">Actas en %(where)s</a> (en inglés)"
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"<a href=\"%(url)s\">Saved copy of the minutes</a> · saved <time "
-"datetime=\"%(iso)s\">%(when)s</time>"
-msgstr ""
-"<a href=\"%(url)s\">Copia guardada de las actas</a> (en inglés) · guardadas el <time "
-"datetime=\"%(iso)s\">%(when)s</time>"
-
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">Saved copy</a>, saved <time datetime=\"%(iso)s\">%(when)s</time>."
-msgstr "<a href=\"%(url)s\">Copia guardada</a>, guardada el <time datetime=\"%(iso)s\">%(when)s</time>."
-
-#. %(name)s is a school district, such as "Bristol Public Schools".
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">This meeting on the %(name)s meeting portal</a> (BoardBook)."
-msgstr "<a href=\"%(url)s\">Esta reunión en el portal de reuniones de %(name)s</a> (BoardBook)."
-
-#. %(name)s is a school district, such as "Burlington School District".
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">This meeting on the %(name)s meeting portal</a> (Diligent Community)."
-msgstr "<a href=\"%(url)s\">Esta reunión en el portal de reuniones de %(name)s</a> (Diligent Community)."
-
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">This meeting on the City of %(town)s calendar</a>."
-msgstr "<a href=\"%(url)s\">Esta reunión en el calendario de la Ciudad de %(town)s</a>."
-
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">This meeting on the City of %(town)s's meeting portal</a> (CivicClerk)."
-msgstr ""
-"<a href=\"%(url)s\">Esta reunión en el portal de reuniones de la Ciudad de %(town)s</a> "
-"(CivicClerk)."
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"<a href=\"%(url)s\">This meeting on the city's events calendar</a>, where its agendas, minutes "
-"and recordings are posted."
-msgstr ""
-"<a href=\"%(url)s\">Esta reunión en el calendario de eventos de la ciudad</a>, donde se publican "
-"sus agendas, actas y grabaciones."
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"<a href=\"%(url)s\">This meeting on the state's Open Meetings portal</a>, where every public body"
-" in the state files its notices and minutes."
-msgstr ""
-"<a href=\"%(url)s\">Esta reunión en el portal de Reuniones Abiertas del estado</a>, donde cada "
-"organismo público del estado presenta sus avisos y actas."
-
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">This meeting's agenda in the City of %(town)s's Agenda Center</a>."
-msgstr ""
-"<a href=\"%(url)s\">La agenda de esta reunión en el Centro de Agendas de la Ciudad de "
-"%(town)s</a>."
-
-#: site/templates/meeting.html
-#, python-format
-msgid "<a href=\"%(url)s\">Version saved <time datetime=\"%(iso)s\">%(when)s</time></a>"
-msgstr "<a href=\"%(url)s\">Versión guardada el <time datetime=\"%(iso)s\">%(when)s</time></a>"
 
 #: site/templates/meeting.html
 #, python-format
@@ -2035,6 +1963,10 @@ msgstr ""
 msgid "A revised agenda was posted."
 msgstr "Se publicó una agenda revisada."
 
+#: site/templates/about_meeting.html
+msgid "A scanned document is checked against a transcription of the scan."
+msgstr "Un documento escaneado se verifica con una transcripción del escaneo."
+
 #. %(example)s is a street's name.
 #: site/pages/streets/index.html
 #, python-format
@@ -2076,7 +2008,7 @@ msgid "AI summaries"
 msgstr "Resúmenes hechos con IA"
 
 #: pipeline/build_site.py site/pages/about/accessibility/index.html site/pages/about/index.html
-#: site/pages/data/index.html site/templates/base.html
+#: site/pages/data/index.html site/templates/footer.html
 msgid "About"
 msgstr "Acerca de"
 
@@ -2089,7 +2021,7 @@ msgstr "Sobre los resúmenes hechos con IA"
 msgid "About these decisions"
 msgstr "Sobre estas decisiones"
 
-#: pipeline/build_site.py site/templates/meeting.html
+#: site/templates/about_meeting.html site/templates/about_page.html
 msgid "About this page"
 msgstr "Sobre esta página"
 
@@ -2103,7 +2035,7 @@ msgctxt "roll call"
 msgid "Abstain"
 msgstr "Abstención"
 
-#: site/pages/about/accessibility/index.html site/templates/base.html
+#: site/pages/about/accessibility/index.html site/templates/footer.html
 msgid "Accessibility"
 msgstr "Accesibilidad"
 
@@ -2220,16 +2152,16 @@ msgstr ""
 "La agenda no está registrada aquí. Puede estar en el <a href=\"%(url)s\">sitio web de "
 "%(name)s</a>."
 
+#. a link to a meeting's agenda, a PDF, where it's posted, when that isn't the city website; %(where)s
+#. is where, such as "Google Drive".
+#: site/templates/meeting.html
+#, python-format
+msgid "Agenda on %(where)s (PDF)"
+msgstr "Agenda en %(where)s (PDF, en inglés)"
+
 #: site/templates/held.html site/templates/latest_change.html
 msgid "Agenda posted"
 msgstr "Agenda publicada"
-
-#. %(where)s is where the agenda was posted, such as "the city website"; %(size)s is the file's size,
-#. such as "257 KB".
-#: site/templates/meeting.html
-#, python-format
-msgid "Agenda posted on %(where)s (PDF, %(size)s)."
-msgstr "Agenda publicada en %(where)s (PDF, %(size)s, en inglés)."
 
 #: pipeline/build_site.py
 msgid "Agenda posted."
@@ -2413,10 +2345,10 @@ msgstr ""
 "Un sitio independiente que sigue los datos públicos de la Ciudad de %(town)s. La ciudad no lo "
 "administra y el sitio no está afiliado al gobierno municipal."
 
-#: site/templates/base.html
+#: site/templates/footer.html
 #, python-format
-msgid "An independent site, not affiliated with or endorsed by the City of %(town)s."
-msgstr "Un sitio independiente, sin afiliación con la Ciudad de %(town)s ni su respaldo."
+msgid "An independent site, not affiliated with the City of %(town)s."
+msgstr "Un sitio independiente, sin vínculo con la Ciudad de %(town)s."
 
 #: site/templates/reporters.html
 msgid ""
@@ -2846,7 +2778,7 @@ msgstr "Presidente"
 msgid "Change"
 msgstr "Cambio"
 
-#: site/templates/meeting.html
+#: site/templates/about_meeting.html
 msgid "Changes since it was posted:"
 msgstr "Cambios desde que se publicó:"
 
@@ -2956,6 +2888,10 @@ msgstr ""
 msgid "City"
 msgstr "Ciudad"
 
+#: site/templates/meeting.html
+msgid "City Agenda Center"
+msgstr "Agenda Center de la ciudad"
+
 #: pipeline/common_strings.py
 msgid "City Clerk"
 msgstr "Secretario Municipal"
@@ -3005,16 +2941,26 @@ msgstr ""
 "Los documentos del presupuesto de la ciudad, con el detalle por departamento, están en el <a "
 "href=\"%(url)s\">sitio web de la ciudad</a>."
 
+#: site/templates/meeting.html
+msgid "City calendar"
+msgstr "Calendario de la ciudad"
+
+#: site/templates/meeting.html
+msgid "City events calendar"
+msgstr "Calendario de eventos de la ciudad"
+
 #: site/templates/macros.html
 msgctxt "decision topic"
 msgid "City government"
 msgstr "Gobierno municipal"
 
-#. %(town)s is the town's name; the link is to its government's own website.
-#: site/templates/base.html
-#, python-format
-msgid "City of %(town)s website"
-msgstr "Sitio web de la Ciudad de %(town)s"
+#: site/templates/meeting.html
+msgid "City meeting portal"
+msgstr "Portal de reuniones de la ciudad"
+
+#: site/templates/meeting.html
+msgid "City page linking its records portal"
+msgstr "Página de la ciudad que enlaza su portal de registros"
 
 #: site/pages/311/index.html
 #, python-format
@@ -3030,6 +2976,10 @@ msgstr ""
 #: pipeline/states/vt/budget.py
 msgid "City tax"
 msgstr "Impuesto municipal"
+
+#: site/templates/footer.html
+msgid "City website"
+msgstr "Sitio web de la ciudad"
 
 #: pipeline/common_strings.py
 msgid "Citywide"
@@ -3711,14 +3661,6 @@ msgstr ""
 msgid "Earlier months"
 msgstr "Meses anteriores"
 
-#: site/templates/meeting.html
-msgid "Earlier versions of these minutes:"
-msgstr "Versiones anteriores de estas actas:"
-
-#: site/templates/meeting.html
-msgid "Earlier versions of this agenda:"
-msgstr "Versiones anteriores de esta agenda:"
-
 #: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Earlier years"
 msgstr "Años anteriores"
@@ -4162,7 +4104,7 @@ msgstr ""
 "Para recibir avisos oficiales por correo electrónico o mensaje de texto cuando esta junta "
 "publique una reunión, inscríbase en el servicio <a href=\"%(url)s\">Notify Me</a> de la ciudad."
 
-#: site/pages/meetings/index.html site/templates/reporters.html
+#: site/pages/meetings/index.html site/templates/footer.html site/templates/reporters.html
 msgid "For reporters"
 msgstr "Para periodistas"
 
@@ -4300,10 +4242,6 @@ msgid "From the meeting's recording: the debate and public comment, which the mi
 msgstr ""
 "De la grabación de la reunión: el debate y los comentarios del público, que las actas no recogen "
 "completos."
-
-#: site/templates/meeting.html
-msgid "From the posted agenda."
-msgstr "Según la agenda publicada."
 
 #. a meeting's name when its board meets more than once that day: %(name)s is the meeting, such as
 #. "Planning Board", %(when)s the date, and %(part)s which meeting it is, such as "1 of 2".
@@ -4581,7 +4519,7 @@ msgstr ""
 msgid "How repeat locations are found"
 msgstr "Cómo se identifican los lugares con solicitudes repetidas"
 
-#: site/templates/macros.html
+#: site/templates/about_meeting.html site/templates/macros.html
 msgid "How summaries are checked"
 msgstr "Cómo se verifican los resúmenes"
 
@@ -4982,10 +4920,6 @@ msgstr "ene"
 msgctxt "month"
 msgid "January"
 msgstr "enero"
-
-#: site/templates/meeting.html
-msgid "Join by Zoom"
-msgstr "Unirse por Zoom"
 
 #: site/templates/meeting.html
 msgid "Join online (Zoom)"
@@ -5495,7 +5429,7 @@ msgstr ""
 "revisa antes de publicarlos. El documento de la ciudad es el registro oficial, y cada resumen "
 "enlaza a él."
 
-#: site/templates/base.html
+#: site/templates/about_page.html
 #, python-format
 msgid ""
 "Meeting summaries are written by AI from the city's documents. <a href=\"%(url)s\">How they're "
@@ -5624,7 +5558,7 @@ msgstr "Metodología"
 msgid "Mill rate"
 msgstr "Tasa de impuesto (mill rate)"
 
-#: pipeline/build_site.py site/templates/held.html
+#: pipeline/build_site.py site/templates/held.html site/templates/meeting.html
 msgid "Minutes"
 msgstr "Actas"
 
@@ -5711,16 +5645,23 @@ msgstr ""
 msgid "Minutes now posted, for meetings an earlier digest covered from their recordings:"
 msgstr ""
 
+#. a link to a meeting's minutes where they're posted, when that isn't the city website; %(where)s is
+#. where, such as "Google Drive".
+#: site/templates/meeting.html
+#, python-format
+msgid "Minutes on %(where)s"
+msgstr "Actas en %(where)s (en inglés)"
+
+#. a link to a meeting's minutes, a PDF, where they're posted, when that isn't the city website;
+#. %(where)s is where, such as "Google Drive".
+#: site/templates/meeting.html
+#, python-format
+msgid "Minutes on %(where)s (PDF)"
+msgstr "Actas en %(where)s (PDF, en inglés)"
+
 #: site/templates/held.html site/templates/macros.html
 msgid "Minutes posted"
 msgstr "Actas publicadas"
-
-#. %(where)s is where the minutes were posted, such as "the city website"; %(size)s is the file's size,
-#. such as "257 KB".
-#: site/templates/meeting.html
-#, python-format
-msgid "Minutes posted on %(where)s (PDF, %(size)s)."
-msgstr "Actas publicadas en %(where)s (PDF, %(size)s, en inglés)."
 
 #: pipeline/build_site.py
 msgid "Minutes posted."
@@ -6150,7 +6091,7 @@ msgstr "Educación, otras propiedades"
 msgid "Not checked"
 msgstr "Sin verificar"
 
-#: site/templates/macros.html
+#: site/templates/about_meeting.html site/templates/macros.html
 msgid "Not checked."
 msgstr "Sin verificar."
 
@@ -6323,10 +6264,6 @@ msgid ""
 " else."
 msgstr "Una cookie, solo si usa el botón de idioma: recuerda el idioma que eligió, y nada más."
 
-#: site/templates/meeting.html
-msgid "Online"
-msgstr "En línea"
-
 #: site/templates/macros.html
 msgid "Online option"
 msgstr "Opción en línea"
@@ -6496,14 +6433,10 @@ msgstr "Parques y medio ambiente"
 msgid "Part of %(network)s"
 msgstr "Parte de %(network)s"
 
-#: site/templates/base.html
+#: site/templates/footer.html
 #, python-format
-msgid ""
-"Part of %(network)s, a network of independent sites publishing the public record of towns and "
-"cities, free to <a href=\"%(url)s\">reuse with credit</a>."
-msgstr ""
-"Parte de %(network)s, una red de sitios independientes que publican el registro público de "
-"pueblos y ciudades, que se puede <a href=\"%(url)s\">reutilizar libremente, dando crédito</a>."
+msgid "Part of %(network)s, free to <a href=\"%(url)s\">reuse with credit</a>."
+msgstr "Parte de %(network)s, de <a href=\"%(url)s\">uso libre citando la fuente</a>."
 
 #: pipeline/build_site.py site/templates/macros.html
 msgid "Partly checked against the city's PDF"
@@ -6591,6 +6524,10 @@ msgstr "Propiedad personal"
 #: pipeline/common_strings.py
 msgid "Personnel Board"
 msgstr "Junta de Personal"
+
+#: site/templates/meeting.html
+msgid "Place and time from the posted agenda."
+msgstr "Lugar y hora según el orden del día publicado."
 
 #. %(when)s is the day the meeting's place changed, such as "Dec 5".
 #: site/templates/latest_change.html
@@ -6995,23 +6932,11 @@ msgstr "Informar un problema"
 msgid "Report a problem to the city"
 msgstr "Informar un problema a la ciudad"
 
-#: site/templates/base.html
-msgid "Report a problem with this page"
-msgstr "Informar un problema con esta página"
-
-#: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
-msgid "Report an error in a decision"
-msgstr "Informar un error en una decisión"
-
-#: site/templates/digest.html
-msgid "Report an error in this digest"
-msgstr ""
-
 #: site/templates/macros.html
 msgid "Report an error in this summary"
 msgstr "Informar un error en este resumen"
 
-#: site/templates/meeting.html
+#: site/templates/about_meeting.html site/templates/about_page.html
 msgid "Report an error on this page"
 msgstr "Reportar un error en esta página"
 
@@ -7182,6 +7107,15 @@ msgstr "sáb"
 msgctxt "weekday"
 msgid "Saturday"
 msgstr "sábado"
+
+#. before links to the copies of a meeting's documents saved by this site, such as "minutes, agenda".
+#: site/templates/about_meeting.html
+msgid "Saved copies:"
+msgstr "Copias guardadas (en inglés):"
+
+#: site/templates/about_meeting.html
+msgid "Saved copy"
+msgstr "Copia guardada (en inglés)"
 
 #: pipeline/states/ct/budget.py
 msgid "Savings (fund balance)"
@@ -7586,7 +7520,7 @@ msgstr "Puede que algunos datos de esta página estén desactualizados:"
 msgid "Some departments use SeeClickFix more than others."
 msgstr "Algunos departamentos usan SeeClickFix más que otros."
 
-#: site/templates/base.html
+#: site/templates/footer.html
 #, python-format
 msgid "Some of this site's data is behind: see <a href=\"%(url)s\">Data status</a>."
 msgstr "Algunos datos de este sitio están atrasados: vea el <a href=\"%(url)s\">Estado de los datos</a>."
@@ -7615,7 +7549,7 @@ msgctxt "data status"
 msgid "Source"
 msgstr "Fuente"
 
-#: site/templates/base.html
+#: site/templates/footer.html
 msgid "Source code and data"
 msgstr "Código fuente y datos"
 
@@ -8240,6 +8174,10 @@ msgstr "Examen estatal de matemáticas, grados 3–8"
 msgid "State test, math, grades 3–9"
 msgstr "Examen estatal de matemáticas, grados 3–9"
 
+#: site/templates/meeting.html
+msgid "State's Open Meetings portal"
+msgstr "Portal de Reuniones Abiertas del estado"
+
 #: site/pages/about/index.html
 msgctxt "data status"
 msgid "Status"
@@ -8367,6 +8305,42 @@ msgstr "Resumen de %(network)s, hecho con IA a partir de la agenda de la ciudad.
 #: site/templates/macros.html
 msgid "Summary not checked"
 msgstr "Resumen sin verificar"
+
+#: site/templates/about_meeting.html
+#, python-format
+msgid "Summary written by AI from %(sources)s, and checked against it."
+msgid_plural "Summary written by AI from %(sources)s, and checked against them."
+msgstr[0] ""
+"Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s, y verificado con ese "
+"documento."
+msgstr[1] ""
+"Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s, y verificado con esos "
+"documentos."
+
+#. %(checked)s is the documents a summary was checked against, such as "minutes", when it wasn't
+#. checked against all of them.
+#: site/templates/about_meeting.html
+#, python-format
+msgid "Summary written by AI from %(sources)s, and checked against the %(checked)s only."
+msgstr ""
+"Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s, y verificado solo con: "
+"%(checked)s."
+
+#: site/templates/about_meeting.html
+#, python-format
+msgid "Summary written by AI from %(sources)s, and partly checked against it."
+msgid_plural "Summary written by AI from %(sources)s, and partly checked against them."
+msgstr[0] ""
+"Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s, y verificado en parte "
+"con ese documento."
+msgstr[1] ""
+"Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s, y verificado en parte "
+"con esos documentos."
+
+#: site/templates/about_meeting.html
+#, python-format
+msgid "Summary written by AI from %(sources)s."
+msgstr "Resumen escrito con inteligencia artificial (IA) a partir de %(sources)s."
 
 #: site/templates/macros.html
 #, python-format
@@ -8637,6 +8611,12 @@ msgid ""
 msgstr ""
 "La agenda es un documento escaneado. Aquí se agregará una versión legible del texto completo; "
 "mientras tanto, abajo está el enlace al PDF de la ciudad."
+
+#: site/templates/macros.html
+msgid "The agenda is a scanned document: a readable version of its full text will be added here."
+msgstr ""
+"El orden del día es un documento escaneado: aquí se añadirá una versión legible de su texto "
+"completo."
 
 #: site/templates/meeting.html
 #, python-format
@@ -9232,6 +9212,10 @@ msgstr ""
 "Las actas son un documento escaneado. Aquí se agregará una versión legible del texto completo; "
 "mientras tanto, abajo está el enlace al PDF de la ciudad."
 
+#: site/templates/macros.html
+msgid "The minutes are a scanned document: a readable version of their full text will be added here."
+msgstr "Las actas son un documento escaneado: aquí se añadirá una versión legible de su texto completo."
+
 #: site/templates/meeting.html
 msgid "The minutes do not record any votes or decisions."
 msgstr "Las actas no registran ninguna votación ni decisión."
@@ -9249,6 +9233,12 @@ msgstr ""
 #, python-format
 msgid "The minutes of one other meeting on this site, %(when)s, aren't included."
 msgstr "No se incluyen las actas de otra reunión que tiene este sitio, la del %(when)s."
+
+#: site/templates/about_meeting.html
+msgid "The minutes' summary is older than the check that matches each decision to the minutes' own words."
+msgstr ""
+"El resumen de las actas es anterior a la verificación que compara cada decisión con el texto de "
+"las actas."
 
 #: site/templates/meeting.html
 msgctxt "roll call"
@@ -9468,39 +9458,8 @@ msgstr ""
 
 #: site/templates/meeting.html
 #, python-format
-msgid ""
-"This meeting is known from its <a href=\"%(url)s\">agenda in the City of %(town)s Archive "
-"Center</a>."
-msgstr ""
-"Sabemos de esta reunión por su <a href=\"%(url)s\">agenda en el Centro de Archivos de la Ciudad "
-"de %(town)s</a>."
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"This meeting is known from its <a href=\"%(url)s\">minutes in the City of %(town)s Archive "
-"Center</a>."
-msgstr ""
-"Sabemos de esta reunión por sus <a href=\"%(url)s\">actas en el Centro de Archivos de la Ciudad "
-"de %(town)s</a>."
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"This meeting is known from its agendas and minutes in the City of %(town)s's records portal "
-"(Laserfiche), linked from <a href=\"%(url)s\">its website</a>."
-msgstr ""
-"Sabemos de esta reunión por sus agendas y actas en el portal de documentos de la Ciudad de "
-"%(town)s (Laserfiche), enlazado desde <a href=\"%(url)s\">su sitio web</a>."
-
-#: site/templates/meeting.html
-#, python-format
-msgid ""
-"This meeting is known from the <a href=\"%(url)s\">%(name)s website</a>. It was not found on the "
-"City of %(town)s calendar."
-msgstr ""
-"Sabemos de esta reunión por el <a href=\"%(url)s\">sitio web de %(name)s</a>. No se encontró en "
-"el calendario de la Ciudad de %(town)s."
+msgid "This meeting is known from its documents in the City of %(town)s Archive Center."
+msgstr "Esta reunión se conoce por sus documentos en el Archive Center de la Ciudad de %(town)s."
 
 #: site/templates/meeting.html
 msgid ""
@@ -9538,6 +9497,11 @@ msgstr ""
 "Esta reunión aparece en más de un lugar: la misma junta, el mismo día y a la misma hora. Aquí se "
 "muestran como una sola reunión."
 
+#: site/templates/meeting.html
+#, python-format
+msgid "This meeting isn't on the City of %(town)s calendar."
+msgstr "Esta reunión no está en el calendario de la Ciudad de %(town)s."
+
 #: site/templates/moved.html
 #, python-format
 msgid ""
@@ -9571,7 +9535,7 @@ msgstr "Esta página cambió de lugar"
 msgid "This page needs JavaScript."
 msgstr ""
 
-#: site/templates/base.html
+#: site/templates/footer.html
 #, python-format
 msgid ""
 "This page was translated from English automatically with AI and may have errors. <a "
@@ -9746,7 +9710,7 @@ msgstr "Comisión de Tránsito"
 msgid "Transcribed by AI from the city's scanned PDF."
 msgstr "Transcrito con IA a partir del PDF escaneado de la ciudad."
 
-#: site/templates/macros.html
+#: site/templates/about_meeting.html site/templates/macros.html
 #, python-format
 msgid "Translated automatically from the <a href=\"%(url)s\" hreflang=\"en\">English summary</a>."
 msgstr "Traducido automáticamente del <a href=\"%(url)s\" hreflang=\"en\">resumen en inglés</a>."
@@ -10608,9 +10572,30 @@ msgstr "una revisión cuando los nuevos miembros asuman el cargo el {date}"
 msgid "a check once new terms begin in {month}"
 msgstr "una revisión cuando empiecen los nuevos mandatos en {month}"
 
+#. the source of an AI summary of a meeting's recording; %(recording)s is the word "recording", as a
+#. link.
+#: site/templates/about_meeting.html
+#, python-format
+msgid "a machine transcript of the meeting's %(recording)s, which can mishear words and names"
+msgstr ""
+"una transcripción automática de la %(recording)s de la reunión, que puede entender mal palabras y"
+" nombres"
+
+#: site/templates/about_meeting.html site/templates/meeting.html
+msgctxt "summary source"
+msgid "agenda"
+msgstr "orden del día"
+
 #: pipeline/build_site.py
 msgid "agenda items"
 msgstr "puntos de la agenda"
+
+#. a link to an earlier saved version of a meeting's agenda; %(when)s is the date it was saved, such as
+#. "Nov 20, 2026".
+#: site/templates/meeting.html
+#, python-format
+msgid "agenda saved %(when)s"
+msgstr "orden del día guardado el %(when)s"
 
 #: pipeline/build_site.py
 msgid "building permits"
@@ -10730,6 +10715,11 @@ msgstr "la semana pasada"
 msgid "last year"
 msgstr "el año pasado"
 
+#: site/templates/about_meeting.html site/templates/meeting.html
+msgctxt "summary source"
+msgid "minutes"
+msgstr "actas"
+
 #. %(count)s is how many meetings' minutes an issue of the digest lists.
 #: site/templates/digest_index.html
 #, python-format
@@ -10737,6 +10727,13 @@ msgid "minutes of %(count)s meeting"
 msgid_plural "minutes of %(count)s meetings"
 msgstr[0] ""
 msgstr[1] ""
+
+#. a link to an earlier saved version of a meeting's minutes; %(when)s is the date it was saved, such
+#. as "Nov 20, 2026".
+#: site/templates/meeting.html
+#, python-format
+msgid "minutes saved %(when)s"
+msgstr "actas guardadas el %(when)s"
 
 #: site/pages/data/index.html
 msgid "model and generated_at: the AI model, and when it wrote the summary;"
@@ -10872,6 +10869,11 @@ msgstr "estimado en parte"
 msgid "published schedule"
 msgstr "calendario publicado"
 
+#: site/templates/about_meeting.html
+msgctxt "summary source"
+msgid "recording"
+msgstr "grabación"
+
 #: pipeline/meeting_sources.py
 msgid "school district's Google Drive"
 msgstr "Google Drive del distrito escolar"
@@ -10892,9 +10894,19 @@ msgstr "portal de Reuniones Abiertas del estado"
 msgid "tax rate"
 msgstr "tasa de impuestos"
 
-#: site/templates/meeting.html
-msgid "the city website"
-msgstr "el sitio web de la ciudad"
+#. the documents an AI summary was written from, when a school district posted them: %(docs)s is
+#. "minutes", "agenda" or both, %(by)s who posted them.
+#: site/templates/about_meeting.html
+#, python-format
+msgid "the %(docs)s posted by %(by)s"
+msgstr "%(docs)s publicados por %(by)s"
+
+#. the documents an AI summary was written from, %(docs)s being "minutes", "agenda", or both as links:
+#. "the city's minutes and agenda".
+#: site/templates/about_meeting.html
+#, python-format
+msgid "the city's %(docs)s"
+msgstr "%(docs)s de la ciudad"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"

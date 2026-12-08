@@ -398,7 +398,7 @@ def test_calendar_only_town_leaves_out_document_pages(manchester_site):
 def test_calendar_only_meeting_links_to_the_city_documents(manchester_site):
     bma = (manchester_site / "meetings" / "2026-09-01-board-of-mayor-and-aldermen" / "index.html").read_text()
     assert f'The agenda and minutes are on the <a href="{PORTAL}/event/1969/files"' in bma
-    assert "meeting portal<span class=\"visually-hidden\"> (opens in new tab)</span></a> (CivicClerk)" in bma
+    assert "City meeting portal<span class=\"visually-hidden\"> (opens in new tab)</span></a>" in bma
     assert "No agenda was posted" not in bma
     upcoming = (manchester_site / "meetings" / "2026-10-06-board-of-mayor-and-aldermen" / "index.html").read_text()
     assert "No agenda posted yet." in upcoming

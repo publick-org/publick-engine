@@ -1,0 +1,15 @@
+{# "About this page" at the end of a page's content, on every page but a meeting's, which has its own
+   (about_meeting.html): the notes the page marks data-about, gathered here (build_site.gather_notes puts them in
+   place of the marker below), that the site's meeting summaries are written by AI, and the way to report an error
+   on the page. report_title names the page in the
+   report's subject. #}
+{% from "macros.html" import report_button %}
+<section class="about-page" aria-labelledby="about-page">
+  <h2 id="about-page">{{ _("About this page") }}</h2>
+  <div class="about-notes">
+<!--about-page-->
+    {# Said once here, so a list's summaries aren't each labeled (a meeting's page says how its own were made). #}
+    {% if config.summaries is defined %}<p>{% trans url="/about/#ai" %}Meeting summaries are written by AI from the city's documents. <a href="{{ url }}">How they're checked</a>.{% endtrans %}</p>{% endif %}
+    <p>{{ report_button(report_link(page_url, report_title), _("Report an error on this page")) }}</p>
+  </div>
+</section>

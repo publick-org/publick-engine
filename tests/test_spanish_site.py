@@ -65,7 +65,7 @@ def test_the_signup_in_another_language(built):
     """The digest's signup on the Spanish pages, where it is on the English ones: it says the digest is in English,
     links its issues in English, and says the language it was signed up in, for the Worker to answer in it."""
     out, urls, _ = built
-    for url, form_id in (("/", "home-signup"), ("/meetings/2026-08-25-city-council/", "meeting-signup"),
+    for url, form_id in (("/", "home-signup"), ("/meetings/2026-08-25-city-council/", "footer-signup"),
                          ("/meetings/boards/city-council/", "footer-signup"), ("/about/", "footer-signup")):
         spanish = page(out, f"/es{url}")
         [box] = re.findall(rf'<form class="line-form" id="{form_id}".*?</form>', spanish, re.S)

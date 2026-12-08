@@ -551,9 +551,10 @@ def test_site_links_the_minutes_on_the_portal(rockport_site):
     page = read(rockport_site, "meetings/2026-10-06-select-board")
     assert "The minutes are posted on the town's records portal" in page
     assert "The portal doesn't let this site download a copy, so they aren't summarized here" in page
-    assert "known from its agendas and minutes in the Town of Rockport's records portal (Laserfiche)" in page
+    # Where it's listed, the portal, in the row of its sources under "About this page".
+    assert "Town page linking its records portal" in page[page.index("About this page"):]
     # Its agenda saved from the town's website; one the website has no copy of is linked on the portal.
-    assert "Agenda posted on the Town of Rockport website (PDF" in page and "Saved copy" in page
+    assert "Agenda (PDF)" in page and "Saved cop" in page
     assert "on the Town of Rockport calendar" not in page and "Not listed on" not in page and "town website" not in page
     linked = read(rockport_site, "meetings/2026-10-13-council-on-aging")
     assert "A copy of the agenda wasn't saved here. It is on the town's records portal" in linked

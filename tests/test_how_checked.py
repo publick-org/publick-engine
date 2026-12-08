@@ -65,7 +65,7 @@ def env() -> Environment:
                     trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.i18n"])
     e.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True, pgettext=i18n.pgettext, npgettext=i18n.npgettext)
     e.policies["ext.i18n.trimmed"] = True
-    e.filters.update(date=build_site.format_date, time=build_site.format_time)
+    e.filters.update(date=build_site.format_date, time=build_site.format_time, timestamp=build_site.format_timestamp)
     e.globals["how_checked"] = factcheck.how_checked
     return e
 
@@ -171,10 +171,10 @@ def test_built_site(site_dir):
             assert summary["checked"] in factcheck.HOW_CHECKED
             states[summary["checked"]] = states.get(summary["checked"], 0) + 1
             page = page or (site_dir / row["url"].split("/", 3)[3] / "index.html").read_text()
-            assert f'data-checked="{summary["checked"]}"' in page
+            assert re.search(rf'data-checked="[^"]*\b{summary["checked"]}\b', page)
         if page:
-            # Each summary's credit says how it was checked.
-            assert page.count('<div class="credit" data-checked="') >= 1
+            # The page's summaries are credited in one sentence, under "About this page", which says how they were checked.
+            assert page.count('<p class="credit-line" data-checked="') == 1
     assert states
     feed = ET.parse(site_dir / "feed.xml").getroot()
     said = [d.text for d in feed.iter("description") if d.text and "(AI summary of the" in d.text]
@@ -185,6 +185,50 @@ def test_built_site(site_dir):
     # The digest says how a meeting's decisions were checked only where they weren't in full.
     for page in (p.read_text() for p in issues):
         assert set(re.findall(r'class="small checked" data-checked="(\w+)"', page)) <= {"partial", "none"}
+
+
+def credit(*sources, english_url=None) -> str:
+    """The one sentence under a meeting's "About this page" crediting its summaries (about_meeting.html), as text."""
+    html = env().from_string('{% from "about_meeting.html" import summary_credit %}{{ summary_credit(s, e) }}').render(
+        s=list(sources), e=english_url)
+    return text(html)
+
+
+MIN = {"doc": "minutes", "url": "/m.pdf", "how": "pdf"}
+AGE = {"doc": "agenda", "url": "/a.pdf", "how": "ai"}
+REC = {"doc": "recording", "url": "/r", "how": "recording"}
+
+
+def test_one_sentence_for_every_source():
+    """Whatever sources a meeting's summaries had, they're credited in one sentence that names each, says how far
+    they were checked against them, and links how summaries are checked."""
+    assert credit(MIN, {**AGE, "how": "pdf"}) == ("Summary written by AI from the city's minutes and agenda, and checked against them. "
+                                "How summaries are checked")
+    assert credit(AGE).startswith("Summary written by AI from the city's agenda, and checked against it.")
+    assert credit(MIN, REC).startswith("Summary written by AI from the city's minutes and a machine transcript of the "
+                                       "meeting's recording, which can mishear words and names, and checked against them.")
+    assert credit({**MIN, "how": "partial"}, AGE).startswith(
+        "Summary written by AI from the city's minutes and agenda, and partly checked against them.")
+    # Checked against some of them: which.
+    assert credit(MIN, {**AGE, "how": "none"}).startswith(
+        "Summary written by AI from the city's minutes and agenda, and checked against the minutes only.")
+    # Against none: it says so first.
+    assert credit({**AGE, "how": "none"}, {**MIN, "how": None}).startswith(
+        "Not checked. Summary written by AI from the city's agenda and minutes.")
+    # A school district's documents are its own, not the city's.
+    assert credit({**MIN, "by": "Beverly Public Schools"}).startswith(
+        "Summary written by AI from the minutes posted by Beverly Public Schools, and checked against it.")
+    assert "Translated automatically from the English summary." in credit(MIN, english_url="/meetings/x/")
+    # A scan checked against its transcription says so; minutes older than the anchored check say why they aren't.
+    assert "A scanned document is checked against a transcription of the scan." in credit(MIN, AGE)
+    assert "transcription" not in credit(MIN)
+    older = credit({**MIN, "how": "none", "older": True}, AGE)
+    assert "checked against the agenda only." in older and "older than the check" in older
+    # Any number of sources is named.
+    four = credit(MIN, {**MIN, "by": "A Schools"}, {**MIN, "by": "B Schools"}, REC)
+    assert "A Schools" in four and "B Schools" in four and "recording" in four
+    html = env().from_string('{% from "about_meeting.html" import summary_credit %}{{ summary_credit(s) }}').render(s=[MIN, AGE])
+    assert '<a href="/m.pdf">minutes</a> and <a href="/a.pdf">agenda</a>' in html and 'data-checked="pdf ai"' in html
 
 
 def held(**fields) -> str:
