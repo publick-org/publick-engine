@@ -149,7 +149,7 @@ def test_hung_step_is_stopped(fake_steps):
 def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_steps, monkeypatch):
     started = []
     real = update.run_step
-    monkeypatch.setattr(update, "run_step", lambda source, town, timeout, dry_run=None: started.append(source.name) or real(source, town, timeout, dry_run))
+    monkeypatch.setattr(update, "run_step", lambda source, town, timeout, dry_run=None, held=None: started.append(source.name) or real(source, town, timeout, dry_run, held))
     from pipeline.config import load_config
     config = load_config("gloucester")
     for table in ("archive", "drive_meetings", "permits", "seeclickfix"):

@@ -160,15 +160,24 @@ def load_checks(data_dir: Path) -> dict:
 
 
 def record_checks(data_dir: Path, steps: list[dict], at: str) -> None:
-    """Keep each step's run of failures, so one that keeps failing can be reported."""
+    """Keep each step's run of failures, so one that keeps failing can be reported, and the browser check that
+    stops it, if one does (pipeline/browser_checks.py)."""
+    from pipeline import browser_checks
     checks = load_checks(data_dir)
     for step in steps:
         if step.get("skipped"):
+            if step.get("unconfigured") and step["name"] in checks:
+                # The town no longer has the step's source: nothing stops it any more.
+                checks[step["name"]].pop(browser_checks.FIELD, None)
             continue
         entry = checks.setdefault(step["name"], {"failures": 0})
+        browser_checks.record(entry, step, at)
         if step["ok"]:
             entry.update(failures=0, last_ok=at)
             entry.pop("error", None)
+        elif step.get(browser_checks.FIELD):
+            # A browser check is its own kind of failure (pipeline/browser_checks.py), not counted as a failed check.
+            entry.update(error=step.get("error"), last_failed=at)
         else:
             entry.update(failures=entry.get("failures", 0) + 1, error=step.get("error"), last_failed=at)
     write_atomic(data_dir / CHECKS_FILE, json.dumps(checks, indent=2, sort_keys=True) + "\n")

@@ -5533,6 +5533,13 @@ msgstr "%(board)s de %(town)s: reuniones desde %(month)s, con sus agendas y acta
 msgid "Meetings of the %(town)s %(board)s since %(month)s, with agendas."
 msgstr "%(board)s de %(town)s: reuniones desde %(month)s, con sus agendas."
 
+#. a data source on the Data status table. {listing} is where meetings are listed, such as
+#. "school district's website".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "Meetings on the {listing}"
+msgstr "Reuniones en el {listing}"
+
 #. %(month)s is a month and year, such as "January 2026".
 #: site/templates/board.html
 #, python-format
@@ -10967,6 +10974,28 @@ msgstr "%(docs)s publicados por %(by)s"
 msgid "the city's %(docs)s"
 msgstr "%(docs)s de la ciudad"
 
+#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the school district's website ({host}) has not let automated readers in since {date}, so new "
+"school board documents aren't shown here"
+msgstr ""
+"el sitio web del distrito escolar ({host}) no deja entrar a lectores automáticos desde el {date},"
+" así que los documentos nuevos de la junta escolar no aparecen aquí"
+
+#. why a source is behind. {host} is a website, such as
+#. "www.example.org", {date} a date, and {listing} where the documents come from instead, such as
+#. "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the school district's website ({host}) has not let automated readers in since {date}; school "
+"board documents come from the {listing} instead"
+msgstr ""
+"el sitio web del distrito escolar ({host}) no deja entrar a lectores automáticos desde el {date};"
+" los documentos de la junta escolar vienen del {listing}"
+
 #. what screen readers say for a decision's time in part of its meeting's recording ("at 45:00, part
 #. 2").
 #: site/templates/moment.html
@@ -10979,6 +11008,16 @@ msgstr "la votación en el minuto %(time)s de la parte %(part)s de la grabación
 #, python-format
 msgid "the vote at %(time)s in the recording"
 msgstr "la votación en el minuto %(time)s de la grabación"
+
+#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the website ({host}) has not let automated readers in since {date}, so what it posts isn't "
+"updated here"
+msgstr ""
+"el sitio web ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que "
+"publica no se actualiza aquí"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"
