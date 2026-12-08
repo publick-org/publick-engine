@@ -6,11 +6,17 @@ a few words under an upcoming meeting's date (site/templates/latest_change.html)
 SHORT = ("agenda", "minutes", "date", "start_time", "location_name", "address")
 
 
+# Of the changes one fetch finds, which share their time, the one said first: its status or listing (the page's flag
+# says it), then a move, a new start time or place, then a revised agenda or minutes, which a move often brings.
+FIRST = ("status", "listed", "date", "start_time", "location_name", "address", "agenda", "minutes")
+
+
 def newest_first(history: list[dict] | None) -> list[dict]:
     """A meeting's changes, the newest first. Each "at" is an ISO time in the town's time zone, as it was recorded;
-    the changes one fetch found share it, and the one recorded last of them is the newest (a meeting moved and then
-    marked postponed, in that order, is newest postponed)."""
-    order = sorted(enumerate(history or []), key=lambda ih: (ih[1].get("at") or "", ih[0]), reverse=True)
+    the changes one fetch found share it, and are put in FIRST's order, then the last recorded first."""
+    rank = {field: len(FIRST) - i for i, field in enumerate(FIRST)}
+    order = sorted(enumerate(history or []), reverse=True,
+                   key=lambda ih: (ih[1].get("at") or "", rank.get(ih[1].get("field"), 0), ih[0]))
     return [h for _, h in order]
 
 
@@ -21,6 +27,6 @@ def latest(history: list[dict] | None) -> dict | None:
     if not changes:
         return None
     h = changes[0]
-    if h.get("field") not in SHORT or (h["field"] in ("date", "start_time") and not h.get("new")):
+    if h.get("field") not in SHORT or (h["field"] not in ("agenda", "minutes") and not h.get("new")):
         return None
     return {**h, "day": (h.get("at") or "")[:10]}

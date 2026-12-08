@@ -19,8 +19,9 @@
 {# Under the date of an upcoming meeting, where its newest change is one of these. #}
 {% macro change_line(m) -%}
 {% set c = latest_change(m.history) %}
-{#- A move says the date the page gives, or nothing: history merged from another listing could say another. #}
-{% if c and not (c.field == "date" and c.new != m.date) %}<p class="change-line">{{ change_words(c) }}</p>{% endif %}
+{#- A move or a new start time says the date or time the page gives, or nothing: history merged from another of the
+    meeting's listings could say another. #}
+{% if c and not (c.field == "date" and c.new != m.date) and not (c.field == "start_time" and c.new != m.start_time) %}<p class="change-line">{{ change_words(c) }}</p>{% endif %}
 {%- endmacro %}
 
 {# A meeting's row in a list: "Agenda revised Dec 5" for "Agenda posted", where it has a revised agenda: the day the

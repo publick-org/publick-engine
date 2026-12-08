@@ -30,7 +30,12 @@ def test_latest_is_the_newest_change_said_in_a_few_words():
     # Changes one fetch found share their time: the one recorded last is the newest.
     postponed = {**CANCELLED, "at": moved["at"], "new": "postponed"}
     assert changes.latest([moved, postponed]) is None
-    assert changes.latest([postponed, moved])["field"] == "date"
+    # Of changes found together, a status is said first, then a move, before the revised agenda a move brings.
+    assert changes.latest([postponed, moved]) is None
+    assert changes.latest([moved, {**REVISED, "at": moved["at"]}])["field"] == "date"
+    assert changes.latest([{**REVISED, "at": moved["at"]}, moved])["field"] == "date"
+    # A place changed to none isn't said.
+    assert changes.latest([{**REVISED, "field": "address", "new": None}]) is None
 
 
 @pytest.fixture(scope="module")
