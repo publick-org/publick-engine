@@ -10,7 +10,8 @@ only when a newer period should have been published by now (pipeline/rhythms.py)
 A figure source whose checks keep failing is marked as failing, for the
 network's status page, without being behind. The list of elected officials, kept by hand,
 is behind when it hasn't been checked since the town's last election, or since
-new terms began (pipeline/officials.py, review). This also looks for new agendas and minutes
+new terms began (pipeline/officials.py, review). A source whose site has put a browser check in front of
+its pages is behind, and says so (pipeline/browser_checks.py). This also looks for new agendas and minutes
 still waiting for a summary (a sign the AI summary step is failing); older
 documents are summarized a little each day, within the network's budget, so
 they don't count.
@@ -33,7 +34,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import bucket_data, officials, rhythms, summarize
+from pipeline import browser_checks, bucket_data, officials, rhythms, summarize
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.i18n import _, month_year, plain_date
 
@@ -70,7 +71,8 @@ def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: f
 def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dict]:
     """One row per source: its label, its data file, last update, and whether it is stale. A daily source's row has
     its allowed age (max_days); a figure source's has its latest period, the next and when it usually
-    appears, why it's behind if it is, and failing (its run of failed checks, from three)."""
+    appears, why it's behind if it is, and failing (its run of failed checks, from three). The row of a source
+    whose site answers with a browser check has browser_check (pipeline/browser_checks.py)."""
     now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     # A source's file the town keeps in its bucket, not git (pipeline/bucket_data.py), such as the 311 scorecard.
     bucket_data.pull(config, data_dir)
@@ -93,7 +95,8 @@ def check(config: dict, data_dir: Path, now: datetime | None = None) -> list[dic
         waiting = waiting_summaries(config, data_dir, now, fresh["summary_grace_days"])
         rows.append({"label": _("Meeting summaries"), "file": "summaries", "updated_at": None, "max_days": fresh["summary_grace_days"],
                      "stale": bool(waiting), "waiting": waiting})
-    return rows
+    # A source whose site answers with a browser check is behind, and its row says why.
+    return browser_checks.annotate(rows, config, checks, {r.step: r.file for r in figures})
 
 
 def officials_row(review: dict) -> dict:
