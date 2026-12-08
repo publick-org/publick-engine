@@ -35,41 +35,60 @@ from pipeline.meeting_names import KIND_SUFFIX, SPECIAL_MEETING_OF, words
 
 # The engine's governing body where [meetings] governing_body isn't set (build_site.main_boards()).
 DEFAULT = "City Council"
-# Days of meetings looked at, back from today; and the boards named when none matches.
+# Days of meetings looked at, back from today; YEAR_DAYS for a governing body that meets once or twice a year (a
+# town meeting, GOVERNING_TERMS' last tier). And the boards named when none matches.
 WINDOW_DAYS = 90
+YEAR_DAYS = 400
 CLOSEST = 3
 
 # Names a governing body goes by, in general terms, as meeting_names.words() writes them, after a town's name
-# and "City of" are taken off the front and the kind of meeting off the end. The executive or legislative
-# board first; a town meeting only where there's none of those, as a town's select board leads where it has
-# both.
+# and "City of" are taken off the front and the kind of meeting off the end; most sure first. A council or
+# select board; then names that are as often another board's (a library's trustees, a water district's
+# commissioners); then a town meeting, as a town's select board leads where it has both.
 GOVERNING_TERMS = (frozenset({
-    "council", "city council", "town council", "common council", "legislative council", "borough council",
+    "city council", "town council", "common council", "legislative council", "borough council",
     "board of aldermen", "board of mayor and aldermen", "mayor and board of aldermen", "board of alderpersons",
-    "select board", "selectboard", "board of selectmen", "selectmen", "board of selectpersons",
-    "board of commissioners", "city commission", "town commission", "board of supervisors", "village board",
-    "board of trustees", "village board of trustees", "board of burgesses", "board of directors of the city",
+    "mayor and city council", "select board", "selectboard", "board of selectmen", "selectmen",
+    "board of selectpersons", "city commission", "town commission", "village board", "town board",
+    "township committee", "board of mayor and commissioners", "board of burgesses",
+}), frozenset({
+    "council", "board of commissioners", "board of supervisors", "board of trustees", "village board of trustees",
 }), frozenset({"town meeting", "representative town meeting", "annual town meeting", "special town meeting"}))
 # The words taken off a name's front before it's compared ("Special Meeting of the", "City of").
-FRONT = ("the ", "special ", "regular ", "annual ", "city of ", "town of ", "village of ", "the ")
+FRONT = ("the ", "special ", "regular ", "annual ", "emergency ", "city of ", "town of ", "village of ", "the ")
+# The words taken off its end, after its kind of meeting ("City Council Special Meeting", "Select Board Executive
+# Session").
+BACK = (" special", " regular", " emergency", " executive session", " non public session", " nonpublic session",
+        " non public", " executive", " joint")
 # What's left of a town meeting's name once its kind of meeting is taken off: it keeps "meeting".
 TOWN_MEETING = ("town", "representative town", "annual town", "special town")
 
 
 def core(name: str, town: str = "") -> str:
     """A board name as GOVERNING_TERMS write it: 'Special Meeting of the Bangor City Council Workshop' ->
-    'city council'. A name that is only a kind of meeting ("Town Meeting") keeps it."""
-    out = words(SPECIAL_MEETING_OF.sub("", name.strip())).strip()
+    'city council', "Selectmen's Meeting" -> 'selectmen'. A name that is only a kind of meeting ("Town Meeting")
+    keeps it."""
+    out = words(SPECIAL_MEETING_OF.sub("", name.strip().replace("\u2019", "'").replace("'s ", " ").replace("'s", "")))
+    out = out.strip()
     for front in (*FRONT, words(town).strip() + " " if town else None):
         if front and out.startswith(front) and out != front.strip():
             out = out[len(front):]
-    cut = words(KIND_SUFFIX.sub("", out)).strip()
-    return cut if cut and cut not in TOWN_MEETING else out
+    while True:
+        cut = words(KIND_SUFFIX.sub("", out)).strip()
+        if not cut or cut in TOWN_MEETING:
+            break
+        for back in BACK:
+            if cut.endswith(back) and cut != back.strip():
+                cut = cut[:-len(back)]
+        if cut == out:
+            break
+        out = cut
+    return out
 
 
 def tier(name: str, town: str = "") -> int | None:
-    """0 for a name that is a governing body's executive or legislature (a council, a select board), 1 for a
-    town meeting, None for any other board."""
+    """The tier of GOVERNING_TERMS a name is in: 0 a council or select board, 1 a name as often another board's,
+    2 a town meeting; None for any other board."""
     c = core(name, town)
     return next((i for i, terms in enumerate(GOVERNING_TERMS) if c in terms), None)
 
@@ -105,19 +124,22 @@ def closest(name: str, boards: Counter, town: str = "", most: int = CLOSEST) -> 
     return [{"board": b, "meetings": boards[b]} for b in sorted(boards, key=rank)[:most]]
 
 
-def check(config: dict, meetings, today: date, days: int = WINDOW_DAYS) -> dict | None:
-    """Whether the town's governing body is a board among its meetings listed since `days` before today:
+def check(config: dict, meetings, today: date, days: int | None = None) -> dict | None:
+    """Whether the town's governing body is a board among its meetings listed since `days` before today (WINDOW_DAYS,
+    or YEAR_DAYS for a town meeting):
     {"governing_body", "configured" (set in [meetings], or the default), "since", "boards" (how many boards
     have meetings then), "matched", "closest" (closest(), when it isn't matched)}. None without meetings then."""
     named = (config.get("meetings") or {}).get("governing_body")
     governing = named or DEFAULT
+    town = (config.get("town") or {}).get("name", "")
+    if days is None:
+        days = YEAR_DAYS if tier(governing, town) == len(GOVERNING_TERMS) - 1 else WINDOW_DAYS
     since = (today - timedelta(days=days)).isoformat()
     boards = Counter(m["body"] for m in meetings
-                     if m.get("date", "") >= since and m.get("listed", True) and m.get("body"))
+                     if (m.get("date") or "") >= since and m.get("listed", True) and m.get("body"))
     if not boards:
         return None
     matched = any(words(b) == words(governing) for b in boards)
-    town = (config.get("town") or {}).get("name", "")
     return {"governing_body": governing, "configured": bool(named), "since": since, "boards": len(boards),
             "matched": matched, "closest": [] if matched else closest(governing, boards, town)}
 
@@ -125,8 +147,10 @@ def check(config: dict, meetings, today: date, days: int = WINDOW_DAYS) -> dict 
 def town_check(config: dict, data_dir: Path, today: date | None = None) -> dict | None:
     """check() for a town's meetings as saved (listings.read(): one listing a meeting), today in its time."""
     from pipeline import listings
-    today = today or datetime.now(ZoneInfo(config["site"]["timezone"])).date()
-    meetings, _ = listings.read(data_dir)
+    zone = (config.get("site") or {}).get("timezone")
+    today = today or (datetime.now(ZoneInfo(zone)) if zone else datetime.now()).date()
+    # The town's name, as the build reads them: it decides which spellings of a board are one.
+    meetings, _ = listings.read(data_dir, town=(config.get("town") or {}).get("name", ""))
     return check(config, meetings.values(), today)
 
 
@@ -141,7 +165,12 @@ def main() -> int:
     names = args.towns.split(",") if args.towns else network.town_dirs(root)
     unmatched = 0
     for name in names:
-        result = town_check(network.town_config(root, name), root / network.TOWNS / name / "data", args.today)
+        try:
+            result = town_check(network.town_config(root, name), root / network.TOWNS / name / "data", args.today)
+        except Exception as e:  # one town's data never stops the others' checks
+            unmatched += 1
+            print(f"{name}: not checked: {e!r}")
+            continue
         text = alerts.governing_text(result)
         unmatched += bool(text)
         print(f"{name}: " + (text or ("not checked: no meetings listed" if result is None else

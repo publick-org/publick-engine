@@ -623,6 +623,11 @@ def governing_body(town: NewTown) -> str | None:
     return governing_check.clear_governing_body(categories(town), town.name)
 
 
+def default_governing_body(town: NewTown) -> str:
+    """The config's governing body where the listings don't give one: the place's usual name for it."""
+    return "Town Council" if town.kind == "town" else "City Council"
+
+
 # Boards offered when no one board is clearly the governing body.
 GOVERNING_CHOICES = 5
 
@@ -630,19 +635,21 @@ GOVERNING_CHOICES = 5
 def choose_governing_body(town: NewTown) -> None:
     """The governing body, when the listings' board names don't make it clear (none or several of them is one, by
     governing_check's general terms): asked of the person running the helper (town.ask), from the boards most
-    like one; no answer leaves [meetings] governing_body unset. Without anyone to ask, the report says so."""
+    like one; no answer keeps the place's default (default_governing_body()). Without anyone to ask, the report
+    says so."""
     found = categories(town)
     if not found or governing_check.clear_governing_body(found, town.name):
         return
     choices = [c["board"] for c in governing_check.closest(governing_check.DEFAULT, found, town.name, GOVERNING_CHOICES)]
+    default = default_governing_body(town)
     if town.ask is None:
         town.note(5, "No one board in the listings is clearly the governing body, so [meetings] governing_body is "
-                  f"left unset; the boards most like one: {', '.join(choices)}. Set it to the governing body's "
-                  "name as its meetings are listed, or no meeting leads the home page.")
+                  f"the default, {default}; the boards most like one: {', '.join(choices)}. Set it to the "
+                  "governing body's name as its meetings are listed, or no meeting leads the home page.")
         return
     lines = ["No one board in the listings is clearly the governing body. Which is it?"]
     lines += [f"  {i}. {name} ({found[name]} listed)" for i, name in enumerate(choices, 1)]
-    answer = town.ask("\n".join(lines) + "\nNumber, or Enter to leave [meetings] governing_body unset: ").strip()
+    answer = town.ask("\n".join(lines) + f"\nNumber, or Enter to keep the default, {default}: ").strip()
     if answer.isdigit() and 1 <= int(answer) <= len(choices):
         town.governing = choices[int(answer) - 1]
         town.found(5, "Governing body", town.governing, "chosen when the helper asked, from the listings' boards")
@@ -1147,7 +1154,7 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     fetch_since = (town.today - timedelta(days=28)) if short else since
     summaries_since = first_of_month_back(town.today, 3)
     meetings = town_readers(town)
-    governing = governing_body(town) or ("Town Council" if place == "town" else "City Council")
+    governing = governing_body(town) or default_governing_body(town)
 
     c.comment(f"Site configuration for {where}. Everything town-specific lives here; the code is the Publick "
               "engine (github.com/publick-org/publick-engine).")
@@ -1737,7 +1744,6 @@ def run(town: NewTown, client, network: Path, out: Path, checks: bool = True, fu
     except FetchError as e:
         town.stopped = f"The city's website could not be read: {e}"
         return 2
-    choose_governing_body(town)
     for step in (check_minutes, find_seeclickfix, find_colors):
         try:
             step(town, client)
@@ -1745,6 +1751,8 @@ def run(town: NewTown, client, network: Path, out: Path, checks: bool = True, fu
             town.note(1, f"{e} answered with a browser check; never work around it.")
     town.site["resets"] = client.resets
     find_codes(town, client, network)
+    # Once the codes say whether it's a city or a town, for the default it offers.
+    choose_governing_body(town)
     find_wards(town, client)
     closest_town(town, network)
     town.network, town.inherited = network, inherited(network, town.state)

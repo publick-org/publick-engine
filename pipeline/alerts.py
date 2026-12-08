@@ -307,7 +307,8 @@ def governing_text(result: dict | None) -> str | None:
         return None
     where = "[meetings] governing_body" if result.get("configured") else "the default; [meetings] governing_body unset"
     near = ", ".join(f"{c['board']} ({c['meetings']})" for c in result.get("closest") or [])
-    return (f"{result['governing_body']} ({where}) matches no board listed since {result['since']}"
+    return (f"{result.get('governing_body', 'The governing body')} ({where}) matches no board listed since "
+            f"{result.get('since', 'lately')}"
             + (f"; closest: {near}" if near else ""))
 
 

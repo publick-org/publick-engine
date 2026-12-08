@@ -54,6 +54,16 @@ def test_the_default_governing_body_is_checked_and_a_match_is_by_words(tmp_path)
     assert ok["matched"] and ok["closest"] == [] and alerts.governing_text(ok) is None
     # No meetings in the window: nothing to match, nothing said.
     assert governing_check.check({}, [meeting("c", "2025-01-01", "Board of Selectmen")], TODAY) is None
+    # A meeting without a date is left out, not a reason the check fails.
+    assert governing_check.check({}, [{**meeting("c", None, "City Council")}], TODAY) is None
+
+
+def test_a_town_meeting_is_looked_for_over_a_year():
+    once = [meeting("tm", "2026-05-02", "Town Meeting"), meeting("sb", "2026-12-01", "Select Board")]
+    assert governing_check.check({"meetings": {"governing_body": "Town Meeting"}}, once, TODAY)["matched"]
+    assert not governing_check.check({"meetings": {"governing_body": "Select Board"}},
+                                     [meeting("sb", "2026-05-02", "Select Board"), once[1] | {"body": "Planning Board"}],
+                                     TODAY)["matched"]
     assert alerts.governing_text(None) is None
 
 
@@ -85,6 +95,8 @@ GOVERNING_NAMES = [
     ("Town of South Kingstown Town Council", "town council"), ("Annual Town Meeting", "town meeting"),
     ("Board of Selectmen Meeting", "board of selectmen"), ("City Council Finance Committee", None),
     ("Council on Aging", None), ("Library Board of Trustees", None), ("Legislative Council", "legislative council"),
+    ("City Council Special Meeting", "city council"), ("Selectmen's Meeting", "selectmen"),
+    ("Select Board Executive Session", "select board"), ("Town Meeting", "town meeting"),
 ]
 
 
@@ -105,6 +117,8 @@ def test_one_board_clearly_the_governing_body_or_none():
     # Two bodies, or none: not clear.
     assert clear(Counter({"Select Board": 30, "Town Council": 2})) is None
     assert clear(Counter({"Planning Board": 9, "Council on Aging": 3})) is None
+    # A name as often another board's gives way to a select board.
+    assert clear(Counter({"Board of Selectmen": 30, "Board of Trustees": 4})) == "Board of Selectmen"
 
 
 def helper_town(categories, ask=None):
@@ -121,7 +135,7 @@ def test_the_helper_takes_the_governing_body_from_the_listings_when_its_clear():
     assert new_town.governing_body(town) == "Board of Selectmen"
 
 
-def test_the_helper_asks_when_its_not_clear_and_leaves_it_unset_without_an_answer():
+def test_the_helper_asks_when_its_not_clear_and_keeps_the_default_without_an_answer():
     asked = []
     town = helper_town({"Select Board": 4, "Board of Selectmen": 2, "Planning Board": 3},
                        ask=lambda q: asked.append(q) or "2")
@@ -130,9 +144,10 @@ def test_the_helper_asks_when_its_not_clear_and_leaves_it_unset_without_an_answe
     assert new_town.governing_body(town) == "Board of Selectmen"
     unanswered = helper_town({"Select Board": 4, "Board of Selectmen": 2}, ask=lambda q: "")
     new_town.choose_governing_body(unanswered)
-    assert new_town.governing_body(unanswered) is None
+    assert new_town.governing_body(unanswered) is None and new_town.default_governing_body(unanswered) == "City Council"
     # Not at a terminal: nobody to ask, so the report says so.
     quiet = helper_town({"Select Board": 4, "Board of Selectmen": 2})
     new_town.choose_governing_body(quiet)
     assert new_town.governing_body(quiet) is None
-    assert any("No one board in the listings is clearly the governing body" in text for _, text in quiet.notes)
+    assert any("No one board in the listings is clearly the governing body, so [meetings] governing_body is the "
+               "default, City Council" in text for _, text in quiet.notes)
