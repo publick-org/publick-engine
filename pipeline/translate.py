@@ -403,15 +403,20 @@ def waits_for_glossary(data_dir: Path, lang: str, sha256: str, record: dict, kin
     """Whether this translation is tried again with a new glossary on a later day (retry_day()): it failed for good
     with an older glossary, its tries spent (the ones saved, or those that couldn't be saved), made from this
     English with a prompt from RETRY_BELOW on, and today isn't its day. A translation that passes, that passed when
-    it was made and fails only with this glossary, or whose English or prompt changed, doesn't wait."""
+    it was made and fails only with this glossary (or the one it replaced did), whose English or prompt changed,
+    that waits only for its review (review_due()), or that has been tried with this glossary already (a try that
+    couldn't be saved), doesn't wait."""
     key = glossary_key(terms, lang)
     found = saved(data_dir, lang, sha256)
+    if review_due(data_dir, found, record, kind, lang, terms) or failed_tries(data_dir, lang, sha256, record, kind, terms):
+        return False
+    # Passed when it was made, the latest or the one it replaced: it fails only with this glossary, and is made again
+    # at once, so its page isn't left in English for days.
+    passed = any(made_from(f, record, kind) and (f.get("check"), f.get("review")) == ("ok", "ok")
+                 for f in (found, (found or {}).get("previous")) if f)
     spent = bool(found) and (made_from(found, record, kind) and not to_remake(found) and not retry_due(found)
                              and found.get("attempts", 1) >= ATTEMPTS and found.get("glossary", "") != key
-                             # Failed when it was made: one that passed then, and fails only with this glossary,
-                             # is made again at once, so its page isn't left in English for days.
-                             and (found.get("check"), found.get("review")) != ("ok", "ok")
-                             and not shown(data_dir, lang, sha256, record, kind, terms))
+                             and not passed and not shown(data_dir, lang, sha256, record, kind, terms))
     if not spent and not found:
         # Tries that couldn't be saved, with an older glossary.
         file = data_dir / FAILED_TRIES
@@ -485,8 +490,11 @@ def what_failed(data_dir: Path, found: dict, record: dict, kind: str, lang: str,
 def failed(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
            how: str | None = None) -> bool:
     """Whether this English summary's translation failed for good, with no translation to show: made and
-    failing its checks, or its tries spent though none could be saved (done(); how: as there)."""
-    return done(data_dir, lang, sha256, record, kind, terms, how) and not shown(data_dir, lang, sha256, record, kind, terms)
+    failing its checks, or its tries spent though none could be saved (current(), tried_out(); how: as there).
+    Not one that waits for its day to be tried with a new glossary (waits_for_glossary()): it will be."""
+    return ((bool(current(data_dir, lang, sha256, record, kind, terms))
+             or tried_out(data_dir, lang, sha256, record, kind, terms, how))
+            and not shown(data_dir, lang, sha256, record, kind, terms))
 
 
 # A number as the summaries write it: "1,500", "4.5", "7:00", "2026", the 5 and the 0 of "5-0".

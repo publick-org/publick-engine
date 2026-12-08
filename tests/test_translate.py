@@ -1208,3 +1208,55 @@ def test_translations_failed_for_good_are_tried_with_a_new_glossary_over_several
     # Every one tried, each on its day, and not all on one.
     assert len(days) == len(translations(tmp_path)) and len(set(days.values())) > 1
     assert all(r["review"] == "ok" for r in translations(tmp_path).values())
+
+
+def failed_for_good_then_new_glossary(tmp_path):
+    """The fixture town's translations, each failed for good (its review flagged it twice), then a new glossary."""
+    config = spanish_town(tmp_path)
+    for _ in range(translate.ATTEMPTS):
+        summarize.run(config, FakeAnthropic(review_problems=[{"id": "headline", "problem": "a wrong word"}]), tmp_path,
+                      limit=50, now=FETCHED_AT)
+    config["terms"] = {"abatement": {"en": {"definition": "A reduction of a tax."},
+                                     "es": {"term": "reducción", "definition": "Una reducción de un impuesto."}}}
+    terms = translate.glossary.entries(config)
+    key = translate.glossary_key(terms, "es")
+    documents = {doc["sha256"]: (kind, record) for kind, _, doc, record in summarize.summarized_documents(tmp_path)}
+    return config, terms, key, documents
+
+
+def a_day_not_its_own(sha, key):
+    day = FETCHED_AT.date()
+    while day.toordinal() % translate.GLOSSARY_RETRY_DAYS == translate.retry_day(sha, key):
+        day += timedelta(days=1)
+    return day
+
+
+def test_a_translation_waiting_for_its_day_isnt_called_failed(tmp_path):
+    config, terms, key, documents = failed_for_good_then_new_glossary(tmp_path)
+    sha, (kind, record) = next(iter(documents.items()))
+    day = a_day_not_its_own(sha, key)
+    assert translate.done(tmp_path, "es", sha, record, kind, terms, today=day)
+    # The page says it's waiting to be translated, not that it failed.
+    assert not translate.failed(tmp_path, "es", sha, record, kind, terms)
+
+
+def test_a_review_waiting_or_a_translation_tried_with_the_new_glossary_doesnt_wait(tmp_path):
+    config, terms, key, documents = failed_for_good_then_new_glossary(tmp_path)
+    (sha, (kind, record)), (other, (other_kind, other_record)) = list(documents.items())[:2]
+    # One whose latest try is saved waiting for its review: the review is asked for any day.
+    saved = translate.saved(tmp_path, "es", sha)
+    translate.save(tmp_path, "es", sha, {**saved, "check": "ok", "review": translate.WAITING})
+    assert not translate.waits_for_glossary(tmp_path, "es", sha, record, kind, terms, a_day_not_its_own(sha, key))
+    # One tried on its day with the new glossary, which stopped early: tried again the next day, not a week on.
+    translate.record_failed_try(tmp_path, "es", other, translate.tries_as(config, "es", other_record, other_kind))
+    assert not translate.waits_for_glossary(tmp_path, "es", other, other_record, other_kind, terms,
+                                            a_day_not_its_own(other, key))
+
+
+def test_a_translation_whose_replaced_one_passed_is_made_again_at_once(tmp_path):
+    config, terms, key, documents = failed_for_good_then_new_glossary(tmp_path)
+    sha, (kind, record) = next(iter(documents.items()))
+    saved = translate.saved(tmp_path, "es", sha)
+    translate.save(tmp_path, "es", sha, {**saved, "previous": {**translate.previous_of(saved, kind),
+                                                              "check": "ok", "review": "ok"}})
+    assert not translate.waits_for_glossary(tmp_path, "es", sha, record, kind, terms, a_day_not_its_own(sha, key))
