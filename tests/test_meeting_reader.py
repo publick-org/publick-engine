@@ -9,6 +9,8 @@ from pipeline.files import save_json
 from pipeline.http import FetchError, HostLimiter
 from pipeline.meeting_reader import Reader, new_names, previous_status
 
+MEETING = {"id": "example-1", "source": "example", "date": "2026-12-09", "start_time": "18:00",
+           "body": "Planning Board", "title": "Planning Board", "status": "scheduled", "slug": "2026-12-09-planning-board"}
 CONFIG = {"slug": "town", "site": {"user_agent": "publick-test"}, "example_meetings": {"request_delay": 4.0}}
 
 
@@ -96,3 +98,66 @@ def test_each_readers_table_is_its_sources():
     assert readers
     for source in readers:
         assert importlib.import_module(source.module).READER.table == source.table, source.source
+
+
+def test_a_run_saves_the_store_and_its_status_once_it_ends(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from pipeline.meeting_store import load_store
+    config = {**CONFIG, "site": {**CONFIG["site"], "timezone": "America/New_York"}}
+    reader = Reader("example_meetings", "example", "The example portal")
+    assert reader.status_file == "example_status.json"
+    save_json(tmp_path / "meetings" / "example_status.json", {"seen": ["a"]})
+    now = datetime(2026, 12, 8, 9, 30, tzinfo=ZoneInfo("America/New_York"))
+    opened = []
+    monkeypatch.setattr(meeting_reader, "open_documents", lambda config, data_dir: opened.append(data_dir) or "docs")
+
+    def read(job):
+        assert (job.settings, job.stamp, job.previous) == ({"request_delay": 4.0}, "2026-12-08T09:30:00-05:00",
+                                                           {"seen": ["a"]})
+        assert opened == []  # storage is opened when it's first asked for
+        assert job.storage == "docs" and job.storage == "docs" and opened == [tmp_path]
+        job.store["example-1"] = MEETING
+        return {"updated_at": job.stamp, "errors": []}
+    assert meeting_reader.run(reader, read, config, None, tmp_path, now) == {
+        "updated_at": "2026-12-08T09:30:00-05:00", "errors": []}
+    assert load_store(tmp_path) == {"example-1": MEETING}
+    assert previous_status(tmp_path, "example_status.json") == {"updated_at": "2026-12-08T09:30:00-05:00",
+                                                                "errors": []}
+
+    def fails(job):
+        job.store["example-2"] = {**MEETING, "id": "example-2"}
+        raise FetchError("down")
+    with pytest.raises(FetchError):
+        meeting_reader.run(reader, fails, config, None, tmp_path, now)
+    assert "example-2" not in load_store(tmp_path)
+
+
+def test_each_readers_status_file_is_the_one_it_names():
+    import importlib
+
+    from pipeline import meeting_sources
+    for source in meeting_sources.SOURCES:
+        if source.module and source.module.startswith("pipeline.fetch_"):
+            module = importlib.import_module(source.module)
+            assert getattr(module, "STATUS_FILE", module.READER.status_file) == module.READER.status_file
+
+
+@pytest.mark.parametrize("broken", [b"{\"updated_at\": \"2026-12-0", b"\xff\xfe not text", b"[1, 2]", b"null"])
+def test_a_broken_status_file_counts_as_none_and_is_replaced(tmp_path, capsys, broken):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    path = tmp_path / "meetings" / "example_status.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(broken)
+    assert previous_status(tmp_path, "example_status.json") == {}
+    assert "::warning::" in capsys.readouterr().out
+    config = {**CONFIG, "site": {**CONFIG["site"], "timezone": "America/New_York"}}
+    now = datetime(2026, 12, 8, 9, 30, tzinfo=ZoneInfo("America/New_York"))
+    seen = []
+    reader = Reader("example_meetings", "example", "The example portal")
+    status = meeting_reader.run(reader, lambda job: seen.append(job.previous) or {"errors": []}, config, None,
+                                tmp_path, now)
+    assert seen == [{}] and status == {"errors": []}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"errors": []}

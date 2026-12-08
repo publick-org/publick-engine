@@ -48,17 +48,13 @@ Usage:
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import dates, laserfiche, meeting_reader
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader, new_names
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError, is_browser_check
@@ -331,7 +327,7 @@ def read_copies(client, settings: dict, errors: list) -> dict | None:
     return found
 
 
-def save_documents(client, store: dict, config: dict, data_dir: Path, settings: dict, stamp: str, today: date,
+def save_documents(client, store: dict, storage, settings: dict, stamp: str, today: date,
                    blocked: dict | None, errors: list, copies: dict | None = None) -> tuple[dict, Waiting, dict | None]:
     """Save the meetings' agendas and minutes not saved yet, newest meeting first, up to max_documents_per_run
     files asked for: from the portal, unless download = false or it answered a download with a browser check, and
@@ -340,7 +336,6 @@ def save_documents(client, store: dict, config: dict, data_dir: Path, settings: 
     counts, waiting = {"added": 0, "changed": 0}, Waiting()
     limit, asked, refused, copies_refused = settings.get("max_documents_per_run", 60), 0, False, False
     portal = settings.get("download", True)
-    storage = open_documents(config, data_dir)
     meetings = sorted((m for m in store.values() if m.get("source") == laserfiche.SOURCE and m["date"] >= str(settings["since"])
                        and m.get("listed", True)), key=lambda m: (m["date"], m["id"]), reverse=True)
     for meeting in meetings:
@@ -385,16 +380,13 @@ def save_documents(client, store: dict, config: dict, data_dir: Path, settings: 
 
 # ---- The run ----------------------------------------------------------------------------
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    previous = job.previous
     today = now.date()
-    settings = config["laserfiche_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     latest_day = (today + AHEAD).isoformat()
-    store = load_store(data_dir)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
 
     seen = previous.get("newest_modified")
     cutoff = ((datetime.fromisoformat(seen) - OVERLAP).isoformat() if seen
@@ -450,10 +442,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # The town's copies, read once a run where it has them: what the portal doesn't give is saved from them.
     copies = read_copies(client, settings, errors)
     if (settings.get("download", True) and not blocked) or copies is not None:
-        counts, waiting, blocked = save_documents(client, store, config, data_dir, settings, stamp, today, blocked, errors,
+        counts, waiting, blocked = save_documents(client, store, job.storage, settings, stamp, today, blocked, errors,
                                                   copies)
 
-    save_store(data_dir, store, config)
     unrecognized, undated = set(), set()
     for entry in skipped.values():
         name = laserfiche.plain(entry["name"])
@@ -485,13 +476,16 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # Entries whose names give no date or no board, read again each run.
         "skipped": skipped,
     }
-    save_json(status_path, status)
     return status
 
 
 READER = Reader("laserfiche_meetings", "laserfiche", "The town's Laserfiche repository", delay=2.0,
                 timeout=90.0, shared_pace=True, hidden=("skipped",),
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:

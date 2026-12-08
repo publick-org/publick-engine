@@ -41,19 +41,15 @@ Usage:
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from zoneinfo import ZoneInfo
 
 from pipeline import htmlfile, meeting_reader, tribe, wordfile, wordpress, wpdocs
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError
@@ -364,16 +360,12 @@ def list_events(client, settings: dict, start: str, end: str) -> list[dict]:
     return list(found.values())
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["wordpress_meetings"]
+    settings = job.settings
     since = str(settings["since"])
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
 
     # The events from `since` on the first run, else from recheck_days ago, to days_ahead ahead.
     recent = (now.date() - timedelta(days=settings.get("recheck_days", 60))).isoformat()
@@ -392,14 +384,13 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         except FetchError as e:
             if isinstance(e, BrowserCheck) or e.status in REFUSED:
                 # The meetings the calendar listed are kept; the run stops.
-                save_store(data_dir, store, config)
+                job.save_store()
                 raise
             # Listed again from the same time on the next run.
             errors.append(str(e))
             documents_error = str(e)
             documents = {k: previous[k] for k in ("documents_listed_at", "to_read", "unmatched") if k in previous}
 
-    save_store(data_dir, store, config)
     unlisted = dict(sorted(found["unlisted"].items()))
     status = {
         "updated_at": stamp,
@@ -426,7 +417,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "unmatched": documents.get("unmatched", {}),
         "to_read": documents.get("to_read", {}),
     }
-    save_json(status_path, status)
     return status
 
 
@@ -454,6 +444,10 @@ READER = Reader("wordpress_meetings", "wordpress", "The city website's meetings"
                 warnings=document_warnings,
                 errors=lambda status: [e for e in status["errors"] if e != status["documents_error"]],
                 failure=failure)
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:

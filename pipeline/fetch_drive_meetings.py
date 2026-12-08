@@ -39,19 +39,14 @@ Usage:
 from __future__ import annotations
 
 import html
-import json
 import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import dates, identity, meeting_reader
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
-                                    slugify, unique_slug)
+from pipeline.meeting_reader import Reader, Run
+from pipeline.meeting_store import (add_document, record_change, save_document, slugify, unique_slug)
 from pipeline.http import FetchError
 from pipeline.pdftext import plain_text
 
@@ -306,18 +301,16 @@ def download_document(client, file: dict, storage, folder: str, settings: dict, 
                                   posted_on=settings["posted_on"], original_filename=file["name"])
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
-    settings = config["drive_meetings"]
+def read(job: Run) -> dict:
+    config, client, now, stamp = job.config, job.client, job.now, job.stamp
+    store, storage = job.store, job.storage
+    settings = job.settings
     since = settings["since"]
-    store = load_store(data_dir)
     # A meeting first recorded from the district's schedule only dates it (pipeline/identity.py, rule 5),
     # until its documents are posted: those recorded before it was marked are marked here.
     for m in store.values():
         if m["id"].startswith("schedule-"):
             m.setdefault("from_schedule", True)
-    storage = open_documents(config, data_dir)
     known = {doc["id"] for m in store.values() for field in ("agendas", "minutes") for doc in m.get(field, [])}
     scheduled = (update_schedule(store, client.get(settings["schedule_url"]).text, settings, now.date(), stamp)
                  if settings.get("schedule_url") else 0)
@@ -377,9 +370,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         known.add(file["id"])
         added += 1
 
-    save_store(data_dir, store, config)
-    status_path = meetings_dir(data_dir) / "drive_status.json"
-    reported = json.loads(status_path.read_text(encoding="utf-8")).get("unreadable_names", []) if status_path.exists() else []
+    reported = job.previous.get("unreadable_names", [])
     status = {
         "updated_at": stamp,
         "files_listed": len(found),
@@ -392,12 +383,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "new_unreadable_names": sorted(set(unreadable) - set(reported)),
         "errors": errors,
     }
-    save_json(status_path, status)
     return status
 
 
 READER = Reader("drive_meetings", "google-drive", "Google Drive folders", delay=1.0, timeout=60,
                 paced_by_table=False, unplaced=("new_unreadable_names", "No meeting date in the file name {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:

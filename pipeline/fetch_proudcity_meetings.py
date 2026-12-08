@@ -64,18 +64,14 @@ Usage:
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import dates, finalsite, meeting_reader, proudcity, wordfile, wordpress
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader, new_names
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, Refused
@@ -364,18 +360,14 @@ def mark_gone(client, store: dict, settings: dict, today: str, stamp: str) -> No
                 merge(store[meeting_id(post_id)], {"listed": False}, stamp, track=True)
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["proudcity_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     first_back = (date.fromisoformat(since) - FIRST_RUN_BACK).isoformat()
     year_ago = (now.date() - FIRST_RUN_BACK).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
 
     # What changed since the last run, or, on the first, from a year before `since`.
     after = wordpress.changed_since(previous.get("listed_at")) or f"{first_back}T00:00:00"
@@ -444,7 +436,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     except FetchError as e:
         errors.append(str(e))
 
-    save_store(data_dir, store, config)
     status = {
         "updated_at": stamp,
         # When this run listed the changed posts from: the next run lists those changed since, less two days.
@@ -468,13 +459,16 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # Meetings recorded under their page's clock have been marked to read again (proudcity.recorded_from_clock).
         "clock_checked": True,
     }
-    save_json(status_path, status)
     return status
 
 
 READER = Reader("proudcity_meetings", "proudcity", "The city website's meetings", delay=2.0,
                 hidden=("to_read", "skipped", "linked_minutes"),
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:

@@ -32,13 +32,10 @@ import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import diligent, meeting_reader
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader, new_names, previous_status
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError
@@ -108,16 +105,14 @@ def update_document(client, meeting: dict, kind: str, picked: dict, storage, set
     counts["changed" if latest and latest["source_url"] == picked["url"] else "added"] += 1
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["diligent_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     recent = (now.date() - timedelta(days=settings.get("recheck_days", 60))).isoformat()
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
 
     try:
         entries = json.loads(client.get(diligent.listing_url(settings, since, until)).text)
@@ -173,9 +168,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         if not failed:
             meeting["documents_checked"] = stamp
 
-    save_store(data_dir, store, config)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = previous_status(data_dir, STATUS_FILE)
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -189,12 +181,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
     }
-    save_json(status_path, status)
     return status
 
 
 READER = Reader("diligent_meetings", "diligent", "The Diligent Community portal", delay=2.0,
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:
