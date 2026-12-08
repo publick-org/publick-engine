@@ -3,18 +3,19 @@ import re
 from datetime import date
 
 from jinja2 import Environment, FileSystemLoader
-from markupsafe import Markup, escape
 
 from pipeline import build_site, i18n
-from pipeline.home_happened import MAX_ROWS, lead_rank, what_happened
+from pipeline.home_happened import MAX_ROWS, lead_rank, list_markup, what_happened
 
 TODAY = date(2026, 12, 7)
 MAIN = ["City Council", "School Committee", "Board of Education"]
 
 
 def meeting(day: str, body: str, source: str | None = None, **more) -> dict:
-    """A past meeting: source "minutes" or "recording" for one with a summary's line from it, None for neither."""
-    return {"date": day, "body": body, "body_en": body, "title": body, "url": f"/meetings/{day}-{body.lower().replace(' ', '-')}/",
+    """A past meeting: source "minutes" or "recording" for one with a summary's line from it, None for neither. Its
+    minutes are still to come (absences.minutes_gap()) unless it has some."""
+    minutes_doc = more.get("minutes_doc", {"file": "m.pdf"} if source == "minutes" else None)
+    return {"minutes_gap": None if minutes_doc else {"reason": "not_posted"},"date": day, "body": body, "body_en": body, "title": body, "url": f"/meetings/{day}-{body.lower().replace(' ', '-')}/",
             "status": "scheduled", "listed": True, "preview": None, "public_hearing": False, "special": False,
             "preview_line": f"What the {body} did." if source else None, "preview_from": source, "preview_checked": None,
             "minutes_doc": {"file": "m.pdf"} if source == "minutes" else None, "recordings": [{"url": "v"}] if source == "recording" else [],
@@ -52,7 +53,11 @@ def test_at_least_three_rows_however_far_back():
             meeting("2026-10-20", "Board of Health", "recording"), meeting("2026-10-01", "Library Board", "minutes")]
     found = what_happened(past, TODAY, MAIN)
     assert [m["date"] for m in found["rows"]] == ["2026-12-01", "2026-11-10", "2026-10-20"]
-    assert found["since"] == "2026-10-20"
+    # The line stays on the last two weeks, however far back the rows reach, from a meeting's own date.
+    late = [*past, meeting("2026-11-30", "Library Board"), meeting("2026-11-10", "Old Board")]
+    late.sort(key=lambda m: m["date"], reverse=True)
+    found = what_happened(late, TODAY, MAIN)
+    assert found["since"] == "2026-11-30" and [m["body"] for m in found["named"]] == ["Library Board"]
     # But not months back, for a town whose summaries stopped.
     stale = [meeting("2026-12-01", "City Council", "minutes"), meeting("2026-08-01", "Planning Board", "minutes"),
              meeting("2026-07-01", "Board of Health", "minutes")]
@@ -74,11 +79,22 @@ def test_also_met_names_three_by_the_lead_rule_and_counts_the_rest():
             meeting("2026-11-23", "Gone Board", listed=False),
             meeting("2026-11-23", "Moved Board", status="rescheduled"),
             meeting("2026-11-23", "Doubtful Board", correction={"doubtful": True}),
+            meeting("2026-11-23", "Linked Board", minutes_gap={"reason": "linked", "url": "x"}),
+            meeting("2026-11-23", "Uncollected Board", minutes_gap={"reason": "not_collected"}),
             meeting("2026-11-23", "Postponed Board", status="postponed")]
     found = what_happened(past, TODAY, MAIN)
     assert [(m["body"], m["date"]) for m in found["named"]] == [
         ("City Council", "2026-11-24"), ("School Committee", "2026-12-02"), ("Planning Board", "2026-12-03")]
     assert found["more"] == 5
+
+
+def test_a_town_without_minutes_names_meetings_with_no_recording():
+    """A town that collects no minutes (a recording's summary only) names the meetings with no recording found,
+    whose minutes it can't say anything about."""
+    past = [meeting("2026-12-03", "License Commission", "recording"),
+            meeting("2026-12-04", "Planning Board", minutes_gap={"reason": "not_collected"})]
+    assert [m["body"] for m in what_happened(past, TODAY, MAIN, minutes=False)["named"]] == ["Planning Board"]
+    assert what_happened(past, TODAY, MAIN)["named"] == []
 
 
 def test_the_lead_rule_is_the_week_lists():
@@ -87,11 +103,13 @@ def test_the_lead_rule_is_the_week_lists():
     council, school = meeting("2026-12-01", "City Council"), meeting("2026-12-01", "School Committee")
     hearing, other = meeting("2026-12-01", "Licensing Board", public_hearing=True), meeting("2026-12-01", "Library Board")
     assert sorted([other, hearing, school, council], key=lambda m: lead_rank(m, MAIN)) == [council, school, hearing, other]
-    week = [meeting(f"2026-12-0{d}", f"Board {d}", status="scheduled") for d in range(1, 8)] + [hearing, council]
-    for m in week:
-        m["status"] = "scheduled"
+    week = [meeting(f"2026-12-0{d}", f"Board {d}") for d in range(1, 8)] + [hearing, council]
     chosen = build_site.home_meetings(week, MAIN)["full"]
     assert council in chosen and hearing in chosen and len(chosen) == build_site.HOME_FULL
+    # More main-board meetings than the list shows in full: the governing body's come before the school board's.
+    mains = [meeting(f"2026-12-0{d}", "School Committee") for d in range(1, 7)] + [meeting("2026-12-07", "City Council")]
+    full = build_site.home_meetings(mains, MAIN)["full"]
+    assert len(full) == build_site.HOME_FULL and mains[-1] in full
 
 
 def render(lang: str = "en", recordings: bool = True, documents: bool = True, **happened) -> str:
@@ -100,8 +118,8 @@ def render(lang: str = "en", recordings: bool = True, documents: bool = True, **
     env.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True, pgettext=i18n.pgettext)
     env.policies["ext.i18n.trimmed"] = True
     env.filters.update(date=build_site.format_date, time=build_site.format_time)
-    env.globals["list_text"] = lambda items: Markup(build_site.list_text([escape(i) for i in items]))
-    config = {"meetings": {}, **({"recordings": {}} if recordings else {})}
+    env.globals["list_text"] = lambda items: list_markup(items, build_site.list_text)
+    config = {"meetings": {}, **({"recordings": {"sources": [{}]}} if recordings else {})}
     with i18n.use(lang):
         return env.get_template("home_happened.html").render(
             config=config, meeting_links={"documents": documents}, lang=lang,
@@ -122,6 +140,10 @@ def test_each_row_says_where_it_is_from():
     # Minutes posted but not yet summarized: the recording's row says they're posted; a file that turned out not to
     # be minutes, neither; a town that doesn't collect minutes says nothing of them.
     posted = render(rows=[meeting("2026-12-03", "License Commission", "recording", minutes_doc={"file": "m.pdf"})])
+    # Minutes the city links but no copy saved, or a board whose minutes the site doesn't read: nothing about them.
+    for gap in ({"reason": "linked", "url": "x"}, {"reason": "not_collected"}):
+        row = render(rows=[meeting("2026-12-03", "License Commission", "recording", minutes_gap=gap)])
+        assert '<span class="flag">From the recording</span></span>' in row
     assert "· Minutes posted</span>" in posted
     not_minutes = render(rows=[meeting("2026-12-03", "License Commission", "recording", minutes_doc={"file": "m.pdf"},
                                        minutes_summary={"is_minutes": False})])

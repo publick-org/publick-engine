@@ -329,8 +329,9 @@ main .meeting-list > li { max-width: none; margin: 0; }
 /* A line in full, where a list has few enough rows to show it (home_happened.html). */
 .meeting-preview-full { display: block; -webkit-line-clamp: none; overflow: visible; }
 /* Under "What happened": the meetings held with no summary yet, in one sentence. */
-.meeting-list:has(+ .also-met) > li:last-child { border-bottom: 0; }
-.also-met { margin: 0; padding: 0.9rem 0 0; border-top: 1px solid var(--line); }
+.meeting-list:has(~ .also-met) > li:last-child { border-bottom: 0; }
+.also-met { margin: 0.75rem 0 0; }
+.meeting-list ~ .also-met { margin: 0; padding: 0.9rem 0 0; border-top: 1px solid var(--line); }
 .meeting-meta { display: block; margin-top: 0.3rem; color: var(--muted); font-size: 0.875rem; }
 .meeting-meta .flag { color: var(--accent); }
 /* The home page's list isn't grouped by day: each meeting's day sits above its time. */

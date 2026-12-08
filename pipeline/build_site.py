@@ -2128,10 +2128,12 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
         b["board_name"] = board_name(b["name"])
         b["name"] = tr.board(b["name"])
     meetings["home"] = home_meetings(meetings["this_week"], main)
-    # "What happened": the meetings held lately with a summary from their minutes or recording, and the others.
-    meetings["happened"] = home_happened.what_happened(meetings["past"], built_at.date(), main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())
+    # "What happened": the meetings held lately with a summary from their minutes or recording, and the others
+    # (after annotate: whether a meeting's minutes are still to come is its minutes_gap).
+    meetings["happened"] = home_happened.what_happened(meetings["past"], built_at.date(), main,
+                                                       minutes=bool(meeting_links(config)["documents"]))
     meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at)
     return meetings
 
@@ -2209,7 +2211,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["main_and_routine"] = main_and_routine
     env.globals["key_decisions"] = key_decisions
     # A list in a sentence ("a, b, and c") of items that may be markup, such as links (home_happened.html).
-    env.globals["list_text"] = lambda items: Markup(list_text([escape(i) for i in items]))
+    env.globals["list_text"] = lambda items: home_happened.list_markup(items, list_text)
     env.globals["place_taken"] = place_taken
     env.globals["meeting_name"] = digest.meeting_name
     env.globals["short_place"] = digest.short_place

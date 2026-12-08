@@ -7,6 +7,8 @@ the minutes come. Every list here is built from the town's own meetings."""
 
 from datetime import date, timedelta
 
+from markupsafe import Markup, escape
+
 from pipeline.absences import NOT_HELD
 from pipeline.meeting_names import words
 
@@ -39,18 +41,30 @@ def held(m: dict) -> bool:
             and not (m.get("correction") or {}).get("doubtful"))
 
 
+def minutes_to_come(m: dict) -> bool:
+    """Whether a meeting's minutes are still to come: the site reads its board's minutes, and none are posted or
+    linked yet (absences.minutes_gap())."""
+    return (m.get("minutes_gap") or {}).get("reason") == "not_posted"
+
+
+def list_markup(items: list, list_text) -> Markup:
+    """A list in a sentence ("a, b, and c", build_site.list_text()) of items that may be markup, such as links: the
+    rest are escaped."""
+    return Markup(list_text([escape(i) for i in items]))
+
+
 def summarized(m: dict) -> bool:
     """A meeting whose list line is from its minutes or its recording (build_site.line_and_source())."""
     return bool(m.get("preview_line")) and m.get("preview_from") in ("minutes", "recording")
 
 
-def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
+def what_happened(past: list[dict], today: date, main: list[str], minutes: bool = True) -> dict:
     """The rows and the "Also met" line, from the meetings before today (newest first, as build_site lists them).
     {"rows": the summarized meetings of the last DAYS days, at least MIN_ROWS of them (within OLDEST days) and at
     most MAX_ROWS; "cut": how many more of them there were; "since": the date the line
-    counts from, the oldest row's (or DAYS ago, with no rows); "named": up to NAMED of the meetings held since then
-    with no recording found and no minutes, the ones that lead (lead_rank), then the newest; "more": how many
-    others}."""
+    counts from, the oldest row's, or the oldest of those it names when that's more than DAYS ago; "named": up to NAMED of the meetings held since then
+    with no recording found and, for a town whose minutes are collected (minutes), none to come yet
+    (minutes_to_come), the ones that lead (lead_rank), then the newest; "more": how many others}."""
     meetings = [m for m in past if held(m)]
     with_summary = [m for m in meetings if summarized(m)]
     start = (today - timedelta(days=DAYS)).isoformat()
@@ -60,11 +74,16 @@ def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
         rows = [m for m in with_summary if m["date"] >= oldest][:MIN_ROWS]
     cut = len(rows[MAX_ROWS:])
     rows = rows[:MAX_ROWS]
-    since = min((m["date"] for m in rows), default=start)
-    shown = {id(m) for m in rows}
-    # Neither summary, and nothing to make one from yet: no minutes posted and no recording found.
-    others = [m for m in meetings if m["date"] >= since and id(m) not in shown and not summarized(m)
-              and not m.get("minutes_doc") and not m.get("recordings") and not m.get("transcript_doc")]
+    # Neither summary, and nothing to make one from yet: no recording found, and the minutes still to come (or not
+    # collected at all, for a town that reads none).
+    others = [m for m in meetings if m["date"] >= start and not summarized(m) and not m.get("minutes_doc")
+              and not m.get("recordings") and not m.get("transcript_doc") and (minutes_to_come(m) or not minutes)]
+    # Since the oldest row; for a town whose rows reach further back (its minutes come weeks late), since the oldest
+    # of these, which stays on the last DAYS. A meeting's own date either way, so the page changes only when a
+    # meeting enters or leaves the window.
+    oldest = min((m["date"] for m in rows), default=None)
+    since = oldest if oldest and oldest >= start else min((m["date"] for m in others), default=start)
+    others = [m for m in others if m["date"] >= since]
     others.sort(key=lambda m: m["date"], reverse=True)
     others.sort(key=lambda m: lead_rank(m, main))
     return {"rows": rows, "cut": cut, "since": since, "named": others[:NAMED], "more": len(others[NAMED:])}

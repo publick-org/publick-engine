@@ -5,7 +5,7 @@
    without minutes or recordings (a calendar only) has no section; the note and the line say only what the town has. #}
 {% set happened = meetings.happened %}
 {% from "macros.html" import unchecked_note %}
-{% set recorded = config.recordings is defined %}
+{% set recorded = config.recordings is defined and config.recordings %}
 {% set documents = meeting_links.documents %}
 {# A town with neither minutes nor recordings (a calendar only) has nothing to say here. #}
 {% if (happened.rows or happened.named) and (documents or recorded) %}
@@ -23,10 +23,10 @@
       <a class="meeting-link" href="{{ m.url }}">{% if not m.get("same_day") %}{{ m.body }}{% else %}{{ m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}{% endif %}</a>
       <p class="meeting-preview meeting-preview-full">{{ m.preview_line }}</p>
       {% set meta = [] %}
-      {# Only where the town's minutes are collected: none posted yet, or posted and not yet summarized (a file that
-         turned out not to be minutes says neither). #}
+      {# Only where the board's minutes are collected (absences.minutes_gap): none posted or linked yet, or posted and
+         not yet summarized (a file that turned out not to be minutes says neither). #}
       {% if m.preview_from == "recording" and documents %}
-      {% if not m.minutes_doc %}{% set __ = meta.append(_("Minutes not out yet")) %}{% elif not m.minutes_summary %}{% set __ = meta.append(_("Minutes posted")) %}{% endif %}
+      {% if m.minutes_doc %}{% if not m.minutes_summary %}{% set __ = meta.append(_("Minutes posted")) %}{% endif %}{% elif (m.minutes_gap or {}).get("reason") == "not_posted" %}{% set __ = meta.append(_("Minutes not out yet")) %}{% endif %}
       {% endif %}
       {% if unchecked_note(m.preview_checked) %}{% set __ = meta.append(unchecked_note(m.preview_checked)) %}{% endif %}
       {# A committee's recommendations aren't final until the governing body votes. #}
