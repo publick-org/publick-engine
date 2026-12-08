@@ -115,6 +115,20 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                 # Published again (a stream's recording made public): the tries it failed were of what was there before.
                 recording.pop("tries", None)
                 recording.pop("error", None)
+            if recording.get("seconds"):
+                # Its platform has its audio now (a stream that has run and been published).
+                recording.pop("not_ready_since", None)
+            meeting = meetings.get((moved or {}).get(recording.get("meeting"), recording.get("meeting")))
+            if recording.get("meeting") and not fits(recording, meeting):
+                # Its title names another board or day than when it was matched: a live stream scheduled
+                # under the last one's title, renamed once it ran. Matched again, by what it says now, where
+                # that finds another meeting, or its title gives another day; a board's name that no longer
+                # reads as the meeting's (an alias dropped) keeps the match.
+                again, _ = recordings.match({k: v for k, v in recording.items() if k != "meeting"}, meetings, moved,
+                                            alone=len(per_day[board_day(item)]) == 1)
+                if (again and again != meeting["id"]) or recording.get("date") != meeting["date"]:
+                    recording.pop("meeting")
+                    recording.pop("matched_at", None)
             if not recording.get("meeting") or recording["meeting"] not in meetings:
                 alone = len(per_day[board_day(item)]) == 1
                 meeting, why = recordings.match(recording, meetings, moved, alone=alone)
@@ -127,6 +141,16 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                         why = "no meeting listed yet; the daily run lists it from this recording"
                     counts["unmatched"].append(f"{recording['board']} {recording['date']} ({recording['id']}): {why}")
     return counts
+
+
+def fits(recording: dict, meeting: dict | None) -> bool:
+    """Whether a matched recording still names its meeting: one matched through its listing (the platform's,
+    or a session made from it) always does; one matched by its board and date, while its title still gives
+    them. A meeting no longer listed is left to the matching that follows."""
+    if meeting is None or recording.get("listing"):
+        return True
+    return recording.get("date") == meeting["date"] and any(
+        recordings.same_board(name, recording.get("board", "")) for name in [meeting["body"], *meeting.get("body_names", [])])
 
 
 def board_day(item: dict) -> tuple[str, str]:
@@ -198,6 +222,7 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
             **made[1]}
         recording.pop("error", None)
         recording.pop("refused_at", None)
+        recording.pop("not_ready_since", None)
         return True
     media = module.media(client, source, recording)
     if not media:
@@ -219,6 +244,7 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         "transcribed_at": stamp, "download_seconds": took["download_seconds"],
         "transcribe_seconds": took["transcribe_seconds"]}
     recording.pop("error", None)
+    recording.pop("not_ready_since", None)
     return True
 
 
@@ -257,6 +283,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                 refused.append(recording["id"])
             else:
                 not_ready.append(recording["id"])
+                if not recording.get("seconds"):
+                    # Its platform has no audio for it yet (no length: a stream yet to run, or deleted before
+                    # it did), not a transcriber unavailable for now: another recording of its meeting that
+                    # its platform has is chosen before it (recordings.chosen()), until it has.
+                    recording.setdefault("not_ready_since", stamp)
         except (FetchError, transcribe.TranscribeError) as e:
             recording["tries"] = recording.get("tries", 0) + 1
             recording["error"] = str(e)

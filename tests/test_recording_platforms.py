@@ -675,3 +675,16 @@ def test_a_read_transcripts_parts_are_each_chosen():
     parts = [{"id": f"zoom-{n}", "platform": "zoom", "found_at": "2026-10-28T06:00", "source": 1, "part": n}
              for n in (2, 1)]
     assert [r["id"] for r in recordings.chosen([telvue, *parts])] == ["zoom-1", "zoom-2"]
+
+
+def test_a_recording_its_platform_has_no_audio_for_comes_after_one_it_has():
+    stream = {"id": "youtube-1", "platform": "youtube", "found_at": "2026-10-27T06:00", "source": 1,
+              "not_ready_since": "2026-10-27T06:00"}
+    upload = {"id": "youtube-2", "platform": "youtube", "found_at": "2026-10-28T06:00", "source": 1}
+    assert recordings.chosen([stream, upload]) == [upload]
+    # Both waiting, or neither: the first found.
+    assert recordings.chosen([stream, {**upload, "not_ready_since": "2026-10-28T06:00"}]) == [stream]
+    # The town's own recording comes before a backup platform's even while it waits.
+    own = {"id": "telvue-1", "platform": "telvue", "found_at": "2026-10-28T06:00", "source": 0,
+           "not_ready_since": "2026-10-28T06:00"}
+    assert recordings.chosen([upload, own]) == [own]
