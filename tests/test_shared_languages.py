@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 
 from conftest import BUILT_AT
-from pipeline import build_site, glossary, translate
+from jinja2 import Environment
+from jinja2.defaults import DEFAULT_FILTERS
+from jinja2.utils import _PassArg
+
+from pipeline import build_site, glossary, states, translate
 from pipeline.config import load_config
 from test_glossary import TERMS, config_with
 
@@ -112,3 +116,18 @@ def test_a_site_in_two_languages_is_the_same_whether_they_share_their_work_or_no
     # A filter given a constant runs in each language (not folded into the template the languages share).
     spanish = (shared / "es" / "about" / "accessibility" / "index.html").read_text(encoding="utf-8")
     assert "de septiembre de 2026" in spanish and "September" not in spanish
+
+
+def test_a_filter_given_a_constant_runs_as_the_page_is_rendered_not_as_its_template_compiles(data_dir):
+    calls = []
+    env = Environment()
+    env.filters["said"] = build_site.rendered(lambda value: calls.append(value) or f"said {value}")
+    source = env.compile('{{ "2026-09-27" | said }}', raw=True)
+    assert calls == [] and "said 2026" not in source
+    assert env.from_string('{{ "2026-09-27" | said }}').render() == "said 2026-09-27" and calls == ["2026-09-27"]
+    # Every filter of the engine's pages is one.
+    config = load_config("gloucester")
+    env = build_site.page_environment(config, "en", states.for_town(config), build_site.STATIC_DIR, data_dir, BUILT_AT)
+    ours = {name: f for name, f in env.filters.items() if name not in DEFAULT_FILTERS}
+    assert "date" in ours and "versioned" in ours
+    assert all(getattr(f, "jinja_pass_arg", None) is _PassArg.context for f in ours.values())

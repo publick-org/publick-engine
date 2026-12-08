@@ -31,7 +31,8 @@ from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
 import markdown
-from jinja2 import BytecodeCache, Environment, FileSystemLoader, StrictUndefined
+from jinja2 import BytecodeCache, Environment, FileSystemLoader, StrictUndefined, pass_context
+from jinja2.defaults import DEFAULT_FILTERS
 from markupsafe import Markup, escape
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
@@ -1971,6 +1972,15 @@ def preview_config(config: dict, domain: str) -> dict:
     return config
 
 
+def rendered(f):
+    """A filter that Jinja doesn't run as a template compiles: given only constants, Jinja runs a filter then and
+    keeps what it gave in the compiled template (nodes.Filter.as_const), unless it's given the render's context."""
+    @functools.wraps(f)
+    def filter_(_context, *args, **kwargs):
+        return f(*args, **kwargs)
+    return pass_context(filter_)
+
+
 class MemoryBytecodeCache(BytecodeCache):
     """Compiled templates, kept in memory for one build."""
 
@@ -2266,7 +2276,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     """The templates, with the filters and helpers the pages use, for one language's pages. config is the
     town's config in that language. bytecode_cache, if given, keeps each template compiled for the other
     languages' environments (Shared.templates): they differ in their filters and globals, not in how a template
-    compiles."""
+    compiles, since no filter of the engine's runs as a template compiles (rendered())."""
     site = config["site"]
     base_url = f"https://{site['domain']}"
     prefix = language_prefix(lang)
@@ -2279,9 +2289,6 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         # The site's wording, translated for a language other than English (pipeline/i18n.py).
         extensions=["jinja2.ext.i18n"],
         bytecode_cache=bytecode_cache,
-        # Not folded into the compiled template: a filter given a constant ("2026-09-27" | date) is the
-        # language's, so it runs as each language's page is rendered.
-        optimized=False,
     )
     env.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True,
                                   pgettext=i18n.pgettext, npgettext=i18n.npgettext)
@@ -2355,6 +2362,12 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         seeclickfix_license=structured.SEECLICKFIX,
         # The 311 downloads' license: SeeClickFix's, or the portal's when [socrata_311] names it.
         license_311=structured.SEECLICKFIX if "seeclickfix" in config else config.get("socrata_311", {}).get("license_url"))
+    # Each filter of the engine's runs as a page is rendered, never as its template compiles: the compiled templates
+    # are shared by the town's languages (Shared.templates), and a filter given a constant ("2026-09-27" | date) says it
+    # in the language rendered.
+    for name, f in list(env.filters.items()):
+        if name not in DEFAULT_FILTERS:
+            env.filters[name] = rendered(f)
     return env
 
 
