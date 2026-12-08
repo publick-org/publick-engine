@@ -2145,7 +2145,7 @@ msgstr ""
 "La agenda no está registrada aquí. Puede estar en el <a href=\"%(url)s\">sitio web de "
 "%(name)s</a>."
 
-#: site/templates/held.html site/templates/macros.html
+#: site/templates/held.html site/templates/latest_change.html
 msgid "Agenda posted"
 msgstr "Agenda publicada"
 
@@ -2159,6 +2159,12 @@ msgstr "Agenda publicada en %(where)s (PDF, %(size)s, en inglés)."
 #: pipeline/build_site.py
 msgid "Agenda posted."
 msgstr "Agenda publicada."
+
+#. %(when)s is the day a revised agenda was found, such as "Dec 5".
+#: site/templates/latest_change.html
+#, python-format
+msgid "Agenda revised %(when)s"
+msgstr "Agenda revisada el %(when)s"
 
 #. %(name)s is where the city keeps older documents, such as "city's Archive Center".
 #: site/templates/meeting.html
@@ -2750,8 +2756,8 @@ msgid "Change"
 msgstr "Cambio"
 
 #: site/templates/meeting.html
-msgid "Changes since posting"
-msgstr "Cambios desde que se publicó"
+msgid "Changes since it was posted:"
+msgstr "Cambios desde que se publicó:"
 
 #: site/templates/digest_answer.html
 msgid "Check your email"
@@ -5587,6 +5593,12 @@ msgstr "Actas publicadas en %(where)s (PDF, %(size)s, en inglés)."
 msgid "Minutes posted."
 msgstr "Actas publicadas."
 
+#. %(when)s is the day revised minutes were found, such as "Dec 5".
+#: site/templates/latest_change.html
+#, python-format
+msgid "Minutes revised %(when)s"
+msgstr "Actas revisadas el %(when)s"
+
 #. %(date)s is the date of the newest meeting with decisions on the page, such as "November 18, 2026";
 #. %(num)s is how many meetings were held since, 2 or more.
 #: site/pages/meetings/decisions/index.html
@@ -5657,6 +5669,12 @@ msgstr ""
 #: site/states/ct/budget.html site/states/ri/budget.html
 msgid "Motor vehicles"
 msgstr "Vehículos de motor"
+
+#. %(when)s is the meeting's new date, such as "Dec 10".
+#: site/templates/latest_change.html
+#, python-format
+msgid "Moved to %(when)s"
+msgstr "Trasladada al %(when)s"
 
 #: site/states/vt/budget.html
 msgid "Municipal"
@@ -6060,6 +6078,12 @@ msgctxt "month"
 msgid "November"
 msgstr "noviembre"
 
+#. %(time)s is the meeting's new start time, such as "7:00 PM".
+#: site/templates/latest_change.html
+#, python-format
+msgid "Now starts at %(time)s"
+msgstr "Ahora empieza a las %(time)s"
+
 #: site/pages/housing/index.html
 msgid "Number"
 msgstr "Cantidad"
@@ -6418,6 +6442,12 @@ msgstr "Propiedad personal"
 #: pipeline/common_strings.py
 msgid "Personnel Board"
 msgstr "Junta de Personal"
+
+#. %(when)s is the day the meeting's place changed, such as "Dec 5".
+#: site/templates/latest_change.html
+#, python-format
+msgid "Place changed %(when)s"
+msgstr "Lugar cambiado el %(when)s"
 
 #: site/pages/311/repeat-locations/index.html
 #, python-format

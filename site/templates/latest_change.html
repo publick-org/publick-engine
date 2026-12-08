@@ -1,0 +1,29 @@
+{# A meeting's newest change in a few words (pipeline/changes.py), in the accent: under an upcoming meeting's date, and
+   in place of "Agenda posted" on its row in a list of meetings. The full history is under "About this page". #}
+
+{# The words for a change (changes.latest()): "Agenda revised Dec 5", "Moved to Dec 10". #}
+{% macro change_words(c) -%}
+{# Translators: %(when)s is the day a revised agenda was found, such as "Dec 5". #}
+{% if c.field == "agenda" %}{% trans when=c.day | date("mon_day") %}Agenda revised {{ when }}{% endtrans %}
+{# Translators: %(when)s is the day revised minutes were found, such as "Dec 5". #}
+{%- elif c.field == "minutes" %}{% trans when=c.day | date("mon_day") %}Minutes revised {{ when }}{% endtrans %}
+{# Translators: %(when)s is the meeting's new date, such as "Dec 10". #}
+{%- elif c.field == "date" %}{% trans when=c.new | date("mon_day") %}Moved to {{ when }}{% endtrans %}
+{# Translators: %(time)s is the meeting's new start time, such as "7:00 PM". #}
+{%- elif c.field == "start_time" %}{% trans time=c.new | time %}Now starts at {{ time }}{% endtrans %}
+{# Translators: %(when)s is the day the meeting's place changed, such as "Dec 5". #}
+{%- elif c.field in ("location_name", "address") %}{% trans when=c.day | date("mon_day") %}Place changed {{ when }}{% endtrans %}
+{%- endif %}
+{%- endmacro %}
+
+{# Under the date of an upcoming meeting, where its newest change is one of these. #}
+{% macro change_line(m) -%}
+{% set c = latest_change(m.history) %}
+{% if c %}<p class="change-line">{{ change_words(c) }}</p>{% endif %}
+{%- endmacro %}
+
+{# A meeting's row in a list: "Agenda revised Dec 5" for "Agenda posted", where it has a revised agenda. #}
+{% macro agenda_status(m) -%}
+{% set day = agenda_revised(m.history) %}
+{%- if day %}<span class="change-note">{{ change_words({"field": "agenda", "day": day}) }}</span>{% else %}{{ _("Agenda posted") }}{% endif %}
+{%- endmacro %}
