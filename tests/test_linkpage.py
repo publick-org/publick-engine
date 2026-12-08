@@ -637,7 +637,7 @@ def test_a_run_takes_minutes_from_the_next_agenda(config, tmp_path):
     august = store["page-2026-08-12-school-committee"]
     assert august["minutes_url"] == minutes and august["minutes"]
     assert "minutes_url" not in store["page-2026-08-12-school-committee-policy-committee"]
-    saved = json.loads((tmp_path / "meetings" / fetch_page_meetings.STATUS_FILE).read_text(encoding="utf-8"))
+    saved = json.loads((tmp_path / "meetings" / fetch_page_meetings.READER.status_file).read_text(encoding="utf-8"))
     assert not status["errors"] and saved["agenda_minutes"] == {
         "https://docs.google.com/document/d/1Gm2PHdbgUa2yWWySYeE_rAw7d2PfCRJnsukfWvJrvNo/edit?usp=sharing": [],
         "https://docs.google.com/document/d/158exIDfFN7rzkP65I2YoDNs5oBd0C145HPV6Hi-u8c4/edit?usp=sharing": [],

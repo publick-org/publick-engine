@@ -46,7 +46,6 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "opengov_status.json"
 POSTED_ON = "the Open Meetings portal"
 
 

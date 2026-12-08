@@ -66,7 +66,6 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "page_status.json"
 
 
 def page_settings(settings: dict, value) -> tuple[str, dict]:

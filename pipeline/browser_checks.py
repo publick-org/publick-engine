@@ -190,7 +190,7 @@ def prune(checks: dict, steps: set[str]) -> None:
 # The data file each step's source keeps (the status file a [freshness] row names), or the start of its path,
 # for a step that shares its file with another source.
 STEP_FILES = {
-    **{s.step: f"meetings/{s.source}_status.json" for s in meeting_sources.READERS},
+    **{s.step: f"meetings/{s.status_file}" for s in meeting_sources.READERS},
     "Fetch meetings": "meetings/",
     "Fetch minutes": "meetings/",
     "Fetch 311 requests": "311/",

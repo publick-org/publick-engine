@@ -60,7 +60,6 @@ from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError, is_browser_check
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "laserfiche_status.json"
 # How far back of the newest modified entry the last run saw a run lists from: one modified as the last run listed.
 OVERLAP = timedelta(days=2)
 # How far before `since` the first run lists from: an agenda is filed weeks before its meeting.

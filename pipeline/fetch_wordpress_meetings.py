@@ -55,7 +55,6 @@ from pipeline.filelist import title_for
 from pipeline.http import BrowserCheck, FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "wordpress_status.json"
 # The most pages one listing reads: more is an error, not a part of the listing. The calendar is listed a
 # stretch of EVENT_DAYS at a time, so the limit is a stretch's, whatever the days asked for (a first run from
 # a `since` years back).

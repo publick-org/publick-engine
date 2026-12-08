@@ -1025,9 +1025,9 @@ def inherited(network: Path, state: str) -> dict:
 def readers(config: dict) -> set[str]:
     """A config's meeting readers: agenda_center, civicplus, civicclerk..."""
     meetings = config.get("meetings", {})
-    return {k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings} | (
-        {"civicplus"} if "calendar_feed" in meetings else set()) | ({"proudcity"} if "proudcity_meetings" in config else set()) | (
-        {"wordpress"} if "wordpress_meetings" in config else set()) | ({"laserfiche"} if "laserfiche_meetings" in config else set())
+    return ({k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings}
+            | ({"civicplus"} if "calendar_feed" in meetings else set())
+            | {s for s in ("proudcity", "wordpress", "laserfiche") if meeting_sources.table_of(s) in config})
 
 
 def closest_town(town: NewTown, network: Path) -> None:
@@ -1278,11 +1278,11 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     sources = [{"label": f"Meetings ({platform})",
                 "file": "meetings/status.json", "max_days": 2}]
     if "proudcity" in site:
-        sources.append({"label": "Meetings (ProudCity)", "file": "meetings/proudcity_status.json", "max_days": 2})
+        sources.append({"label": "Meetings (ProudCity)", "file": "meetings/" + meeting_sources.status_file("proudcity"), "max_days": 2})
     if "wordpress" in site:
-        sources.append({"label": "Meetings (city website)", "file": "meetings/wordpress_status.json", "max_days": 2})
+        sources.append({"label": "Meetings (city website)", "file": "meetings/" + meeting_sources.status_file("wordpress"), "max_days": 2})
     if "laserfiche" in site:
-        sources.append({"label": "Agendas and minutes (Laserfiche)", "file": "meetings/laserfiche_status.json",
+        sources.append({"label": "Agendas and minutes (Laserfiche)", "file": "meetings/" + meeting_sources.status_file("laserfiche"),
                         "max_days": 2})
     fr = shared(town, "freshness", "summary_grace_days")
     c.table("freshness", "How often each data source should update. Figures published monthly or yearly are judged by "

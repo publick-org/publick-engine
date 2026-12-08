@@ -39,7 +39,6 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "sharpschool_status.json"
 
 
 def meeting_id(found: dict) -> str:
