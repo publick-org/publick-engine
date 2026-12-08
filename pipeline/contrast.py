@@ -1,0 +1,191 @@
+"""Every town's colors against every background the pages put them on (WCAG 2.2 AA contrast).
+
+A build checks one town's pages as they are, so a pairing a template adds is
+only checked in the towns whose pages the tests build. This checks the pairs
+themselves: each pair in site/color-pairs.toml (a town's color as text, or as a
+border or bar, on a background), with the colors each town's config gives
+([site.colors] over the defaults; in a network, over its defaults/ layers) and
+the rest from site.css's :root. Text needs 4.5:1; large text and graphics 3:1.
+
+    python -m pipeline.contrast [FOLDER ...]
+
+A FOLDER is a network repository (every towns/*/config/*.toml in it), a town's
+own repository (its config/*.toml), or a config file. Without one, the current
+folder. It reads each config once, in one pass, and lists every pair that falls
+short, with the town, the colors, and the ratio; it exits 1 if any does.
+Nothing but the standard library, so a network's pull request check can run it
+without the engine's packages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tomllib
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from pipeline.config import DEFAULT_COLORS, colors, read_config
+
+ENGINE_DIR = Path(__file__).resolve().parent.parent
+PAIRS_FILE = ENGINE_DIR / "site" / "color-pairs.toml"
+STYLESHEET = ENGINE_DIR / "site" / "static" / "css" / "site.css"
+# The least contrast WCAG 2.2 AA asks of each kind of pair (1.4.3 text, 1.4.11 non-text).
+MINIMUM = {"text": 4.5, "large": 3.0, "graphic": 3.0}
+HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+@dataclass(frozen=True)
+class Pair:
+    text: str          # a custom property (--accent) or a hex color: the text, border, or bar
+    on: str            # the background, the same way
+    kind: str          # text, large, or graphic
+    where: tuple[str, ...]
+
+    @property
+    def minimum(self) -> float:
+        return MINIMUM[self.kind]
+
+
+@dataclass(frozen=True)
+class Problem:
+    town: str
+    pair: Pair
+    text: str          # the colors, as hex
+    on: str
+    ratio: float
+
+    def __str__(self) -> str:
+        p = self.pair
+        return (f"{self.town}: {p.text} {self.text} on {p.on} {self.on} is {self.ratio:.2f}:1, "
+                f"{p.kind} needs {p.minimum:g}:1 ({', '.join(p.where)})")
+
+
+def load_pairs(path: Path = PAIRS_FILE) -> list[Pair]:
+    pairs = []
+    for i, row in enumerate(tomllib.loads(path.read_text(encoding="utf-8")).get("pair", []), 1):
+        if row.get("kind") not in MINIMUM:
+            raise SystemExit(f"{path.name}: pair {i} has kind {row.get('kind')!r}; use {', '.join(MINIMUM)}.")
+        pairs.append(Pair(row["text"], row["on"], row["kind"], tuple(row.get("where", ()))))
+    return pairs
+
+
+def stylesheet_colors(path: Path = STYLESHEET) -> dict[str, str]:
+    """The colors site.css's first :root block sets: {"--soft": "#f3f5f8", ...}."""
+    root = re.search(r":root\s*\{(.*?)\}", path.read_text(encoding="utf-8"), re.S)
+    found = re.findall(r"(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})\b", root.group(1)) if root else []
+    return {name: value.lower() for name, value in found}
+
+
+def stylesheet_rules(path: Path = STYLESHEET) -> Iterator[tuple[str, str]]:
+    """Each rule in site.css as (selector, declarations), the selector with its spaces made single."""
+    css = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        yield " ".join(selector.split()), body
+
+
+def town_color_uses(path: Path = STYLESHEET) -> set[tuple[str, str]]:
+    """(selector, color) for each rule in site.css that uses one of a town's colors, in any property."""
+    town = {f"--{name.replace('_', '-')}" for name in DEFAULT_COLORS}
+    return {(selector, color) for selector, body in stylesheet_rules(path)
+            for color in re.findall(r"var\((--[\w-]+)\)", body) if color in town}
+
+
+def palette(config: dict, base: dict[str, str]) -> dict[str, str]:
+    """The stylesheet's colors with the town's own over them, as the build appends them."""
+    return {**base, **{f"--{name.replace('_', '-')}": value.lower() for name, value in colors(config).items()}}
+
+
+def luminance(hex_color: str) -> float:
+    """WCAG relative luminance."""
+    def channel(c: int) -> float:
+        s = c / 255
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def ratio(a: str, b: str) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def resolve(color: str, colors_: dict[str, str]) -> str:
+    if HEX.fullmatch(color):
+        return color.lower()
+    if color not in colors_:
+        raise SystemExit(f"{PAIRS_FILE.name}: no color {color} in site.css's :root or [site.colors].")
+    return colors_[color]
+
+
+def check(town: str, colors_: dict[str, str], pairs: Iterable[Pair]) -> list[Problem]:
+    problems = []
+    for pair in pairs:
+        text, on = resolve(pair.text, colors_), resolve(pair.on, colors_)
+        r = ratio(text, on)
+        # Rounded down to two places, as checkers show it, so 4.499 doesn't pass as 4.50.
+        if int(r * 100) / 100 < pair.minimum:
+            problems.append(Problem(town, pair, text, on, r))
+    return problems
+
+
+def config_files(folder: Path) -> Iterator[Path]:
+    """The configs a folder holds: a network's towns/*/config/*.toml, a town's config/*.toml, or the file itself."""
+    if folder.is_file():
+        yield folder
+    elif (folder / "towns").is_dir():
+        yield from sorted((folder / "towns").glob("*/config/*.toml"))
+    else:
+        yield from sorted((folder / "config").glob("*.toml"))
+
+
+def town_name(path: Path) -> str:
+    """towns/worcester-ma/config/worcester.toml -> worcester-ma; config/gloucester.toml in its own repository -> gloucester."""
+    return path.parent.parent.name if path.parent.parent.parent.name == "towns" else path.stem
+
+
+def check_folders(folders: Iterable[Path], pairs: list[Pair] | None = None,
+                  base: dict[str, str] | None = None) -> tuple[int, list[Problem], list[str]]:
+    """Every town's problems, in one pass over the configs: (towns read, problems, configs that
+    couldn't be read). A config that can't be read doesn't stop the rest being checked."""
+    pairs = load_pairs() if pairs is None else pairs
+    base = stylesheet_colors() if base is None else base
+    count, problems, unread = 0, [], []
+    for folder in folders:
+        folder = folder.resolve()
+        network = folder if (folder / "towns").is_dir() else None
+        for path in config_files(folder):
+            count += 1
+            name = town_name(path)
+            try:
+                town_colors = palette(read_config(path, network), base)
+            except (SystemExit, tomllib.TOMLDecodeError) as e:
+                unread.append(f"{name}: {e}")
+                continue
+            problems += check(name, town_colors, pairs)
+    return count, problems, unread
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("folders", nargs="*", type=Path, default=[Path.cwd()],
+                        help="network repositories, town repositories, or config files (default: here)")
+    args = parser.parse_args(argv)
+    count, problems, unread = check_folders(args.folders)
+    for problem in problems:
+        print(problem)
+    for line in unread:
+        print(f"{line} (not checked)")
+    if not count:
+        print("No town configs found.", file=sys.stderr)
+        return 1
+    towns = len({p.town for p in problems})
+    print(f"{count} towns, {len(load_pairs())} color pairs: "
+          + (f"{len(problems)} pairs short of contrast in {towns} towns." if problems else "every pair passes."))
+    return 1 if problems or unread else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
