@@ -319,8 +319,8 @@ def test_load_meetings_shows_a_decision_the_fact_check_hid_corrected(config, dat
     sha = m["minutes_doc"]["sha256"]
     original = build_site.summarize.cached
 
-    def cached(data_dir, sha256, kind="agenda", current=True):
-        record = original(data_dir, sha256, kind, current)
+    def cached(data_dir, sha256, kind="agenda", current=True, records=None):
+        record = original(data_dir, sha256, kind, current, records)
         if sha256 != sha or not record:
             return record
         decisions = list(record["decisions"])

@@ -99,8 +99,8 @@ def current(record: dict, members: list[str]) -> bool:
     return record.get("kind") != "minutes" or not members or (record.get("votes_version") == VERSION and record.get("votes_members") == members)
 
 
-def read(record: dict, pdf: bytes, members: list[str]) -> dict:
-    """The minutes' record with its roll calls, read against the members."""
+def read(record: dict, pdf: bytes | pdftext.Pdf, members: list[str]) -> dict:
+    """The minutes' record with its roll calls, read against the members (pdf: its bytes, or a pdftext.Pdf read once)."""
     if not members or record.get("kind") != "minutes":
         return record
     return {**record, "votes": roll_calls(pdf, members), "votes_version": VERSION, "votes_members": members}
@@ -133,9 +133,10 @@ def _names_x(row: dict) -> float | None:
     return None
 
 
-def roll_calls(pdf: bytes, members: list[str]) -> list[dict]:
+def roll_calls(pdf: bytes | pdftext.Pdf, members: list[str]) -> list[dict]:
     """Every roll call in a supported style's minutes, each checked against the members (none for
     a PDF whose text can't be read, as pdftext.readable and page_texts treat it)."""
+    pdf = pdftext.read(pdf)
     if pdftext.style(pdf) != "legistar":
         return []
     try:

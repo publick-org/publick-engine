@@ -12,6 +12,11 @@ transcribe it, within the summary budget, or the page links the original.
 plain_text() is every word of the text layer, for search and the street
 lookup, whatever the style.
 
+Each function here takes a PDF's bytes, or a Pdf: a PDF read once, whose
+readings (pypdf's and pdfplumber's) are made on first use and kept, so a
+document's text, roll calls (pipeline/votes.py) and fact check
+(pipeline/factcheck.py) read the file once between them.
+
 A style is added once per document software, not per town: every city whose
 clerk uses Legistar posts minutes that look the same.
 """
@@ -49,18 +54,47 @@ SCANNERS = re.compile(r"\b(RICOH|KONICA|MINOLTA|bizhub|Canon|Xerox|SHARP|Kyocera
                       r"Hewlett-Packard|HP|Fujitsu|ScanSnap|Paperport|scan)\b", re.I)
 
 
-def made_by(pdf: bytes) -> str:
-    from pypdf import PdfReader
+class Pdf:
+    """A PDF read once: pypdf's reader and pdfplumber's lines of it (lines()) are made when first asked for and
+    kept, with what reading it raised, so each is made once however many of this module's functions, and
+    pipeline/votes.py's and pipeline/factcheck.py's, are given it."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self._reader = None
+        self._lines = None
+        self._plain_text = None
+
+    def reader(self):
+        """pypdf's reader of the PDF; raises what making it raised, each time it's asked for."""
+        if self._reader is None:
+            from pypdf import PdfReader
+            try:
+                self._reader = PdfReader(io.BytesIO(self.data))
+            except Exception as e:
+                self._reader = e
+        if isinstance(self._reader, Exception):
+            raise self._reader
+        return self._reader
+
+
+def read(pdf: bytes | Pdf) -> Pdf:
+    """The PDF as a Pdf: the one given, or its bytes read anew."""
+    return pdf if isinstance(pdf, Pdf) else Pdf(pdf)
+
+
+def made_by(pdf: bytes | Pdf) -> str:
     try:
-        meta = PdfReader(io.BytesIO(pdf)).metadata or {}
+        meta = read(pdf).reader().metadata or {}
     except Exception:
         return ""
     return f"{meta.get('/Producer') or ''} {meta.get('/Creator') or ''}".strip()
 
 
-def page_texts(pdf: bytes) -> list[str] | None:
+def page_texts(pdf: bytes | Pdf) -> list[str] | None:
     """The text of each page, running headers and footers left out, for a PDF made
     with text (not a scan, nor a scanner's own recognized text); None otherwise."""
+    pdf = read(pdf)
     if SCANNERS.search(made_by(pdf)):
         return None
     try:
@@ -74,20 +108,21 @@ def page_texts(pdf: bytes) -> list[str] | None:
     return ["\n".join(r["text"] for r in kept if r["page"] == p) for p in range(pages)]
 
 
-def style(pdf: bytes) -> str | None:
+def style(pdf: bytes | Pdf) -> str | None:
     """The supported style the PDF was made with, or None."""
     software = made_by(pdf)
     return next((name for pattern, name in STYLES if pattern.search(software)), None)
 
 
-def plain_text(pdf: bytes) -> str:
+def plain_text(pdf: bytes | Pdf) -> str:
     """Every word of the PDF's text layer, page by page ("" for a scan)."""
-    from pypdf import PdfReader
-    try:
-        reader = PdfReader(io.BytesIO(pdf))
-        return "\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
-    except Exception:
-        return ""
+    pdf = read(pdf)
+    if pdf._plain_text is None:
+        try:
+            pdf._plain_text = "\n".join((page.extract_text() or "").strip() for page in pdf.reader().pages).strip()
+        except Exception:
+            pdf._plain_text = ""
+    return pdf._plain_text
 
 
 def font_name(word: dict) -> str:
@@ -111,10 +146,23 @@ def joined(words: list[dict]) -> list[dict]:
     return out
 
 
-def lines(pdf: bytes) -> list[dict]:
+def lines(pdf: bytes | Pdf) -> list[dict]:
     """Each line of text, top to bottom, with its main font and size, where it starts,
     where its main text starts (after a label in another font), and where each word starts. A line with two pieces far
-    apart (a letterhead's left and right columns) is two lines."""
+    apart (a letterhead's left and right columns) is two lines. Each call gives lines of its own, which the caller
+    may change; a Pdf's are read from the file once (raising, each time, what reading them raised)."""
+    pdf = read(pdf)
+    if pdf._lines is None:
+        try:
+            pdf._lines = _lines(pdf.data)
+        except Exception as e:
+            pdf._lines = e
+    if isinstance(pdf._lines, Exception):
+        raise pdf._lines
+    return [dict(row) for row in pdf._lines]
+
+
+def _lines(pdf: bytes) -> list[dict]:
     import pdfplumber
     out = []
     with pdfplumber.open(io.BytesIO(pdf)) as doc:
@@ -275,9 +323,10 @@ def layout(rows: list[dict]) -> str:
     return "\n\n".join(md)
 
 
-def readable(pdf: bytes) -> tuple[str | None, str]:
+def readable(pdf: bytes | Pdf) -> tuple[str | None, str]:
     """(Markdown, why) for a PDF of a supported style whose layout passes the check;
     (None, why not) otherwise."""
+    pdf = read(pdf)
     made_with = style(pdf)
     if not made_with:
         return None, "not a supported style"

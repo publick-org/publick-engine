@@ -1399,14 +1399,13 @@ def page_text(page) -> str:
     return "".join(pieces)
 
 
-def pages(pdf: bytes) -> list[str] | None:
-    """The text layer of each page of a PDF (None if it can't be read, or has no text at all), with text in a font with
-    no map to characters read in the standard glyph order (page_text())."""
-    import io
-
-    from pypdf import PdfReader
+def pages(pdf) -> list[str] | None:
+    """The text layer of each page of a PDF (its bytes, or a pdftext.Pdf, whose reader is shared) (None if it can't be
+    read, or has no text at all), with text in a font with no map to characters read in the standard glyph order
+    (page_text())."""
+    from pipeline import pdftext
     try:
-        texts = [page_text(page) for page in PdfReader(io.BytesIO(pdf)).pages]
+        texts = [page_text(page) for page in pdftext.read(pdf).reader().pages]
     except Exception:
         return None
     return texts if any(t.strip() for t in texts) else None

@@ -439,10 +439,16 @@ def too_large(doc: dict) -> bool:
     return (doc.get("bytes") or 0) > MAX_BYTES
 
 
-def too_long(data_dir: Path, doc: dict) -> bool:
-    """Whether the document was found longer than MAX_PAGES (as it is now: raising it lets them through)."""
+def too_long_pages(data_dir: Path) -> dict[str, int]:
+    """The documents found longer than MAX_PAGES when they were, and their pages, by hash."""
     path = data_dir / TOO_LONG
-    pages = json.loads(path.read_text(encoding="utf-8")).get(doc["sha256"]) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def too_long(data_dir: Path, doc: dict, found: dict[str, int] | None = None) -> bool:
+    """Whether the document was found longer than MAX_PAGES (as it is now: raising it lets them through).
+    found: too_long_pages(), read once for many documents."""
+    pages = (too_long_pages(data_dir) if found is None else found).get(doc["sha256"])
     return bool(pages and pages > MAX_PAGES)
 
 
@@ -462,22 +468,30 @@ STOPPED_EARLY = "summary-stopped-early.json"
 MAX_TRIES = 2
 
 
-def stopped_early_tries(data_dir: Path, sha256: str, what: str, model: str, version: int) -> int:
-    """How many requests for this document stopped early, with this model and prompt version."""
+def stopped_early(data_dir: Path) -> dict:
+    """The town's STOPPED_EARLY file: each document's requests that stopped early, by hash."""
     path = data_dir / STOPPED_EARLY
-    entry = (json.loads(path.read_text(encoding="utf-8")).get(sha256, {}).get(what) if path.exists() else None)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def stopped_early_tries(data_dir: Path, sha256: str, what: str, model: str, version: int,
+                        found: dict | None = None) -> int:
+    """How many requests for this document stopped early, with this model and prompt version. found:
+    stopped_early(), read once for many documents."""
+    entry = (stopped_early(data_dir) if found is None else found).get(sha256, {}).get(what)
     if not entry or entry["model"] != model or entry["version"] != version:
         return 0
     return entry["tries"]
 
 
-def gave_up(data_dir: Path, sha256: str, what: str, model: str, version: int) -> bool:
-    return stopped_early_tries(data_dir, sha256, what, model, version) >= MAX_TRIES
+def gave_up(data_dir: Path, sha256: str, what: str, model: str, version: int, found: dict | None = None) -> bool:
+    return stopped_early_tries(data_dir, sha256, what, model, version, found) >= MAX_TRIES
 
 
-def summary_gave_up(data_dir: Path, doc: dict, kind: str, model: str) -> bool:
-    """Whether the document's summary, with this model and the kind's current prompt, was given up on."""
-    return gave_up(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"])
+def summary_gave_up(data_dir: Path, doc: dict, kind: str, model: str, found: dict | None = None) -> bool:
+    """Whether the document's summary, with this model and the kind's current prompt, was given up on. found:
+    stopped_early(), read once for many documents."""
+    return gave_up(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"], found)
 
 
 def record_stopped_early(data_dir: Path, sha256: str, what: str, model: str, version: int) -> int:
@@ -509,18 +523,67 @@ def summaries_dir(data_dir: Path) -> Path:
     return data_dir / "summaries"
 
 
-def cached(data_dir: Path, sha256: str, kind: str = "agenda", current: bool = True) -> dict | None:
+class Records:
+    """A town's saved records (summaries/<sha256>.json) and its meetings, as one summary run reads them. Each
+    record is read from its file once, when first asked for, and kept as the run saves it (save()), so the run's
+    steps, each of which goes through every meeting's documents, read each record once between them. The
+    meetings (listings.read(), which reads the start times agendas' summaries give: identity.agenda_times()) are
+    read when first asked for, and again only after a record is saved. A function given no Records reads the
+    files it needs, as it always has.
+
+    A record it gives is the one it keeps: changed, it's saved (save()), never changed in place."""
+
+    def __init__(self, data_dir: Path):
+        self.data_dir = data_dir
+        # Each record asked for or saved, by hash; None for one with no file.
+        self.found: dict[str, dict | None] = {}
+        self._meetings: dict | None = None
+
+    def path(self, sha256: str) -> Path:
+        return summaries_dir(self.data_dir) / f"{sha256}.json"
+
+    def get(self, sha256: str) -> dict | None:
+        """The saved record, or None; raises what reading its file raises (not kept: asked again, it's read again)."""
+        if sha256 not in self.found:
+            path = self.path(sha256)
+            self.found[sha256] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        return self.found[sha256]
+
+    def exists(self, sha256: str) -> bool:
+        """Whether the record has a file, without reading it."""
+        if sha256 in self.found:
+            return self.found[sha256] is not None
+        return self.path(sha256).exists()
+
+    def save(self, sha256: str, record: dict) -> None:
+        """Save a document's record, without any cost or token counts an older one carried: the folder is
+        public, and the cost log has each request's (cost_log.without_costs()). It's kept as it reads back."""
+        text = json.dumps(cost_log.without_costs(record), indent=2, ensure_ascii=False) + "\n"
+        write_atomic(self.path(sha256), text)
+        self.found[sha256] = json.loads(text)
+        # An agenda's start time can change which meeting a listing is.
+        self._meetings = None
+
+    def meetings(self) -> dict:
+        """The town's meetings (listings.read()), with the start times the records as saved now give."""
+        if self._meetings is None:
+            self._meetings, _ = listings.read(self.data_dir, records=self)
+        return self._meetings
+
+
+def cached(data_dir: Path, sha256: str, kind: str = "agenda", current: bool = True,
+           records: Records | None = None) -> dict | None:
     """The saved result for a document, if it was made with the kind's current prompt, by whichever model.
 
     A summary is made again when its prompt changes, not when the model does: a town switched to
     another model would otherwise have every summary it has made again at once, at that run's cost.
     With current=False, any saved result of this kind is returned, so the site keeps showing a
-    summary while a newer prompt's version is waiting to be made.
+    summary while a newer prompt's version is waiting to be made. records: a run's Records, which reads each
+    record once.
     """
-    path = summaries_dir(data_dir) / f"{sha256}.json"
-    if not path.exists():
+    record = (records or Records(data_dir)).get(sha256)
+    if record is None:
         return None
-    record = json.loads(path.read_text(encoding="utf-8"))
     version = KINDS[kind]["version"]
     if record.get("kind", "agenda") != kind:
         return None
@@ -529,13 +592,13 @@ def cached(data_dir: Path, sha256: str, kind: str = "agenda", current: bool = Tr
     return record
 
 
-def kept(data_dir: Path, sha256: str, kind: str, meeting: dict) -> bool:
+def kept(data_dir: Path, sha256: str, kind: str, meeting: dict, records: Records | None = None) -> bool:
     """Whether a summary made with an earlier version of the prompt stays: its meeting is before
     the kind's remake_since."""
     since = KINDS[kind].get("remake_since")
     if not since or meeting["date"] >= since:
         return False
-    return cached(data_dir, sha256, kind, current=False) is not None
+    return cached(data_dir, sha256, kind, current=False, records=records) is not None
 
 
 # Lists kept beside a summary's decisions, one entry each (split_decisions()), from DECISION_LABELS.
@@ -580,15 +643,20 @@ def needs_time(kind: str, meeting: dict, record: dict, today: str) -> bool:
             and "start_time" not in record)
 
 
-def pending_documents(data_dir: Path, today: str, model: str, since: str | None = None) -> list[tuple[str, dict, dict]]:
+def pending_documents(data_dir: Path, today: str, model: str, since: str | None = None,
+                      records: Records | None = None) -> list[tuple[str, dict, dict]]:
     """Latest agenda and minutes of each meeting without a current summary, for meetings on or
     after since ([summaries] since; None for all). model is the one a run sends: a document given up
     on (MAX_TRIES) with it isn't waiting, while one given up on with another model is tried again.
+    records: a run's Records, which reads each record once.
 
     Order: agendas for upcoming meetings, then minutes and recordings' transcripts (newest meeting
     first), then agendas for past meetings."""
+    records = records or Records(data_dir)
     # A meeting listed in more than one place is summarized once, from its current agenda.
-    store, _ = listings.read(data_dir)
+    store = records.meetings()
+    # What's too long and what's been given up on, read once for every document.
+    long, stopped = too_long_pages(data_dir), stopped_early(data_dir)
     # Older meetings keep their records and documents, without a summary.
     meetings = [m for m in store.values() if not since or m["date"] >= since]
     # One file, one summary: a summary is saved by its file's hash, so a file one meeting has as its agenda
@@ -607,13 +675,13 @@ def pending_documents(data_dir: Path, today: str, model: str, since: str | None 
                 continue
             doc = meeting[field][-1]
             # Several meetings can share one document; process it once.
-            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_large(doc) or too_long(data_dir, doc)
-                    or summary_gave_up(data_dir, doc, kind, model)):
+            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_large(doc) or too_long(data_dir, doc, long)
+                    or summary_gave_up(data_dir, doc, kind, model, stopped)):
                 continue
-            record = cached(data_dir, doc["sha256"], kind)
+            record = cached(data_dir, doc["sha256"], kind, records=records)
             if record and not needs_time(kind, meeting, record, today):
                 continue
-            if not record and kept(data_dir, doc["sha256"], kind, meeting):
+            if not record and kept(data_dir, doc["sha256"], kind, meeting, records):
                 continue
             seen.add(doc["sha256"])
             todo.append((kind, meeting, doc))
@@ -792,9 +860,9 @@ class StoppedEarly(RuntimeError):
         self.text = text
 
 
-def page_count(pdf: bytes) -> int | None:
+def page_count(pdf: bytes | pdftext.Pdf) -> int | None:
     try:
-        return len(PdfReader(io.BytesIO(pdf)).pages)
+        return len(pdftext.read(pdf).reader().pages)
     except Exception:
         return None
 
@@ -953,17 +1021,17 @@ def own_text(record: dict, pdf: bytes) -> dict:
     return record
 
 
-def save_record(data_dir: Path, sha256: str, record: dict) -> None:
-    """Save a document's record, without any cost or token counts an older one carried: the folder is
-    public, and the cost log has each request's (cost_log.without_costs())."""
-    path = summaries_dir(data_dir) / f"{sha256}.json"
-    write_atomic(path, json.dumps(cost_log.without_costs(record), indent=2, ensure_ascii=False) + "\n")
+def save_record(data_dir: Path, sha256: str, record: dict, records: Records | None = None) -> None:
+    """Save a document's record (Records.save()); records: a run's Records, which keeps it as saved."""
+    (records or Records(data_dir)).save(sha256, record)
 
 
-def summarized_documents(data_dir: Path) -> list[tuple[str, dict, dict, dict]]:
+def summarized_documents(data_dir: Path, records: Records | None = None) -> list[tuple[str, dict, dict, dict]]:
     """(kind, meeting, document, saved record) for each meeting's latest agenda and minutes, and its
-    recording's transcript until the minutes come, that have a summary, newest meeting first."""
-    store, _ = listings.read(data_dir)
+    recording's transcript until the minutes come, that have a summary, newest meeting first. records: a run's
+    Records, which reads each record once."""
+    records = records or Records(data_dir)
+    store = records.meetings()
     out, seen = [], set()
     for meeting in store.values():
         for kind, field in DOCUMENT_FIELDS:
@@ -973,7 +1041,7 @@ def summarized_documents(data_dir: Path) -> list[tuple[str, dict, dict, dict]]:
             doc = meeting[field][-1]
             if doc["sha256"] in seen:
                 continue
-            record = cached(data_dir, doc["sha256"], kind, current=False)
+            record = cached(data_dir, doc["sha256"], kind, current=False, records=records)
             if record:
                 seen.add(doc["sha256"])
                 out.append((kind, meeting, doc, record))
@@ -1034,13 +1102,12 @@ def missing_prices(settings: dict) -> str | None:
 TRANSCRIPTION = ("transcript", "transcript_source", "transcript_pages", "transcribed_at", "plain_text", "text_note")
 
 
-def kept_transcription(data_dir: Path, sha256: str) -> dict:
+def kept_transcription(data_dir: Path, sha256: str, records: Records | None = None) -> dict:
     """The model's transcription in the document's saved record, if it has one, for a summary of the same
     document made again (a newer prompt, an agenda's start time) to keep rather than pay for again. A record
     is saved by its PDF's hash, so a scan that changed is a new document, with no record and nothing kept:
     it's transcribed again as any new scan is."""
-    path = summaries_dir(data_dir) / f"{sha256}.json"
-    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    old = (records or Records(data_dir)).get(sha256) or {}
     if old.get("transcript_source") != "ai" or not old.get("transcript") or old.get("source_sha256", sha256) != sha256:
         return {}
     return {key: old[key] for key in TRANSCRIPTION if key in old}
@@ -1048,14 +1115,15 @@ def kept_transcription(data_dir: Path, sha256: str) -> dict:
 
 def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: dict, pdf: bytes, result: dict,
                  usage: dict, paid: float, settings: dict, now: datetime, words: set[str], log: cost_log.Log,
-                 key: str, version: int | None = None) -> bool:
+                 key: str, version: int | None = None, records: Records | None = None) -> bool:
     """Save a summary just made, with the document's own text, its roll calls, and its fact check, once
     its request (key) is in the cost log as a summary. Returns whether the log didn't have it yet. If the
     record can't be made (its PDF can't be read), it raises before anything is logged or saved.
 
     It's saved as the prompt version its request was sent with (version; the kind's current one by
     default): a batch sent before a new prompt and collected after it is saved as the older version, and
-    made again as any older summary is."""
+    made again as any older summary is. records: a run's Records, which keeps the record as it's saved. A PDF is
+    read once for its text, roll calls and check (pdftext.Pdf)."""
     record = {
         **as_saved(result),
         "kind": kind,
@@ -1065,12 +1133,13 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
         "prompt_version": KINDS[kind]["version"] if version is None else version,
         "generated_at": now.isoformat(timespec="seconds"),
         # A scan's transcription, kept: the document's own text still replaces it where it can be used.
-        **kept_transcription(data_dir, doc["sha256"]),
+        **kept_transcription(data_dir, doc["sha256"], records),
     }
     if KINDS[kind].get("text"):
         # A recording's transcript: no roll calls are read from it (pipeline/votes.py reads the minutes').
-        record = check_recording(config, meeting, record, pdf, words, data_dir)
+        record = check_recording(config, meeting, record, pdf, words, data_dir, records)
     else:
+        pdf = pdftext.Pdf(pdf)
         record = votes.read(own_text(record, pdf), pdf, votes.members_for(config, meeting["body"]))
         if record.get("is_minutes") is not False:
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
@@ -1079,7 +1148,7 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
     new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
-    save_record(data_dir, doc["sha256"], record)
+    save_record(data_dir, doc["sha256"], record, records)
     return new
 
 
@@ -1098,21 +1167,23 @@ def _streets(path: Path, _mtime: int) -> frozenset[str]:
     return frozenset(k for name in names if (k := street_key(name)))
 
 
-def meeting_agendas(data_dir: Path | None, meeting: dict) -> list[str]:
+def meeting_agendas(data_dir: Path | None, meeting: dict, records: Records | None = None) -> list[str]:
     """The sha256 of each of the meeting's agendas that has a saved record, which a recording's summary is checked
     against (meeting_agenda_text())."""
     if not data_dir:
         return []
-    return [d["sha256"] for d in meeting.get("agendas") or [] if (summaries_dir(data_dir) / f"{d['sha256']}.json").exists()]
+    records = records or Records(data_dir)
+    return [d["sha256"] for d in meeting.get("agendas") or [] if records.exists(d["sha256"])]
 
 
-def meeting_agenda_text(data_dir: Path | None, agendas: list[str]) -> str:
+def meeting_agenda_text(data_dir: Path | None, agendas: list[str], records: Records | None = None) -> str:
     """The agendas' own text (each record's plain_text, from its PDF's text layer), one after another. A scan's
     transcription by the model isn't used: a figure it misread would be taken for the agenda's."""
     texts = []
+    records = records or Records(data_dir)
     for sha in agendas:
         try:
-            record = json.loads((summaries_dir(data_dir) / f"{sha}.json").read_text(encoding="utf-8"))
+            record = records.get(sha) or {}
         except (OSError, ValueError):
             # Another document's record that can't be read doesn't stop a recording's summary being saved: it's
             # checked without it, and again once it's made anew (meeting_agendas()).
@@ -1121,7 +1192,8 @@ def meeting_agenda_text(data_dir: Path | None, agendas: list[str]) -> str:
     return "\n".join(t for t in texts if t)
 
 
-def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes, words, data_dir: Path | None = None) -> dict:
+def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes, words, data_dir: Path | None = None,
+                    records: Records | None = None) -> dict:
     """A recording's summary with its fact check against the transcript, without its times
     (pipeline/factcheck.py). The board's members' names, which the summary spells from their list where the
     transcript mishears them, are taken as words, not checked as names; its addresses are held to the town's
@@ -1129,10 +1201,10 @@ def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes
     agendas, where they have text (meeting_agenda_text()), with the agendas it was checked against kept, so it's
     checked again when they change (factcheck.current()). Each decision's time in the recording is checked against
     the transcript with its times (pipeline/moments.py), and kept under the check's "times"."""
-    agendas = meeting_agendas(data_dir, meeting)
+    agendas = meeting_agendas(data_dir, meeting, records)
     timed = transcript.decode("utf-8")
     fc = recording_check(record, transcribe.untimed(timed), words, body_words(config, meeting["body"]),
-                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas), meeting["body"])
+                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"])
     # Each decision's time in the recording, where the transcript has it near the decision's quote.
     times = moments.checked(record, timed)
     return {**record, "transcript_source": "recording",
@@ -1234,7 +1306,8 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
 
 
 def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict, now: datetime,
-                  log: cost_log.Log, clock=utc_now, sleep=time.sleep, wait: bool = True) -> dict:
+                  log: cost_log.Log, clock=utc_now, sleep=time.sleep, wait: bool = True,
+                  records: Records | None = None) -> dict:
     """The town's batch of summaries, waited for until BATCH_WAIT after it was sent (cancelled if it isn't
     done by then), and each summary it made saved as one sent alone would be. What it didn't make (an
     error, cancelled) is left waiting, for the run to send one at a time. A batch that can't be collected
@@ -1247,7 +1320,9 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
     (a run stopped before it was done with it) counts only what it hadn't yet, in the log and in "paid".
 
     A translation or review the batch made is saved as translate.collected() says, and counted in
-    "translated"; one it didn't make is left for the town's next batch."""
+    "translated"; one it didn't make is left for the town's next batch. records: a run's Records, which reads
+    each record once."""
+    records = records or Records(data_dir)
     pending = load_batch(data_dir)
     out = {"done": 0, "failed": 0, "paid": 0.0, "paid_backlog": 0.0, "translated": 0,
            "tokens": {"input_tokens": 0, "output_tokens": 0}, "errors": [], "waiting": set(), "saved": set()}
@@ -1342,7 +1417,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         try:
             paid_for(save_summary(config, data_dir, kind, meeting, doc, pdf, made, usage, paid,
                                   {**settings, "model": model}, now, translate.town_words(data_dir), log, key,
-                                  version), paid)
+                                  version, records), paid)
         except Exception as e:  # one bad document must not stop the rest
             failed(paid, usage)
             out["failed"] += 1
@@ -1352,13 +1427,13 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             out["tokens"][k] += usage[k]
         out["done"] += 1
         out["saved"].add(doc["sha256"])
-    collect_translations(config, data_dir, pending, results, now, log, out)
+    collect_translations(config, data_dir, pending, results, now, log, out, records)
     (data_dir / BATCH_FILE).unlink()
     return out
 
 
 def collect_translations(config: dict, data_dir: Path, pending: dict, results: dict, now: datetime,
-                         log: cost_log.Log, out: dict) -> None:
+                         log: cost_log.Log, out: dict, records: Records | None = None) -> None:
     """The translations and reviews a collected batch made (its entries with a "type"), each saved as
     translate.collected() says, at half its model's prices, into out (collect_batch()'s). One already in
     the cost log was saved by an earlier collecting of the same batch, and is left. One the batch didn't
@@ -1366,7 +1441,8 @@ def collect_translations(config: dict, data_dir: Path, pending: dict, results: d
     entries = [e for e in pending["documents"] if e.get("type")]
     if not entries:
         return
-    documents = {doc["sha256"]: (kind, meeting, doc, record) for kind, meeting, doc, record in summarized_documents(data_dir)}
+    documents = {doc["sha256"]: (kind, meeting, doc, record)
+                 for kind, meeting, doc, record in summarized_documents(data_dir, records)}
     for entry in entries:
         lang, what, sha = entry["lang"], entry["type"], entry["doc"]["sha256"]
         key = cost_log.batch_key(pending["id"], entry["custom_id"])
@@ -1432,6 +1508,8 @@ class SummaryRun:
         self.settings = summary_settings(config)
         self.now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
         self.storage = open_documents(config, data_dir)
+        # The town's records and meetings, each record read once by the run's steps between them.
+        self.records = Records(data_dir)
         # The batch the town has waiting, if any.
         self.pending = load_batch(data_dir)
         # Without prices the spending limit can't be enforced, so nothing is sent.
@@ -1496,7 +1574,7 @@ class SummaryRun:
         if not self.pending or self.unpriced:
             return True
         got = collect_batch(self.config, self.client, self.data_dir, self.storage, self.settings, self.now,
-                            self.log, self.clock, self.sleep, wait=wait)
+                            self.log, self.clock, self.sleep, wait=wait, records=self.records)
         if got.get("not_ready"):
             self.errors += got["errors"]
             return False
@@ -1524,7 +1602,7 @@ class SummaryRun:
         """Choose the documents to summarize, up to limit, new ones first, with the translations between
         them, and whether they and the translations go in a batch."""
         todo = [t for t in pending_documents(self.data_dir, self.now.date().isoformat(), self.settings["model"],
-                                             self.settings.get("since"))
+                                             self.settings.get("since"), self.records)
                 if doc_key(t) not in self.waiting]
         # Every document still waiting, for the run's count of what's left.
         self.waiting_count = len(todo)
@@ -1691,7 +1769,7 @@ class SummaryRun:
             return True
         try:
             save_summary(self.config, self.data_dir, kind, meeting, doc, pdf, result, usage, paid, settings, self.now,
-                         self.words, self.log, key)
+                         self.words, self.log, key, records=self.records)
         except Exception as e:  # one bad document must not stop the rest
             paid_for_nothing()
             self.errors.append(unsaved(self.data_dir, kind, doc, settings["model"], e))
@@ -1717,7 +1795,7 @@ class SummaryRun:
         # Documents that wait in a batch not collected, and, when translations go in a batch, those whose
         # summary is to be made again (in this batch, or a later one): their translations wait for them.
         held = self.waiting | (self.resummarized if self.batching_translations else set())
-        for kind, meeting, doc, record in summarized_documents(self.data_dir):
+        for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records):
             if is_new((kind, meeting, doc), self.now) != only_new or doc["sha256"] in held:
                 continue
             for lang in langs:
@@ -1771,18 +1849,18 @@ class SummaryRun:
         used, or before the layout rules last changed. Roll call votes, also free, are read with it, and
         again when the rules or the body's members change; and the summary is checked against the same
         text (pipeline/factcheck.py). Up to TEXT_PER_RUN documents."""
-        for kind, meeting, doc, record in summarized_documents(self.data_dir):
+        for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records):
             if self.laid_out >= TEXT_PER_RUN:
                 break
             if KINDS[kind].get("text"):
                 # A recording's summary has no text of its own to lay out: only its check is made again, when it, or
                 # the meeting's agendas, change.
-                if factcheck.current(record, meeting_agendas(self.data_dir, meeting)):
+                if factcheck.current(record, meeting_agendas(self.data_dir, meeting, self.records)):
                     continue
                 try:
                     save_record(self.data_dir, doc["sha256"],
                                 check_recording(self.config, meeting, record, document(self.storage, kind, doc),
-                                                self.words, self.data_dir))
+                                                self.words, self.data_dir, self.records), self.records)
                 except Exception as e:  # free, and tried again next run; the rest go on
                     self.errors.append(f"{kind} {doc['id']}: its transcript couldn't be read ({e})")
                     continue
@@ -1798,11 +1876,14 @@ class SummaryRun:
                 self.errors.append(f"{kind} {doc['id']}: {e}")
                 continue
             try:
+                # Read once for its text, roll calls and check.
+                pdf = pdftext.Pdf(pdf)
                 record = votes.read(record if text_current else own_text(record, pdf), pdf, members)
                 if record.get("is_minutes") is not False:
-                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), self.words,
-                                                            meeting_date=meeting["date"])
-                save_record(self.data_dir, doc["sha256"], record)
+                    # A new record: the one read may be the run's (Records), kept as it's saved.
+                    record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.words,
+                                                                      meeting_date=meeting["date"])}
+                save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
                 self.errors.append(f"{kind} {doc['id']}: its text couldn't be read ({e})")
                 continue
@@ -1843,7 +1924,7 @@ class SummaryRun:
         if summaries_left or self.stopped:
             return
         settings = self.settings
-        for kind, meeting, doc, record in summarized_documents(self.data_dir):
+        for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records):
             if not record.get("needs_transcript") or record.get("transcript"):
                 continue
             if gave_up(self.data_dir, doc["sha256"], "transcript", settings["model"], TRANSCRIBE["version"]):
@@ -1857,7 +1938,9 @@ class SummaryRun:
                 self.failed += 1
                 self.errors.append(f"{kind} {doc['id']}: {e}")
                 continue
-            pages = page_count(pdf)
+            # Read once for its length and its check.
+            parsed = pdftext.Pdf(pdf)
+            pages = page_count(parsed)
             if pages and pages > MAX_PAGES:
                 continue
 
@@ -1893,9 +1976,9 @@ class SummaryRun:
             try:
                 if record.get("is_minutes") is not False:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
-                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), self.words,
+                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.words,
                                                             meeting_date=meeting["date"])
-                save_record(self.data_dir, doc["sha256"], record)
+                save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1
                 tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
