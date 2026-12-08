@@ -75,10 +75,10 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
             continue
         if source in LINKED and LINKED[source] in meetings:
             found.append((source, str(meetings[LINKED[source]]["since"])))
-        elif source in SCHOOL_SOURCES and f"{source}_meetings" in config:
+        elif source in SCHOOL_SOURCES and meeting_sources.table_of(source) in config:
             # A source whose board posts its minutes elsewhere (minutes = false) carries none.
-            if config[f"{source}_meetings"].get("minutes", True):
-                found.append((source, str(config[f"{source}_meetings"]["since"])))
+            if config[meeting_sources.table_of(source)].get("minutes", True):
+                found.append((source, str(config[meeting_sources.table_of(source)]["since"])))
         elif source in ("archive", "calendar") and "archive" in config:
             found.append(("archive", str(config["archive"]["minutes_since"])))
         elif source == "calendar" and "agenda_center" in meetings:
@@ -120,7 +120,7 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
         return {"reason": "before", "since": since}
     if m.get("minutes_url"):
         # A source that saves no copies (a Laserfiche portal that answers a download with a browser check) says so.
-        kept = config.get(f"{source}_meetings", {}).get("download", True) if source in SCHOOL_SOURCES else True
+        kept = config.get(meeting_sources.table_of(source), {}).get("download", True) if source in SCHOOL_SOURCES else True
         return {"reason": "linked", "url": m["minutes_url"], **({} if kept else {"copies": False})}
     gap = {"reason": "not_posted", "source": source}
     if source in SCHOOL_SOURCES:
@@ -198,7 +198,7 @@ CALENDAR_FILE = "meetings/status.json"
 
 
 # The status file of each meeting source with a reader of its own, and the `source` its meetings carry.
-SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.READERS}
+SOURCE_FILES = {f"meetings/{s.status_file}": s.source for s in meeting_sources.READERS}
 
 
 def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None,

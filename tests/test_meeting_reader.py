@@ -140,8 +140,7 @@ def test_each_readers_status_file_is_the_one_it_names():
     from pipeline import meeting_sources
     for source in meeting_sources.SOURCES:
         if source.module and source.module.startswith("pipeline.fetch_"):
-            module = importlib.import_module(source.module)
-            assert getattr(module, "STATUS_FILE", module.READER.status_file) == module.READER.status_file
+            assert importlib.import_module(source.module).READER.status_file == source.status_file
 
 
 @pytest.mark.parametrize("broken", [b"{\"updated_at\": \"2026-12-0", b"\xff\xfe not text", b"[1, 2]", b"null"])
@@ -161,3 +160,18 @@ def test_a_broken_status_file_counts_as_none_and_is_replaced(tmp_path, capsys, b
                                 tmp_path, now)
     assert seen == [{}] and status == {"errors": []}
     assert json.loads(path.read_text(encoding="utf-8")) == {"errors": []}
+
+
+def test_one_rule_names_a_sources_table_and_status_file():
+    from pipeline import absences, alerts, browser_checks, meeting_sources
+    assert meeting_sources.table_of("boardbook") == "boardbook_meetings"
+    assert meeting_sources.source_of_table("boardbook_meetings") == "boardbook"
+    assert meeting_sources.status_file("boardbook") == "boardbook_status.json"
+    assert meeting_sources.source_of_status_file("boardbook_status.json") == "boardbook"
+    assert meeting_sources.source_of_status_file("status.json") is None
+    assert meeting_sources.source_of_status_file("_status.json") is None
+    for source in meeting_sources.READERS:
+        path = f"meetings/{source.status_file}"
+        # The freshness rows, the step's file and the alert's table all agree on it.
+        assert absences.SOURCE_FILES[path] == source.source and browser_checks.STEP_FILES[source.step] == path
+        assert alerts.row_tables({source.table: {}}, {"file": path}) == [source.table]

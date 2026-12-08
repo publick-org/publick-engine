@@ -41,7 +41,6 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "boardbook_status.json"
 POSTED_ON = "BoardBook"
 # The fields of a listing kept on the meeting's record, changes to them recorded.
 FIELDS = ("date", "body", "status", "special", "location", "remote_url")

@@ -41,7 +41,6 @@ from pipeline.filelist import title_for
 from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "meetingdocs_status.json"
 
 
 def new_meeting(store: dict, found: dict, settings: dict, stamp: str) -> dict:

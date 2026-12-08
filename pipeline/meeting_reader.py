@@ -22,6 +22,7 @@ from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from pipeline import meeting_sources
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
@@ -55,7 +56,7 @@ class Reader:
     @property
     def status_file(self) -> str:
         """Where its runs' status is kept, under data/meetings ("boardbook_status.json")."""
-        return f"{self.table.removesuffix('_meetings')}_status.json"
+        return meeting_sources.status_file(meeting_sources.source_of_table(self.table))
 
 
 @dataclass

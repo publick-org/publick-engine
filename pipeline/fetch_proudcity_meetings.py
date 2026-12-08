@@ -77,7 +77,6 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError, Refused
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "proudcity_status.json"
 # The most pages of 100 changed posts one listing reads: more is an error, not a part of the listing.
 LISTING_PAGES = 50
 # How far before `since` the first run lists, and reads titles dated from.

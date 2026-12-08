@@ -31,6 +31,33 @@ def N_(message: str) -> str:
     return message
 
 
+# How a source names its config table and its reader's status file. Every module that names either gets it here.
+TABLE_SUFFIX = "_meetings"
+STATUS_SUFFIX = "_status.json"
+
+
+def table_of(source: str) -> str:
+    """A source's table in the town's config ("boardbook" -> "boardbook_meetings")."""
+    return f"{source}{TABLE_SUFFIX}"
+
+
+def source_of_table(table: str) -> str:
+    """The source a table is for ("boardbook_meetings" -> "boardbook")."""
+    return table.removesuffix(TABLE_SUFFIX)
+
+
+def status_file(source: str) -> str:
+    """Where a source's reader keeps each run's status, under data/meetings ("boardbook" -> "boardbook_status.json")."""
+    return f"{source}{STATUS_SUFFIX}"
+
+
+def source_of_status_file(name: str) -> str | None:
+    """The source a status file under data/meetings is for ("boardbook_status.json" -> "boardbook"), or None for
+    another file (status.json, the city's listings')."""
+    source = name.removesuffix(STATUS_SUFFIX)
+    return source if source and source != name else None
+
+
 @dataclass(frozen=True)
 class MeetingSource:
     # The `source` each meeting it lists carries ("diligent").
@@ -68,7 +95,11 @@ class MeetingSource:
 
     @property
     def table(self) -> str:
-        return f"{self.source}_meetings"
+        return table_of(self.source)
+
+    @property
+    def status_file(self) -> str:
+        return status_file(self.source)
 
 
 SOURCES = (
