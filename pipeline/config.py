@@ -119,6 +119,9 @@ LAYER_KEYS = {
     "housing": {"bps_region": str, "bps_prefix": str, "bps_state": str, "state_geo": str, "shi_url": str},
     "labor": {"state_series": str, "bulk_file": str},
     "schools": {"portal": str},
+    # How many of a board's recent meetings with no recording found give its pages the line saying so
+    # (pipeline/recording_line.py); filled in only for a town with its own [recordings].
+    "recordings": {"recent_meetings": int},
     "terms": {ANY: TERM},
     "strings": {ANY: {ANY: str}},
 }

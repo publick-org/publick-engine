@@ -5,6 +5,7 @@
 {% from "speak_line.html" import speak_line %}
 {% from "latest_change.html" import change_line %}
 {% from "about_meeting.html" import about_section %}
+{% from "recording_line.html" import recording_line with context %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
 {% set m = meeting %}
 {# A meeting's name: its board's, and the kind of meeting where its listing says (pipeline/meeting_names.py). #}
@@ -659,5 +660,6 @@
 {% elif m.source_url %}
 {% set __ = about.links.append({"url": m.source_url, "label": _("City calendar")}) %}
 {% endif %}
+{% set __ = about.blocks.insert(0, recording_line(m.body_slug, m.body_en, m)) %}
 {{ about_section(about, m.history, describe_change, m.listing, report_url) }}
 {% endblock %}
