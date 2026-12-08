@@ -6,10 +6,11 @@ An item is picked when the agenda's summary (its English, as the fact check leav
   largest tenth of the amounts on the town's agendas in the past year. A town with fewer than MIN_AMOUNTS amounts
   in that year has no threshold, and no item is picked for its amount: there's no fixed dollar figure, so the
   rule fits a small town and a city alike, each from its own data;
-- "hearing": a public hearing held at the meeting;
-- "zoning": zoning, a special permit, a variance, or a site plan;
+- "hearing": a public hearing held at the meeting, by the rule the meeting's page uses (hearings.held());
+- "zoning": zoning, a special or conditional use permit, a variance, a special exception, a site plan, or a
+  subdivision;
 - "continued": continued (carried over, postponed) from an earlier meeting.
-An item the agenda puts off to a later meeting isn't taken up at this one, and isn't picked.
+An item the agenda puts off to a later meeting (hearings.put_off()) isn't taken up at this one, and isn't picked.
 
 A meeting whose agenda was revised after it was first posted (its history records a new agenda) says so, with a
 link to its page's "Changes since posting". Which items a revision added or changed isn't recorded, so items
@@ -22,6 +23,8 @@ language where its translation has it.
 import math
 import re
 from datetime import date, timedelta
+
+from pipeline import hearings
 
 URL = "/meetings/reporters/"
 TEMPLATE = "reporters.html"
@@ -37,10 +40,6 @@ WEEK_DAYS = 7
 AMOUNT = re.compile(r"\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:[\s-]*(million|billion|thousand|mil)\b|([KMB])\b)?", re.I)
 SCALE = {"thousand": 1_000, "k": 1_000, "million": 1_000_000, "mil": 1_000_000, "m": 1_000_000, "billion": 1_000_000_000,
          "b": 1_000_000_000}
-PUBLIC_HEARING = re.compile(r"\bpublic hearing", re.I)
-# An item the agenda puts off to a later meeting, in its own words ("moved to January 12, 2027"), read only where the
-# agenda's summary doesn't say what happens to the item: the same words as build_site.has_public_hearing's.
-PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b")
 # Zoning and permits (the words several states use: special or conditional use permits, special exceptions,
 # subdivisions); not a board's name ("appointment to the Zoning Board of Appeals", "the Board of Zoning Appeals",
 # "the Planning and Zoning Committee", "the Zoning Hearing Board"), nor a budget's variance.
@@ -81,18 +80,17 @@ def amount_threshold(meetings: list[dict], today: date) -> tuple[float | None, i
     return found[len(found) - math.ceil(len(found) * TOP_SHARE)], len(found)
 
 
-def item_reasons(item: str, action: str | None, threshold: float | None) -> list[str]:
-    """Why an agenda item (its English, and what its agenda says happens to it) is picked, in REASONS's order;
-    none for an item put off to a later meeting: one whose action is "continued", or, where the action isn't
-    known, whose words say it's moved. As on the meeting's page (build_site.has_public_hearing), a known action
-    is trusted over the item's words."""
-    known = action not in (None, "unstated")
-    if action == "continued" or (not known and PUT_OFF.search(item)):
+def item_reasons(item: str, action: str, threshold: float | None) -> list[str]:
+    """Why an agenda item (its English, and what its agenda says happens to it: "unstated" where the agenda's items
+    don't say, hearings.actions_known()) is picked, in REASONS's order; none for an item put off to a later
+    meeting. Hearings and items put off are told by the meeting page's own rule (pipeline/hearings.py), so the two
+    pages agree on the same agenda."""
+    if hearings.put_off(item, action):
         return []
     reasons = []
     if threshold is not None and any(a >= threshold for a in amounts(item)):
         reasons.append("amount")
-    if action == "hearing" or (not known and PUBLIC_HEARING.search(item)):
+    if hearings.held(item, action):
         reasons.append("hearing")
     if ZONING.search(item):
         reasons.append("zoning")
@@ -111,9 +109,10 @@ def picks(m: dict, threshold: float | None) -> list[dict]:
     item in the page's language, from the summary its meeting's page shows, where that's a translation with the
     same items; else the English (english: True, which on an English page is the page's language)."""
     english = english_items(m)
-    actions = (m.get("preview_en") or {}).get("item_actions") or []
-    if len(actions) != len(english):
-        actions = [None] * len(english)
+    preview_en = m.get("preview_en") or {}
+    # As hearings.held_items() reads them: each item's action where the agenda's items say, else "unstated".
+    actions = preview_en.get("item_actions") if hearings.actions_known(preview_en) else None
+    actions = actions or ["unstated"] * len(english)
     shown = (m.get("preview") or {}).get("items") or []
     translated = len(shown) == len(english) and not (m.get("preview") or {}).get("english")
     out = []

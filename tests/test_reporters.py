@@ -55,7 +55,6 @@ def test_item_rules():
     assert reporters.item_reasons("Pay $673 in invoices", "vote", 250_000) == []
     assert reporters.item_reasons("Public hearing on Wheeler Street parking", "hearing", None) == ["hearing"]
     # Where the agenda doesn't say what happens to an item, its words do.
-    assert reporters.item_reasons("Public hearing on a wine license", None, None) == ["hearing"]
     assert reporters.item_reasons("Public hearing on a wine license", "unstated", None) == ["hearing"]
     assert reporters.item_reasons("Vote on special permit for Day Court", "vote", None) == ["zoning"]
     assert reporters.item_reasons("Variance for addition, 7 Beach Rd.", "hearing", None) == ["hearing", "zoning"]
@@ -80,8 +79,9 @@ def test_item_rules():
     # An item put off to a later meeting isn't taken up at this one.
     assert reporters.item_reasons("Public hearing on flagpole zoning rules, moved to January 12, 2027", "continued", None) == []
     assert reporters.item_reasons("Public hearing on flagpole zoning, moved to a later meeting", "unstated", None) == []
-    # Where the agenda says what happens to an item, that's trusted over its words, as on the meeting's page.
-    assert reporters.item_reasons("Transfer $2,000,000 moved to the stabilization fund", "vote", 250_000) == ["amount"]
+    # As on the meeting's page (pipeline/hearings.py): an item that names a public hearing and isn't put off is one,
+    # whatever its action.
+    assert reporters.item_reasons("Public hearing and vote on FY27 tax classification", "vote", None) == ["hearing"]
     assert reporters.item_reasons("Public hearing on parking, continued from November 10", "hearing", None) == [
         "hearing", "continued"]
 
@@ -116,6 +116,19 @@ def test_week_lists_a_revised_agenda_with_no_items_picked():
                 history=[{"at": "2026-12-03T10:00:00-05:00", "field": "agenda", "old": "1", "new": "2"}])
     picked = reporters.week({"all": [m]}, TODAY, None)["picked"]
     assert picked == [{"meeting": m, "entries": [], "revised": "2026-12-03T10:00:00-05:00"}]
+
+
+def test_hearings_agree_with_the_meeting_page():
+    """The items picked as hearings are those the meeting's page counts (hearings.held_items()), with the agenda's
+    actions known or not."""
+    from pipeline import hearings
+    items = ["Public hearing on parking", "Public hearing on flagpoles, moved to January 12, 2027",
+             "Vote to set a public hearing for December 15", "Public hearing and vote on tax classification",
+             "Approve minutes"]
+    for actions in (["hearing", "continued", "vote", "vote", "vote"], None):
+        m = meeting("2026-12-08", items, actions)
+        picked = [e["text"] for e in reporters.picks(m, None) if "hearing" in e["reasons"]]
+        assert picked == [items[i] for i in hearings.held_items(m["preview_en"])], actions
 
 
 def test_picks_when_the_summaries_disagree_in_length():
