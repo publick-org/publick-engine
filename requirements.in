@@ -13,4 +13,4 @@ english-words==2.0.2
 python-dateutil==2.9.0.post0
 pagefind[bin]==1.6.0
 # Not used directly: pdfplumber's parser (pdfminer.six) needs it, at the version the tests have run with.
-cryptography==50.0.2
+cryptography==51.0.1
