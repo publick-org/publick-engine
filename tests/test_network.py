@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline import network
+from pipeline import alerts, network
 
 
 def make_root(tmp_path, towns=("gloucester-ma", "manchester-nh", "salem-ma")):
@@ -480,22 +480,82 @@ def test_behind_lists_a_town_with_no_meetings_even_after_a_good_update(tmp_path)
     assert network.behind(root, 30, at) == []
 
 
-def test_the_alert_comments_only_on_towns_newly_behind(tmp_path):
-    """The issue is edited after each run, which sends no email; a comment names the towns that
-    weren't in it before, and nothing is said about a town already listed or caught up."""
-    rows = [{"folder": "manchester-nh", "last_good_at": None, "last_run_at": None, "problems": ["Check site"]},
-            {"folder": "salem-ma", "last_good_at": None, "last_run_at": None, "problems": []}]
-    before = network.behind_text(rows[:1] + [{**rows[1], "folder": "beverly-ma"}], 30)
-    assert network.newly_behind_text(rows, before) == "Newly needing attention:\n\n- **salem-ma**: no run since\n"
-    assert network.newly_behind_text(rows, network.behind_text(rows, 30)) == ""
-    assert network.newly_behind_text([], before) == ""
+def test_the_alert_comments_only_on_causes_new_to_it_or_reaching_more_towns(tmp_path):
+    """The issue is edited after each run, which sends no email; a comment names each cause that wasn't in it
+    before, or that reaches more towns than it said, and nothing is said about one already listed."""
+    root = make_root(tmp_path)
+    write_record(root, "manchester-nh", finished_at="2026-10-02T10:00:00+00:00", deployed=False, stale=False,
+                 fetched=True, last_good_at="2026-09-30T10:00:00+00:00", steps=[{"name": "Check site", "ok": False}])
+    rows = network.behind(root)
+    found = network.alert_causes(root, rows)
+    before = alerts.what_broke_text(found) + "\n" + network.behind_text(rows, 30)
+    assert alerts.listed_causes(before) == {"step:Check site|site_failed": 1, "no_run|no_run": 2}
+    assert alerts.new_causes_text(found, before) == ""
+    # The same text without the town that has no run: that cause is new.
+    without = alerts.what_broke_text([c for c in found if c["key"] != "no_run|no_run"])
+    # A town more for a cause it lists: worse.
+    fewer = alerts.what_broke_text([{**c, "town_count": 1} if c["key"] == "no_run|no_run" else c for c in found])
+    assert "worse: 2 towns, up from 1" in alerts.new_causes_text(found, fewer)
+    comment = alerts.new_causes_text(found, without)
+    assert comment.startswith("Newly needing attention:") and "**No run yet**" in comment and "Check site" not in comment
     # The command the workflow runs, with the issue's text saved to a file.
     saved = tmp_path / "issue.md"
-    saved.write_text(before)
-    root = make_root(tmp_path)
+    saved.write_text(without)
     out = subprocess.run([sys.executable, "-m", "pipeline.network", "behind", "--root", str(root), "--new-since", str(saved)],
                          capture_output=True, text=True, check=True).stdout
-    assert out.startswith("Newly needing attention:") and "**salem-ma**" in out and "manchester-nh" not in out
+    assert out == comment
+    # The issue itself: what broke, above the table of towns as before.
+    body = subprocess.run([sys.executable, "-m", "pipeline.network", "behind", "--root", str(root)],
+                          capture_output=True, text=True, check=True).stdout
+    assert body.startswith("## What broke") and "| Town | Last good update | Last run | What went wrong |" in body
+    assert body.index("## What broke") < body.index("| Town |")
+
+
+def test_the_alerts_command_prints_every_cause_as_json(tmp_path):
+    root = make_root(tmp_path)
+    write_record(root, "manchester-nh", finished_at="2026-10-02T10:00:00+00:00", deployed=False, stale=False,
+                 fetched=True, last_good_at="2026-09-30T10:00:00+00:00", steps=[{"name": "Check site", "ok": False}])
+    out = json.loads(subprocess.run([sys.executable, "-m", "pipeline.network", "alerts", "--root", str(root), "--json"],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert out["towns"] == 3
+    keys = {c["key"]: c for c in out["causes"]}
+    assert set(keys) == {"step:Check site|site_failed", "no_run|no_run"}
+    assert keys["no_run|no_run"]["towns"] == ["gloucester-ma", "salem-ma"]
+    assert all(isinstance(c["new"], bool) and isinstance(c["worse"], bool) for c in out["causes"])
+
+
+def test_the_alerts_table_is_capped_and_counts_the_rest():
+    rows = [{"folder": f"town-{n:03}", "last_good_at": None, "last_run_at": None, "problems": []} for n in range(120)]
+    rows[0]["problems"] = [f"not shown: correction {n} " + "x" * 50 for n in range(20)]
+    text = network.behind_text(rows, 30)
+    assert len(text.splitlines()[4]) < network.ROW_TEXT + 80 and text.splitlines()[4].endswith("… |")
+    assert text.count("\n| town-") == network.TABLE_ROWS
+    assert "And 20 more" in text and "120 of the network's towns need attention" in text
+
+
+def test_a_fetching_run_keeps_when_each_problem_was_first_found(tmp_path, steps, monkeypatch):
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir(parents=True)
+    report = {"steps": [{"name": "Fetch meetings", "ok": False, "error": "answered with a browser check: "
+                         "https://example.org/m", "browser_check": ["https://example.org/m"],
+                         "error_kind": "browser_check", "error_status": 403}]}
+
+    def fetch(name, cmd, env, cwd, timeout):
+        if "pipeline.update" in cmd:
+            Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps(report))
+        return {"name": name, "ok": True, "seconds": 0}
+
+    monkeypatch.setattr(network, "step", fetch)
+    record = root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    first = json.loads(record.read_text())["problems_since"]
+    assert list(first) == ["step:Fetch meetings|browser_check"]
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert json.loads(record.read_text())["problems_since"] == first
+    # Gone, it's dropped: if it comes back, it's new again.
+    report["steps"] = []
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert json.loads(record.read_text())["problems_since"] == {}
 
 
 def test_an_older_run_record_counts_as_a_good_update_when_it_was_one(tmp_path):

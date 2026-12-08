@@ -1,0 +1,454 @@
+"""What broke across the network: the daily alert's towns grouped by cause, not by symptom.
+
+pipeline/network.py's behind lists each town that needs attention with what its last run says went wrong:
+one line per town. When one platform's sites all start answering with a browser check, that's a line for
+every town it hosts, each reading "School Committee (district website) behind", mixed in with a city budget
+that's due. This module reads the same run records (towns/*/data/run.json) and the towns' configs, and
+groups their problems by cause: the platform or reader of the source, and the kind of error.
+
+A cause's key is "<subject>|<kind>". The subject is the source's platform, when it's known: from a
+`platform` key on the source's config table (`platform = "Finalsite"` under [page_meetings]), or the
+reader's own (meeting_sources.MeetingSource.platform, meeting_sources.CITY_READERS); else its reader
+(the update step, or the config table). The kind is what went wrong: a browser check, an HTTP status, a
+timeout, a reader error, nothing new, a figure due, and so on (KINDS). The update step's error_kind
+(pipeline/update.py) gives it for a fetch; a record from before that field is read from its error's words.
+
+A failed fetch names its source by the addresses it was refused at (the step's browser_check and
+fetch_errors): the config table holding a URL on that host is the source, whichever step met it. So a
+School Committee's page refused to both its documents' reader and its schedule's counts once for the town.
+A source that's behind because its step failed this run isn't counted again as "nothing new".
+
+Each cause has a severity (SEVERITY): a source failing for PLATFORM_TOWNS or more towns of one subject at
+once comes first, then a town's meetings source, a single document source, checks that need a person's eye,
+and figures due.
+
+Since when: each town's run record keeps the problems its runs found and when each was first found
+(problems_since, updated by each fetching run: since_map()). A problem not in the town's last record is
+taken to have started at its last good update (failures and sources behind) or at its last run. A cause is
+new when every town's problem started within NEW_HOURS, worse when some did and others are older, and
+ongoing otherwise; ongoing for ESCALATE_DAYS or more, its line says so. Nothing here grows with the
+network but the run records themselves: one pass over them, no requests, and the text is capped
+(MAX_CAUSES lines, NAMED_TOWNS towns a line) with the rest counted.
+
+Standard library only, as pipeline/network.py: the network's alert job runs without the engine's packages.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+from pipeline import meeting_sources
+
+# Hours within which a problem first found counts as new.
+NEW_HOURS = 24
+# Days ongoing after which a cause's line says it's still broken.
+ESCALATE_DAYS = 3
+# Towns with one subject's sources failing the same way before it's a platform's failure (severity 1).
+PLATFORM_TOWNS = 3
+# Cause lines in the issue, and towns named on each; the rest are counted.
+MAX_CAUSES = 10
+NAMED_TOWNS = 3
+
+# Severity, most urgent first.
+PLATFORM, MEETINGS, DOCUMENT, REVIEW, FIGURE = 1, 2, 3, 4, 5
+SEVERITY = {PLATFORM: "a reader failing for several towns at once", MEETINGS: "a town's meetings source",
+            DOCUMENT: "a single source", REVIEW: "needs a person's eye", FIGURE: "figures due"}
+
+# The kinds of error, and how a line words each.
+KINDS = {
+    "browser_check": "answered with a browser check",
+    "http": "HTTP error",
+    "timeout": "timed out",
+    "connection": "couldn't connect",
+    "reader_error": "failed without an HTTP error (a reader or parse error)",
+    "no_new_items": "nothing new within its allowed age",
+    "summaries_waiting": "new documents waiting for a summary",
+    "checks_failing": "figure checks keep failing",
+    "figure_due": "figure due",
+    "officials_due": "officials list due a check",
+    "site_failed": "site not built, checked or published",
+    "no_meetings": "no meetings ever fetched",
+    "correction": "no longer shown, to check again",
+    "agenda_actions": "taken away or given oddly, to check",
+    "filed_by_title": "a jump in those filed by their title, to check",
+    "count_error": "couldn't be counted",
+    "statewide": "statewide checks failing",
+    "refused": "refused",
+    "no_run": "no run yet",
+}
+# Kinds that are a source failing: they can be a platform's failure.
+FAILURES = {"browser_check", "http", "timeout", "connection", "reader_error", "no_new_items"}
+# Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
+PLATFORM_KINDS = {"browser_check", "http", "timeout", "connection", "reader_error"}
+# Kinds that keep a town from a good update, so they're taken to have started at its last one when its
+# record doesn't say (since_map()); the rest (checks to make) at the run that found them.
+NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
+# How a line names what a check to make is about.
+REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
+            "count_error": "Watched counts"}
+# The steps that put the site up.
+SITE_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
+# The update steps that read a town's own meetings listings, and the freshness file they keep.
+MEETINGS_STEP = "Fetch meetings"
+MEETINGS_FILE = "meetings/status.json"
+
+
+def kind_of(step: dict) -> tuple[str, int | None]:
+    """A failed update step's kind of error and HTTP status: its error_kind and error_status
+    (pipeline/update.py), or for an older record, what its error's words say."""
+    if step.get("error_kind"):
+        return step["error_kind"], step.get("error_status")
+    error = step.get("error") or ""
+    if step.get("browser_check") or error.startswith("answered with a browser check"):
+        return "browser_check", None
+    if error.startswith("stopped after"):
+        return "timeout", None
+    return "reader_error", None
+
+
+def kind_text(kind: str, status: int | None = None) -> str:
+    text = KINDS.get(kind, kind.replace("_", " "))
+    if kind == "http" and status:
+        return f"HTTP {status}"
+    return f"{text} (HTTP {status})" if status else text
+
+
+def source_tables(config: dict) -> dict[str, dict]:
+    """The town's meeting source tables by name: [meetings] tables ("meetings.civicclerk") and each
+    [<source>_meetings]."""
+    meetings = config.get("meetings") if isinstance(config.get("meetings"), dict) else {}
+    tables = {f"meetings.{k}": v for k, v in meetings.items()
+              if isinstance(v, dict) and k in meeting_sources.CITY_READERS}
+    tables.update({t: config[t] for t in meeting_sources.TABLES if isinstance(config.get(t), dict)})
+    return tables
+
+
+def urls_in(value) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.startswith(("http://", "https://")) else []
+    if isinstance(value, dict):
+        return [u for v in value.values() for u in urls_in(v)]
+    if isinstance(value, list):
+        return [u for v in value for u in urls_in(v)]
+    return []
+
+
+def hosts(config: dict) -> dict[str, list[str]]:
+    """Each host the town's meeting sources read, and the tables whose URLs are on it."""
+    found: dict[str, list[str]] = {}
+    for name, table in source_tables(config).items():
+        for url in urls_in(table):
+            host = urlsplit(url).netloc.lower()
+            if host and name not in found.setdefault(host, []):
+                found[host].append(name)
+    return found
+
+
+def platform(config: dict, table: str) -> str | None:
+    """A source table's platform: its config's platform key, else its reader's."""
+    settings = source_tables(config).get(table) or {}
+    if isinstance(settings.get("platform"), str) and settings["platform"].strip():
+        return settings["platform"].strip()
+    if table.startswith("meetings."):
+        return meeting_sources.CITY_READERS.get(table.split(".", 1)[1])
+    source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
+    return source.platform if source else None
+
+
+def reader(table: str) -> str:
+    """How a line names a source table's reader when its platform isn't known."""
+    if table.startswith("meetings."):
+        return f"[{table}] reader"
+    source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
+    return f"{source.listing} ([{table}] reader)" if source else f"[{table}]"
+
+
+def subject(config: dict, tables: list[str], step: str) -> tuple[str, str]:
+    """(key, words) for what failed: the platform its tables share, else the one table's reader, else the step."""
+    names = {platform(config, t) for t in tables}
+    if len(names) == 1 and None not in names:
+        name = names.pop()
+        return f"platform:{name.lower()}", name
+    if len(tables) == 1:
+        return f"reader:{tables[0]}", reader(tables[0])
+    return f"step:{step}", step
+
+
+def step_tables(config: dict, step: dict) -> list[str]:
+    """The source tables a failed step's refused addresses are on; else the reader's own table; else, for the
+    city's meetings, its one [meetings] reader."""
+    urls = list(step.get("browser_check") or []) + [e.get("url", "") for e in step.get("fetch_errors") or []]
+    by_host = hosts(config)
+    tables: list[str] = []
+    for url in urls:
+        for table in by_host.get(urlsplit(url).netloc.lower(), []):
+            if table not in tables:
+                tables.append(table)
+    own = [s.table for s in meeting_sources.READERS if s.step == step["name"] and s.table in config]
+    if step["name"] == MEETINGS_STEP:
+        # The city's listings, and the sources read with them (a calendar feed, a schedule).
+        own = [t for t in source_tables(config) if t.startswith("meetings.")
+               or meeting_sources.BY_SOURCE.get(t.removesuffix("_meetings"), meeting_sources.SOURCES[0]).module is None]
+    # A host more than one table reads (a district's page and its schedule): the tables this step reads.
+    if tables:
+        return [t for t in tables if t in own] or tables
+    if step["name"] == MEETINGS_STEP:
+        city = [t for t in own if t.startswith("meetings.")]
+        return city if len(city) == 1 else []
+    return own
+
+
+def row_tables(config: dict, row: dict) -> list[str]:
+    """The source table a freshness row is for: meetings/<source>_status.json is [<source>_meetings]'s, and
+    meetings/status.json the city's listings'."""
+    file = row.get("file") or ""
+    if file == MEETINGS_FILE:
+        city = [t for t in source_tables(config) if t.startswith("meetings.")]
+        return city if len(city) == 1 else []
+    if file.startswith("meetings/") and file.endswith("_status.json"):
+        table = file.removeprefix("meetings/").removesuffix("_status.json") + "_meetings"
+        return [table] if table in config else []
+    return []
+
+
+def problem(key: str, words: str, kind: str, severity: int, detail: str, status: int | None = None,
+            subject_words: str | None = None) -> dict:
+    return {"key": key, "subject": subject_words or words, "kind": kind, "status": status, "severity": severity,
+            "detail": detail, "failure": kind in PLATFORM_KINDS and key.startswith(("platform:", "reader:")),
+            "not_good": kind in NOT_GOOD}
+
+
+def town_problems(record: dict, config: dict, watched: list[str] | None = None) -> list[dict]:
+    """What a town's run record says went wrong, one problem a cause (a cause found twice, once): each with its
+    cause's key, subject, kind, severity, and the town's own detail. watched: the network's words for the
+    record's watched counts (network.watched_problems()), each a problem to check."""
+    found: dict[str, dict] = {}
+
+    def add(p: dict) -> None:
+        found.setdefault(p["key"], p)
+
+    failed_steps = [s for s in (record.get("update") or {}).get("steps") or [] if not s.get("ok", True)]
+    failed_tables: set[str] = set()
+    failed_names = {s["name"] for s in failed_steps}
+    for step in failed_steps:
+        kind, status = kind_of(step)
+        tables = step_tables(config, step)
+        failed_tables.update(tables)
+        key, words = subject(config, tables, step["name"])
+        meetings = step["name"] == MEETINGS_STEP or any(t.startswith("meetings.") for t in tables)
+        add(problem(f"{key}|{kind}", words, kind, MEETINGS if meetings else DOCUMENT,
+                    f"{step['name']}: {step.get('error') or 'failed'}", status))
+    for step in record.get("steps") or []:
+        if not step.get("ok", True) and step["name"] in SITE_STEPS:
+            add(problem(f"step:{step['name']}|site_failed", step["name"], "site_failed", MEETINGS, step["name"]))
+        elif not step.get("ok", True) and step["name"] == "Fetch new data" and not failed_steps:
+            add(problem("step:Fetch new data|reader_error", "Fetch new data", "reader_error", MEETINGS, step["name"]))
+    for row in record.get("sources") or []:
+        if not row.get("stale"):
+            continue
+        label = row.get("label") or row.get("file") or "a source"
+        tables = row_tables(config, row)
+        file = row.get("file") or ""
+        if file == "summaries":
+            add(problem("summaries|summaries_waiting", "Meeting summaries", "summaries_waiting", MEETINGS,
+                        f"{label} behind"))
+        elif file == "config":
+            add(problem("officials|officials_due", label, "officials_due", REVIEW, f"{label} behind"))
+        elif tables or file.startswith("meetings/"):
+            if failed_tables.intersection(tables) or (file == MEETINGS_FILE and MEETINGS_STEP in failed_names):
+                continue  # behind because its step failed: that's its cause
+            key, words = subject(config, tables, label)
+            add(problem(f"{key}|no_new_items", words, "no_new_items",
+                        MEETINGS if file == MEETINGS_FILE else DOCUMENT, f"{label} behind"))
+        elif "cadence" in row or row.get("max_days") is None:
+            # A figure: grouped by its file (finance/budget.json), whatever each town's label for it.
+            add(problem(f"figure:{file}|figure_due", label, "figure_due", FIGURE,
+                        f"{label}: {row.get('behind') or 'behind'}"))
+        else:
+            add(problem(f"file:{file}|no_new_items", label, "no_new_items", DOCUMENT, f"{label} behind"))
+    for label in record.get("failing") or []:
+        add(problem(f"figure:{label}|checks_failing", label, "checks_failing", DOCUMENT, f"{label}: checks failing"))
+    corrections = record.get("corrections") or []
+    if corrections:
+        add(problem("corrections|correction", REVIEWED["correction"], "correction", REVIEW,
+                    f"{len(corrections)} not shown: {corrections[0]}"))
+    for text in watched or []:
+        kind = ("agenda_actions" if text.startswith("agenda item actions") else
+                "count_error" if text.startswith("couldn't count") else "filed_by_title")
+        add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
+    return list(found.values())
+
+
+def since_map(problems: list[dict], previous: dict | None, at: str, last_good: str | None) -> dict[str, str]:
+    """When each of a town's problems was first found, for its run record: kept from the last record's
+    (previous: its problems_since), else this run (at). A record from before problems_since (previous None) can't
+    say: one that keeps the town from a good update (NOT_GOOD) is taken to have started at its last one, and
+    anything else at this run. A problem that's gone is dropped, so one that comes back is new again."""
+    good, now = parse(last_good), parse(at)
+    fallback = last_good if previous is None and good and now and good < now else at
+    return {p["key"]: (previous or {}).get(p["key"]) or (fallback if p.get("not_good") else at) for p in problems}
+
+
+def parse(stamp: str | None) -> datetime | None:
+    """A timestamp, or None for one missing or unreadable (a record's, which shouldn't stop the alert)."""
+    try:
+        when = datetime.fromisoformat(stamp) if isinstance(stamp, str) and stamp else None
+    except ValueError:
+        return None
+    return when if when is None or when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def causes(towns: list[dict], at: datetime | None = None) -> list[dict]:
+    """The causes behind the towns' problems, most urgent first. towns: {"folder", "problems": town_problems(),
+    "since": since_map(), "dated": the keys whose since is known, when not all are (a record from before
+    problems_since dates a check to make by the run that found it: "or before", and never new), "listed_after":
+    when a problem that keeps the town from a good update first put it in the alert (its last good update and the
+    alert's hours), so a failure is new on the day it's first listed, not the day it began}. Each cause: its key, subject,
+    kind, severity, every town, since (its earliest town's), days open, and whether it's new, worse, or ongoing
+    (new_towns: the towns it reached within NEW_HOURS), and whether it's escalated."""
+    at = at or datetime.now(timezone.utc)
+    recent = at - timedelta(hours=NEW_HOURS)
+    grouped: dict[str, dict] = {}
+    for town in towns:
+        for p in town["problems"]:
+            started = parse((town.get("since") or {}).get(p["key"])) or at
+            listed = max(started, parse(town.get("listed_after")) or started) if p.get("not_good") else started
+            cause = grouped.setdefault(p["key"], {"key": p["key"], "subjects": Counter(), "kind": p["kind"],
+                                                  "statuses": Counter(), "severity": p["severity"],
+                                                  "failure": p["failure"], "towns": {}})
+            cause["subjects"][p["subject"]] += 1
+            if p.get("status"):
+                cause["statuses"][p["status"]] += 1
+            cause["severity"] = min(cause["severity"], p["severity"])
+            cause["towns"][town["folder"]] = {"since": started, "listed": listed, "detail": p["detail"],
+                                              "known": town.get("dated") is None or p["key"] in town["dated"]}
+    result = []
+    for cause in grouped.values():
+        towns_since = cause["towns"]
+        severity = cause["severity"]
+        if cause["failure"] and len(towns_since) >= PLATFORM_TOWNS:  # a platform's or reader's requests failing
+            severity = PLATFORM
+        since = min(t["since"] for t in towns_since.values())
+        new_towns = sorted(name for name, t in towns_since.items() if t["listed"] >= recent and t["known"])
+        new = len(new_towns) == len(towns_since)
+        worse = bool(new_towns) and not new
+        days = max((at - since).days, 0)
+        status = cause["statuses"].most_common(1)[0][0] if cause["statuses"] else None
+        names = sorted(towns_since, key=lambda n: (towns_since[n]["since"], n))
+        result.append({
+            "key": cause["key"], "subject": cause["subjects"].most_common(1)[0][0], "kind": cause["kind"],
+            "kind_text": kind_text(cause["kind"], status), "status": status,
+            "severity": severity, "severity_text": SEVERITY[severity],
+            "towns": names, "town_count": len(names), "new_towns": new_towns,
+            "since": since.isoformat(timespec="seconds"), "days_open": days,
+            "since_known": all(t["known"] for t in towns_since.values()),
+            "new": new, "worse": worse, "ongoing": not new_towns, "escalated": not new_towns and days >= ESCALATE_DAYS,
+            "details": {n: towns_since[n]["detail"] for n in names},
+        })
+    result.sort(key=lambda c: (c["severity"], -c["town_count"], c["since"], c["key"]))
+    return result
+
+
+def network_cause(key: str, subject_words: str, kind: str, detail: str, since: str | None,
+                  at: datetime) -> dict:
+    """A cause the network has once, not per town (a state's statewide sources, Gemini's key)."""
+    started = parse(since) or at
+    new = since is not None and started >= at - timedelta(hours=NEW_HOURS)
+    days = max((at - started).days, 0)
+    return {"key": key, "subject": subject_words, "kind": kind, "kind_text": kind_text(kind), "status": None,
+            "severity": PLATFORM, "severity_text": SEVERITY[PLATFORM], "towns": [], "town_count": 0, "new_towns": [],
+            "since": started.isoformat(timespec="seconds"), "days_open": days, "since_known": since is not None,
+            "new": new, "worse": False,
+            "ongoing": not new, "escalated": not new and days >= ESCALATE_DAYS, "details": {"": detail}}
+
+
+def named(towns: list[str], limit: int = NAMED_TOWNS) -> str:
+    shown = ", ".join(towns[:limit])
+    return shown + (f" and {len(towns) - limit} more" if len(towns) > limit else "")
+
+
+def day(stamp: str) -> str:
+    when = datetime.fromisoformat(stamp)
+    return f"{when:%b} {when.day}"
+
+
+def state_of(cause: dict) -> str:
+    if cause["new"]:
+        return "**new**"
+    if cause["worse"]:
+        return f"**worse**: {len(cause['new_towns'])} more today ({named(cause['new_towns'])})"
+    if cause["escalated"]:
+        return f"**still broken after {cause['days_open']} days**"
+    if not cause["days_open"]:
+        return "ongoing"
+    return f"ongoing, {cause['days_open']} day{'s' if cause['days_open'] != 1 else ''}"
+
+
+MARKS = "<!-- causes "
+
+
+def marks(found: list[dict]) -> str:
+    """A hidden mark of every cause, those past the section's lines too, and its town count, read back by
+    new_causes_text() from the issue's last text."""
+    counts = {c["key"].replace("--", "- -"): c["town_count"] for c in found}
+    return f"{MARKS}{json.dumps(counts, separators=(',', ':'))} -->"
+
+
+def line(cause: dict) -> str:
+    who = (f"{cause['town_count']} town{'s' if cause['town_count'] != 1 else ''} ({named(cause['towns'])})"
+           if cause["towns"] else cause["details"].get("", ""))
+    since = f"since {day(cause['since'])}" if cause.get("since_known", True) else f"since {day(cause['since'])} or before"
+    return (f"**{cause['subject']}**: {cause['kind_text']}, {since}; {who}. "
+            f"{state_of(cause)}.")
+
+
+def what_broke_text(found: list[dict], limit: int = MAX_CAUSES) -> str:
+    """The issue's first section: one line a cause, most urgent first, at most limit of them, the rest counted."""
+    if not found:
+        return ""
+    lines = ["## What broke", "", "Grouped by cause, most urgent first: a reader failing for several towns at "
+             "once, a town's meetings source, a single source, checks that need a person's eye, figures due.", ""]
+    lines += [f"{i}. {line(c)}" for i, c in enumerate(found[:limit], 1)]
+    rest = found[limit:]
+    if rest:
+        towns = {t for c in rest for t in c["towns"]}
+        lines += ["", f"And {len(rest)} more cause{'s' if len(rest) != 1 else ''}, in {len(towns)} "
+                      f"town{'s' if len(towns) != 1 else ''}: `python -m pipeline.network alerts --json` lists every one."]
+    lines += ["", marks(found)]
+    return "\n".join(lines) + "\n"
+
+
+def listed_causes(previous: str) -> dict[str, int]:
+    """The causes an earlier text of the issue listed, and each one's town count, from its marks."""
+    start = previous.rfind(MARKS)
+    if start < 0:
+        return {}
+    text = previous[start + len(MARKS):].split(" -->", 1)[0]
+    try:
+        listed = json.loads(text)
+    except ValueError:
+        return {}
+    return {k: v for k, v in listed.items() if isinstance(v, int)} if isinstance(listed, dict) else {}
+
+
+def new_causes_text(found: list[dict], previous: str, limit: int = MAX_CAUSES) -> str:
+    """A comment for the issue naming each cause the earlier text didn't list, or that reaches more towns
+    than it did: an edit sends no email, a comment does. Nothing when there are none."""
+    listed = listed_causes(previous)
+    key = {c["key"]: c["key"].replace("--", "- -") for c in found}
+    news = [c for c in found if key[c["key"]] not in listed or c["town_count"] > listed[key[c["key"]]]]
+    if not news:
+        return ""
+    lines = ["Newly needing attention:", ""]
+    for c in news[:limit]:
+        change = ("new" if key[c["key"]] not in listed else
+                  f"worse: {c['town_count']} towns, up from {listed[key[c['key']]]}")
+        who = f"{c['town_count']} town{'s' if c['town_count'] != 1 else ''} ({named(c['towns'])})" if c["towns"] else \
+            c["details"].get("", "")
+        lines.append(f"- **{c['subject']}**: {c['kind_text']}, {change}; {who}")
+    if len(news) > limit:
+        lines.append(f"- and {len(news) - limit} more")
+    return "\n".join(lines) + "\n"

@@ -63,6 +63,10 @@ def fake_steps(monkeypatch, tmp_path):
             # Writes a file into the data folder it was given.
             "write": "import os, pathlib; p = pathlib.Path(os.environ['PUBLICK_TOWN_DIR']) / 'data' / 'written'; "
                      "p.write_text('x')",
+            # A reader whose last request failed with HTTP 404, then stopped.
+            "http": "import sys; from pipeline import http; "
+                    "http.note_fetch_error(http.FetchError('x', 500), 'https://example.org/a'); "
+                    "http.note_fetch_error(http.FetchError('x', 404), 'https://example.org/b'); sys.exit(1)",
             "checks": "import sys; from pipeline import http; "
                       "[http.note_browser_check(f'https://example.org/Town Meeting {n}.pdf') for n in range(5)]; "
                       "sys.exit(1)",
@@ -98,6 +102,22 @@ def test_a_browser_check_is_the_steps_error_whatever_the_reader_did(fake_steps):
     assert (step["ok"], step["browser_check"]) == (False, ["https://example.org/meetings"])
     assert step["error"] == "answered with a browser check: https://example.org/meetings"
     assert all("browser_check" not in s and s["ok"] for s in others)
+
+
+def test_a_failed_step_says_what_kind_of_error_stopped_it(fake_steps):
+    """For the daily alert's causes (pipeline/alerts.py): a browser check, the last failed request's HTTP status,
+    a timeout, or a reader error (no failed request)."""
+    fake_steps.update({"Fetch meetings": "check", "Fetch minutes": "http", "Summarize agendas": "fail"})
+    steps = {s["name"]: s for s in update.run("gloucester", timeout=5)["steps"]}
+    assert (steps["Fetch meetings"]["error_kind"], steps["Fetch meetings"]["error_status"]) == ("browser_check", None)
+    assert (steps["Fetch minutes"]["error_kind"], steps["Fetch minutes"]["error_status"]) == ("http", 404)
+    assert steps["Fetch minutes"]["fetch_errors"] == [{"kind": "http", "status": 500, "url": "https://example.org/a"},
+                                                      {"kind": "http", "status": 404, "url": "https://example.org/b"}]
+    assert steps["Summarize agendas"]["error_kind"] == "reader_error" and "fetch_errors" not in steps["Summarize agendas"]
+    assert all("error_kind" not in s for s in steps.values() if s["ok"])
+    assert update.error_kind(True, [], []) == ("timeout", None)
+    assert update.error_kind(False, ["https://x.org"], [{"kind": "browser_check", "status": 403, "url": ""}]) == (
+        "browser_check", 403)
 
 
 def test_a_steps_many_browser_checks_are_counted_and_its_exit_kept(fake_steps):

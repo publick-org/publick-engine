@@ -34,6 +34,10 @@ BROWSER_CHECK = re.compile(r"Just a moment(?:\.\.\.|…)|Checking your browser|c
 # environment names one: pipeline/update.py gives each step its own, and records what it noted as the
 # step's error, whatever the reader made of the exception.
 BROWSER_CHECKS_ENV = "PUBLICK_BROWSER_CHECKS"
+# Likewise, a file each request that failed is noted in, a line each: the kind of failure (browser_check, http,
+# timeout, connection), its HTTP status if any, and the address without its query, tab-separated. A step that
+# fails is given the last as its kind of error (pipeline/update.py), for the daily alert's causes.
+FETCH_ERRORS_ENV = "PUBLICK_FETCH_ERRORS"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
@@ -183,9 +187,11 @@ def mount_extra_certificates(session: requests.Session) -> None:
 
 
 class FetchError(Exception):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, kind: str | None = None):
         super().__init__(message)
         self.status = status
+        # browser_check, http, timeout or connection (note_fetch_error()); None for one that isn't a request's.
+        self.kind = kind or ("http" if status else None)
 
 
 class BrowserCheck(FetchError):
@@ -201,6 +207,16 @@ def note_browser_check(where: str) -> None:
                 f.write(where + "\n")
         except OSError:
             pass  # The BrowserCheck raised still says so.
+
+
+def note_fetch_error(error: FetchError, where: str) -> None:
+    path = os.environ.get(FETCH_ERRORS_ENV)
+    if path and error.kind:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{error.kind}\t{error.status or ''}\t{where}\n")
+        except OSError:
+            pass  # The error raised still says so.
 
 
 class Refused(FetchError):
@@ -285,6 +301,15 @@ class PoliteClient:
 
     def _request(self, url: str, body: dict | None = None, method: str = "GET",
                  follow: bool = True) -> requests.Response:
+        try:
+            return self._send(url, body, method, follow)
+        except FetchError as e:
+            parts = urlsplit(url)
+            # The host and path only: never the query, which may carry a key.
+            note_fetch_error(e, f"{parts.scheme}://{parts.hostname or ''}{parts.path}")
+            raise
+
+    def _send(self, url: str, body: dict | None, method: str, follow: bool) -> requests.Response:
         last_error, asked = None, None
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -315,7 +340,7 @@ class PoliteClient:
                 # The host and path only: never the query, which may carry a key.
                 where = f"{parts.scheme}://{host}{parts.path}"
                 note_browser_check(where)
-                raise BrowserCheck(f"{where}: answered with a browser check", response.status_code)
+                raise BrowserCheck(f"{where}: answered with a browser check", response.status_code, "browser_check")
             if response.status_code in RETRY_STATUS:
                 last_error = FetchError(f"HTTP {response.status_code}", response.status_code)
                 asked = retry_after(response.headers.get("Retry-After", ""))
@@ -330,4 +355,6 @@ class PoliteClient:
         if lane and getattr(last_error, "status", None) == 429:
             # Still too many after every retry and every Retry-After: refused.
             raise self._refuse(host, lane, 429)
-        raise FetchError(f"{url}: {last_error}", getattr(last_error, "status", None))
+        status = getattr(last_error, "status", None)
+        kind = "http" if status else "timeout" if isinstance(last_error, requests.Timeout) else "connection"
+        raise FetchError(f"{url}: {last_error}", status, kind)

@@ -22,7 +22,9 @@ a rebuild) records that it did in the same file. report writes one table of ever
 run. A run that fetches doesn't fail when a town does: behind lists the towns
 without a good update (published, with fresh data) in the last day or so, and
 those whose figure checks keep failing, or whose run counted many listings filed anew by their
-title or agenda item actions going wrong (filed_by_title(), agenda_actions()), for the one daily alert. A run that only builds, as for a pull request, fails if
+title or agenda item actions going wrong (filed_by_title(), agenda_actions()), for the one daily alert, above
+which pipeline/alerts.py groups them by cause ("What broke"); alerts prints those causes, or with --json every one,
+new and worse marked. A run that only builds, as for a pull request, fails if
 any town does.
 
 run --collect is the end of a daily job: a town whose fetch sent its summaries
@@ -74,7 +76,8 @@ file beside their own summaries, never another town's (translate.town_words()).
     python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--force] | --collect [--ready]]
                                       [--deploy] [--sample-checks] [--reports DIR]
     python -m pipeline.network report DIR
-    python -m pipeline.network behind [--root .] [--hours 30]
+    python -m pipeline.network behind [--root .] [--hours 30] [--new-since FILE]
+    python -m pipeline.network alerts [--root .] [--hours 30] [--json]
     python -m pipeline.network budget [--root .] [--monthly 50] --towns-in-run N
     python -m pipeline.network ledgers [--root .] [--towns a,b]
     python -m pipeline.network canaries [--root .]
@@ -104,7 +107,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import cost_log
+from pipeline import alerts, cost_log
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
 from pipeline.files import write_atomic
 from pipeline.request_log import STEP_ENV
@@ -450,6 +453,11 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
         count_watched(result, town_dir / "data", previous, name)
+        # The problems this run found, each with when it was first found, so the daily alert can say how long
+        # a cause has lasted and what's new (pipeline/alerts.py): kept here, as the alert job reads only the
+        # towns' configs and run records.
+        result["problems_since"] = alerts.since_map(town_alert_problems(root, name, result), previous.get("problems_since"),
+                                                    result["finished_at"], result["last_good_at"])
         write_atomic(record, json.dumps(result, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
         republished(town_dir / "data" / RUN_RECORD, result)
@@ -858,9 +866,12 @@ def no_meetings(root: Path, name: str) -> bool:
     if not path.exists() or not (root / TOWNS / name / "data" / RUN_RECORD).exists():
         return False
     stored = json.loads(path.read_text())
-    return not (stored.get("meetings") if isinstance(stored, dict) else stored)
+    # The store is the meetings by id; a list, or {"meetings": [...]}, in older ones.
+    return not (stored["meetings"] if isinstance(stored, dict) and "meetings" in stored else stored)
 
 
+# What the daily alert says of a town that has run and has no meetings at all.
+NO_MEETINGS = "no meetings: none has ever been fetched"
 # The corrections not shown that the daily alert lists for a town; the rest are counted.
 CORRECTIONS_LISTED = 3
 
@@ -882,7 +893,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
                 and not empty and not record.get("corrections") and not watched):
             continue
-        problems = ["no meetings: none has ever been fetched"] if empty else []
+        problems = [NO_MEETINGS] if empty else []
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
         problems += [f"{r['label']} behind" for r in record.get("sources") or [] if r.get("stale")]
         problems += [f"{label}: checks failing" for label in record.get("failing") or []]
@@ -976,8 +987,13 @@ def failing_states(root: Path) -> list[dict]:
     return rows
 
 
-def behind_text(rows: list[dict], hours: float) -> str:
-    """The daily alert's text: one line per town behind, or nothing."""
+# The towns the daily alert's table lists; the rest are counted (alerts.what_broke_text() above it groups every
+# town by cause), so the issue stays within GitHub's size for one however many towns need attention.
+TABLE_ROWS = 100
+
+
+def behind_text(rows: list[dict], hours: float, limit: int = TABLE_ROWS) -> str:
+    """The daily alert's table: one line per town behind, up to limit of them, or nothing."""
     if not rows:
         return ""
     lines = [f"{len(rows)} of the network's towns need attention: no good update (published, with fresh data) "
@@ -985,10 +1001,72 @@ def behind_text(rows: list[dict], hours: float) -> str:
              f"shown and needs checking again, or a jump in listings filed by their title or a problem with agenda item "
              f"actions in its last run. This issue is updated "
              f"after each daily run and closed when every town is caught up.", "", "| Town | Last good update | Last run | What went wrong |", "|---|---|---|---|"]
-    for r in rows:
-        lines.append(f"| {r['folder']} | {r['last_good_at'] or 'never'} | {r['last_run_at'] or 'never'} | "
-                     f"{', '.join(r['problems']) or 'no run since'} |")
+    for r in rows[:limit]:
+        what = ", ".join(r["problems"]) or "no run since"
+        if len(what) > ROW_TEXT:
+            what = what[:ROW_TEXT - 1].rsplit(" ", 1)[0] + "…"
+        lines.append(f"| {r['folder']} | {r['last_good_at'] or 'never'} | {r['last_run_at'] or 'never'} | {what} |")
+    if len(rows) > limit:
+        lines += ["", f"And {len(rows) - limit} more: `python -m pipeline.network alerts --json` lists every town by cause."]
     return "\n".join(lines) + "\n"
+
+
+def town_alert_problems(root: Path, name: str, record: dict) -> list[dict]:
+    """A town's problems by cause, from its run record and config (alerts.town_problems()). A config that can't
+    be read leaves its sources' platforms unknown, rather than stopping the alert."""
+    try:
+        config = town_config(root, name)
+    except (SystemExit, OSError, ValueError) as e:
+        print(f"::warning::{name}: its config couldn't be read for the alert: {e}")
+        config = {}
+    return alerts.town_problems(record, config, watched_problems(record, name))
+
+
+# A row's "What went wrong" in the table, at most: a town's many corrections or sources behind don't take the
+# issue past GitHub's size for one.
+ROW_TEXT = 300
+
+
+def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours: float = BEHIND_HOURS) -> list[dict]:
+    """The causes behind the daily alert's rows (behind()), most urgent first (alerts.causes()): one pass over the
+    run records of the towns listed, and a cause each for the network's own rows (a state's sources, Gemini)."""
+    at = at or datetime.now(timezone.utc)
+    towns, network_rows = [], []
+    known = set(town_dirs(root))
+    for row in rows:
+        name = row["folder"]
+        if name not in known:
+            network_rows.append(row)
+            continue
+        path = root / TOWNS / name / "data" / RUN_RECORD
+        record = json.loads(path.read_text()) if path.exists() else {}
+        if not record:
+            problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
+        else:
+            problems = town_alert_problems(root, name, record)
+        if NO_MEETINGS in row["problems"]:
+            problems.append(alerts.problem("no_meetings|no_meetings", "Meetings", "no_meetings", alerts.MEETINGS,
+                                           NO_MEETINGS))
+        if not problems:
+            # Listed for no good update, with nothing in its record to say why.
+            problems = [alerts.problem("no_good_update|no_good_update", "No good update", "no_good_update",
+                                       alerts.MEETINGS, ", ".join(row["problems"]) or "no good update")]
+        stamp = record.get("finished_at") or at.isoformat(timespec="seconds")
+        # Without the record's problems_since (from before it), a problem keeping the town from a good update
+        # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
+        # (no run yet, no meetings).
+        unkept = {"no_run|no_run", "no_meetings|no_meetings"}
+        dated = {p["key"] for p in problems if p["key"] not in unkept
+                 and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
+        good = alerts.parse(record.get("last_good_at"))
+        towns.append({"folder": name, "problems": problems, "dated": dated,
+                      "listed_after": (good + timedelta(hours=hours)).isoformat() if good else None,
+                      "since": alerts.since_map(problems, record.get("problems_since"), stamp, record.get("last_good_at"))})
+    found = alerts.causes(towns, at)
+    extra = [alerts.network_cause(f"network:{r['folder']}|{'refused' if 'Gemini' in r['folder'] else 'statewide'}",
+                                  r["folder"], "refused" if "Gemini" in r["folder"] else "statewide",
+                                  "; ".join(r["problems"]), r.get("last_good_at"), at) for r in network_rows]
+    return extra + found
 
 
 # The steps of pipeline/coverage.py, as the report names them, in its order. Kept here, as the words
@@ -1196,19 +1274,6 @@ def officials_text(root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def newly_behind_text(rows: list[dict], previous: str) -> str:
-    """A comment for the daily alert naming the towns that aren't in its table yet (previous is the
-    issue's text before this run): an edit to the issue sends no email, a comment does. Nothing
-    when there are none, so a town already listed, or one that's caught up, sends nothing."""
-    listed = {line.split("|")[1].strip() for line in previous.splitlines() if line.startswith("| ") and line.count("|") > 2}
-    new = [r for r in rows if r["folder"] not in listed]
-    if not new:
-        return ""
-    lines = ["Newly needing attention:", ""]
-    lines += [f"- **{r['folder']}**: {', '.join(r['problems']) or 'no run since'}" for r in new]
-    return "\n".join(lines) + "\n"
-
-
 def town_ledger(root: Path, name: str, client=None) -> dict:
     """The town's ledger: the private store's with its keys (or a stand-in client), its data/summary-costs.json
     imported there first if the store has none for it yet; else that file's."""
@@ -1375,7 +1440,13 @@ def main() -> int:
     b.add_argument("--root", type=Path, default=Path.cwd())
     b.add_argument("--hours", type=float, default=BEHIND_HOURS)
     b.add_argument("--new-since", type=Path, metavar="FILE",
-                   help="print only a comment naming the towns not in this earlier text of the issue")
+                   help="print only a comment naming the causes not in this earlier text of the issue, or that "
+                        "reach more towns than it said")
+    al = sub.add_parser("alerts", help="the daily alert's towns grouped by cause, most urgent first, from the run "
+                                       "records (pipeline/alerts.py)")
+    al.add_argument("--root", type=Path, default=Path.cwd())
+    al.add_argument("--hours", type=float, default=BEHIND_HOURS)
+    al.add_argument("--json", action="store_true", help="every cause, as JSON, with new and worse marked")
     rc = sub.add_parser("recordings", help="the main boards' meetings of the last week by how far each got "
                                            "toward a summary from its recording, and each town's meetings of the "
                                            "last four weeks with a recording found, from the run records")
@@ -1434,10 +1505,21 @@ def main() -> int:
         return 0 if args.fetch or args.collect or all(r["ok"] for r in results) else 1
     if args.command == "behind":
         rows = behind(args.root.resolve(), args.hours)
+        found = alert_causes(args.root.resolve(), rows, hours=args.hours)
         if args.new_since:
-            print(newly_behind_text(rows, args.new_since.read_text(encoding="utf-8")), end="")
+            print(alerts.new_causes_text(found, args.new_since.read_text(encoding="utf-8")), end="")
+        elif rows:
+            print(alerts.what_broke_text(found) + "\n" + behind_text(rows, args.hours), end="")
+        return 0
+    if args.command == "alerts":
+        at = datetime.now(timezone.utc)
+        rows = behind(args.root.resolve(), args.hours, at)
+        found = alert_causes(args.root.resolve(), rows, at, args.hours)
+        if args.json:
+            print(json.dumps({"generated_at": at.isoformat(timespec="seconds"), "towns": len(rows),
+                              "causes": found}, indent=2))
         else:
-            print(behind_text(rows, args.hours), end="")
+            print(alerts.what_broke_text(found), end="")
         return 0
     if args.command == "recordings":
         print(recordings_text(args.root.resolve()), end="")
