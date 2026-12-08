@@ -372,14 +372,15 @@ class Meter:
             self.log.close()
 
 
-def transcript(client, source: dict, recording: dict, storage=None, post=requests.post,
+def transcript(client, source: dict, recording: dict, storage=None, post=None,
                today: date | None = None, meter: Meter | None = None) -> tuple[str, dict] | None:
     """The video's transcript and how it was made (the model; not the tokens it took, since the recording's
     record is public), or None while it can't be made yet: no key, still live, its
     length not known, Gemini unavailable for now (the day's requests used up, or busy), or the video not
     public to Gemini yet, up to PUBLIC_WAIT_DAYS after the meeting. The parts answered
     so far are kept in storage (transcripts/<id>.parts.json), so a try cut short goes on from where it
-    stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither."""
+    stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither. Gemini is
+    asked through the run's client (client.post), as every request of the run is, unless post is given."""
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
@@ -397,7 +398,7 @@ def transcript(client, source: dict, recording: dict, storage=None, post=request
             storage.put(recordings.TRANSCRIPT_FOLDER, parts, json.dumps(done).encode("utf-8"))
 
     try:
-        text, _ = gemini.transcribe(post, recording["video_id"], int(recording["seconds"]), recording["title"],
+        text, _ = gemini.transcribe(post or client.post, recording["video_id"], int(recording["seconds"]), recording["title"],
                                         recording["date"], key, model, done=done, keep=keep,
                                         start=int(recording.get("video_start") or 0),
                                         gate=meter.gate if meter else None,
