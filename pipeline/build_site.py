@@ -40,6 +40,7 @@ from pipeline import absences
 from pipeline import bucket_data
 from pipeline import freshness
 from pipeline import glossary
+from pipeline import hearings
 from pipeline import common_strings
 from pipeline import contrast
 from pipeline import digest
@@ -350,7 +351,7 @@ PROCEDURAL = [re.compile(p, re.I) for p in (
     r"^\s*(?:the \w+(?: \w+){0,5} )?(?:voted (?:\d+[-–]\d+ )?to )?refer(?:red)?\b",
     r"\badjourn",
 )]
-PUBLIC_HEARING = re.compile(r"\bpublic hearing", re.I)
+PUBLIC_HEARING = hearings.PUBLIC_HEARING
 MONEY = re.compile(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s(?:million|billion|thousand))?")
 
 
@@ -767,11 +768,6 @@ def place_kind(m: dict, town: str = "") -> None:
     m["online_only"] = bool(place) and not m["in_person"] and bool(ONLINE.search(place)) and not IN_PERSON.search(place)
 
 
-# An item that says it's put off to another meeting: "moved to December 8, 2026" (the agenda prompt's words,
-# summarize.ITEM_LABELS), "continued to", "postponed until".
-HEARING_PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b")
-
-
 def has_public_hearing(preview: dict | None) -> bool:
     """Whether an agenda (its English summary, as the fact check leaves it) has a public hearing held at the meeting, for
     the page's "How to take part", the digest, and which meetings lead. Where its items say what happens to them
@@ -784,12 +780,11 @@ def has_public_hearing(preview: dict | None) -> bool:
         return False
     items, actions = preview.get("items") or [], preview.get("item_actions") or []
     named = bool(PUBLIC_HEARING.search(" ".join([preview.get("summary") or "", doc_text(preview), *items])))
-    if not (items and len(actions) == len(items) and any(a != "unstated" for a in actions)):
+    if not hearings.actions_known(preview):
         return named
-    put_off = [a == "continued" or bool(HEARING_PUT_OFF.search(item)) for item, a in zip(items, actions)]
-    if any(a == "hearing" or (not off and PUBLIC_HEARING.search(item)) for item, a, off in zip(items, actions, put_off)):
+    if hearings.held_items(preview):
         return True
-    return bool(preview.get("not_shown")) and not any(put_off) and named
+    return bool(preview.get("not_shown")) and not any(hearings.put_off(i, a) for i, a in zip(items, actions)) and named
 
 
 def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
@@ -1333,6 +1328,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m["decisions_english"] = bool(source and source.get("english"))
         pv_en = english["preview"]
         m["public_hearing"] = has_public_hearing(pv_en)
+        # The hearings held, named on the line under an upcoming meeting's date (site/templates/speak_line.html).
+        m["hearing_names"] = hearings.names(pv_en, m["preview"]) if m["public_hearing"] else []
         m["preview_line"], m["preview_from"] = line_and_source(m)
         # How the summary that line comes from was checked, said beside it (factcheck.how_checked).
         m["preview_checked"] = factcheck.how_checked(*preview_source(m)) if m["preview_line"] else None

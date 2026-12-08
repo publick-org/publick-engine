@@ -1,0 +1,150 @@
+"""The line under an upcoming meeting's date that says a resident can speak there (site/templates/speak_line.html,
+pipeline/hearings.py)."""
+import copy
+import json
+import re
+import shutil
+
+import pytest
+
+from pipeline import build_site, hearings, translate
+
+# Gloucester's City Council of 2026-12-08, as its agenda summary gives it: two hearings held that night, one continued.
+COUNCIL = {
+    "headline": "Public hearings on Wheeler Street parking and Community Preservation Committee terms.",
+    "summary": "The council holds public hearings on parking on Wheeler Street and on Community Preservation Committee "
+               "terms, and votes on a $132,000 HarborWalk grant.",
+    "items": ["Public hearing on Wheeler Street parking", "Public hearing on Community Preservation Committee terms",
+              "Public hearing on shopping cart regulations, moved to January 12, 2027",
+              "HarborWalk wayfinding grant of $132,000", "Snow and ice deficit spending authorization"],
+    "item_actions": ["hearing", "hearing", "continued", "vote", "vote"],
+}
+SPANISH_ITEMS = ["Audiencia pública sobre el estacionamiento en Wheeler Street",
+                 "Audiencia pública sobre los mandatos del Comité de Preservación Comunitaria",
+                 "Audiencia pública sobre las normas de carritos de compras, aplazada al 12 de enero de 2027",
+                 "Subvención de $132,000 para la señalización del HarborWalk",
+                 "Autorización de gasto deficitario para nieve y hielo"]
+ONLY_CONTINUED = {**COUNCIL, "summary": "Public hearings, both moved to later meetings.",
+                  "items": [COUNCIL["items"][2], "Public hearing on Deacon Farm Lane, moved to January 12, 2027", "Minutes"],
+                  "item_actions": ["continued", "continued", "vote"]}
+MANY = {**COUNCIL, "items": [f"Public hearing on zoning amendment {n} for the Rocky Neck Cultural District and its "
+                             "surrounding marine industrial parcels" for n in range(1, 6)] + ["Minutes"],
+        "item_actions": ["hearing"] * 5 + ["vote"]}
+
+
+def test_held_items_follow_has_public_hearing():
+    """The hearings named are those has_public_hearing() counts: held that night, not continued to another meeting."""
+    assert hearings.held_items(COUNCIL) == [0, 1]
+    assert hearings.held_items(ONLY_CONTINUED) == [] and not build_site.has_public_hearing(ONLY_CONTINUED)
+    # An item given "hearing" that doesn't say "public hearing" is one; one that says it but is moved isn't.
+    assert hearings.held_items({"items": ["Special permit, 12 Main Street", "Public hearing on X, moved to May 1"],
+                                "item_actions": ["hearing", "unstated"]}) == [0]
+    # Without the items' actions: the items that name a public hearing and don't say they're moved.
+    assert hearings.held_items({**COUNCIL, "item_actions": []}) == [0, 1]
+    for preview in (COUNCIL, ONLY_CONTINUED, MANY, {**COUNCIL, "item_actions": ["unstated"] * 5}):
+        if hearings.held_items(preview):
+            assert build_site.has_public_hearing(preview)
+
+
+def test_short_names():
+    assert hearings.short_name("Public hearing on Wheeler Street parking") == "Wheeler Street parking"
+    assert hearings.short_name("Continued public hearing: 5 Main Street.") == "5 Main Street"
+    assert hearings.short_name("Audiencia pública sobre el estacionamiento en Wheeler Street") == "el estacionamiento en Wheeler Street"
+    assert hearings.short_name("Special permit for 12 Main Street") == "Special permit for 12 Main Street"
+    assert hearings.short_name("Public hearing") == "Public hearing"
+    long = hearings.short_name(MANY["items"][0])
+    assert len(long) <= hearings.NAME_CHARS + 1 and long.endswith("…") and not long.endswith(" …")
+    # Named from the page's own language, picked by the English; none where the two don't list the same items.
+    assert hearings.names(COUNCIL, {**COUNCIL, "items": SPANISH_ITEMS}) == [
+        "el estacionamiento en Wheeler Street", "los mandatos del Comité de Preservación Comunitaria"]
+    assert hearings.names(COUNCIL, {**COUNCIL, "items": SPANISH_ITEMS[:2]}) == []
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory, data_dir, config):
+    """The test town with meetings added whose agendas hold hearings: Gloucester's City Council of 2026-12-08, one to come
+    whose hearings are all continued, one to come with many, and a held one with the council's agenda; in English and
+    Spanish."""
+    from conftest import BUILT_AT
+    base = tmp_path_factory.mktemp("speak")
+    data = base / "data"
+    shutil.copytree(data_dir, data)
+    template = json.loads(next((data / "summaries").glob("55449c061253*.json")).read_text())
+    store_path = data / "meetings" / "meetings.json"
+    store = json.loads(store_path.read_text())
+    model = next(m for m in store.values() if m["slug"] == "2026-10-05-city-council-ordinances-and-administration-committee")
+    added = {}
+    for n, (date, body, preview) in enumerate((("2026-12-08", "City Council", COUNCIL),
+                                               ("2026-10-14", "Planning Board", ONLY_CONTINUED),
+                                               ("2026-10-15", "Zoning Board of Appeals", MANY),
+                                               ("2026-09-22", "City Council", COUNCIL))):
+        sha = f"{n + 1:064x}"
+        summary = {**template, **preview, "source_sha256": sha,
+                   "item_action_words": [""] * len(preview["items"])}
+        (data / "summaries" / f"{sha}.json").write_text(json.dumps(summary))
+        slug = f"{date}-{build_site.slugify(body)}"
+        meeting = copy.deepcopy(model)
+        meeting.update({"id": f"9{n}", "date": date, "body": body, "slug": slug, "title": f"{body} Meeting",
+                        "source_url": f"https://www.gloucester-ma.gov/Calendar.aspx?EID=9{n}"})
+        meeting["agendas"] = [{**model["agendas"][0], "sha256": sha}]
+        store[meeting["id"]] = meeting
+        added[(date, body)] = slug
+    store_path.write_text(json.dumps(store))
+    town = copy.deepcopy(config)
+    town["site"]["languages"] = ["en", "es"]
+    council_sha = f"{1:064x}"
+    real_shown = translate.shown
+
+    def shown(data_dir, lang, sha256, record, kind, terms=()):
+        if sha256 == council_sha and kind == "agenda":
+            return {"headline": "Audiencias públicas.", "summary": "El concejo celebra audiencias públicas.",
+                    "items": SPANISH_ITEMS, "generated_at": "2026-12-01T12:00:00-05:00"}
+        return real_shown(data_dir, lang, sha256, record, kind, terms)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: town)
+        mp.setattr(translate, "shown", shown)
+        build_site.build("gloucester", base / "site", data_dir=data, now=BUILT_AT)
+
+    def page(date, body, lang="en"):
+        root = base / "site" / ("es" if lang == "es" else "")
+        return (root / "meetings" / added[(date, body)] / "index.html").read_text()
+    return page
+
+
+def line(page: str) -> str | None:
+    found = re.search(r'<p class="speak-line">(.*?)</p>', page, re.S)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", found.group(1))).strip() if found else None
+
+
+def test_an_upcoming_meeting_with_hearings_says_so_under_its_date(built):
+    page = built("2026-12-08", "City Council")
+    assert line(page) == ("You can speak at this meeting. Public hearings on Wheeler Street parking and Community "
+                          "Preservation Committee terms. How to take part")
+    # Under the date and the meeting's links, before the agenda; it links down to "How to take part".
+    assert page.index('class="lede"') < page.index('class="doc-links"') < page.index('class="speak-line"') < page.index('id="agenda"')
+    assert '<a href="#take-part">' in page[page.index('class="speak-line"'):] and 'id="take-part"' in page
+    # "How to take part" no longer repeats it in a box; its list stays.
+    take_part = page[page.index('id="take-part"'):]
+    assert "This agenda includes a public hearing" not in page and "<ul>" in take_part
+    assert "shopping cart" not in line(page)
+
+
+def test_only_continued_hearings_and_held_meetings_show_no_line(built):
+    assert line(built("2026-10-14", "Planning Board")) is None
+    assert line(built("2026-09-22", "City Council")) is None
+    assert line(built("2026-09-22", "City Council", "es")) is None
+
+
+def test_many_hearings_stay_one_short_line(built):
+    text = line(built("2026-10-15", "Zoning Board of Appeals"))
+    assert text.startswith("You can speak at this meeting. Public hearings on zoning amendment 1 ")
+    assert text.endswith("… and 4 more. How to take part")
+    assert len(text) < 140
+
+
+def test_spanish_page_shows_the_line_in_spanish(built):
+    page = built("2026-12-08", "City Council", "es")
+    assert line(page) == ("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en Wheeler Street "
+                          "y los mandatos del Comité de Preservación Comunitaria. Cómo participar")
+    assert 'lang="en"' not in page[page.index('class="speak-line"'):page.index("</p>", page.index('class="speak-line"'))]

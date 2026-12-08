@@ -1863,14 +1863,6 @@ msgstr ""
 "los cálculos de las tasas del <a href=\"%(url)s\">Departamento de Administración de Ingresos</a> "
 "de New Hampshire."
 
-#: site/templates/meeting.html
-msgid ""
-"<strong>This agenda includes a public hearing.</strong> At a public hearing, residents can speak "
-"on the matter before the board decides."
-msgstr ""
-"<strong>Esta agenda incluye una audiencia pública.</strong> En una audiencia pública, los "
-"residentes pueden hablar sobre el asunto antes de que la junta decida."
-
 #: site/pages/about/index.html
 #, python-format
 msgid ""
@@ -1958,6 +1950,12 @@ msgid ""
 msgstr ""
 "Se agregará un resumen de la agenda en lenguaje sencillo: primero se resumen las agendas de las "
 "próximas reuniones, y las anteriores, unas pocas cada día."
+
+#. %(hearing)s names a public hearing on a meeting's agenda, such as "Wheeler Street parking".
+#: site/templates/speak_line.html
+#, python-format
+msgid "A public hearing on %(hearing)s."
+msgstr "Una audiencia pública sobre %(hearing)s."
 
 #: site/pages/311/methodology/index.html
 msgid ""
@@ -4494,7 +4492,7 @@ msgstr "Cómo asistir y la agenda."
 msgid "How to follow this board"
 msgstr "Cómo seguir a esta junta"
 
-#: site/templates/meeting.html
+#: site/templates/meeting.html site/templates/speak_line.html
 msgid "How to take part"
 msgstr "Cómo participar"
 
@@ -4819,6 +4817,10 @@ msgstr "Su resumen hecho con IA, o null si todavía no hay uno:"
 #: site/pages/data/index.html
 msgid "Its agenda and minutes, described below."
 msgstr "Su agenda y sus actas, que se describen abajo."
+
+#: site/templates/speak_line.html
+msgid "Its agenda includes a public hearing."
+msgstr "Su agenda incluye una audiencia pública."
 
 #: site/states/vt/budget.html
 msgid ""
@@ -6635,6 +6637,22 @@ msgstr[1] "Audiencias públicas: los residentes pueden hablar"
 #: site/templates/meeting.html
 msgid "Public hearings"
 msgstr "Audiencias públicas"
+
+#. %(first)s and %(second)s name public hearings on a meeting's agenda, such as "Wheeler Street
+#. parking" and "Community Preservation Committee terms".
+#: site/templates/speak_line.html
+#, python-format
+msgid "Public hearings on %(first)s and %(second)s."
+msgstr "Audiencias públicas sobre %(first)s y %(second)s."
+
+#. %(hearing)s names a public hearing on a meeting's agenda, such as "Wheeler Street parking";
+#. %(count)s is how many more the agenda holds.
+#: site/templates/speak_line.html
+#, python-format
+msgid "Public hearings on %(hearing)s and %(count)s more."
+msgid_plural "Public hearings on %(hearing)s and %(count)s more."
+msgstr[0] "Audiencias públicas sobre %(hearing)s y %(count)s más."
+msgstr[1] "Audiencias públicas sobre %(hearing)s y %(count)s más."
 
 #: site/pages/311/index.html
 #, python-format
@@ -10193,6 +10211,10 @@ msgstr ""
 #: site/pages/streets/index.html
 msgid "You can also <a href=\"/search/\">search the site</a>, including its agendas and minutes."
 msgstr "También puede <a href=\"/search/\">buscar en el sitio</a>, incluidas sus agendas y actas."
+
+#: site/templates/speak_line.html
+msgid "You can speak at this meeting."
+msgstr "Puede hablar en esta reunión."
 
 #: site/templates/alerts.html
 msgid "You don't follow any addresses."
