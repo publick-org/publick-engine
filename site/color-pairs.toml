@@ -34,6 +34,7 @@ where = [
   ".day-heading",
   ".meeting-day",
   ".notice h3",
+  ".speak-line strong",
 ]
 
 # Links, and controls drawn in the town's color.
@@ -150,6 +151,7 @@ kind = "graphic"
 where = [
   ".notice",
   ".columns .col.noted",
+  ".speak-line",
 ]
 
 [[pair]]

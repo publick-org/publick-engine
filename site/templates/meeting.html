@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "macros.html" import meeting_flags, describe_change, ai_credit, full_text, cite, decision_groups, report_button, share_link %}
 {% from "search_text.html" import when_where %}
+{% from "speak_line.html" import speak_line %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
 {% set m = meeting %}
 {# A meeting's name: its board's, and the kind of meeting where its listing says (pipeline/meeting_names.py). #}
@@ -239,6 +240,8 @@
   {{ share_link(self.head_title(), canonical_url, tag="p", class="doc-links") }}
   {% endif %}
 </div>
+{# For a meeting to come whose agenda holds a public hearing, that a resident can speak there, before the agenda. #}
+{% if upcoming and m.status == "scheduled" and m.public_hearing %}{{ speak_line(m, english=(m.preview or {}).get("english")) }}{% endif %}
 
 {# Where and when, how to take part, and where its recordings are. For a meeting to come, where and when are at the
    top, and how to take part comes after what's on the agenda, so a reader knows what the meeting is about first. For
@@ -272,9 +275,6 @@
 {% set take_part %}
 {% if take_part_after_agenda %}
 <h2 id="take-part">{{ _("How to take part") }}</h2>
-{% if m.public_hearing %}
-<div class="notice"><p>{% trans %}<strong>This agenda includes a public hearing.</strong> At a public hearing, residents can speak on the matter before the board decides.{% endtrans %}</p></div>
-{% endif %}
 <ul>
   {% if m.in_person %}<li>{% trans place=m.location_name or m.address or m.location %}Attend in person at {{ place }}.{% endtrans %}</li>
   {% elif m.online_only %}<li>{% trans place=m.location_name or m.address or m.location %}It's held online only: {{ place }}.{% endtrans %}</li>{% endif %}
