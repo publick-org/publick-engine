@@ -55,7 +55,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, note_failed_source
 from pipeline.meeting_names import distinct_words, words
 
 # Fields whose changes are recorded in a meeting's history.
@@ -483,7 +483,9 @@ class Calendar:
     id (video_links()), for the recordings run, which comes between the daily runs. on_page, if set by
     events(), is how many entries the source lists, past ones too, where events() keeps only those in a window
     ahead (a year's schedule of dates): a calendar is taken as broken when that count drops to none, not when
-    the window ahead is empty because the source's last listed date has passed."""
+    the window ahead is empty because the source's last listed date has passed. table is the config table it's
+    read by ("meetings.civicclerk", "schedule_meetings"), noted with its kind of error when it fails
+    (http.note_failed_source()) so the daily alert names that source, not another of the town's."""
     name: str
     events: Callable[..., list[dict]]
     owns: Callable[[dict], bool]
@@ -496,6 +498,7 @@ class Calendar:
     past_wants: Callable[..., bool] | None = None
     videos: Callable[..., dict[str, dict]] | None = None
     on_page: int | None = None
+    table: str | None = None
 
 
 # How many listings of each kind the run's status names, after the count of them all: a calendar's filed under
@@ -1004,33 +1007,39 @@ def recording_calendar(config: dict, data_dir: Path) -> Calendar:
     def events(client, today, store):
         return recording_meetings.meetings(data_dir, config[recording_meetings.TABLE])
 
-    return Calendar("Town Meeting recordings", events, lambda m: m.get("source") == recording_meetings.SOURCE)
+    return Calendar("Town Meeting recordings", events, lambda m: m.get("source") == recording_meetings.SOURCE,
+                    table=recording_meetings.TABLE)
 
 
 def calendars(config: dict) -> list[Calendar]:
     """The town's meeting calendars, by the tables in [meetings]."""
     source = config["meetings"]
     found = []
+
+    def add(table: str, calendar: Calendar) -> None:
+        calendar.table = table  # set on the calendar made, not a copy: its events() may refer to it
+        found.append(calendar)
+
     if "civicplus" in source:
-        found.append(civicplus_list_calendar(config))
+        add("meetings.civicplus", civicplus_list_calendar(config))
     elif "calendar_feed" in source:
-        found.append(civicplus_calendar(config))
+        add("meetings.calendar_feed", civicplus_calendar(config))
     if "agenda_center" in source:
-        found.append(agenda_center_calendar(config))
+        add("meetings.agenda_center", agenda_center_calendar(config))
     if "civicclerk" in source:
-        found.append(civicclerk_calendar(config))
+        add("meetings.civicclerk", civicclerk_calendar(config))
     if "legistar" in source:
-        found.append(legistar_calendar(config))
+        add("meetings.legistar", legistar_calendar(config))
     if "primegov" in source:
-        found.append(primegov_calendar(config))
+        add("meetings.primegov", primegov_calendar(config))
     if "dnn" in source:
-        found.append(dnn_calendar(config))
+        add("meetings.dnn", dnn_calendar(config))
     if "file_list" in source:
-        found.append(file_list_calendar(config))
+        add("meetings.file_list", file_list_calendar(config))
     if "ical_meetings" in config:
-        found.append(ical_calendar(config))
+        add("ical_meetings", ical_calendar(config))
     if "schedule_meetings" in config:
-        found.append(schedule_calendar(config))
+        add("schedule_meetings", schedule_calendar(config))
     return found
 
 
@@ -1094,6 +1103,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             # Keep what is recorded; the site shows when meetings were last checked.
             errors.append(f"{calendar.name}: {e}" if isinstance(e, FetchError) else f"{calendar.name}: {e!r}")
             failed.append(calendar.name)
+            note_failed_source(calendar.table or "", calendar.name, e)
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a
         # changed layout), not emptied: it counts as failed, every run until it lists meetings again. One that
@@ -1103,6 +1113,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         if not (len(events) if calendar.on_page is None else calendar.on_page) and before:
             errors.append(f"{calendar.name}: lists no meetings, after {before} last time")
             failed.append(calendar.name)
+            note_failed_source(calendar.table or "", calendar.name)
             continue
         checked[calendar.name] = {"updated_at": stamp, "listed": len(events)}
         if calendar.on_page is not None:

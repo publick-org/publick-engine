@@ -69,6 +69,11 @@ def fake_steps(monkeypatch, tmp_path):
             "http": "import sys; from pipeline import http; "
                     "http.note_fetch_error(http.FetchError('x', 500), 'https://example.org/a'); "
                     "http.note_fetch_error(http.FetchError('x', 404), 'https://example.org/b'); sys.exit(1)",
+            # A meetings step one of whose calendars failed, noted twice.
+            "sources": "import sys; from pipeline import http; "
+                       "[http.note_failed_source('schedule_meetings', 'District schedule') for _ in range(2)]; "
+                       "http.note_failed_source('meetings.civicclerk', 'CivicClerk', http.FetchError('x', 503)); "
+                       "sys.exit(1)",
             "checks": "import sys; from pipeline import http; "
                       "[http.note_browser_check(f'https://example.org/Town Meeting {n}.pdf') for n in range(5)]; "
                       "sys.exit(1)",
@@ -120,6 +125,16 @@ def test_a_failed_step_says_what_kind_of_error_stopped_it(fake_steps):
     assert update.error_kind(True, [], []) == ("timeout", None)
     assert update.error_kind(False, ["https://x.org"], [{"kind": "browser_check", "status": 403, "url": ""}]) == (
         "browser_check", 403)
+
+
+def test_a_failed_step_names_the_sources_it_couldnt_read(fake_steps):
+    fake_steps["Fetch meetings"] = "sources"
+    step, *others = update.run("gloucester")["steps"]
+    assert (step["ok"], step["error_kind"]) == (False, "reader_error")
+    assert step["failed_sources"] == [
+        {"table": "schedule_meetings", "name": "District schedule", "kind": "reader_error", "status": None},
+        {"table": "meetings.civicclerk", "name": "CivicClerk", "kind": "http", "status": 503}]
+    assert all("failed_sources" not in s for s in others)
 
 
 def test_a_step_gives_the_platforms_its_pages_showed(fake_steps):

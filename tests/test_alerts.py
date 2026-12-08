@@ -314,3 +314,161 @@ def test_a_towns_saved_documents_show_their_hosts_platform(tmp_path):
         {"url": "https://drive.google.com/file/d/abc"}]}}))
     assert platforms.stored(tmp_path) == {"www.mersd.org": "Finalsite"}
     assert platforms.stored(tmp_path / "missing") == {}
+
+
+
+CITY_AND_SCHEDULE = {"meetings": {"aliases": {}, "civicclerk": {"api_url": "https://town.api.civicclerk.com/v1",
+                                                               "portal_url": "https://town.portal.civicclerk.com"}},
+                     "schedule_meetings": {"url": "https://www.district.org/boe-calendar",
+                                           "source_name": "District", "body": "Board of Education"}}
+CIVICCLERK_PAGE = "https://town.api.civicclerk.com/v1/Events/42"
+SCHEDULE_FAILED = {"table": "schedule_meetings", "name": "District schedule", "kind": "reader_error", "status": None}
+
+
+def failed_meetings_step(**more) -> dict:
+    return {"name": "Fetch meetings", "ok": False, "error": "exited with status 1", "error_kind": "reader_error",
+            **more}
+
+
+def keys(step: dict, config: dict = CITY_AND_SCHEDULE) -> list[str]:
+    return [p["key"] for p in alerts.town_problems({"update": {"steps": [step]}}, config)]
+
+
+def test_the_alert_names_the_calendar_that_failed(config, tmp_path, monkeypatch):
+    """Two calendars, the city's (CivicClerk) and a district's schedule page; the schedule's fails with no request
+    failed. The step notes which (pipeline/http.py note_failed_source()), and the alert names its reader, not the
+    city's."""
+    import copy
+
+    from pipeline import fetch_meetings, update
+    from pipeline.http import FAILED_SOURCES_ENV
+
+    town_config = {**copy.deepcopy(config), **copy.deepcopy(CITY_AND_SCHEDULE)}
+    for table in ("archive", "drive_meetings"):
+        town_config.pop(table, None)
+    made = fetch_meetings.calendars(town_config)
+    assert [c.table for c in made] == ["meetings.civicclerk", "schedule_meetings"]
+
+    def broken(*args):
+        raise ValueError("the page's layout changed")
+
+    made[0].events = lambda *a: []
+    made[1].events = broken
+    monkeypatch.setattr(fetch_meetings, "calendars", lambda c: made)
+    noted = tmp_path / "failed-sources"
+    monkeypatch.setenv(FAILED_SOURCES_ENV, str(noted))
+    status = fetch_meetings.run(town_config, None, tmp_path / "data", now=AT)
+    assert status["failed_calendars"] == ["District schedule"]
+
+    step = failed_meetings_step(failed_sources=update.noted_sources(noted))
+    assert step["failed_sources"] == [{**SCHEDULE_FAILED, "name": "District schedule"}]
+    found = alerts.town_problems({"update": {"steps": [step]}}, town_config)
+    assert [(p["key"], p["subject"]) for p in found] == [
+        ("reader:schedule_meetings|reader_error", "published schedule ([schedule_meetings] reader)")]
+    # A record from before steps noted their sources: the city's one reader, as before.
+    assert keys(failed_meetings_step(), town_config) == ["platform:civicclerk|reader_error"]
+
+
+def test_each_failed_calendar_is_its_own_cause_with_its_own_kind():
+    """CivicClerk answering with a browser check while the schedule page is broken: two causes, CivicClerk's still
+    a platform failure that counts toward its towns, whatever else fails beside it."""
+    step = failed_meetings_step(
+        error="answered with a browser check: " + CIVICCLERK_PAGE + "; exited with status 1",
+        error_kind="browser_check", error_status=403, browser_check=[CIVICCLERK_PAGE],
+        failed_sources=[{"table": "meetings.civicclerk", "name": "CivicClerk", "kind": "browser_check",
+                         "status": 403}, SCHEDULE_FAILED])
+    found = {p["key"]: p for p in alerts.town_problems({"update": {"steps": [step]}}, CITY_AND_SCHEDULE)}
+    assert sorted(found) == ["platform:civicclerk|browser_check", "reader:schedule_meetings|reader_error"]
+    assert found["platform:civicclerk|browser_check"]["failure"] and found["platform:civicclerk|browser_check"][
+        "status"] == 403
+
+
+def test_what_the_notes_dont_account_for_is_still_a_cause():
+    """The step's own error beside a noted calendar's: a time limit reached, or a browser check met on another
+    source's host (a meeting's own page), is still named from the step, not given to the noted calendar."""
+    timed_out = failed_meetings_step(error="stopped after 900 seconds", error_kind="timeout",
+                                     failed_sources=[SCHEDULE_FAILED])
+    assert sorted(keys(timed_out)) == ["platform:civicclerk|timeout", "reader:schedule_meetings|reader_error"]
+    checked = failed_meetings_step(error_kind="browser_check", browser_check=[CIVICCLERK_PAGE],
+                                   failed_sources=[SCHEDULE_FAILED])
+    assert sorted(keys(checked)) == ["platform:civicclerk|browser_check", "reader:schedule_meetings|reader_error"]
+    # A request that failed outside a calendar (a meeting's page) doesn't fail the step: the notes say why it did.
+    page_error = failed_meetings_step(error_kind="http", error_status=500,
+                                      fetch_errors=[{"kind": "http", "status": 500, "url": CIVICCLERK_PAGE}],
+                                      failed_sources=[SCHEDULE_FAILED])
+    assert keys(page_error) == ["reader:schedule_meetings|reader_error"]
+
+
+def test_a_noted_city_calendar_is_named_by_its_platform():
+    step = failed_meetings_step(failed_sources=[{"table": "meetings.civicclerk", "name": "CivicClerk",
+                                                 "kind": "timeout", "status": None}])
+    assert keys(step) == ["platform:civicclerk|timeout"]
+    # A CivicPlus calendar read from its feed (a key of [meetings], not a table) is CivicPlus's.
+    feed = {"meetings": {"base_url": "https://www.town.gov", "calendar_feed": "/RSSFeed.aspx?ModID=58"}}
+    step = failed_meetings_step(failed_sources=[{"table": "meetings.calendar_feed", "name": "city calendar",
+                                                 "kind": "reader_error", "status": None}])
+    assert keys(step, feed) == ["platform:civicplus|reader_error"]
+
+
+def test_a_noted_table_the_config_lacks_falls_back():
+    step = failed_meetings_step(failed_sources=[{**SCHEDULE_FAILED, "table": "ical_meetings"}])
+    assert keys(step) == ["platform:civicclerk|reader_error"]
+
+
+def test_every_calendar_is_read_by_a_table_the_alert_knows(config, tmp_path):
+    """Each calendar the meetings step reads, of every reader, carries its config table, one
+    alerts.noted_sources() accepts."""
+    from pipeline import fetch_meetings, recording_meetings
+    site = {"api_url": "https://t.api.civicclerk.com/v1", "portal_url": "https://t.portal.civicclerk.com",
+            "url": "https://t.gov/x", "base_url": "https://t.gov", "client": "t", "page_url": "https://t.gov/x",
+            "calendar_url": "https://t.gov/calendar"}
+    readers = {k: dict(site) for k in ("civicplus", "agenda_center", "civicclerk", "legistar", "primegov", "dnn",
+                                       "file_list")}
+    every = {**config, "meetings": {**config["meetings"], **readers, "boards": ["School Committee"]},
+             "ical_meetings": {"url": "https://d.org/cal.ics", "source_name": "D"},
+             "schedule_meetings": {"url": "https://d.org/dates", "source_name": "D", "body": "School Committee"},
+             recording_meetings.TABLE: {}}
+    cases = [(config, fetch_meetings.calendars(config)),  # the CivicPlus calendar feed
+             (every, fetch_meetings.calendars(every) + [fetch_meetings.recording_calendar(every, tmp_path)])]
+    tables = []
+    for town_config, made in cases:
+        for calendar in made:
+            tables.append(calendar.table)
+            step = {"failed_sources": [{"table": calendar.table, "name": calendar.name, "kind": "reader_error"}]}
+            assert [n["table"] for n in alerts.noted_sources(town_config, step)] == [calendar.table]
+    assert set(tables) == {"meetings.calendar_feed", "meetings.civicplus", "meetings.agenda_center",
+                           "meetings.civicclerk", "meetings.legistar", "meetings.primegov", "meetings.dnn",
+                           "meetings.file_list", "ical_meetings", "schedule_meetings", recording_meetings.TABLE}
+
+
+def civicclerk_failed(kind: str, status: int | None = None) -> dict:
+    return {"table": "meetings.civicclerk", "name": "CivicClerk", "kind": kind, "status": status}
+
+
+def test_a_time_limit_is_never_given_to_a_calendar_that_had_failed():
+    """The calendars are read one after another: one that noted its failure isn't the one the step's time limit
+    stopped. With the town's one city reader noted, the time limit is the step's own cause; a request's own
+    timeout (noted) doesn't stand for it; and it's found after a browser check in the error too."""
+    stopped = "stopped after 900 seconds"
+    for noted, error in ((civicclerk_failed("reader_error"), stopped), (civicclerk_failed("timeout"), stopped),
+                         (civicclerk_failed("browser_check", 403),
+                          f"answered with a browser check: {CIVICCLERK_PAGE}; {stopped}")):
+        step = failed_meetings_step(error=error, error_kind="timeout", failed_sources=[noted],
+                                    browser_check=[CIVICCLERK_PAGE] if noted["kind"] == "browser_check" else [])
+        assert sorted(keys(step)) == [f"platform:civicclerk|{noted['kind']}", "step:Fetch meetings|timeout"]
+
+
+def test_a_browser_check_on_a_host_no_table_names_is_the_noted_calendars():
+    """A Legistar calendar's config names no address (only its client), so its host maps to no table: its browser
+    check, noted by the calendar, is that calendar's alone, also in a town with a second city reader."""
+    town_config = {"meetings": {"base_url": "https://www.town.gov", "civicplus": {"cid": 1},
+                                "legistar": {"client": "town"}}}
+    url = "https://webapi.legistar.com/v1/town/events"
+    noted = {"table": "meetings.legistar", "name": "Legistar", "kind": "browser_check", "status": 403}
+    step = failed_meetings_step(error_kind="browser_check", error_status=403, browser_check=[url],
+                                failed_sources=[noted])
+    assert keys(step, town_config) == ["platform:legistar|browser_check"]
+    # Not noted by any calendar (met on a meeting's page): the step's, as before.
+    other = failed_meetings_step(error_kind="browser_check", error_status=403, browser_check=[url],
+                                 failed_sources=[{**noted, "table": "meetings.civicplus", "kind": "reader_error"}])
+    assert sorted(keys(other, town_config)) == ["platform:civicplus|reader_error", "step:Fetch meetings|browser_check"]
