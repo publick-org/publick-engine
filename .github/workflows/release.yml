@@ -136,7 +136,12 @@ jobs:
             minor) version="v$major.$((minor + 1)).0" ;;
             patch) version="v$major.$minor.$((patch + 1))" ;;
           esac
-          gh release create "$version" --target "$sha" --title "$version" --generate-notes --notes-start-tag "$latest"
+          # The release says which locked requirements it installs (each with every package's hash).
+          locks=$(for f in requirements.txt requirements-recordings.txt; do
+                    echo "Installs $f with sha256 $(git show "$sha:$f" | sha256sum | cut -d" " -f1)."
+                  done)
+          gh release create "$version" --target "$sha" --title "$version" --generate-notes --notes-start-tag "$latest" \
+            --notes "$locks"
           # A release made with this workflow's token doesn't start other workflows, so the major tag moves here.
           git fetch --tags --force
           git tag -f "${version%%.*}" "$sha"

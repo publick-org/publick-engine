@@ -29,7 +29,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
           python -m playwright install chromium
 
       # Chromium's system packages, from Ubuntu's archive. The runner image already has the libraries Chromium

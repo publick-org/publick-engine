@@ -193,6 +193,26 @@ worker/                     The Cloudflare Workers: index.js serves every site p
 .github/scripts/commit-data.sh  Commits a run's data, retrying against other runs' pushes
 ```
 
+## Requirements
+
+The engine's Python packages are pinned in `requirements.in` (what the daily run needs), `requirements-recordings.in`
+(Whisper, for recordings) and `requirements-dev.in` (the tests and linter). Each is locked, with every package the pins
+need and each one's hashes, in the `.txt` of the same name, which is what's installed: `pip install -r requirements.txt`
+checks every file it downloads against its hash, so a run installs exactly what the tests ran with, and each release
+made by the release workflow gives `requirements.txt`'s and `requirements-recordings.txt`'s sha256. The recordings and development locks take the same versions as `requirements.txt` for the
+packages they share, so they can be installed with it.
+
+To change a pin, edit the `.in` file and lock again, with pip-tools under Python 3.12 (what the workflows use):
+
+```sh
+pip install pip-tools==7.7.0
+for f in requirements requirements-recordings requirements-dev; do
+  pip-compile --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url -o $f.txt $f.in
+done
+```
+
+`tests/test_requirements.py` checks that each lock has its pins and a hash for every package, and that the locks agree.
+
 ## Build and test locally
 
 Requires Python 3.12 or newer (what the workflows use; the tests need it). Clone this repository next to a town's repository, then run commands from the town's repository with the engine on `PYTHONPATH`:
