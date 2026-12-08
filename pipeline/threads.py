@@ -283,7 +283,7 @@ def attach(meetings: list[dict], town: str, item_number: str | None = None, page
     """Give each decision shown on a meeting page the other meetings that took up its item (Decision.also: {"meetings":
     the nearest, oldest first (NAMED); "more": how many others; "thread": its number's page, or None}), at most
     MOST_LINES decisions of a meeting, its main ones first; and each meeting its first such decision's, for its row on
-    the home page (m["also_at"]), and the meetings its lines name (m["also_meetings"], for its page's lastmod()). The
+    the home page (m["also_at"], and that decision's place, m["also_index"]), and the meetings its lines name (m["also_meetings"], for its page's lastmod()). The
     item numbers' pages, by number's order; none where the town's pages don't have them (pages_built)."""
     all_entries = entries(meetings, town, item_number)
     skip = places(meetings, town)
@@ -296,7 +296,7 @@ def attach(meetings: list[dict], town: str, item_number: str | None = None, page
         if e.kind == "decision":
             decisions[id(e.meeting)][e.index] = e
     for m in meetings:
-        m["also_at"], m["also_meetings"] = None, []
+        m["also_at"], m["also_meetings"], m["also_index"] = None, [], None
         shown = (m.get("minutes_summary") or {}).get("decisions") or []
         found = decisions.get(id(m))
         if not found or len(shown) != len((m.get("minutes_en") or {}).get("decisions") or []):
@@ -322,7 +322,8 @@ def attach(meetings: list[dict], town: str, item_number: str | None = None, page
             except AttributeError:
                 continue
             lines += 1
-            m["also_at"] = m["also_at"] or also
+            if m["also_at"] is None:
+                m["also_at"], m["also_index"] = also, i
             m["also_meetings"] += met
     return sorted(pages.values(), key=lambda p: p["slug"])
 
