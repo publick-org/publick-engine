@@ -61,6 +61,10 @@ class MeetingSource:
     # Whether it's named among who posts the town's meetings (posted_by): not a meeting made from its recording,
     # which its own page credits.
     posted: bool = True
+    # The platform its reader reads, for the daily alert's causes (pipeline/alerts.py): a source's failures are
+    # grouped across towns by it. None for a reader of any site (a page of links, a calendar feed), whose
+    # table can name the site's platform itself (platform = "Finalsite").
+    platform: str | None = None
 
     @property
     def table(self) -> str:
@@ -69,29 +73,35 @@ class MeetingSource:
 
 SOURCES = (
     MeetingSource("drive", N_("school district's Google Drive"), "Fetch School Committee documents",
-                  "pipeline.fetch_drive_meetings",
+                  "pipeline.fetch_drive_meetings", platform="Google Drive",
                   # The board the folders are kept for ("School Committee"), else the district.
                   note=N_('on the <a href="%(url)s">%(name)s website</a>'), note_names=("body", "source_name")),
     MeetingSource("finalsite", N_("school district's website"), "Fetch school board meetings",
-                  "pipeline.fetch_finalsite_meetings", "pipeline.finalsite"),
+                  "pipeline.fetch_finalsite_meetings", "pipeline.finalsite", platform="Finalsite"),
     MeetingSource("page", N_("school district's website"), "Fetch school board documents",
                   "pipeline.fetch_page_meetings", "pipeline.linkpage"),
     MeetingSource("diligent", N_("school district's meeting portal"), "Fetch Diligent Community meetings",
-                  "pipeline.fetch_diligent_meetings", "pipeline.diligent"),
+                  "pipeline.fetch_diligent_meetings", "pipeline.diligent",
+                  platform="Diligent Community"),
     MeetingSource("boardbook", N_("school district's meeting portal"), "Fetch BoardBook meetings",
-                  "pipeline.fetch_boardbook_meetings", "pipeline.boardbook"),
+                  "pipeline.fetch_boardbook_meetings", "pipeline.boardbook",
+                  platform="BoardBook"),
     MeetingSource("opengov", N_("state's Open Meetings portal"), "Fetch Open Meetings portal meetings",
                   "pipeline.fetch_opengov_meetings", "pipeline.opengov"),
     MeetingSource("meetingdocs", N_("city's events calendar"), "Fetch the city's meeting documents",
                   "pipeline.fetch_meetingdocs_meetings", "pipeline.meetingdocs"),
     MeetingSource("proudcity", N_("city's website"), "Fetch the city website's meetings",
-                  "pipeline.fetch_proudcity_meetings", "pipeline.proudcity", page_key="site_url", school=False),
+                  "pipeline.fetch_proudcity_meetings", "pipeline.proudcity", page_key="site_url", school=False,
+                  platform="ProudCity"),
     MeetingSource("wordpress", N_("city's website"), "Fetch the city's WordPress meetings",
-                  "pipeline.fetch_wordpress_meetings", "pipeline.tribe", page_key="site_url", school=False),
+                  "pipeline.fetch_wordpress_meetings", "pipeline.tribe", page_key="site_url", school=False,
+                  platform="WordPress"),
     MeetingSource("laserfiche", N_("city's records portal"), "Fetch the town's Laserfiche documents",
-                  "pipeline.fetch_laserfiche_meetings", "pipeline.laserfiche", school=False),
+                  "pipeline.fetch_laserfiche_meetings", "pipeline.laserfiche", school=False,
+                  platform="Laserfiche"),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
-                  "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool"),
+                  "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
+                  platform="SharpSchool"),
     # Read by pipeline/fetch_meetings.py, with the city's listings: they only date a meeting.
     MeetingSource("ical", N_("school district's website"), checker="pipeline.ical", documents=False),
     MeetingSource("schedule", N_("published schedule"), checker="pipeline.schedule", documents=False, page_key="url"),
@@ -111,6 +121,11 @@ LISTINGS = {s.source: s.listing for s in SOURCES}
 CITY = tuple(s.source for s in SOURCES if not s.school)
 # The sources with a reader of their own: one update step each.
 READERS = tuple(s for s in SOURCES if s.module)
+# The tables of [meetings] that pipeline/fetch_meetings.py reads the city's listings from, and the platform each
+# reads (None: any site's), for the daily alert's causes (pipeline/alerts.py). Like a source's table, one can name
+# its site's platform itself (platform = "...").
+CITY_READERS = {"agenda_center": "CivicPlus", "civicplus": "CivicPlus", "civicclerk": "CivicClerk",
+                "legistar": "Legistar", "primegov": "PrimeGov", "dnn": "DotNetNuke", "file_list": None}
 
 
 def check(config: dict) -> None:

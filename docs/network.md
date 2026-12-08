@@ -53,6 +53,27 @@ Setup, once for the network:
 3. **Deploy the Worker** from `worker/index.js` with an R2 binding named `SITES` to that bucket.
 4. **Route the sites to it:** a proxied (orange cloud) DNS record for each site's hostname, or one wildcard such as `*.example.org`, and a Worker route such as `*.example.org/*`. A site's specific DNS record takes precedence over the wildcard, so delete a town's GitHub Pages `CNAME` to move it to the Worker.
 
+## What broke: the daily alert by cause
+
+After each daily run the network's workflow updates one issue for every town that needs attention (`python -m pipeline.network behind`): a town without a good update in the last 30 hours, a figure whose checks keep failing, a correction to check again, a problem with its agenda item actions. The table lists each town with what its last run says went wrong. Above it, a "What broke" section groups those towns by cause (`pipeline/alerts.py`), so one platform failing for many towns is one line, not a line per town:
+
+```
+1. **Finalsite**: answered with a browser check (HTTP 403), since Dec 1; 6 towns (finalsite0-ma, finalsite1-ma, page2-ma and 3 more). **still broken after 7 days**.
+2. **CivicClerk**: HTTP 500, since Dec 7; 1 town (bristol-ct). ongoing, 1 day.
+3. **school district's website ([page_meetings] reader)**: timed out, since Dec 8; 1 town (nashua-nh). **new**.
+4. Corrections: no longer shown, to check again; 1 town (malden-ma), waiting since Dec 8. New.
+5. City budget: figure due; 3 towns (bristol-ct, hamden-ct, wallingford-ct), due since Dec 1.
+```
+
+- **A cause** is the source's platform, or its reader when the platform isn't known, and the kind of error: a browser check, an HTTP status, a timeout, a reader error, nothing new, a figure due, and so on. A failed fetch's kind comes from its update step (`error_kind` and `error_status`, `pipeline/update.py`, from the requests `pipeline/http.py` notes as failed), and its source from the address it was refused at: the config table with a URL on that host. A source behind because its step failed is that cause, not another line.
+- **The platform** is the reader's own (the Finalsite reader's, `platform` in `pipeline/meeting_sources.py`; CivicClerk's for `[meetings.civicclerk]`). For a reader of any site (a page of links, a schedule), it's the platform the site's host was last seen on (`pipeline/platforms.py`): each page a reader gets is checked for its platform's own marks (Finalsite's files host and template classes, `SITE_MARK` in its reader module), as are the addresses of the town's saved documents (a file in Finalsite's resource manager, `URL_MARK`), and each fetching run keeps every host's last one in the town's `data/run.json` (`platforms`). A site that answers with a browser check shows none of that, so its platform is the one its good fetches saw. A `platform` key in the source's table (`platform = "Finalsite"`) wins over both. A host never seen on a platform is grouped by its reader.
+- **Most urgent first:** a source failing the same way for three or more towns of one platform or reader, then a town's own meetings listings (and its site's build, checks and publish), a single source, checks that need a person's eye, and figures due.
+- **New, worse, ongoing:** each fetching run keeps, in the town's `data/run.json`, the problems it found and when each was first found (`problems_since`), so nothing grows with the network but the run records. A cause is new when every town's problem first put it in the issue in the last day, worse when some did and others are older, and ongoing otherwise; after three days ongoing a failure's line says it's still broken. A figure due and a check waiting for a person are slow by nature: their lines say "due since" or "waiting since", never in bold, and they're never escalated or worse.
+- **Bounded:** ten cause lines, three towns named on each, and the rest counted; the table lists 100 towns and counts the rest. With 5,000 towns and one platform failing for 300 of them, the section's first line names the platform, the kind of error and three of the towns "and 297 more", up to nine more causes follow, and one line counts the rest.
+- **The comment** after each update names each cause new to the issue or reaching more towns than it said (a hidden mark on each line keeps its key and town count), since an edit sends no email.
+
+`python -m pipeline.network alerts --root . --json` prints every cause, uncapped, with its towns, its severity, since when, and `new`, `worse` and `escalated` fields, for a check that should hear only of what's new or worse.
+
 ## Address alerts
 
 A town with `[alerts] follow = true` has a follow form on its street lookup, which the sites Worker answers (`worker/alerts.js`), keeping each follow in a D1 database and sending email through Postmark. Setup, once for the network:

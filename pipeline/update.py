@@ -50,7 +50,7 @@ from pathlib import Path
 
 from pipeline import cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
-from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV
+from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV, PLATFORMS_ENV
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
 
@@ -150,6 +150,32 @@ def step_env(source: Source, dry_run: bool = False) -> dict:
 
 # The addresses a step's browser-check error names; the rest are counted (all are in browser_check).
 SHOWN_CHECKS = 3
+# The failed requests a failed step's result keeps (fetch_errors), the last ones.
+KEPT_FETCH_ERRORS = 5
+
+
+def fetch_errors(path: Path) -> list[dict]:
+    """The requests a step noted as failed (pipeline/http.py note_fetch_error()), in order."""
+    found = []
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        kind, status, url = (line.split("\t") + ["", ""])[:3]
+        if kind:
+            found.append({"kind": kind, "status": int(status) if status.isdigit() else None, "url": url})
+    return found
+
+
+def error_kind(timed_out: bool, checked: list[str], failed: list[dict]) -> tuple[str, int | None]:
+    """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
+    status if any: a browser check it met, else its timeout, else the last request that failed, else
+    reader_error (it stopped without a failed request: most often a page it couldn't parse)."""
+    checks = [e for e in failed if e["kind"] == "browser_check"]
+    if checked or checks:
+        return "browser_check", (checks[-1]["status"] if checks else None)
+    if timed_out:
+        return "timeout", None
+    if failed:
+        return failed[-1]["kind"], failed[-1]["status"]
+    return "reader_error", None
 
 
 def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None) -> dict:
@@ -159,20 +185,34 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as folder:
         noted = Path(folder) / "browser-checks"
+        failures = Path(folder) / "fetch-errors"
+        seen = Path(folder) / "platforms"
         env = {**step_env(source, dry_run is not None), **(dry_run or {}), "TOWN": town, STEP_ENV: source.name,
-               BROWSER_CHECKS_ENV: str(noted)}
+               BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures), PLATFORMS_ENV: str(seen)}
+        timed_out = False
         try:
             code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
             error = None if code == 0 else f"exited with status {code}"
         except subprocess.TimeoutExpired:
-            error = f"stopped after {timeout:g} seconds"
+            error, timed_out = f"stopped after {timeout:g} seconds", True
         checked = sorted(set(noted.read_text(encoding="utf-8").splitlines()) - {""}) if noted.exists() else []
+        failed = fetch_errors(failures)
+        # The platform each host's pages showed (pipeline/platforms.py), the last noted for each.
+        platforms = dict(line.split("\t", 1) for line in seen.read_text(encoding="utf-8").splitlines()
+                         if "\t" in line) if seen.exists() else {}
     if checked:
         shown = ", ".join(checked[:SHOWN_CHECKS]) + (f" and {len(checked) - SHOWN_CHECKS} more"
                                                      if len(checked) > SHOWN_CHECKS else "")
         error = f"answered with a browser check: {shown}" + (f"; {error}" if error else "")
-    return {"name": source.name, "ok": error is None, "required": source.required, "error": error,
-            "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {})}
+    result = {"name": source.name, "ok": error is None, "required": source.required, "error": error,
+              "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {}),
+              **({"platforms": platforms} if platforms else {})}
+    if error:
+        kind, status = error_kind(timed_out, checked, failed)
+        result.update(error_kind=kind, error_status=status)
+        if failed:
+            result["fetch_errors"] = failed[-KEPT_FETCH_ERRORS:]
+    return result
 
 
 def copy_town(town_dir: Path, into: Path) -> Path:

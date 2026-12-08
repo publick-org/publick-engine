@@ -244,3 +244,23 @@ def test_an_ordinary_503_is_still_tried_again(monkeypatch):
     with pytest.raises(FetchError) as e:
         c.get("https://example.org")
     assert not isinstance(e.value, http.BrowserCheck) and c.request_count == c.retries + 1
+
+
+def test_a_page_notes_its_sites_platform_and_a_browser_check_doesnt(monkeypatch, tmp_path):
+    """For the daily alert's causes: the last platform a host's pages showed, kept for when it stops answering."""
+    noted = tmp_path / "platforms"
+    monkeypatch.setenv(http.PLATFORMS_ENV, str(noted))
+    c = PoliteClient("test", delay=0)
+    pages = iter([
+        SimpleNamespace(status_code=200, headers={"content-type": "text/html; charset=utf-8"},
+                        text='<script src="https://resources.finalsite.net/x.js"></script>'),
+        SimpleNamespace(status_code=200, headers={"content-type": "application/pdf"},
+                        text="resources.finalsite.net"),
+        SimpleNamespace(status_code=403, headers={"cf-mitigated": "challenge"}, text="Just a moment..."),
+    ])
+    c.session = SimpleNamespace(get=lambda url, timeout: next(pages))
+    c.get("https://www.district.org/board")
+    c.get("https://files.district.org/a.pdf")
+    with pytest.raises(http.BrowserCheck):
+        c.get("https://www.other.org/board")
+    assert noted.read_text() == "www.district.org\tFinalsite\n"

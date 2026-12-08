@@ -67,6 +67,8 @@ ROUTE = "wp/v2/meetings"
 LISTING_FIELDS = ("id", "link", "title", "date", "modified")
 # What on a site's homepage says it's ProudCity: its core plugin's files.
 MARK = "wp-proud-core"
+# The same, for the daily alert's causes (pipeline/platforms.py).
+SITE_MARK = MARK
 
 H1 = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.S)
 DATE_BOX = re.compile(r'class="date-box"[^>]*>(.*?)</div>', re.S)
