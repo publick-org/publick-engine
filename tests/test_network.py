@@ -1070,3 +1070,144 @@ def test_an_agenda_count_that_fails_is_recorded_as_one(tmp_path, monkeypatch):
     monkeypatch.setattr(launch_check, "town_record", broken)
     record = network.agenda_coverage(root, "gloucester-ma")
     assert record == {"checked": False, "ok": False, "error": "[meetings] min_agenda_share is a share from 0 to 1"}
+
+
+def counting(bucket):
+    """The stand-in private store, counting the objects read."""
+    reads = []
+    get = bucket.get_object
+    bucket.get_object = lambda Bucket, Key: (reads.append(Key), get(Bucket, Key))[1]
+    return reads
+
+
+def store_ledger(bucket, root, name, month, cost):
+    prefix = network.cost_log.town_prefix(network.town_config(root, name), network.slug(root, name))
+    bucket.objects[f"costs/{prefix}/summary-costs.json"] = json.dumps({month: {"cost": cost}}).encode()
+    return prefix
+
+
+def network_total(bucket, month):
+    return json.loads(bucket.objects[f"costs/_network/{month}.json"])
+
+
+def test_the_budget_reads_one_total_not_every_ledger(tmp_path, monkeypatch):
+    """The first month with a total fills it from each town's ledger, once; after that the budget is one read."""
+    from datetime import date
+
+    from fakes import FakePrivateBucket
+    monkeypatch.setenv("PRIVATE_BUCKET", "private-test")
+    root = make_root(tmp_path)
+    bucket = FakePrivateBucket()
+    prefixes = [store_ledger(bucket, root, name, "2026-10", cost)
+                for name, cost in (("gloucester-ma", 6.97), ("manchester-nh", 4.5))]
+    budget = network.summary_budget(root, 50.0, 1, today=date(2026, 10, 11), client=bucket)
+    assert budget["spent"] == 11.47
+    total = network_total(bucket, "2026-10")
+    assert total["complete"] and total["towns"][prefixes[0]] == 6.97 and len(total["towns"]) == 3
+    reads = counting(bucket)
+    # A town's run writes its own cost; the budget then reads the total alone.
+    network.cost_log.NetworkTotal(bucket, "private-test").record("2026-10", prefixes[1], 5.5)
+    reads.clear()
+    assert network.summary_budget(root, 50.0, 1, today=date(2026, 10, 12), client=bucket)["spent"] == 12.47
+    assert reads == ["costs/_network/2026-10.json"]
+
+
+def test_a_new_month_after_a_complete_one_reads_no_ledger(tmp_path, monkeypatch):
+    from datetime import date
+
+    from fakes import FakePrivateBucket
+    monkeypatch.setenv("PRIVATE_BUCKET", "private-test")
+    root = make_root(tmp_path)
+    bucket = FakePrivateBucket()
+    bucket.objects["costs/_network/2026-10.json"] = json.dumps({"towns": {}, "complete": True}).encode()
+    reads = counting(bucket)
+    budget = network.summary_budget(root, 50.0, 1, today=date(2026, 11, 1), client=bucket)
+    assert budget["spent"] == 0 and network_total(bucket, "2026-11")["complete"]
+    assert not [k for k in reads if k.endswith("summary-costs.json")]
+
+
+def test_a_town_new_to_the_store_has_its_ledger_imported_into_the_total(tmp_path, monkeypatch):
+    from datetime import date
+
+    from fakes import FakePrivateBucket
+    monkeypatch.setenv("PRIVATE_BUCKET", "private-test")
+    root = make_root(tmp_path)
+    bucket = FakePrivateBucket()
+    bucket.objects["costs/_network/2026-10.json"] = json.dumps({"towns": {}, "complete": True}).encode()
+    write_ledger(root, "salem-ma", "2026-10", 2.25)
+    assert network.summary_budget(root, 50.0, 1, today=date(2026, 10, 3), client=bucket)["spent"] == 2.25
+    assert any(k.endswith("summary-costs.json") for k in bucket.objects)
+
+
+def test_a_write_another_run_beat_is_tried_again(tmp_path):
+    """Two towns' runs writing the total at once: the one that lost reads it again, and both entries stay."""
+    from fakes import FakePrivateBucket
+    bucket = FakePrivateBucket()
+    total = network.cost_log.NetworkTotal(bucket, "private-test", sleep=lambda s: None)
+    total.record("2026-10", "a-ma", 1.0)
+    bucket.before_put = lambda: network.cost_log.NetworkTotal(bucket, "private-test").record("2026-10", "b-ma", 2.0)
+    total.record("2026-10", "a-ma", 3.0)
+    assert network_total(bucket, "2026-10")["towns"] == {"a-ma": 3.0, "b-ma": 2.0}
+
+
+def test_a_total_that_keeps_changing_gives_up_with_a_store_error():
+    from fakes import FakePrivateBucket
+    bucket = FakePrivateBucket()
+    total = network.cost_log.NetworkTotal(bucket, "private-test", sleep=lambda s: None)
+    total.record("2026-10", "a-ma", 1.0)
+    real = bucket.put_object
+
+    def always_beaten(**kwargs):
+        bucket.objects[kwargs["Key"]] = bucket.objects[kwargs["Key"]] + b" "
+        return real(**kwargs)
+
+    bucket.put_object = always_beaten
+    with pytest.raises(network.cost_log.StoreError):
+        total.record("2026-10", "a-ma", 2.0)
+
+
+def test_a_write_the_store_asks_to_slow_down_is_tried_again():
+    from fakes import FakePrivateBucket
+    bucket = FakePrivateBucket()
+    real, refused = bucket.put_object, []
+
+    def slow_down(**kwargs):
+        if not refused:
+            refused.append(1)
+            raise FakePrivateBucket.Conflict(429)
+        return real(**kwargs)
+
+    bucket.put_object = slow_down
+    network.cost_log.NetworkTotal(bucket, "private-test", sleep=lambda s: None).record("2026-10", "a-ma", 1.5)
+    assert network_total(bucket, "2026-10")["towns"] == {"a-ma": 1.5}
+
+
+def test_an_unreadable_total_falls_back_to_every_ledger(tmp_path, monkeypatch, capsys):
+    from datetime import date
+
+    from fakes import FakePrivateBucket
+    monkeypatch.setenv("PRIVATE_BUCKET", "private-test")
+    root = make_root(tmp_path)
+    bucket = FakePrivateBucket()
+    store_ledger(bucket, root, "gloucester-ma", "2026-10", 6.97)
+    bucket.objects["costs/_network/2026-10.json"] = b"not json"
+    assert network.summary_budget(root, 50.0, 1, today=date(2026, 10, 11), client=bucket)["spent"] == 6.97
+    assert "read from each town's ledger" in capsys.readouterr().err
+
+
+def test_a_budget_that_cant_write_the_total_still_counts_it(tmp_path, monkeypatch, capsys):
+    from datetime import date
+
+    from fakes import FakePrivateBucket
+    monkeypatch.setenv("PRIVATE_BUCKET", "private-test")
+    root = make_root(tmp_path)
+    bucket = FakePrivateBucket()
+    store_ledger(bucket, root, "gloucester-ma", "2026-10", 6.97)
+    bucket.failing = None
+    assert network.summary_budget(root, 50.0, 1, today=date(2026, 10, 11), client=bucket)["spent"] == 6.97
+    assert "counted without writing it" in capsys.readouterr().err
+
+
+def test_no_town_prefix_starts_with_an_underscore():
+    with pytest.raises(ValueError):
+        network.cost_log.town_prefix({"storage": {"prefix": "_network"}})

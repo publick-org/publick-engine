@@ -753,18 +753,43 @@ class FakePrivateBucket:
         self.objects = dict(objects or {})
         self.puts = []
         self.failing = 0
+        # Called once, just before the next put is applied (a write by another run in between).
+        self.before_put = None
+
+    class Conflict(Exception):
+        """A conditional write whose condition no longer held, as botocore's ClientError gives it."""
+
+        def __init__(self, status):
+            super().__init__(status)
+            codes = {404: "NoSuchKey", 409: "ConditionalRequestConflict", 412: "PreconditionFailed", 429: "TooManyRequests"}
+            self.response = {"ResponseMetadata": {"HTTPStatusCode": status}, "Error": {"Code": codes[status]}}
+
+    @staticmethod
+    def etag(body) -> str:
+        import hashlib
+        return '"' + hashlib.md5(body).hexdigest() + '"'
 
     def get_object(self, Bucket, Key):
         if Key not in self.objects:
             raise self.exceptions.NoSuchKey(Key)
         body = self.objects[Key]
-        return {"Body": type("Body", (), {"read": lambda self: body})()}
+        return {"Body": type("Body", (), {"read": lambda self: body})(), "ETag": self.etag(body)}
 
-    def put_object(self, Bucket, Key, Body, ContentType=None):
+    def put_object(self, Bucket, Key, Body, ContentType=None, IfMatch=None, IfNoneMatch=None):
         if self.failing is None or self.failing > 0:
             if self.failing:
                 self.failing -= 1
             raise ConnectionError("the bucket can't be reached")
+        # Another run's write, landing between this one's read and its write.
+        if self.before_put:
+            before, self.before_put = self.before_put, None
+            before()
+        if IfNoneMatch == "*" and Key in self.objects:
+            raise self.Conflict(412)
+        if IfMatch is not None and Key not in self.objects:
+            raise self.Conflict(404)
+        if IfMatch is not None and self.etag(self.objects[Key]) != IfMatch:
+            raise self.Conflict(412)
         self.objects[Key] = Body
         self.puts.append(Key)
 

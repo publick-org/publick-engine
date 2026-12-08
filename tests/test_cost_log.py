@@ -417,7 +417,7 @@ def test_with_the_keys_the_costs_go_to_the_private_store_and_nothing_to_git(tmp_
     logged = bucket.lines(prefix(config) + f"{MONTH}/")
     assert len(logged) == 3 and {e["kind"] for e in logged} == {"summary"}
     # One object for the run, named for it, beside the ledger and the mark that the town's log has begun.
-    names = sorted(k.removeprefix(prefix(config)) for k in bucket.objects)
+    names = sorted(k.removeprefix(prefix(config)) for k in bucket.objects if k.startswith(prefix(config)))
     assert len(names) == 3 and names[0].startswith(f"{MONTH}/2") and names[1:] == ["started", "summary-costs.json"]
     assert stored_ledger(bucket, config)[MONTH] == {"cost": round(3 * REQUEST, 4), "documents": 3}
     # Nothing about costs left in the data folder but the .gitignore: the run's copy went once it was uploaded.
@@ -672,3 +672,42 @@ def test_private_client_region_from_the_environment(monkeypatch):
     monkeypatch.setenv("PRIVATE_REGION", "us-east-2")
     cost_log.private_client()
     assert seen == ["auto", "us-east-2"]
+
+def test_a_run_writes_its_towns_month_in_the_networks_total(tmp_path, bucket):
+    config = with_minutes(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=3, now=FETCHED_AT)
+    total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
+    assert total["towns"] == {cost_log.town_prefix(config): round(summarize.month_cost(stored_ledger(bucket, config), MONTH), 6)}
+
+
+def test_a_total_that_cant_be_written_doesnt_stop_the_run(tmp_path, bucket, capsys):
+    config = with_minutes(tmp_path)
+    real = bucket.put_object
+
+    def no_total(**kwargs):
+        if kwargs["Key"].startswith("costs/_network/"):
+            raise ConnectionError("the bucket can't be reached")
+        return real(**kwargs)
+
+    bucket.put_object = no_total
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=1, now=FETCHED_AT)
+    assert stored_ledger(bucket, config)[MONTH]["cost"] == REQUEST
+    assert "the network's total couldn't be written" in capsys.readouterr().out
+
+
+def test_a_total_that_failed_is_tried_again_at_the_next_line(tmp_path, bucket, capsys):
+    config = with_minutes(tmp_path)
+    bucket.failing = 0
+    real, refused = bucket.put_object, []
+
+    def once(**kwargs):
+        if kwargs["Key"].startswith("costs/_network/") and not refused:
+            refused.append(1)
+            raise ConnectionError("the bucket can't be reached")
+        return real(**kwargs)
+
+    bucket.put_object = once
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=2, now=FETCHED_AT)
+    total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
+    assert total["towns"][cost_log.town_prefix(config)] == round(summarize.month_cost(stored_ledger(bucket, config), MONTH), 6)
+    assert capsys.readouterr().out.count("the network's total couldn't be written") == 1
