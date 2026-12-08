@@ -178,8 +178,8 @@ def meeting_documents(files: list[dict], boards: list[str], aliases: dict, since
         for special, part in split_day(docs):
             part = sorted(part, key=lambda d: d["file_id"])
             agendas = [d for d in part if d["kind"] == "agenda"]
-            agenda = ([d for d in agendas if not d["backup"]] or [None])[-1]
-            packet = ([d for d in agendas if d["backup"]] or [None])[-1]
+            # The newest plain agenda; without one, the newest with backup, which opens with the agenda.
+            agenda = ([d for d in agendas if not d["backup"]] or agendas or [None])[-1]
             minutes = ([d for d in part if d["kind"] == "minutes"] or [None])[-1]
             video = next((d for d in (agenda, minutes, *reversed(part)) if d and d.get("video_id")), {})
             meetings.append({
@@ -188,7 +188,6 @@ def meeting_documents(files: list[dict], boards: list[str], aliases: dict, since
                 "special": special,
                 "first_file_id": part[0]["file_id"],
                 "agenda": agenda,
-                "packet": packet,
                 "minutes": minutes,
                 # Minutes mean the meeting was held after all.
                 "cancelled": any(d["kind"] == "cancellation" for d in part) and not minutes,
@@ -203,9 +202,6 @@ def document_fields(meeting: dict) -> dict:
     if meeting["agenda"]:
         fields.update(agenda_id=f"{SOURCE}-{meeting['agenda']['file_id']}", agenda_url=meeting["agenda"]["url"],
                       documents_url=meeting["agenda"]["url"])
-    elif meeting.get("packet"):
-        # Linked, not saved: a packet is mostly scanned backup.
-        fields["documents_url"] = meeting["packet"]["url"]
     if meeting["minutes"]:
         fields.update(minutes_id=f"{SOURCE}-{meeting['minutes']['file_id']}", minutes_url=meeting["minutes"]["url"])
     if meeting["cancelled"]:

@@ -168,11 +168,10 @@ def test_documents_make_meetings_from_the_start_date():
     meetings = found()
     assert all(day >= "2026-01-01" for _, day, _ in meetings)
     assert not any(m["body"] not in BOARDS for m in meetings.values())
-    # The newest plain agenda is the agenda; one with backup is never the agenda.
+    # The newest plain agenda is the agenda, over one with backup; with no plain agenda, the one with backup is.
     assert meetings["Town Council", "2026-09-22", False]["agenda"]["file_id"] == 12184
     assert meetings["Town Council", "2026-07-14", False]["agenda"]["file_id"] == 12087
-    may = meetings["Town Council", "2026-05-12", False]
-    assert may["agenda"] is None and may["packet"]["file_id"] == 11974
+    assert meetings["Town Council", "2026-05-12", False]["agenda"]["file_id"] == 11974
     assert meetings["Town Council", "2026-09-22", False]["minutes"]["file_id"] == 12188
     # Corrected minutes replace the first ones; the text amendments aren't documents of the meeting.
     zoning = meetings["Planning & Zoning Commission", "2026-08-10", False]
@@ -253,17 +252,20 @@ def test_event_page_location():
 
 # ---- Collected ------------------------------------------------------------------------------
 
-def test_one_request_per_listing_and_only_upcoming_agendas(wallingford, tmp_path):
+def test_one_request_per_listing_and_agendas_not_saved_yet(wallingford, tmp_path):
     client = FakeTownSite()
     status = fetch_meetings.run(wallingford, client, tmp_path, now=NOW)
     assert not status["errors"] and not status["failed_calendars"], status
     listings = [u for u in client.urls if u == DOCUMENTS_URL or u.startswith(CALENDAR_URL)]
     assert listings == [f"{CALENDAR_URL}2026/October/", f"{CALENDAR_URL}2026/November/", DOCUMENTS_URL]
     downloads = sorted(u.rsplit("/", 1)[-1] for u in client.urls if "DownloadFile" in u or u.endswith(".pdf"))
-    # Upcoming meetings' agendas only: the trail committee's and the Public Utilities Commission's from the
-    # documents page, the Library Board's (no folder there) from the calendar. Nothing before the start date.
-    assert downloads == ["DownloadFile.aspx?FileID=12190", "DownloadFile.aspx?FileID=12194",
-                         "Wallingford_Public_Library_Special_Meeting_Agenda_October_5__2026.pdf"]
+    # Upcoming meetings' agendas: the trail committee's and the Public Utilities Commission's from the
+    # documents page, the Library Board's (no folder there) from the calendar. And the agendas of past
+    # meetings in the last PAST_LINK_DAYS, never saved while they were upcoming. Nothing older.
+    upcoming = ["DownloadFile.aspx?FileID=12190", "DownloadFile.aspx?FileID=12194",
+                "Wallingford_Public_Library_Special_Meeting_Agenda_October_5__2026.pdf"]
+    past = [f"DownloadFile.aspx?FileID={n}" for n in (12087, 12117, 12118, 12139, 12145, 12146, 12173, 12179, 12184)]
+    assert downloads == sorted(upcoming + past)
     store = load_store(tmp_path)
     assert all(m["date"] >= "2026-01-01" for m in store.values())
     assert not any(m["body"] in ("SCRCOG Board & Executive Committee", "Wallingford Celebrates America 250")
@@ -298,12 +300,26 @@ def test_meetings_known_only_from_their_documents(wallingford, tmp_path):
     assert council["id"] == "filelist-file-12176" and council["slug"] == "2026-09-22-town-council"
     assert council["title"] == "Town Council Meeting" and council["source_url"] == DOCUMENTS_URL
     assert council["documents_url"] == f"{DOCUMENTS_URL}DownloadFile.aspx?FileID=12184"
-    assert council["minutes_id"] == "filelist-12188" and not council.get("agendas")  # past: linked, not saved
+    assert council["minutes_id"] == "filelist-12188"
+    assert [a["id"] for a in council["agendas"]] == ["filelist-12184"]  # past, saved once (PAST_LINK_DAYS)
     january = [m for m in store.values() if m["body"] == "Town Council" and m["date"] == "2026-01-27"]
     assert sorted(m["title"] for m in january) == ["Town Council Meeting", "Town Council Special Meeting"]
     assert next(m for m in january if not m["special"])["video_id"] == "IFXv8q-ipoM"
     cancelled = next(m for m in store.values() if m["body"] == "Town Council" and m["date"] == "2026-08-11")
     assert cancelled["status"] == "cancelled"
+
+
+def test_a_past_meeting_whose_only_agenda_has_backup(wallingford, tmp_path):
+    # The Town Council posts one file, its agenda with backup, for most meetings: saved as the agenda, once.
+    backup = with_files("Town Council", file_link(12151, "Agenda and Backup of Regular Meeting - September 8, 2026"))
+    client = FakeTownSite(backup)
+    fetch_meetings.run(wallingford, client, tmp_path, now=NOW)
+    council = next(m for m in load_store(tmp_path).values() if m["body"] == "Town Council" and m["date"] == "2026-09-08")
+    assert [a["id"] for a in council["agendas"]] == ["filelist-12151"]
+    assert council["documents_url"] == council["agenda_url"] == f"{DOCUMENTS_URL}DownloadFile.aspx?FileID=12151"
+    again = FakeTownSite(backup)
+    fetch_meetings.run(wallingford, again, tmp_path, now=NOW.replace(day=2))
+    assert not [u for u in again.urls if "DownloadFile" in u]
 
 
 def test_an_amended_agenda_is_a_new_version(wallingford, tmp_path):
@@ -377,8 +393,8 @@ def test_boards_must_be_listed(wallingford, tmp_path):
         fetch_meetings.run(wallingford, FakeTownSite(), tmp_path, now=NOW)
 
 
-def test_a_packet_is_linked_not_saved():
-    # A meeting whose only agenda has backup links to it, with nothing to download.
+def test_an_agenda_with_backup_is_saved_without_a_plain_one():
+    # A meeting whose only agenda has backup (as the Town Council posts most of its agendas) saves that one.
     fields = filelist.document_fields(found()["Town Council", "2026-05-12", False])
-    assert "agenda_id" not in fields and "agenda_url" not in fields
-    assert fields["documents_url"].endswith("FileID=11974")
+    assert fields["agenda_id"] == "filelist-11974"
+    assert fields["agenda_url"].endswith("FileID=11974") and fields["documents_url"] == fields["agenda_url"]

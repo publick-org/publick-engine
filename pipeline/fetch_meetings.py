@@ -938,7 +938,15 @@ def file_list_calendar(config: dict) -> Calendar:
         if documents:
             fetch_agenda(client, meeting, meeting, storage, stamp)
 
-    return Calendar("town website", events, lambda m: m.get("source") == filelist.SOURCE, details)
+    def past_agenda(client, meeting, storage, stamp):
+        # A past meeting's agenda that wasn't saved while the meeting was upcoming, once (PAST_LINK_DAYS).
+        fetch_agenda(client, meeting, meeting, storage, stamp)
+
+    def no_agenda(meeting, store):
+        return bool(meeting.get("agenda_id")) and not meeting.get("agendas")
+
+    return Calendar("town website", events, lambda m: m.get("source") == filelist.SOURCE, details,
+                    past_link=past_agenda if documents else None, past_wants=no_agenda)
 
 
 def adopt_dated(store: dict, meeting: dict) -> None:
