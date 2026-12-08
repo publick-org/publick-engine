@@ -87,7 +87,8 @@ def test_a_check_is_recorded_with_since_and_kept_while_it_lasts(tmp_path):
     rhythms.record_checks(tmp_path, [step(met=[URL])], FIRST)
     entry = rhythms.load_checks(tmp_path)[STEP]
     assert entry["browser_check"] == {"since": FIRST, "checked_at": FIRST, "hosts": ["www.district.example"],
-                                      "checked": {"www.district.example": FIRST}, "urls": [URL]}
+                                      "checked": {"www.district.example": FIRST}, "runs": {"www.district.example": 1},
+                                      "urls": [URL]}
     # Its own kind: not counted as a failed check.
     assert entry["failures"] == 0 and entry["last_failed"] == FIRST
     # A run that held it back doesn't move checked_at; one that asked again does. since stays.
@@ -123,6 +124,33 @@ def test_a_host_that_also_answered_normally_is_not_held(tmp_path):
     assert browser_checks.hold(rhythms.load_checks(tmp_path), datetime.fromisoformat(FIRST)) == {}
 
 
+def test_a_one_off_challenge_is_never_held_and_is_cleared_when_the_site_answers(tmp_path):
+    """Cloudflare challenges now and then on sites that don't screen: one run's challenge is recorded and reported,
+    but the next run asks as usual, and the site answering clears it."""
+    rhythms.record_checks(tmp_path, [step(met=[URL])], FIRST)
+    checks = rhythms.load_checks(tmp_path)
+    assert checks[STEP]["browser_check"]["runs"] == {"www.district.example": 1}
+    assert browser_checks.hold(checks, datetime.fromisoformat(FIRST) + timedelta(hours=1)) == {}
+    assert browser_checks.annotate([ROW], {"finalsite_meetings": {}}, checks) == [ROW]
+    rhythms.record_checks(tmp_path, [step(ok=True)], "2026-12-02T06:00:00+00:00")
+    assert "browser_check" not in rhythms.load_checks(tmp_path)[STEP]
+
+
+def test_two_runs_refused_in_a_row_start_the_hold(tmp_path):
+    rhythms.record_checks(tmp_path, [step(met=[URL])], FIRST)
+    rhythms.record_checks(tmp_path, [step(met=[URL])], "2026-12-02T06:00:00+00:00")
+    checks = rhythms.load_checks(tmp_path)
+    assert checks[STEP]["browser_check"]["since"] == FIRST
+    held = browser_checks.hold(checks, datetime.fromisoformat("2026-12-02T07:00:00+00:00"))
+    assert list(held) == ["www.district.example"] and held["www.district.example"]["since"] == FIRST
+    assert browser_checks.annotate([ROW], {"finalsite_meetings": {}}, checks)[0]["browser_check"]["since"] == FIRST
+
+
+def test_every_step_named_for_its_file_is_an_update_step():
+    """A step renamed in pipeline/update.py would otherwise lose its row silently."""
+    assert set(browser_checks.STEP_FILES) <= {s.name for s in update.SOURCES}
+
+
 def test_a_step_first_held_takes_the_hold_dates_not_its_own():
     """Two steps on one host: the second, held the day after the first met the check, keeps the first's dates,
     so the host is still asked again a week after it was asked."""
@@ -145,7 +173,8 @@ def test_each_host_keeps_its_own_week():
 
 def test_a_host_is_held_for_about_a_week_after_it_was_last_asked():
     checks = {STEP: {"failures": 0, "browser_check": {"since": FIRST, "checked_at": FIRST,
-                                                      "hosts": ["www.district.example"], "urls": [URL]}},
+                                                      "hosts": ["www.district.example"], "urls": [URL],
+                                                      "runs": {"www.district.example": 2}}},
               "Fetch meetings": {"failures": 0}}
     first = datetime.fromisoformat(FIRST)
     spread = browser_checks.spread("essex", "www.district.example")
@@ -207,6 +236,16 @@ def test_the_update_records_a_check_and_holds_its_host_until_the_weekly_check(st
     assert found["hosts"] == ["www.district.example"]
 
     assert ran["error_kind"] == "browser_check" and ran["error_status"] == 403
+    # Refused once: no hold, nothing said on the site yet.
+    assert browser_checks.hold(rhythms.load_checks(data), first + timedelta(hours=1), "gloucester") == {}
+    assert not browser_checks.screening(found)
+
+    # The next run asks as usual, and is refused again: now it's held.
+    update.run("gloucester", "meetings", config=config, data_dir=data,
+               now=datetime.fromisoformat(found["checked_at"]) + timedelta(minutes=1))
+    assert json.loads(steps.read_text()) == {}
+    found = rhythms.load_checks(data)[DRIVE]["browser_check"]
+    assert found["runs"] == {"www.district.example": 2} and browser_checks.screening(found)
 
     # The next day: given the hold, so the reader doesn't ask. Still a browser check, for the daily alert.
     result = update.run("gloucester", "meetings", config=config, data_dir=data,
@@ -228,7 +267,8 @@ def test_the_update_records_a_check_and_holds_its_host_until_the_weekly_check(st
 
 # ---- What the site says -----------------------------------------------------------------
 
-FOUND = {"since": FIRST, "checked_at": "2026-12-08T06:00:00+00:00", "hosts": ["www.district.example"], "urls": [URL]}
+FOUND = {"since": FIRST, "checked_at": "2026-12-08T06:00:00+00:00", "hosts": ["www.district.example"],
+         "runs": {"www.district.example": 2}, "urls": [URL]}
 ROW = {"label": "School board meetings", "file": "meetings/finalsite_status.json", "updated_at": "2026-11-30T06:00:00+00:00",
        "max_days": 2, "stale": True}
 
