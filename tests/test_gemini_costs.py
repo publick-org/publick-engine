@@ -44,6 +44,7 @@ def logged(store, month=MONTH):
 @pytest.fixture
 def key(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("PUBLICK_NETWORK_DIR", raising=False)
     for name in cost_log.PRIVATE_KEYS:
         monkeypatch.delenv(name, raising=False)
 
@@ -169,13 +170,26 @@ def test_once_the_days_requests_are_used_up_the_run_asks_nothing_more(tmp_path, 
     assert len(post.calls) == 1 and reads == []
 
 
-def test_a_town_of_a_network_without_the_private_store_is_told_its_count_is_its_own(tmp_path, key, monkeypatch):
-    monkeypatch.setenv("PUBLICK_NETWORK_DIR", str(tmp_path))
+@pytest.mark.parametrize("by", ["env", "folder"])
+def test_a_network_town_without_the_private_store_writes_no_costs_to_its_folder(tmp_path, key, monkeypatch, by):
+    # Its data folder is committed to the network's repository: nothing about what was spent goes there.
+    monkeypatch.delenv("PUBLICK_NETWORK_DIR", raising=False)
+    if by == "env":
+        monkeypatch.setenv("PUBLICK_NETWORK_DIR", str(tmp_path))
+        data = tmp_path / "data"
+    else:
+        data = tmp_path / "network" / "towns" / "lowell-ma" / "data"
     warned = []
-    meter = youtube.Meter(town(gemini_daily_requests=5), tmp_path, NOW, warn=warned.append)
-    youtube.transcript(None, SOURCE, video(seconds=600), post=FakeHTTP((200, answer("[0:00:05] One.", "a"))),
-                       meter=meter, today=NOW.date())
-    assert len(warned) == 1 and "this town alone" in warned[0]
+    meter = youtube.Meter(town(gemini_daily_requests=5), data, NOW, warn=warned.append)
+    post = FakeHTTP((200, answer("[0:00:05] One.", "a")))
+    assert youtube.transcript(None, SOURCE, video(seconds=600), post=post, meter=meter, today=NOW.date())
+    meter.close()
+    assert len(post.calls) == 1
+    assert not (data / cost_log.LEDGER).exists() and cost_log.LocalStore(data).months() == []
+    # Only the day's count, in data/costs/, which keeps itself out of git.
+    written = sorted(str(f.relative_to(data)) for f in data.rglob("*") if f.is_file())
+    assert written == ["costs/.gitignore", f"costs/_network/requests/gemini/{datetime.now(ZoneInfo(gemini.QUOTA_ZONE)).date()}.json"]
+    assert any("aren't written to the cost log" in w for w in warned) and any("this town alone" in w for w in warned)
 
 
 def test_only_the_networks_defaults_set_its_daily_limit(tmp_path):

@@ -54,7 +54,9 @@ theirs with one key, whose requests a day are limited (Meter):
   million tokens of input (the video's frames and sound, and the prompt) and
   of output (the transcript, and the model's thoughts); a model with no
   price there is logged with its tokens, at no cost. It counts in the
-  month's recording_cost.
+  month's recording_cost. A town of a network without the private store
+  logs none of them: its data folder is committed to the network's
+  repository, and the costs never go there (Meter.open()).
 - [recordings] gemini_daily_requests, if set, is how many requests the
   network's runs may send Gemini in a day (its day, from midnight Pacific
   time), counted across every town at once (cost_log.DailyRequests). A
@@ -100,7 +102,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from pipeline import cost_log, gemini, recordings
-from pipeline.config import NETWORK_ENV
+from pipeline.config import network_dir
 from pipeline.http import FetchError
 
 PLATFORM = "youtube"
@@ -290,13 +292,21 @@ class Meter:
         self.prices = settings.get("gemini_prices") or {}
         self.store, self.sleep, self.log, self.unpriced = store, sleep, None, set()
         self.stopped: str | None = None
-        self.local_said = False
+        self.local_said = self.unlogged = False
 
     def open(self):
-        if self.log is None:
+        """The town's cost log, opened the first time; None for a town of a network without the private store,
+        whose costs are never written to its data folder: that folder is committed to the network's repository,
+        and the ledger, data/summary-costs.json, would be with it. Its requests are counted, not logged."""
+        if self.log is None and not self.unlogged:
             from pipeline import summarize
 
             self.store = self.store or cost_log.open_store(self.config, self.data_dir)
+            if not self.store.private and network_dir(self.data_dir.parent):
+                self.unlogged = True
+                self.warn("::warning::Gemini's requests aren't written to the cost log: the town is part of a "
+                          "network and the private store's keys aren't set")
+                return None
             settings = summarize.summary_settings(self.config) if "summaries" in self.config else {}
             self.log = summarize.open_log(self.data_dir, settings, self.now, self.config, self.store)
         return self.log
@@ -310,7 +320,7 @@ class Meter:
             self.open()
             if self.limit is None:
                 return
-            if not self.store.private and os.environ.get(NETWORK_ENV) and not self.local_said:
+            if not self.store.private and network_dir(self.data_dir.parent) and not self.local_said:
                 # Said once: a town of a network without the private store counts its own requests alone.
                 self.local_said = True
                 self.warn("::warning::[recordings] gemini_daily_requests is counted for this town alone: "
@@ -341,7 +351,9 @@ class Meter:
         rid = interaction.get("id")
         key = f"gemini:{rid}" if isinstance(rid, str) and rid else cost_log.request_key(None)
         try:
-            self.open().add("recording", key, cost, doc=recording, model=model, usage=usage)
+            log = self.open()
+            if log is not None:
+                log.add("recording", key, cost, doc=recording, model=model, usage=usage)
         except (cost_log.StoreError, OSError, ValueError) as e:
             # The transcript goes on; the next request isn't sent (gate()).
             self.stopped = f"Gemini: a request couldn't be written to the cost log ({type(e).__name__})"
