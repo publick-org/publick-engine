@@ -40,6 +40,7 @@
 <ul class="link-row">
   <li><a href="/meetings/past/">{{ _("All past meetings") }}</a></li>
   {% if meeting_links.documents %}<li><a href="/meetings/decisions/">{{ _("Decisions") }}</a></li>{% endif %}
+  {% if meeting_links.documents and config.get("summaries", {}).get("model") %}<li><a href="/meetings/reporters/">{{ _("For reporters") }}</a></li>{% endif %}
 </ul>
 <p>{% trans url=calendar_url %}<a href="{{ url }}">Meetings calendar</a> (.ics): add its address to your calendar app to follow every board's meetings.{% endtrans %}</p>
 {# Where the meetings come from: each of the town's sources, in a sentence of its own. #}
