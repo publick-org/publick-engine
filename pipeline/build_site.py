@@ -38,6 +38,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_S
 from pipeline.documents import open_documents
 from pipeline import absences
 from pipeline import bucket_data
+from pipeline import home_happened
 from pipeline import freshness
 from pipeline import changes
 from pipeline import glossary
@@ -1450,10 +1451,8 @@ def home_meetings(this_week: list[dict], main: list[str]) -> dict:
     a public hearing), then the soonest of the rest; shown in date order. The rest are one line
     each, a tap away, with a cancelled meeting last (it never takes a place in full); one left
     over isn't worth a tap, so it's shown with the others."""
-    main_words = {words(b) for b in main}
     live = [m for m in this_week if m["status"] != "cancelled"]
-    rank = lambda m: (0 if words(m["body_en"]) in main_words else 1 if m["preview"] or m["public_hearing"] else 2)
-    chosen = {id(m) for m in sorted(live, key=rank)[:HOME_FULL]}
+    chosen = {id(m) for m in sorted(live, key=lambda m: home_happened.lead_rank(m, main))[:HOME_FULL]}
     full = [m for m in this_week if id(m) in chosen]
     more = [m for m in live if id(m) not in chosen] + [m for m in this_week if m["status"] == "cancelled"]
     return {"count": len(this_week), "full": full, "more": more, "hidden": len(more) > 1}
@@ -2131,6 +2130,10 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     meetings["home"] = home_meetings(meetings["this_week"], main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())
+    # "What happened": the meetings held lately with a summary from their minutes or recording, and the others
+    # (after annotate: whether a meeting's minutes are still to come is its minutes_gap).
+    meetings["happened"] = home_happened.what_happened(meetings["past"], built_at.date(), main,
+                                                       minutes=bool(meeting_links(config)["documents"]))
     meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at)
     return meetings
 
@@ -2207,6 +2210,8 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["without_outcome_verb"] = without_outcome_verb
     env.globals["main_and_routine"] = main_and_routine
     env.globals["key_decisions"] = key_decisions
+    # A list in a sentence ("a, b, and c") of items that may be markup, such as links (home_happened.html).
+    env.globals["list_text"] = lambda items: home_happened.list_markup(items, list_text)
     env.globals["place_taken"] = place_taken
     env.globals["meeting_name"] = digest.meeting_name
     env.globals["short_place"] = digest.short_place
