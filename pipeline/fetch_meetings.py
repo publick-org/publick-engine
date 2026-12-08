@@ -21,7 +21,8 @@ and one documents page for every board's agendas and minutes
 ([meetings.file_list], which also saves agendas and lists minutes), and a
 school district's calendar feed ([ical_meetings]: its board's meetings, as
 the district's own, without documents), and a page listing a board's dates
-for the year ([schedule_meetings]). A town can
+for the year ([schedule_meetings]), and a Town Meeting the town's calendars
+don't list, from its recording ([recording_meetings], pipeline/recording_meetings.py). A town can
 have several; Manchester's aldermanic meetings are on CivicClerk and its other
 boards on the city calendar, and Malden lists its meetings on its calendar and
 posts their agendas in its Agenda Center. A meeting listed in more than one
@@ -49,7 +50,8 @@ from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
 
-from pipeline import agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, primegov, schedule, wordfile
+from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, primegov,
+                      recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
@@ -969,6 +971,15 @@ def schedule_calendar(config: dict) -> Calendar:
     return Calendar(f"{settings['source_name']} schedule", events, lambda m: m.get("source") == schedule.SOURCE)
 
 
+def recording_calendar(config: dict, data_dir: Path) -> Calendar:
+    """Town Meeting's sessions the town's calendars don't list, made from their recordings
+    ([recording_meetings], pipeline/recording_meetings.py): read from data/meetings/recordings.json, no request."""
+    def events(client, today, store):
+        return recording_meetings.meetings(data_dir, config[recording_meetings.TABLE])
+
+    return Calendar("Town Meeting recordings", events, lambda m: m.get("source") == recording_meetings.SOURCE)
+
+
 def calendars(config: dict) -> list[Calendar]:
     """The town's meeting calendars, by the tables in [meetings]."""
     source = config["meetings"]
@@ -1018,7 +1029,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     new_count = 0
     # Each board's name as first recorded, so one listed in two places is one board.
     known = identity.known_boards(store, config["town"]["name"])
-    for calendar in calendars(config):
+    # Meetings made from recordings are read with the calendars, but don't count toward when the meetings were
+    # last checked (status): a recording comes days after its meeting.
+    made = [recording_calendar(config, data_dir)] if recording_meetings.TABLE in config else []
+    for calendar in calendars(config) + made:
         try:
             events = calendar.events(client, today, store)
         except Exception as e:  # a page it can't read, or can't parse: the other calendars still count

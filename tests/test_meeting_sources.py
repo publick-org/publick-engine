@@ -39,7 +39,7 @@ def test_the_update_runs_one_step_per_reader_in_order():
 def test_the_orders_follow_the_list():
     documents = [s.source for s in meeting_sources.SOURCES if s.documents]
     assert list(absences.SCHOOL_SOURCES) == documents
-    assert set(absences.NO_DOCUMENTS) == {"ical", "schedule"}
+    assert set(absences.NO_DOCUMENTS) == {"ical", "schedule", "recording"}
     # The board's own sources rank above the city's, and sources that only date a meeting below both.
     order = listings.LISTING_ORDER
     assert list(order[-len(documents):]) == documents

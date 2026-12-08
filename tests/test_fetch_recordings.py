@@ -550,6 +550,76 @@ def test_two_boards_named_equally_are_left_unmatched():
     assert recordings.board_from_listings("Planning Board and Commission 10/27/2026", "2026-10-27", meetings) is None
 
 
+def gloucester_committees(day):
+    return listed_meetings(("a", "City Council", day), ("b", "City Council Budget & Finance Committee", day),
+                           ("c", "City Council Ordinances & Administration Committee", day),
+                           ("d", "City Council Planning & Development Committee", day), ("e", "Planning Board", day),
+                           ("f", "Historical Commission", day))
+
+
+@pytest.mark.parametrize("title,board", [
+    # 1623 Studios' titles of the City Council's committees: no "Committee", and a plural.
+    ("Gloucester Budget & Finance Meeting | March 19, 2026", "City Council Budget & Finance Committee"),
+    ("Gloucester Special Budget & Finance Meeting | March 19, 2026", "City Council Budget & Finance Committee"),
+    ("Gloucester Planning & Development Meeting | March 19, 2026", "City Council Planning & Development Committee"),
+    ("Gloucester Ordinances and Administrations Meeting | March 19, 2026",
+     "City Council Ordinances & Administration Committee"),
+    ("Gloucester Ordinance & Administration Meeting | March 19, 2026",
+     "City Council Ordinances & Administration Committee"),
+    # The boards named in full, as before.
+    ("Gloucester Planning Board Meeting | March 19, 2026", "Planning Board"),
+    ("Gloucester City Council Meeting | March 19, 2026", "City Council"),
+    # A title that says more than a board's name without its kind names no board: not "Planning" for the
+    # Planning & Development Committee, nor a lecture for the Historical Commission.
+    ("Gloucester Planning Meeting | March 19, 2026", "Planning Board"),
+    ("Gloucester Historical Society Lecture | March 19, 2026", None),
+    ("Gloucester Budget Meeting | March 19, 2026", None),
+    # A title naming a kind of body is matched by full names only.
+    ("Gloucester Board of Finance Meeting | March 19, 2026", None),
+])
+def test_a_committee_titled_without_its_kind(title, board):
+    assert recordings.board_from_listings(title, "2026-03-19", gloucester_committees("2026-03-19"), "Gloucester") == board
+
+
+def test_a_planning_board_title_never_matches_a_planning_committee():
+    meetings = listed_meetings(("a", "City Council Planning & Development Committee", "2026-03-19"))
+    for title in ("Gloucester Planning Board Meeting | March 19, 2026", "Gloucester Planning Meeting | March 19, 2026",
+                  "Gloucester Development Meeting | March 19, 2026"):
+        assert recordings.board_from_listings(title, "2026-03-19", meetings, "Gloucester") is None, title
+
+
+def test_two_boards_named_equally_without_their_kind_are_left_unmatched():
+    meetings = listed_meetings(("a", "Finance Committee", "2026-10-27"), ("b", "Finance Commission", "2026-10-27"))
+    assert recordings.board_from_listings("Finance Meeting 10/27/2026", "2026-10-27", meetings) is None
+    del meetings["b"]
+    assert recordings.board_from_listings("Finance Meeting 10/27/2026", "2026-10-27", meetings) == "Finance Committee"
+
+
+def test_town_meeting_by_its_session():
+    meetings = listed_meetings(("a", "Town Meeting", "2026-11-16"), ("b", "Select Board", "2026-11-16"))
+    for title in ("Manchester-By-The-Sea Special Fall Town Meeting | November 16, 2026",
+                  "Manchester-by-the-Sea Annual Spring Town Meeting 11/16/2026", "November 16, 2026 Special Town Meeting"):
+        assert recordings.board_from_listings(title, "2026-11-16", meetings, "Manchester-by-the-Sea") == \
+            "Town Meeting", title
+    assert recordings.board_from_listings("Rockport Fall Town Meeting | November 16, 2026", "2026-11-16", meetings,
+                                          "Manchester-by-the-Sea") is None
+
+
+@pytest.mark.parametrize("title,named", [
+    ("Essex Fall Town Meeting | November 16, 2026", True),
+    ("🚨LIVE🚨 - Essex Fall Town Meeting (Monday, Nov 16, 2026)", True),
+    ("Town of Essex Annual Spring Town Meeting 5/4/2026", True),
+    ("Essex Special Town Meeting", True),
+    # Another town's, on a station that carries several; an event about it; another kind of body.
+    ("Rockport Fall Town Meeting | September 14, 2026", False),
+    ("Essex Town Meeting Public Forum | April 7, 2026", False),
+    ("Essex Town Meeting Warrant Committee | April 7, 2026", False),
+    ("Essex Board of Selectmen Meeting | November 2, 2026", False),
+])
+def test_a_title_naming_the_towns_town_meeting(title, named):
+    assert recordings.town_meeting_title(title, "Essex") is named
+
+
 def test_a_source_reading_listed_boards_matches_each_recording_by_title(config, data_dir, monkeypatch):
     def item(id_, title, date):
         return {**found(id_, recordings.LISTED, date), "title": title}

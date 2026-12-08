@@ -172,3 +172,36 @@ def test_after_the_minutes_what_they_contradict_isnt_shown(built, monkeypatch):
     m = next(x for x in meetings if x["id"] == after["id"])
     raw = summarize.cached(BUILT["data"], m["transcript_doc"]["sha256"], "recording", current=False)
     assert raw["discussion"] and m["recording_summary"]["discussion"] == raw["discussion"][1:]
+
+
+def test_a_town_meeting_made_from_its_recording(config, data_dir, tmp_path, monkeypatch):
+    """A meeting the town's calendars don't list, made from its recording ([recording_meetings]): its page says it's
+    known from the recording, and gives no place or time, which a recording doesn't."""
+    data = tmp_path / "data"
+    shutil.copytree(data_dir, data)
+    store = json.loads((data / "meetings" / "meetings.json").read_text())
+    made = "recording-town-meeting-2026-09-28"
+    store[made] = {"id": made, "source": "recording", "source_url": "https://www.youtube.com/watch?v=tm0928",
+                   "source_name": "1623 Studios", "date": "2026-09-28", "start_time": None, "end_time": None,
+                   "body": "Town Meeting", "title": "Town Meeting", "posted_title": "Gloucester Fall Town Meeting",
+                   "status": "scheduled", "special": False, "listed": True, "slug": "2026-09-28-town-meeting",
+                   "first_seen": "2026-09-30T06:00:00-04:00", "last_seen": "2026-09-30T06:00:00-04:00",
+                   "history": [], "agendas": [], "minutes": []}
+    (data / "meetings" / "meetings.json").write_text(json.dumps(store))
+    recordings.save(data, {"youtube-tm0928": {
+        "id": "youtube-tm0928", "platform": "youtube", "board": "Town Meeting", "date": "2026-09-28", "meeting": made,
+        "title": "Gloucester Fall Town Meeting | September 28, 2026", "url": "https://www.youtube.com/watch?v=tm0928",
+        "seconds": 6400, "found_at": "2026-09-29T06:00:00-04:00", "source": 0, "makes_meeting": True}})
+    town = copy.deepcopy(config)
+    town["recording_meetings"] = {"source_name": "1623 Studios", "page_url": "https://www.youtube.com/@1623Studios"}
+    monkeypatch.setattr(build_site, "load_config", lambda slug: town)
+    out = tmp_path / "site"
+    build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
+    page = (out / "meetings" / "2026-09-28-town-meeting" / "index.html").read_text()
+    about = section(page, '<h2 id="about">', "</div>")
+    assert 'This meeting is known from <a href="https://www.youtube.com/watch?v=tm0928"' in about
+    assert "its recording<" in about and "posted by 1623 Studios. It isn't listed on the city's calendars." in about
+    assert "Not listed on the video channel" not in page and "<dt>Where</dt>" not in page
+    assert "This meeting on the City of Gloucester calendar" not in page
+    links = section(page, '<p class="doc-links">', "</p>")
+    assert 'href="https://www.youtube.com/watch?v=tm0928"' in links

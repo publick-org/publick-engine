@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "macros.html" import meeting_flags, describe_change, ai_credit, full_text, cite, decision_groups, report_button, share_link %}
 {% from "search_text.html" import when_where %}
+{% from "recording_meeting.html" import known_from_recording %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
 {% set m = meeting %}
 {# A meeting's name: its board's, and the kind of meeting where its listing says (pipeline/meeting_names.py). #}
@@ -179,9 +180,9 @@
 {# Notes on how the page's summaries were made, what isn't shown, and where its documents are saved: gathered as the
    page is written, and said once, under "About this page". #}
 {% set about = namespace(notes=[]) %}
-{# Meetings known only from their documents, or from a school district's website, not from the city calendar. #}
+{# Meetings known only from their documents, from a school district's website, or from their recording, not from the city calendar. #}
 {% set district = m.source in ("drive", "finalsite", "page", "sharpschool", "diligent", "boardbook", "opengov", "ical", "schedule") %}
-{% set documents_only = m.source in ("archive", "laserfiche") or district %}
+{% set documents_only = m.source in ("archive", "laserfiche", "recording") or district %}
 <nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
   <ol>
     <li><a href="/meetings/">{{ _("Meetings") }}</a></li>
@@ -628,6 +629,8 @@
 {% elif m.source == "boardbook" %}
 {# Translators: %(name)s is a school district, such as "Bristol Public Schools". #}
 <p>{% trans url=m.source_url, name=m.source_name %}<a href="{{ url }}">This meeting on the {{ name }} meeting portal</a> (BoardBook).{% endtrans %} {{ recorded }}</p>
+{% elif m.source == "recording" %}
+{{ known_from_recording(m, recorded) }}
 {% elif district %}
 <p>{% trans url=m.source_url, name=m.source_name, town=town.name %}This meeting is known from the <a href="{{ url }}">{{ name }} website</a>. It was not found on the City of {{ town }} calendar.{% endtrans %} {{ recorded }}</p>
 {% elif m.source == "agendacenter" %}

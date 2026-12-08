@@ -92,6 +92,8 @@ SOURCES = (
     # Read by pipeline/fetch_meetings.py, with the city's listings: they only date a meeting.
     MeetingSource("ical", N_("school district's website"), checker="pipeline.ical", documents=False),
     MeetingSource("schedule", N_("published schedule"), checker="pipeline.schedule", documents=False, page_key="url"),
+    # A Town Meeting the town's calendars don't list, made from its recording (pipeline/recordings.py).
+    MeetingSource("recording", N_("video channel"), checker="pipeline.recording_meetings", documents=False),
 )
 
 BY_SOURCE = {s.source: s for s in SOURCES}
