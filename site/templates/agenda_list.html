@@ -18,10 +18,10 @@
   {%- else %}{% trans count=r.consent | length %}Consent agenda: {{ count }} item, voted on together{% pluralize %}Consent agenda: {{ count }} items, voted on together{% endtrans %}{% endif %}</summary>
   {% if not term %}<p>{{ _("The board votes on a consent agenda's items together, in one motion. Any member can ask to take one up on its own.") }}</p>{% endif %}
   <ul{{ english_attr(m.preview) }}>
-    {% for item in r.consent %}<li>{{ gloss(item, english) }}</li>{% endfor %}
+    {% for item in r.consent %}<li>{{ gloss(continued_from(item, m), english) }}</li>{% endfor %}
   </ul>
 </details></li>
-{%- else %}<li>{{ gloss(r.item, english) }}</li>{% endif %}
+{%- else %}<li>{{ gloss(continued_from(r.item, m), english) }}</li>{% endif %}
 {%- endmacro %}
 {% set in_view = rows | length if folded or rows | length <= 10 else 8 %}
 <ul{{ english_attr(m.preview) }}>

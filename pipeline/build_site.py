@@ -42,6 +42,7 @@ from pipeline import home_happened
 from pipeline import freshness
 from pipeline import changes
 from pipeline import consent
+from pipeline import continued
 from pipeline import glossary
 from pipeline import hearings
 from pipeline import common_strings
@@ -2027,6 +2028,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
         copy_static(config, out_dir, town_static)
     env = page_environment(config, lang, state, out_static, data_dir, built_at,
                            english_config.get("meetings", {}).get("governing_body", "City Council"))
+    # An agenda item's "continued from" date, linked to the board's meeting that day (pipeline/continued.py).
+    env.globals["continued_from"] = continued.linker(meetings["all"])
 
     sections = config["sections"]
     permits_path = data_dir / "permits" / "permits.json"
