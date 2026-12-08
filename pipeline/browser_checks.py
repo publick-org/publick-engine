@@ -79,8 +79,21 @@ def hosts(urls: list[str]) -> list[str]:
 
 
 def record(entry: dict, step: dict, at: str, held: dict | None = None) -> None:
-    """Update a step's checks.json entry from its result, for each kind of refusal (FIELDS: record_kind())."""
+    """Update a step's checks.json entry from its result, for each kind of refusal (FIELDS: record_kind()). A host
+    refused or held this run under one kind is dropped from the others', so one whose site changed how it refuses
+    (a block that became a browser check) is said once, as it is now."""
     held = held or {}
+    for field in FIELDS:
+        now = set(hosts([u for f in FIELDS if f != field for u in (step.get(f) or [])]))
+        found = entry.get(field)
+        if not now or not isinstance(found, dict):
+            continue
+        checked = {h: c for h, c in (found.get("checked") or {}).items() if h not in now}
+        if not checked:
+            entry.pop(field, None)
+            continue
+        found.update(checked=checked, hosts=sorted(checked), checked_at=max(checked.values()),
+                     runs={h: n for h, n in (found.get("runs") or {}).items() if h in checked})
     for field in FIELDS:
         record_kind(entry, step, at, {h: v for h, v in held.items() if v.get("kind", FIELD) == field}, field)
 
@@ -264,8 +277,8 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
     host = ", ".join(found.get("hosts", [])) or "?"
     since = since_date(config, found)
     if listings:
-        return "; ".join(listing_reason(field, host, since, name, list(r.get("boards") or []))
-                         for name, r in sorted(listings.items()))
+        return "; ".join(listing_reason(field, ", ".join(r.get("hosts") or []) or host, since, name,
+                                        list(r.get("boards") or [])) for name, r in sorted(listings.items()))
     school = school_source(step)
     if school:
         other = instead(config, step, blocked)
@@ -349,8 +362,27 @@ def refused_calendars(status: dict | None, checks: dict, step: str = "Fetch meet
     pages' note that meetings may be missing leaves them out (pipeline/absences.py calendar_behind)."""
     entry = checks.get(step) if isinstance(checks.get(step), dict) else {}
     refused = (status or {}).get("refused_calendars") or {}
-    return {name for name, r in refused.items() if isinstance(r, dict) and r.get("kind", FIELD) in FIELDS
-            and isinstance(entry.get(r.get("kind", FIELD)), dict) and screening(entry[r.get("kind", FIELD)])}
+    found = set()
+    for name, r in refused.items():
+        kind = r.get("kind", FIELD) if isinstance(r, dict) else None
+        record = entry.get(kind) if kind in FIELDS else None
+        if not isinstance(record, dict) or not screening(record):
+            continue
+        # The calendar's own hosts (an older status names none: any of the step's) refused on RUNS_TO_HOLD runs.
+        runs = record.get("runs") or {}
+        if any(isinstance(runs.get(h), int) and runs[h] >= RUNS_TO_HOLD for h in r.get("hosts") or runs):
+            found.add(name)
+    return found
+
+
+def load_checks(data_dir: Path) -> dict:
+    """The town's data/checks.json for a page to read, or nothing when it's missing or can't be read: a page's
+    notes never stop the build."""
+    try:
+        found = json.loads((Path(data_dir) / "checks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = None,
@@ -375,7 +407,11 @@ def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = 
         if own is not None:
             # A row already marked by the other kind keeps that reason too.
             before = rows[own].get("behind") if any(rows[own].get(f) for f in FIELDS) else None
-            rows[own] = {**rows[own], **mark, **({"behind": f"{before}; {mark['behind']}"} if before else {})}
+            if before and mark["behind"] not in before.split("; "):
+                mark["behind"] = f"{before}; {mark['behind']}"
+            elif before:
+                mark["behind"] = before
+            rows[own] = {**rows[own], **mark}
             continue
         file = files.get(step)
         key = (file or "", tuple(found.get("hosts", [])), mark["behind"])

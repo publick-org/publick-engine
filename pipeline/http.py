@@ -32,7 +32,7 @@ BROWSER_CHECK = re.compile(r"Just a moment(?:\.\.\.|…)|Checking your browser|c
 # A refusal by a bot manager or firewall in front of the site, in its own words rather than the site's: Akamai's
 # "Access Denied" (with its "Reference #18.…" and an errors.edgesuite.net address, written in HTML entities, so the
 # page is read unescaped), Cloudflare's "Sorry, you have been blocked" (its
-# errors 1006 to 1008 and 1020), Imperva's incident ID, Sucuri's firewall, AWS WAF's CloudFront page, an F5
+# errors 1006 to 1008 and 1020), Imperva's incident ID, Sucuri's firewall (or its header), AWS WAF's CloudFront page, an F5
 # firewall's rejected URL and Wordfence's. Unlike a browser check, there's no page for a browser to pass: the
 # network refuses the reader outright, most often for where its requests come from. Publick never works around one.
 NETWORK_BLOCK = re.compile(r"errors\.edgesuite\.net|Reference #\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+|Sorry, you have been blocked|cf-error-code\D{0,40}10(?:06|07|08|20)\b|"
@@ -92,12 +92,13 @@ def is_browser_check(response) -> bool:
 
 def is_network_block(response) -> bool:
     """Whether a response is a bot manager's or firewall's refusal instead of the page asked for (NETWORK_BLOCK): a
-    403 in its words, or from Akamai's own servers (AkamaiGHost answers for itself only when it refuses), or with
-    Sucuri's header for a block. A site's own 403 (a private page) isn't one."""
+    403 in its words, or with Sucuri's header for a block. A site's own 403 (a private page) isn't one; nor is a bare
+    403 from a CDN's server, which may be the site owner's own rule for one path (pipeline/update.py also lets a
+    host that answered the step's other requests off)."""
     if response.status_code != 403 or is_browser_check(response):
         return False
     headers = {k.lower(): v for k, v in (response.headers or {}).items()}
-    return ((headers.get("server") or "").lower().startswith("akamaighost") or "x-sucuri-block" in headers
+    return ("x-sucuri-block" in headers
             or bool(NETWORK_BLOCK.search(html.unescape((getattr(response, "text", "") or "")[:20000]))))
 
 
@@ -488,6 +489,9 @@ class PoliteClient:
                 # The host and path only: never the query, which may carry a key.
                 where = f"{parts.scheme}://{host}{parts.path}"
                 note_browser_check(where, kind=kind)
+                if lane and kind == NETWORK_BLOCK_KIND:
+                    # A refused lane all the same: no process on the machine asks it again within its cool-down.
+                    self._refuse(host, lane, response.status_code)
                 raise refusal(kind, f"{where}: {REFUSED_AS[kind]}", response.status_code)
             if response.status_code in RETRY_STATUS:
                 last_error = FetchError(f"HTTP {response.status_code}", response.status_code)

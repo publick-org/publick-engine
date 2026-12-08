@@ -36,7 +36,6 @@ def answering(monkeypatch, status=403, text=AKAMAI, headers=None):
 
 @pytest.mark.parametrize("text, headers", [
     (AKAMAI, {}),
-    ("", {"Server": "AkamaiGHost"}),
     ("<title>Attention Required! | Cloudflare</title><h1>Sorry, you have been blocked</h1>", {}),
     ('<span class="cf-error-code">1020</span> Access denied', {}),
     ("Request unsuccessful. Incapsula incident ID: 123-456", {}),
@@ -56,6 +55,8 @@ def test_a_networks_own_refusal_is_a_network_block(text, headers):
 
 @pytest.mark.parametrize("status, text, headers", [
     (403, "<h1>Forbidden</h1> You don't have permission to access this resource.", {"Server": "Apache"}),
+    # A CDN's server alone may be the site owner's own rule for a path.
+    (403, "", {"Server": "AkamaiGHost"}),
     (404, AKAMAI, {}),
     (200, AKAMAI, {}),
 ])
@@ -118,7 +119,7 @@ def blocked(monkeypatch, tmp_path):
                   f"open({str(hold_file)!r}, 'w').write(os.environ.get(http.BROWSER_CHECK_HOLD_ENV, '{{}}')); "
                   f"c = http.PoliteClient('t', delay=0); "
                   f"c.session.get = lambda url, timeout: type('R', (), {{'status_code': 403, "
-                  f"'headers': {{'Server': 'AkamaiGHost'}}, 'text': 'Access Denied'}})(); "
+                  f"'headers': {{}}, 'text': 'Access Denied https://errors.edgesuite.net/18.0'}})(); "
                   f"\ntry:\n    c.get({API!r})\nexcept http.FetchError:\n    sys.exit(1)")
         return [sys.executable, "-c", script]
 
@@ -282,3 +283,80 @@ def test_the_alert_words_a_block_as_its_own_kind():
     assert alerts.kind_text("network_block", 403) == "refused by a bot manager or network block (HTTP 403)"
     assert "network_block" in alerts.PLATFORM_KINDS and "network_block" in alerts.FAILURES
     assert alerts.kind_of({"error": "refused by a bot manager or network block (HTTP 403): x"}) == ("network_block", None)
+
+
+# ---- What the review of the change found ------------------------------------------------------
+
+def test_a_host_that_changes_how_it_refuses_is_said_once():
+    entry = {}
+    for at in (FIRST, "2026-12-07T09:00:00+00:00"):
+        browser_checks.record(entry, {"network_block": [API], "ok": False}, at)
+    assert browser_checks.screening(entry["network_block"])
+    # The site now answers with a browser check instead: the block is forgotten, the check recorded.
+    browser_checks.record(entry, {"browser_check": [API], "ok": False}, "2026-12-14T09:00:00+00:00")
+    assert "network_block" not in entry and entry["browser_check"]["runs"] == {"webapi.legistar.com": 1}
+
+
+def test_a_block_on_a_host_that_answered_the_step_is_not_its_error(monkeypatch, tmp_path):
+    def command(source, town):
+        if source.name != "Fetch meetings":
+            return [sys.executable, "-c", "pass"]
+        return [sys.executable, "-c", "from pipeline import http; "
+                f"http.note_answered('webapi.legistar.com'); http.note_browser_check({API!r}, kind='network_block')"]
+    monkeypatch.setattr(update, "command", command)
+    step = next(s for s in update.run("gloucester", "meetings")["steps"] if s["name"] == "Fetch meetings")
+    assert step["ok"] and "network_block" not in step
+
+
+def test_a_blocked_lane_is_refused_for_every_process(monkeypatch, tmp_path):
+    limiter = http.HostLimiter(tmp_path)
+    c, asked = answering(monkeypatch)
+    c.limiter, c.lanes = limiter, {"/v1/somervillema/events": http.Lane("/v1/somervillema/events", 0, 3600)}
+    with pytest.raises(http.NetworkBlock):
+        c.get(API)
+    assert limiter.refused_until("webapi.legistar.com", "/v1/somervillema/events")
+
+
+def test_two_steps_saying_the_same_thing_say_it_once():
+    rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND},
+                                                            "Fetch minutes": {"network_block": FOUND}},
+                                   {"Fetch minutes": "meetings/status.json"})
+    assert rows[0]["behind"].count("has refused automated readers") == 1
+
+
+def test_each_listing_is_named_with_its_own_host():
+    found = {**FOUND, "hosts": ["a.example", "webapi.legistar.com"],
+             "runs": {"a.example": 1, "webapi.legistar.com": 2}}
+    listings = {"Fetch meetings": {"Legistar": {"kind": "network_block", "hosts": ["webapi.legistar.com"],
+                                                "boards": ["City Council"]},
+                                   "city calendar": {"kind": "network_block", "hosts": ["a.example"], "boards": []}}}
+    rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": found}}, None, listings)
+    assert "Legistar (webapi.legistar.com) has refused" in rows[0]["behind"]
+    assert "city calendar (a.example) has refused" in rows[0]["behind"]
+    # Only the calendar whose own host refused two runs is left out of the pages' note.
+    status = {"refused_calendars": listings["Fetch meetings"]}
+    assert browser_checks.refused_calendars(status, {"Fetch meetings": {"network_block": found}}) == {"Legistar"}
+
+
+def test_a_checks_file_that_cant_be_read_stops_nothing(tmp_path):
+    (tmp_path / "checks.json").write_text("{not json")
+    assert browser_checks.load_checks(tmp_path) == {}
+
+
+def test_a_refused_calendar_names_its_host():
+    error = http.NetworkBlock(f"{API}: refused by a bot manager or network block (HTTP 403)", 403, "network_block")
+    assert fetch_meetings.refused_hosts(error) == ["webapi.legistar.com"]
+    # A record it can't read is left out of the boards, not the run's end.
+    store = {"1": {"body": "City Council", "date": None}, "2": {"body": "City Council", "date": "2026-12-01"}}
+    assert fetch_meetings.boards_listed(store, lambda m: m["id"] == "x", datetime(2026, 12, 8).date()) == []
+
+
+def test_the_new_town_helper_says_a_block_stops_it(monkeypatch, tmp_path):
+    from pipeline import new_town
+
+    def blocked(town, client):
+        raise http.NetworkBlock("https://www.town.example/: refused", 403, "network_block")
+    monkeypatch.setattr(new_town, "find_platform", blocked)
+    town = SimpleNamespace(stopped=None)
+    assert new_town.run(town, None, tmp_path, tmp_path) == 2
+    assert "refuses automated readers outright" in town.stopped

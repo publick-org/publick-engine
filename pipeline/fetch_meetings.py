@@ -1113,7 +1113,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             failed.append(calendar.name)
             note_failed_source(calendar.table or "", calendar.name, e)
             if isinstance(e, BrowserCheck):
-                refused[calendar.name] = {"kind": e.kind, "boards": boards_listed(
+                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "boards": boards_listed(
                     store, calendar.owns, today, config.get("meetings", {}).get("governing_body"))}
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a
@@ -1247,12 +1247,24 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 REFUSED_BOARDS_DAYS = 365
 
 
+def refused_hosts(error: Exception) -> list[str]:
+    """The host a refusal names (the client's message starts with the address it was refused at)."""
+    found = re.match(r"https?://([^/:\s]+)", str(error))
+    return [found.group(1).lower()] if found else []
+
+
 def boards_listed(store: dict, owns: Callable[[dict], bool], today: date, governing: str | None = None) -> list[str]:
     """The boards whose recorded meetings came from a calendar within the last REFUSED_BOARDS_DAYS days: what a
     calendar the site refuses would have kept current. The governing body first ([meetings] governing_body, or a
     name of one, meeting_names.GOVERNING), then those with the most meetings."""
     oldest = (today - timedelta(days=REFUSED_BOARDS_DAYS)).isoformat()
-    counts = Counter(m["body"] for m in store.values() if m.get("body") and m.get("date", "") >= oldest and owns(m))
+    counts: Counter = Counter()
+    for m in store.values():
+        try:
+            if m.get("body") and str(m.get("date") or "") >= oldest and owns(m):
+                counts[m["body"]] += 1
+        except Exception:  # noqa: BLE001 - a record it can't read is left out; the names are only a note
+            continue
     names = {n.lower() for n in ([governing] if governing else GOVERNING)}
     return [body for body, _ in sorted(counts.items(), key=lambda item: (item[0].lower() not in names, -item[1], item[0]))]
 

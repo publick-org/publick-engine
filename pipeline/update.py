@@ -47,6 +47,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
@@ -230,6 +231,10 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
     # earlier run's (pipeline/browser_checks.py) is noted as held: one of the step's refusals all the same.
     refused: dict[str, dict[str, list[str]]] = {}
     for kind, held_note, where in sorted(parse_note(line) for line in lines):
+        if kind == browser_checks.BLOCK_FIELD and not held_note and urlsplit(where).hostname in answered:
+            # A host that answered the step's other requests normally refused only this one: its owner's own rule
+            # for a path (a private file) more likely than a network refusing readers. The reader deals with it.
+            continue
         found = refused.setdefault(kind, {"met": [], "held": []})
         found["met"].append(where)
         if held_note:
