@@ -58,6 +58,11 @@ def test_short_names():
     assert hearings.names(COUNCIL, {**COUNCIL, "items": SPANISH_ITEMS}) == [
         "el estacionamiento en Wheeler Street", "los mandatos del Comité de Preservación Comunitaria"]
     assert hearings.names(COUNCIL, {**COUNCIL, "items": SPANISH_ITEMS[:2]}) == []
+    assert hearings.short_name("Continuación de la audiencia pública sobre 5 Main Street") == "5 Main Street"
+    # An item that only sets a hearing for another night isn't named as one held at this meeting.
+    sets = {"items": ["Vote to set a public hearing for December 15 on 38 Stanley Street", COUNCIL["items"][0]],
+            "item_actions": ["vote", "hearing"]}
+    assert hearings.names(sets, sets) == ["Wheeler Street parking"]
 
 
 @pytest.fixture(scope="module")
@@ -139,7 +144,7 @@ def test_only_continued_hearings_and_held_meetings_show_no_line(built):
 def test_many_hearings_stay_one_short_line(built):
     text = line(built("2026-10-15", "Zoning Board of Appeals"))
     assert text.startswith("You can speak at this meeting. Public hearings on zoning amendment 1 ")
-    assert text.endswith("… and 4 more. How to take part")
+    assert text.endswith("… and 4 more. How to take part") and "…." not in text
     assert len(text) < 140
 
 

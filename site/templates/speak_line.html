@@ -9,7 +9,7 @@
 {% macro speak_line(m, english=false, deadline=none) -%}
 {% set names = m.hearing_names or [] %}
 {% macro name(text) %}<span{% if english %} lang="en"{% endif %}>{{ text }}</span>{% endmacro %}
-<p class="speak-line">
+{% set text %}
   <strong>{{ _("You can speak at this meeting.") }}</strong>
   {% if names | length > 2 %}
   {# Translators: %(hearing)s names a public hearing on a meeting's agenda, such as "Wheeler Street parking"; %(count)s is how many more the agenda holds. #}
@@ -25,5 +25,7 @@
   {% endif %}
   {% if deadline %}{{ deadline }}{% endif %}
   <br><a href="#take-part">{{ _("How to take part") }}</a>
-</p>
+{% endset %}
+{#- A name cut short ends in "…", which the sentence's own full stop would follow. #}
+<p class="speak-line">{{ text | replace("….", "…") }}</p>
 {%- endmacro %}

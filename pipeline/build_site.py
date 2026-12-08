@@ -770,7 +770,7 @@ def place_kind(m: dict, town: str = "") -> None:
 
 def has_public_hearing(preview: dict | None) -> bool:
     """Whether an agenda (its English summary, as the fact check leaves it) has a public hearing held at the meeting, for
-    the page's "How to take part", the digest, and which meetings lead. Where its items say what happens to them
+    the line under an upcoming meeting's date (site/templates/speak_line.html), the digest, and which meetings lead. Where its items say what happens to them
     (factcheck.shown()'s "item_actions"), a hearing is an item given "hearing", or an item that names a public hearing and
     isn't put off to a later meeting (given "continued", or saying it's moved): a hearing the agenda continues to another
     meeting ("Cont. to 12/8/2026") isn't held at this one, and the summary's and the agenda's own words, which name it

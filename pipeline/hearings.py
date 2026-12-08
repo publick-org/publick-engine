@@ -9,7 +9,8 @@ PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|t
 # The words an item's phrase starts with that the line already says ("Public hearings on ..."), in each language
 # a page is written in: the English the model writes, and its Spanish translation.
 LEAD_IN = re.compile(r"(?i)^\s*(?:(?:continued\s+)?public\s+hearings?\s*(?:on|for|regarding|about|to\s+consider|:|-|–)?"
-                     r"|audiencias?\s+p[uú]blicas?\s*(?:sobre|acerca\s+de|para|de\s+la|del|de|:|-|–)?)\s*")
+                     r"|(?:continuaci[oó]n\s+de\s+la\s+)?audiencias?\s+p[uú]blicas?\s*"
+                     r"(?:sobre|acerca\s+de|para\s+considerar|para|de\s+la|del|de|:|-|–)?)\s*")
 # The longest a hearing's name is shown: the line stays a few words on a phone.
 NAME_CHARS = 60
 
@@ -52,12 +53,23 @@ def short_name(item: str) -> str:
     return name
 
 
+def nameable(item: str, action: str) -> bool:
+    """Whether a hearing held is named on the line: an item given "hearing", or one whose phrase starts with the
+    words, as "Public hearing on Wheeler Street parking" does. Not one that only mentions a hearing, as "Vote to set
+    a public hearing for December 15" does: the line would read as if that hearing were held that night."""
+    return action == "hearing" or bool(LEAD_IN.match(item) and LEAD_IN.match(item).group().strip())
+
+
 def names(english: dict | None, shown: dict | None) -> list[str]:
     """The names of the hearings held at a meeting, as the page shows its agenda (shown: in the page's language, or
-    English where it isn't translated), picked by the English summary (english), which the rule reads. None named
-    where the two don't list the same items."""
-    places = held_items(english)
+    English where it isn't translated), picked by the English summary (english), which the rule reads (nameable()).
+    None named where the two don't list the same items."""
+    english = english or {}
+    items_en = english.get("items") or []
+    actions = english.get("item_actions") if actions_known(english) else None
+    actions = actions or ["unstated"] * len(items_en)
+    places = [i for i in held_items(english) if nameable(items_en[i], actions[i])]
     items = (shown or {}).get("items") or []
-    if len(items) != len(((english or {}).get("items") or [])):
+    if len(items) != len(items_en):
         return []
     return [short_name(items[i]) for i in places]
