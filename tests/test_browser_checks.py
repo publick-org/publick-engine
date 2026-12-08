@@ -1,5 +1,5 @@
 """A source that answers with a browser check, kept as its own kind (pipeline/browser_checks.py): recorded in
-checks.json and the run record, asked again weekly, and said plainly on the site's freshness rows."""
+checks.json and the step's result, asked again weekly, and said plainly on the site's freshness rows."""
 
 import json
 import sys
@@ -113,7 +113,6 @@ def test_a_check_is_cleared_when_the_town_no_longer_has_the_source(tmp_path):
     rhythms.record_checks(tmp_path, [{"name": STEP, "ok": True, "skipped": "no table", "unconfigured": True}],
                           "2026-12-02T06:00:00+00:00")
     assert "browser_check" not in rhythms.load_checks(tmp_path)[STEP]
-    assert browser_checks.listed(rhythms.load_checks(tmp_path)) == []
 
 
 def test_a_host_is_held_for_a_week_after_it_was_last_asked():
@@ -124,12 +123,6 @@ def test_a_host_is_held_for_a_week_after_it_was_last_asked():
     assert browser_checks.hold(checks, first + timedelta(days=6)) == {
         "www.district.example": {"since": FIRST, "until": "2026-12-08T06:00:00+00:00"}}
     assert browser_checks.hold(checks, first + timedelta(days=7)) == {}
-
-
-def test_the_run_record_lists_each_stopped_step():
-    found = {"since": FIRST, "checked_at": FIRST, "hosts": ["www.district.example"], "urls": [URL]}
-    assert browser_checks.listed({STEP: {"browser_check": found}, "Fetch meetings": {"failures": 0}}) == [
-        {"step": STEP, **found}]
 
 
 # ---- The daily update ---------------------------------------------------------------------

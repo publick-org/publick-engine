@@ -11,8 +11,10 @@ recorded as what it is:
   hosts, "urls": a few of the addresses}. It's cleared when the step next
   succeeds without meeting one (the site let the reader in again), or when the
   town no longer has the step's source.
-- The run record (data/run.json, pipeline/network.py): "browser_checks", one
-  entry per step, with the step's name and the same fields.
+- The step's result in the update report, kept in the run record (data/run.json):
+  "browser_check", the addresses; "browser_check_held", those not asked because
+  their host was held back; and error_kind "browser_check", which the daily
+  alert groups by (pipeline/alerts.py).
 - The freshness row of the step's source (pipeline/freshness.py): "browser_check",
   the same fields, and a "behind" that says the site no longer lets automated
   readers in, and where the school board's documents come from instead, if
@@ -88,12 +90,6 @@ def hold(checks: dict, now: datetime) -> dict:
                 held[host] = {"since": min(found["since"], current["since"]) if current else found["since"],
                               "until": until.isoformat(timespec="seconds")}
     return held
-
-
-def listed(checks: dict) -> list[dict]:
-    """The steps a browser check stops, for the run record: {"step", "since", "checked_at", "hosts", "urls"}."""
-    return [{"step": name, **entry[FIELD]} for name, entry in sorted(checks.items())
-            if isinstance(entry, dict) and entry.get(FIELD)]
 
 
 # The data file each step's source keeps (the status file a [freshness] row names), or the start of its path,

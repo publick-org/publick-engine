@@ -452,9 +452,6 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["agendas"] = agenda_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
-        # The steps whose sites answer with a browser check, and since when (pipeline/browser_checks.py).
-        from pipeline import browser_checks, rhythms
-        result["browser_checks"] = browser_checks.listed(rhythms.load_checks(town_dir / "data"))
         count_watched(result, town_dir / "data", previous, name)
         # The platform each host the town's sources read was last seen on (pipeline/platforms.py), for the daily
         # alert's causes once a site stops answering: its pages' this run, its saved documents', and the last run's.
