@@ -24,9 +24,20 @@ from pipeline.finalsite import recording
 from pipeline.meeting_names import find_board, parse_name
 
 
-def events_url(api_url: str, since: date) -> str:
-    """The first page of meetings starting on or after a date, oldest first."""
-    query = f"$filter=startDateTime ge {since.isoformat()}&$orderby=startDateTime"
+# Events that link their recording: the API gives a link left out as "" (Springfield's) or null (Nashua's).
+LINKED = "externalMediaUrl ne null and externalMediaUrl ne ''"
+
+
+def events_url(api_url: str, since: date, until: date | None = None, linked: bool = False) -> str:
+    """The first page of meetings starting on or after a date, and before until if given, oldest first;
+    linked: only those that link their recording (externalMediaUrl), filtered by the API, newest first, so
+    one page holds the latest."""
+    where = [f"startDateTime ge {since.isoformat()}"]
+    if until:
+        where.append(f"startDateTime lt {until.isoformat()}")
+    if linked:
+        where.append(LINKED)
+    query = f"$filter={' and '.join(where)}&$orderby=startDateTime{' desc' if linked else ''}"
     return f"{api_url.rstrip('/')}/Events?{quote(query, safe='$=&')}"
 
 
