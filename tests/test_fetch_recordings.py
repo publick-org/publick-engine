@@ -101,6 +101,23 @@ def test_board_for_title_takes_the_longest_match():
     assert recordings.board_for_title("Planning Board", boards) is None
 
 
+def test_a_title_giving_only_its_date_is_the_board_a_pattern_names():
+    """A channel that titles its council's meetings with the date alone ("December 4, 2026") names the board
+    by a pattern, and each is matched to the council's one meeting that day; a title naming another body isn't
+    the council's."""
+    boards = {"City Council": r"^(special )?(city )?(council )?(meeting )?(january|february|march|april|may|june|"
+                              r"july|august|september|october|november|december) \d{1,2},? \d{4}( (city )?council "
+                              r"meeting)?( part \d+)?$"}
+    for title in ("December 4, 2026", "November 09, 2026 Council Meeting", "April 13, 2026 Part 1",
+                  "Special City Council May 28, 2026"):
+        assert recordings.board_for_title(title, boards) == "City Council", title
+    for title in ("June 9, 2026 Central Falls School Board Meeting", "City Council Ethics Training January 12, 2026"):
+        assert recordings.board_for_title(title, boards) is None, title
+    meetings = {"cc": meeting("cc", "City Council", "2026-12-04")}
+    recording = {"board": "City Council", "date": recordings.title_date("December 4, 2026"), "title": "December 4, 2026"}
+    assert recordings.match(recording, meetings) == ("cc", "matched")
+
+
 def test_match_is_the_boards_one_meeting_that_day(data_dir):
     meetings, _ = listings.read(data_dir)
     assert recordings.match({"board": "City Council", "date": "2026-10-27"}, meetings) == ("ac-1", "matched")
@@ -125,6 +142,149 @@ def test_one_recording_of_a_sitting_is_matched_to_its_main_meeting():
     assert recordings.match(recording, meetings, alone=True) == ("regular", "matched")
     # Not when the source has more than one recording of the board that day: one may be each meeting's.
     assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+
+
+def kind_meetings():
+    # Bristol's Board of Education of 2026-12-02: a special meeting and a regular one, a video of each.
+    return {m["id"]: m for m in [
+        meeting("regular", "Board of Education", "2026-12-02", title="Board of Education Meeting"),
+        meeting("special", "Board of Education", "2026-12-02", title="Board of Education Special Meeting",
+                special=True),
+    ]}
+
+
+@pytest.mark.parametrize("title, expected", [
+    ("12/02/2026 - Special Board of Education Meeting", "special"),
+    ("12/02/2026 - Regular Board of Education Meeting", "regular"),
+    ("Board of Education Reg. Mtg 12/2/26", "regular"),
+    # Its kind not given: either could be its meeting.
+    ("Board of Education 12/02/2026", None),
+    # "Special" not as the meeting's kind.
+    ("Board of Education Special Presentation 12/2/26", None),
+    ("Board of Education - Special Education Report 12/2/26", None),
+    # Both kinds: one video of both meetings.
+    ("Regular & Special Board of Education Meeting 12/2/26", None),
+])
+def test_a_boards_meetings_one_day_are_told_apart_by_the_kind_a_title_gives(title, expected):
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": title}
+    assert recordings.match(recording, kind_meetings())[0] == expected
+
+
+def test_a_meeting_said_special_only_in_its_title_is_special():
+    meetings = kind_meetings()
+    del meetings["special"]["special"]
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Special Board of Education Meeting"}
+    assert recordings.match(recording, meetings)[0] == "special"
+
+
+def test_special_in_a_boards_own_name_gives_no_kind():
+    meetings = {m["id"]: m for m in [
+        meeting("a", "Special Education Advisory Council", "2026-12-02"),
+        meeting("b", "Special Education Advisory Council", "2026-12-02", title="Special Education Advisory Council Workshop"),
+    ]}
+    recording = {"board": "Special Education Advisory Council", "date": "2026-12-02",
+                 "title": "Special Education Advisory Council 12/2/26"}
+    assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+
+
+def test_one_recording_of_a_sitting_is_its_main_meetings_whatever_kind_it_says():
+    meetings = {m["id"]: m for m in [
+        meeting("special", "City Council", "2026-11-02", start_time="18:45", end_time="19:00", special=True),
+        meeting("regular", "City Council", "2026-11-02", start_time="19:00", end_time="21:00"),
+    ]}
+    recording = {"board": "City Council", "date": "2026-11-02", "title": "Special City Council Meeting 11/2/26"}
+    assert recordings.match(recording, meetings, alone=True)[0] == "regular"
+    assert recordings.match(recording, meetings)[0] == "special"
+
+
+def test_a_short_name_of_the_board_is_read_only_as_a_word():
+    meetings = kind_meetings()
+    for m in meetings.values():
+        m["body_names"] = ["SC"]
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Board of Education - Special Screening 12/2"}
+    assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+
+
+def test_a_meeting_whose_reader_never_says_special_is_special_by_its_title():
+    meetings = kind_meetings()
+    meetings["special"]["special"] = False
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Regular Board of Education Meeting"}
+    assert recordings.match(recording, meetings)[0] == "regular"
+
+
+def test_a_stale_match_to_a_sitting_goes_to_its_main_meeting():
+    meetings = {**sitting_meetings(), "old": meeting("old", "City Council", "2026-10-19")}
+    store = {"r": {"id": "r", "source": 0, "board": "City Council", "date": "2026-11-02", "meeting": "old"}}
+    assert fetch_recordings.refit(store, meetings, None, NOW.isoformat(timespec="seconds")) == ["r"]
+    assert store["r"]["meeting"] == "regular"
+
+
+def test_two_special_meetings_one_day_are_left_unmatched():
+    meetings = kind_meetings()
+    meetings["regular"]["special"] = True
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Special Board of Education Meeting"}
+    assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+
+
+def test_a_stale_match_to_another_days_meeting_is_matched_again_however_old():
+    """A recording matched to the last meeting (a stream scheduled under its title), renamed once it ran and
+    now older than the find step reads, is matched to the meeting its title gives now; one whose day no
+    meeting is listed for, to none; one matched through its listing, or to its own day's meeting, stays."""
+    meetings = {m["id"]: m for m in [
+        meeting("nov-9", "Town Council", "2026-11-09"),
+        meeting("nov-23", "Town Council", "2026-11-23"),
+    ]}
+    old = "2026-11-23T22:22:48-05:00"
+    store = {
+        "renamed": {"id": "renamed", "board": "Town Council", "date": "2026-11-23", "meeting": "nov-9",
+                    "matched_at": old},
+        "unlisted": {"id": "unlisted", "board": "Town Council", "date": "2026-11-24", "meeting": "nov-9",
+                     "matched_at": old},
+        "linked": {"id": "linked", "board": "Town Council", "date": "2026-11-24", "meeting": "nov-9",
+                   "listing": "nov-9", "matched_at": old},
+        "own": {"id": "own", "board": "Town Council", "date": "2026-11-09", "meeting": "nov-9", "matched_at": old},
+        "alias": {"id": "alias", "board": "City Council", "date": "2026-11-09", "meeting": "nov-9", "matched_at": old},
+    }
+    stamp = NOW.isoformat(timespec="seconds")
+    assert fetch_recordings.refit(store, meetings, {}, stamp) == ["renamed", "unlisted"]
+    assert store["renamed"]["meeting"] == "nov-23" and store["renamed"]["matched_at"] == stamp
+    assert store["unlisted"]["meeting"] is None and "matched_at" not in store["unlisted"]
+    assert all(store[i]["meeting"] == "nov-9" and store[i]["matched_at"] == old for i in ("linked", "own", "alias"))
+    grouped = recordings.by_meeting(store, meetings)
+    assert [r["id"] for r in grouped["nov-23"]] == ["renamed"]
+
+
+def test_a_transcript_matched_again_leaves_its_old_meeting_and_is_a_new_document_of_its_own(data_dir):
+    """The meeting a transcribed recording sat on wrongly loses its transcript, and the summary made from it;
+    the meeting it goes to has it as a new document (another hash), summarized for that meeting, not given
+    the summary made with the other's title, date, and members."""
+    transcript = {"file": "fake-1.txt", "sha256": "a" * 64, "bytes": 10, "words": 2, "seconds": 3600,
+                  "transcribed_at": NOW.isoformat(timespec="seconds")}
+    recordings.save(data_dir, {"fake-1": {**found("1", "City Council", "2026-10-27"), "meeting": "ac-3",
+                                          "matched_at": "2026-10-26T22:00:00-04:00", "transcript": transcript}})
+    meetings, _ = listings.read(data_dir)
+    assert meetings["ac-3"]["transcripts"][0]["sha256"] == "a" * 64 and not meetings["ac-1"].get("transcripts")
+    store = recordings.load(data_dir)
+    assert fetch_recordings.refit(store, meetings, {}, NOW.isoformat(timespec="seconds")) == ["fake-1"]
+    assert store["fake-1"]["rematched_to"] == "ac-1"
+    recordings.save(data_dir, store)
+    meetings, _ = listings.read(data_dir)
+    assert not meetings["ac-3"].get("transcripts") and not meetings["ac-3"].get("recordings")
+    doc = meetings["ac-1"]["transcripts"][0]
+    assert doc["file"] == "fake-1.txt" and doc["sha256"] not in ("a" * 64, None)
+    # Matched again to none: it leaves, and comes back as a new document only where it's matched again.
+    store["fake-1"]["date"] = "2026-10-28"
+    fetch_recordings.refit(store, meetings, {}, NOW.isoformat(timespec="seconds"))
+    assert store["fake-1"]["meeting"] is None and "rematched_to" not in store["fake-1"]
+
+
+def test_a_run_matches_again_a_stale_match_older_than_it_reads(config, data_dir, monkeypatch):
+    use(monkeypatch, FakePlatform([]))
+    recordings.save(data_dir, {"fake-1": {**found("1", "City Council", "2026-10-27"), "meeting": "ac-3",
+                                          "found_at": "2026-10-26T20:00:00-04:00"}})
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert recordings.load(data_dir)["fake-1"]["meeting"] == "ac-1"
+    assert status["rematched"] == ["fake-1"]
 
 
 @pytest.mark.parametrize("times", [
@@ -765,6 +925,9 @@ def test_a_stream_renamed_once_it_ran_is_matched_again(config, data_dir, monkeyp
     recording = recordings.load(data_dir)["fake-1"]
     assert recording["meeting"] == "ac-1" and recording["transcript"]["sha256"] == "x"
     assert status["recordings_matched"] == 1
+    # Its transcript is a new document of the meeting it went to, summarized for it.
+    assert recording["rematched_to"] == "ac-1"
+    assert recordings.transcript_doc([recording])["sha256"] != "x"
 
 
 def test_a_recording_matched_through_its_listing_stays_matched(config, data_dir, monkeypatch):

@@ -126,22 +126,25 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                 # Its platform has its audio now (a stream that has run and been published).
                 recording.pop("not_ready_since", None)
             meeting = meetings.get((moved or {}).get(recording.get("meeting"), recording.get("meeting")))
-            if recording.get("meeting") and not fits(recording, meeting):
+            left = False
+            if recording.get("meeting") and not recordings.fits(recording, meeting):
                 # Its title names another board or day than when it was matched: a live stream scheduled
-                # under the last one's title, renamed once it ran. Matched again, by what it says now, where
-                # that finds another meeting, or its title gives another day; a board's name that no longer
-                # reads as the meeting's (an alias dropped) keeps the match.
-                again, _ = recordings.match({k: v for k, v in recording.items() if k != "meeting"}, meetings, moved,
-                                            alone=len(per_day[board_day(item)]) == 1)
-                if (again and again != meeting["id"]) or recording.get("date") != meeting["date"]:
+                # under the last one's title, renamed once it ran. Matched again (recordings.rematched()).
+                if recordings.rematched(recording, meeting, meetings, moved,
+                                        alone=len(per_day[board_day(item)]) == 1) is not meeting:
                     recording.pop("meeting")
                     recording.pop("matched_at", None)
+                    left = True
             if not recording.get("meeting") or recording["meeting"] not in meetings:
                 alone = len(per_day[board_day(item)]) == 1
                 meeting, why = recordings.match(recording, meetings, moved, alone=alone)
-                recording["meeting"] = meeting
+                if left:
+                    recordings.rematch(recording, meeting, stamp)
+                else:
+                    recording["meeting"] = meeting
+                    if meeting:
+                        recording["matched_at"] = stamp
                 if meeting:
-                    recording["matched_at"] = stamp
                     counts["matched"] += 1
                 else:
                     if recording.get("makes_meeting") and why == "no meeting listed":
@@ -150,14 +153,36 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
     return counts
 
 
-def fits(recording: dict, meeting: dict | None) -> bool:
-    """Whether a matched recording still names its meeting: one matched through its listing (the platform's,
-    or a session made from it) always does; one matched by its board and date, while its title still gives
-    them. A meeting no longer listed is left to the matching that follows."""
-    if meeting is None or recording.get("listing"):
-        return True
-    return recording.get("date") == meeting["date"] and any(
-        recordings.same_board(name, recording.get("board", "")) for name in [meeting["body"], *meeting.get("body_names", [])])
+def refit(store: dict, meetings: dict, moved: dict | None, stamp: str) -> list[str]:
+    """Match again each stored recording that no longer fits its meeting (recordings.fits()), however old:
+    find() does it for those its sources list now, but one matched before it did (a live stream matched under
+    the last meeting's title, renamed once it ran) and since older than the run reads would stay on another
+    day's meeting, its transcript read as that meeting's. One matched again gets a new matched_at, so a
+    meeting already transcribed from another keeps that one (recordings.chosen()), and its transcript is a
+    new document of its new meeting (recordings.rematch()). It's matched against its day's meetings only
+    (one that keeps its match through a dropped alias is looked at every run), and as its source's one
+    recording of the board that day where the store has no other (its parts counted as one). Returns the
+    ids moved."""
+    moved = moved or {}
+    by_date, per_day = {}, {}
+    for m in meetings.values():
+        by_date.setdefault(m["date"], {})[m["id"]] = m
+    key = lambda r: (r.get("source"), " ".join((r.get("board") or "").lower().split()), r.get("date"))
+    for r in store.values():
+        per_day.setdefault(key(r), set()).add("parts" if r.get("part") else r.get("id"))
+    out = []
+    for recording in store.values():
+        meeting = meetings.get(moved.get(recording.get("meeting"), recording.get("meeting")))
+        if not meeting or recordings.fits(recording, meeting):
+            continue
+        day = {**by_date.get(recording["date"], {}), meeting["id"]: meeting}
+        alone = len(per_day[key(recording)]) == 1
+        again = recordings.rematched(recording, meeting, day, moved, alone=alone)
+        if again is meeting:
+            continue
+        recordings.rematch(recording, again["id"] if again else None, stamp)
+        out.append(recording["id"])
+    return out
 
 
 def reads_links(config: dict) -> bool:
@@ -292,6 +317,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     linked, link_errors = fresh_links(config, client, meetings, moved, now.date()) if reads_links(config) else (0, [])
     store = recordings.load(data_dir)
     counts = find(config, client, store, meetings, moved, since, today, stamp)
+    counts["rematched"] = refit(store, meetings, moved, stamp)
     counts["errors"] = link_errors + counts["errors"]
     recordings.save(data_dir, store)
 
@@ -341,6 +367,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
         "recordings_listed": counts["listed"],
         "recordings_new": counts["new"],
         "recordings_matched": counts["matched"],
+        # Stored recordings matched again, older than the run reads, whose titles give another meeting (refit()).
+        "rematched": counts["rematched"],
         # Recordings of a board's meeting that couldn't be matched to one: none listed that day, or more than one.
         "unmatched": counts["unmatched"],
         "transcribed": done,
