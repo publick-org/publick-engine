@@ -101,6 +101,23 @@ def test_board_for_title_takes_the_longest_match():
     assert recordings.board_for_title("Planning Board", boards) is None
 
 
+def test_a_title_giving_only_its_date_is_the_board_a_pattern_names():
+    """A channel that titles its council's meetings with the date alone ("December 4, 2026") names the board
+    by a pattern, and each is matched to the council's one meeting that day; a title naming another body isn't
+    the council's."""
+    boards = {"City Council": r"^(special )?(city )?(council )?(meeting )?(january|february|march|april|may|june|"
+                              r"july|august|september|october|november|december) \d{1,2},? \d{4}( (city )?council "
+                              r"meeting)?( part \d+)?$"}
+    for title in ("December 4, 2026", "November 09, 2026 Council Meeting", "April 13, 2026 Part 1",
+                  "Special City Council May 28, 2026"):
+        assert recordings.board_for_title(title, boards) == "City Council", title
+    for title in ("June 9, 2026 Central Falls School Board Meeting", "City Council Ethics Training January 12, 2026"):
+        assert recordings.board_for_title(title, boards) is None, title
+    meetings = {"cc": meeting("cc", "City Council", "2026-12-04")}
+    recording = {"board": "City Council", "date": recordings.title_date("December 4, 2026"), "title": "December 4, 2026"}
+    assert recordings.match(recording, meetings) == ("cc", "matched")
+
+
 def test_match_is_the_boards_one_meeting_that_day(data_dir):
     meetings, _ = listings.read(data_dir)
     assert recordings.match({"board": "City Council", "date": "2026-10-27"}, meetings) == ("ac-1", "matched")
@@ -178,6 +195,28 @@ def test_one_recording_of_a_sitting_is_its_main_meetings_whatever_kind_it_says()
     recording = {"board": "City Council", "date": "2026-11-02", "title": "Special City Council Meeting 11/2/26"}
     assert recordings.match(recording, meetings, alone=True)[0] == "regular"
     assert recordings.match(recording, meetings)[0] == "special"
+
+
+def test_a_short_name_of_the_board_is_read_only_as_a_word():
+    meetings = kind_meetings()
+    for m in meetings.values():
+        m["body_names"] = ["SC"]
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Board of Education - Special Screening 12/2"}
+    assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+
+
+def test_a_meeting_whose_reader_never_says_special_is_special_by_its_title():
+    meetings = kind_meetings()
+    meetings["special"]["special"] = False
+    recording = {"board": "Board of Education", "date": "2026-12-02", "title": "Regular Board of Education Meeting"}
+    assert recordings.match(recording, meetings)[0] == "regular"
+
+
+def test_a_stale_match_to_a_sitting_goes_to_its_main_meeting():
+    meetings = {**sitting_meetings(), "old": meeting("old", "City Council", "2026-10-19")}
+    store = {"r": {"id": "r", "source": 0, "board": "City Council", "date": "2026-11-02", "meeting": "old"}}
+    assert fetch_recordings.refit(store, meetings, None, NOW.isoformat(timespec="seconds")) == ["r"]
+    assert store["r"]["meeting"] == "regular"
 
 
 def test_two_special_meetings_one_day_are_left_unmatched():

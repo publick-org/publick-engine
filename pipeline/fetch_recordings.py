@@ -153,19 +153,31 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
     return counts
 
 
-def refit(store: dict, meetings: dict, moved: dict, stamp: str) -> list[str]:
+def refit(store: dict, meetings: dict, moved: dict | None, stamp: str) -> list[str]:
     """Match again each stored recording that no longer fits its meeting (recordings.fits()), however old:
     find() does it for those its sources list now, but one matched before it did (a live stream matched under
     the last meeting's title, renamed once it ran) and since older than the run reads would stay on another
     day's meeting, its transcript read as that meeting's. One matched again gets a new matched_at, so a
     meeting already transcribed from another keeps that one (recordings.chosen()), and its transcript is a
-    new document of its new meeting (recordings.rematch()). Returns the ids moved."""
+    new document of its new meeting (recordings.rematch()). It's matched against its day's meetings only
+    (one that keeps its match through a dropped alias is looked at every run), and as its source's one
+    recording of the board that day where the store has no other (its parts counted as one). Returns the
+    ids moved."""
+    moved = moved or {}
+    by_date, per_day = {}, {}
+    for m in meetings.values():
+        by_date.setdefault(m["date"], {})[m["id"]] = m
+    key = lambda r: (r.get("source"), " ".join((r.get("board") or "").lower().split()), r.get("date"))
+    for r in store.values():
+        per_day.setdefault(key(r), set()).add("parts" if r.get("part") else r.get("id"))
     out = []
     for recording in store.values():
         meeting = meetings.get(moved.get(recording.get("meeting"), recording.get("meeting")))
         if not meeting or recordings.fits(recording, meeting):
             continue
-        again = recordings.rematched(recording, meeting, meetings, moved)
+        day = {**by_date.get(recording["date"], {}), meeting["id"]: meeting}
+        alone = len(per_day[key(recording)]) == 1
+        again = recordings.rematched(recording, meeting, day, moved, alone=alone)
         if again is meeting:
             continue
         recordings.rematch(recording, again["id"] if again else None, stamp)

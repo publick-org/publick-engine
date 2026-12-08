@@ -471,7 +471,7 @@ def kind_said(title: str, names: list[str]) -> str | None:
     board's) read as the board; None where it gives neither, or both ("Regular & Special City Council Meeting")."""
     text = " ".join((title or "").split())
     for name in sorted({" ".join(n.split()) for n in names if n and n.strip()}, key=len, reverse=True):
-        text = re.sub(re.escape(name), "<board>", text, flags=re.I)
+        text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", "<board>", text, flags=re.I)
     if BOTH_KINDS.search(text):
         return None
     said = [kind for kind, pattern in MEETING_KINDS.items() if pattern.search(text)]
@@ -480,7 +480,7 @@ def kind_said(title: str, names: list[str]) -> str | None:
 
 def by_kind(recording: dict, same: list[dict]) -> dict | None:
     """Of a board's meetings one day, the one of the kind the recording's title gives (kind_said()): the one
-    special meeting (its listing's "special", or its title's kind) where the title says it's special, the
+    special meeting (its listing's "special", or its title's kind: some readers never set it) where the title says it's special, the
     one meeting not special where it says it's regular. Bristol's Board of Education of 2026-12-02, a special
     meeting and a regular one, a video of each: "12/02/2026 - Special Board of Education Meeting" and
     "12/02/2026 - Regular Board of Education Meeting". None where the title gives no kind, or where no
@@ -490,7 +490,7 @@ def by_kind(recording: dict, same: list[dict]) -> dict | None:
     if not kind:
         return None
     agree = [m for m in same
-             if bool(m["special"] if "special" in m else kind_said(m.get("title") or "", names) == "special")
+             if bool(m.get("special") or kind_said(m.get("title") or "", names) == "special")
              == (kind == "special")]
     return agree[0] if len(agree) == 1 else None
 
