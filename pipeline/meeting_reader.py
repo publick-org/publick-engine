@@ -1,0 +1,92 @@
+"""What every reader of one meetings platform shares: its command line, and the names it couldn't place.
+
+Each fetch_*_meetings.py module reads one platform's listing into the town's meetings store
+(pipeline/meeting_store.py), and describes itself as a Reader: its config table, the vendor it reads
+(pipeline/http.py vendor_client), and what its command line says. main() does the rest, the same
+for every platform: read the town's config, skip a town without the table, make the client, run, print the
+run's status, warn about what it couldn't place (new_names()) and its errors, and fail the step when the
+platform can't be read.
+
+Usage, for any reader:
+    python -m pipeline.fetch_<platform>_meetings [--town gloucester] [--data data]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline.http import FetchError, HostLimiter, vendor_client
+from pipeline.meeting_store import meetings_dir
+
+
+@dataclass(frozen=True)
+class Reader:
+    """A reader of one meetings platform, as its command line runs it."""
+    table: str  # its table in the town's config ([boardbook_meetings])
+    vendor: str | None  # the service it reads (vendor_client)
+    unreadable: str  # what couldn't be read, when the run fails ("The district's BoardBook page")
+    delay: float = 3.0  # between requests to a host, unless the table sets request_delay
+    timeout: float = 30.0
+    paced_by_table: bool = True  # whether the table's request_delay, if any, sets the delay
+    shared_pace: bool = False  # the delay kept across processes on the machine (HostLimiter)
+    hidden: tuple[str, ...] = ()  # status fields too long to print
+    # A warning for each of the run's new names it couldn't place: (status field, message with {name!r}).
+    unplaced: tuple[str, str] | None = None
+    # Further warnings from the run's status, printed before its errors.
+    warnings: Callable[[dict], Iterable[str]] = lambda status: ()
+    # The run's errors printed as warnings.
+    errors: Callable[[dict], Iterable[str]] = lambda status: status["errors"]
+    # Why the run failed, from the error that stopped it.
+    failure: Callable[[FetchError], str] | None = None
+    # Checks once the run is printed: the step's exit status (0, or 1 to fail it).
+    checks: Callable[[dict, dict], int] = lambda config, status: 0
+
+
+def previous_status(data_dir: Path, status_file: str) -> dict:
+    """The status the reader's last run saved (data/meetings/<status_file>), or {}."""
+    path = meetings_dir(data_dir) / status_file
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def new_names(field: str, names: Iterable[str], previous: dict) -> dict:
+    """The names a run couldn't place (a board not listed in the config, a file name without a date), as the
+    status keeps them: all of them under `field`, and under new_<field> those the last run didn't report, which
+    the command line warns about once."""
+    names = set(names)
+    return {field: sorted(names), f"new_{field}": sorted(names - set(previous.get(field, [])))}
+
+
+def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | None) -> int:
+    """The reader's command line: run(config, client, data_dir) reads the platform and returns the run's status."""
+    parser = argparse.ArgumentParser(description=(doc or "").splitlines()[0] if doc else None)
+    parser.add_argument("--town", default=DEFAULT_TOWN)
+    parser.add_argument("--data", type=Path, default=DATA_DIR)
+    args = parser.parse_args()
+    config = load_config(args.town)
+    if not configured(config, reader.table):
+        return 0
+    client = vendor_client(reader.vendor, config["site"]["user_agent"],
+                           settings=config[reader.table] if reader.paced_by_table else None,
+                           delay=reader.delay, timeout=reader.timeout,
+                           **({"limiter": HostLimiter()} if reader.shared_pace else {}))
+    try:
+        status = run(config, client, args.data)
+    except FetchError as e:
+        why = reader.failure(e) if reader.failure else f"{reader.unreadable} could not be read: {e}"
+        print(f"::error::{why}")
+        return 1
+    print(json.dumps({k: v for k, v in status.items() if k not in reader.hidden}, indent=2))
+    if reader.unplaced:
+        field, message = reader.unplaced
+        for name in status[field]:
+            print(f"::warning::{message.format(name=name)}")
+    for warning in reader.warnings(status):
+        print(f"::warning::{warning}")
+    for error in reader.errors(status):
+        print(f"::warning::{error}")
+    return reader.checks(config, status)

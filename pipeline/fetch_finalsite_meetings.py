@@ -40,7 +40,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import html
 import json
@@ -50,14 +49,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import dates, finalsite
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import dates, finalsite, meeting_reader
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 
 
 def new_meeting(store: dict, post: dict, info: dict, settings: dict, stamp: str, meeting_id: str | None = None,
@@ -266,28 +265,14 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("finalsite_meetings", "finalsite", "The board's Finalsite page",
+                unplaced=("new_unrecognized_titles", "No listed board or no date in the post title {name!r}"),
+                warnings=lambda status: ["The board's page lists its posts on more than one page; only the first is read."]
+                if status["more_pages"] else [])
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "finalsite_meetings"):
-        return 0
-    client = vendor_client("finalsite", config["site"]["user_agent"], settings=config["finalsite_meetings"], delay=3.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The board's Finalsite page could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for title in status["new_unrecognized_titles"]:
-        print(f"::warning::No listed board or no date in the post title {title!r}")
-    if status["more_pages"]:
-        print("::warning::The board's page lists its posts on more than one page; only the first is read.")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

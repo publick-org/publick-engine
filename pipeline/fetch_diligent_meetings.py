@@ -26,7 +26,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import re
@@ -35,14 +34,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import diligent
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import diligent, meeting_reader
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names, previous_status
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "diligent_status.json"
@@ -176,7 +175,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     save_store(data_dir, store, config)
     status_path = meetings_dir(data_dir) / STATUS_FILE
-    reported = json.loads(status_path.read_text(encoding="utf-8")).get("unrecognized", []) if status_path.exists() else []
+    previous = previous_status(data_dir, STATUS_FILE)
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -187,34 +186,19 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **waiting.status("meetings"),
         "requests": getattr(client, "request_count", None),
         # Meetings with no board: add their name or type to [diligent_meetings.bodies] if they're a board's.
-        "unrecognized": sorted(set(unrecognized)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
     }
     save_json(status_path, status)
     return status
 
 
+READER = Reader("diligent_meetings", "diligent", "The Diligent Community portal", delay=2.0,
+                unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "diligent_meetings"):
-        return 0
-    client = vendor_client("diligent", config["site"]["user_agent"], settings=config["diligent_meetings"], delay=2.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The Diligent Community portal could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

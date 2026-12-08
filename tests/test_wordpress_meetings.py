@@ -15,7 +15,7 @@ from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
 from pipeline import fetch_wordpress_meetings as fetch
-from pipeline import htmlfile, meeting_sources, pdftext, proudcity, tribe, wpdocs
+from pipeline import htmlfile, meeting_reader, meeting_sources, pdftext, proudcity, tribe, wpdocs
 from pipeline.config import load_config
 from pipeline.http import BrowserCheck, FetchError
 
@@ -498,7 +498,7 @@ def test_a_failing_documents_tries_are_kept_when_it_is_listed_again(config, tmp_
 
 
 def test_main_reports_and_stops(config, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(fetch, "load_config", lambda town: config)
+    monkeypatch.setattr(meeting_reader, "load_config", lambda town: config)
     monkeypatch.setattr(fetch, "run", lambda *a, **k: {
         "documents_listed": 10, "documents_without_event": 9, "new_unlisted_categories": ["Local"],
         "errors": ["one", "HTTP 500"], "documents_error": "HTTP 500", "to_read": {}, "unmatched": {}})

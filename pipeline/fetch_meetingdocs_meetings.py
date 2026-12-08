@@ -28,22 +28,20 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import meetingdocs, wordfile
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import meeting_reader, meetingdocs, wordfile
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names, previous_status
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "meetingdocs_status.json"
@@ -164,8 +162,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     save_store(data_dir, store, config)
     status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
-    reported = previous.get("unrecognized", [])
+    previous = previous_status(data_dir, STATUS_FILE)
     # When a run last read any document: the history the next runs judge a missing stretch by ends there, so a
     # long one doesn't lower the town's own rate (meetingdocs.documents_missing()).
     seen_at = stamp if any(e["documents"] for e in events) else previous.get("documents_seen_at")
@@ -181,8 +178,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # Titles with no board: add them, or words in them, to [meetingdocs_meetings.bodies] if they're a board's.
-        "unrecognized": sorted(set(unrecognized)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
         # Events whose documents cell has links this reader found no document in: the page's layout has changed.
         "unread_documents": sorted(e["id"] for e in events if e.get("unread_documents")),
@@ -198,27 +194,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "meetingdocs_meetings"):
-        return 0
-    client = vendor_client("meetingdocs", config["site"]["user_agent"], settings=config["meetingdocs_meetings"], delay=2.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The city's listing of meeting documents could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    # Its documents would be passed over unseen: the step fails with its own kind of error, so the run, checks.json
-    # and the daily alert say so.
+def documents_checks(config: dict, status: dict) -> int:
+    """Fail the step when its documents would be passed over unseen: with its own kind of error, so the run,
+    checks.json and the daily alert say so."""
     name = config["meetingdocs_meetings"].get("source_name", "")
     unread = status["unread_documents"]
     if unread and len(unread) > meetingdocs.UNREAD_SHARE * max(status["events_with_documents"], 1):
@@ -235,6 +213,14 @@ def main() -> int:
               f"({missing['rate']:.0%} of meetings with one) makes {missing['needed']} enough to tell: has the page changed?")
         return 1
     return 0
+
+
+READER = Reader("meetingdocs_meetings", "meetingdocs", "The city's listing of meeting documents", delay=2.0,
+                unplaced=("new_unrecognized", "No listed board for {name!r}"), checks=documents_checks)
+
+
+def main() -> int:
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":
