@@ -34,15 +34,20 @@ MIN_AMOUNTS = 20
 # The days the page looks ahead: today and the six after it, the meetings page's "this week".
 WEEK_DAYS = 7
 
-# "$2,250,000", "$536.60", "$1.2 million".
-AMOUNT = re.compile(r"\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*(million|billion|thousand)\b)?", re.I)
-SCALE = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+# "$2,250,000", "$536.60", "$1.2 million", "$1.2M", "$500K".
+AMOUNT = re.compile(r"\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*(million|billion|thousand|mil)\b|([KMB])\b)?", re.I)
+SCALE = {"thousand": 1_000, "k": 1_000, "million": 1_000_000, "mil": 1_000_000, "m": 1_000_000, "billion": 1_000_000_000,
+         "b": 1_000_000_000}
 PUBLIC_HEARING = re.compile(r"\bpublic hearing", re.I)
-# An item the agenda puts off to a later meeting, in its own words ("moved to January 12, 2027").
+# An item the agenda puts off to a later meeting, in its own words ("moved to January 12, 2027"), read only where the
+# agenda's summary doesn't say what happens to the item: the same words as build_site.has_public_hearing's.
 PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b")
-# Zoning and permits; not a board's name ("appointment to the Zoning Board of Appeals").
-ZONING = re.compile(r"(?i)\b(?:zoning\b(?!\s+(?:board|commission|administrator|officer))|rezon\w*|special\s+permits?"
-                    r"|variances?\b|site\s+plans?\b)")
+# Zoning and permits; not a board's name ("appointment to the Zoning Board of Appeals", "the Board of Zoning Appeals",
+# "the Planning and Zoning Committee", "the Zoning Hearing Board"), nor a budget's variance.
+ZONING = re.compile(r"(?i)\b(?:(?<!board of )(?<!planning and )(?<!planning & )zoning\b"
+                    r"(?!\s+(?:board|commission|committee|hearing\s+board|appeals|administrator|officer|enforcement\s+officer))"
+                    r"|rezon\w*|special\s+permits?|(?<!budget )(?<!budgetary )variances?\b(?!\s+(?:report|analysis))"
+                    r"|site\s+plans?\b)")
 CONTINUED_FROM = re.compile(r"(?i)\b(?:continued|cont\.|carried\s+over|postponed|deferred|tabled|rescheduled)\s+from\b")
 # The order reasons are shown in.
 REASONS = ("amount", "hearing", "zoning", "continued")
@@ -51,8 +56,8 @@ REASONS = ("amount", "hearing", "zoning", "continued")
 def amounts(text: str) -> list[float]:
     """The dollar amounts a text gives, in dollars."""
     found = []
-    for number, scale in AMOUNT.findall(text):
-        value = float(number.replace(",", "")) * SCALE.get(scale.lower(), 1)
+    for number, word, letter in AMOUNT.findall(text):
+        value = float(number.replace(",", "")) * SCALE.get((word or letter).lower(), 1)
         if value > 0:
             found.append(value)
     return found
@@ -76,13 +81,16 @@ def amount_threshold(meetings: list[dict], today: date) -> tuple[float | None, i
 
 def item_reasons(item: str, action: str | None, threshold: float | None) -> list[str]:
     """Why an agenda item (its English, and what its agenda says happens to it) is picked, in REASONS's order;
-    none for an item put off to a later meeting."""
-    if action == "continued" or PUT_OFF.search(item):
+    none for an item put off to a later meeting: one whose action is "continued", or, where the action isn't
+    known, whose words say it's moved. As on the meeting's page (build_site.has_public_hearing), a known action
+    is trusted over the item's words."""
+    known = action not in (None, "unstated")
+    if action == "continued" or (not known and PUT_OFF.search(item)):
         return []
     reasons = []
     if threshold is not None and any(a >= threshold for a in amounts(item)):
         reasons.append("amount")
-    if action == "hearing" or (action in (None, "unstated") and PUBLIC_HEARING.search(item)):
+    if action == "hearing" or (not known and PUBLIC_HEARING.search(item)):
         reasons.append("hearing")
     if ZONING.search(item):
         reasons.append("zoning")
@@ -119,8 +127,10 @@ def week(meetings: dict, today: date, threshold: float | None) -> dict:
     ({"meeting", "entries", "revised"}); and how many of the week's meetings have an agenda, and a summary of one,
     for the page to say why none are listed."""
     end = (today + timedelta(days=WEEK_DAYS)).isoformat()
+    # Only meetings taking place as listed: not cancelled, postponed or moved to another day, nor taken off the
+    # city's calendar.
     this_week = [m for m in meetings["all"] if today.isoformat() <= m["date"] < end
-                 and m.get("status") not in ("cancelled", "postponed")]
+                 and m.get("status", "scheduled") == "scheduled" and m.get("listed", True)]
     picked = []
     for m in this_week:
         items, when = picks(m, threshold), revised(m) if m.get("agenda") else None
@@ -128,7 +138,13 @@ def week(meetings: dict, today: date, threshold: float | None) -> dict:
             picked.append({"meeting": m, "entries": items, "revised": when})
     return {"picked": picked, "start": today.isoformat(), "end": (today + timedelta(days=WEEK_DAYS - 1)).isoformat(),
             "with_agenda": sum(bool(m.get("agenda")) for m in this_week),
-            "summarized": sum(bool(m.get("preview_en")) for m in this_week)}
+            "summarized": sum(bool(english_items(m)) for m in this_week)}
+
+
+def shown(config: dict) -> bool:
+    """Whether the town has the page: it collects agendas and summarizes them (build_site.build_language's
+    documents, and a summary model), as its items come from the summaries."""
+    return bool(config.get("summaries", {}).get("model"))
 
 
 def page(pages) -> None:

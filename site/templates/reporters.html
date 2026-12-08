@@ -24,7 +24,7 @@
 {%- if m.agenda %} · <a href="{{ document_url('agendas', m.agenda.file) if m.agenda.get('converted_from') else m.agenda.source_url }}">{{ _("Agenda (PDF)") }}</a>{% endif %}</p>
 {% if p.revised %}
 {# Translators: %(when)s is the date and time a revised agenda was saved, such as "Dec 5, 2026, 9:14 AM". #}
-<p class="small">{% trans url=m.url ~ "#changes", iso=p.revised, when=p.revised | timestamp %}A revised agenda was posted <time datetime="{{ iso }}">{{ when }}</time>: <a href="{{ url }}">what changed</a>.{% endtrans %}</p>
+<p class="small">{% trans url=m.url ~ "#changes", iso=p.revised, when=p.revised | timestamp %}A revised agenda was posted <time datetime="{{ iso }}">{{ when }}</time>. Its page lists the <a href="{{ url }}">changes since posting</a> and each version saved.{% endtrans %}</p>
 {% endif %}
 {% if p.entries %}
 <ul class="picked-items">
@@ -69,6 +69,7 @@
 {# Translators: the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its website, such as "publick.org". #}
 <blockquote class="credit-example"><p>{% if site.get("network_url") %}{% trans network=site.network, domain=site.network_url | replace("https://", "") %}Summary by {{ network }} ({{ domain }}), AI-generated from the city's agenda.{% endtrans %}
   {%- else %}{% trans network=site.network %}Summary by {{ network }}, AI-generated from the city's agenda.{% endtrans %}{% endif %}</p></blockquote>
+<p>{% trans url="/about/#reuse" %}Some of what's here keeps its own terms, such as 311 requests: <a href="{{ url }}">what you can reuse, and how</a>.{% endtrans %}</p>
 <ul>
   <li>{{ _("Each meeting has a page of its own, at an address that doesn't change, to link. It links the city's agenda and minutes, and the copies saved here in case the city replaces them.") }}</li>
   <li>{{ _("A decision on a meeting's page links the page of the minutes it was found on, where that's known: cite the minutes, the official record.") }}</li>
@@ -76,7 +77,7 @@
 </ul>
 {% endif %}
 
-{% if site.contact_email %}
+{% if site.get("contact_email") %}
 {# Translators: %(town)s is the town's name. #}
 <h2 id="listed">{% trans town=town.name %}If you cover {{ town }}'s meetings{% endtrans %}</h2>
 <p>{% trans email=site.contact_email %}To ask that your outlet's stories be listed with the meetings they cover, email <a href="mailto:{{ email }}">{{ email }}</a> with your outlet's name and website.{% endtrans %}</p>

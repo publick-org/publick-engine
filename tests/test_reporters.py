@@ -24,6 +24,7 @@ def test_amounts_read_from_an_item():
     assert reporters.amounts("Pay $292,223.95 in invoices") == [292_223.95]
     assert reporters.amounts("A $1.2 million bond, and $40 for fees") == [1_200_000, 40]
     assert reporters.amounts("Approve the minutes of March 3") == []
+    assert reporters.amounts("A $1.2M bond and a $500K grant") == [1_200_000, 500_000]
 
 
 def test_threshold_is_the_towns_own_largest_tenth():
@@ -62,9 +63,19 @@ def test_item_rules():
         "hearing", "zoning", "continued"]
     # A board's name isn't zoning business.
     assert reporters.item_reasons("Appointment to the Zoning Board of Appeals", "referred", None) == []
+    assert reporters.item_reasons("Appointment to the Board of Zoning Appeals", "referred", None) == []
+    assert reporters.item_reasons("Appointment to the Zoning Hearing Board", "vote", None) == []
+    assert reporters.item_reasons("Appointment to the Planning and Zoning Committee", "vote", None) == []
+    # Nor is a budget's variance.
+    assert reporters.item_reasons("Budget variance report for October", "information", None) == []
+    assert reporters.item_reasons("Variance report, school food services", "information", None) == []
     # An item put off to a later meeting isn't taken up at this one.
     assert reporters.item_reasons("Public hearing on flagpole zoning rules, moved to January 12, 2027", "continued", None) == []
     assert reporters.item_reasons("Public hearing on flagpole zoning, moved to a later meeting", "unstated", None) == []
+    # Where the agenda says what happens to an item, that's trusted over its words, as on the meeting's page.
+    assert reporters.item_reasons("Transfer $2,000,000 moved to the stabilization fund", "vote", 250_000) == ["amount"]
+    assert reporters.item_reasons("Public hearing on parking, continued from November 10", "hearing", None) == [
+        "hearing", "continued"]
 
 
 def test_week_picks_items_and_says_a_revised_agenda():
@@ -80,6 +91,41 @@ def test_week_picks_items_and_says_a_revised_agenda():
         ("Public hearing on parking", ["hearing"]), ("Variance, 7 Beach Rd.", ["hearing", "zoning"])]
     assert week["picked"][0]["revised"] == "2026-12-05T09:00:00-05:00"
     assert (week["start"], week["end"], week["with_agenda"], week["summarized"]) == ("2026-12-08", "2026-12-14", 2, 2)
+
+
+def test_week_leaves_out_meetings_not_taking_place_as_listed():
+    items = ["Public hearing on a license"]
+    gone = [meeting("2026-12-09", items, status=status) for status in ("cancelled", "postponed", "rescheduled")]
+    removed = meeting("2026-12-10", items, listed=False)
+    held = meeting("2026-12-11", items)
+    assert [p["meeting"] for p in reporters.week({"all": [*gone, removed, held]}, TODAY, None)["picked"]] == [held]
+
+
+def test_week_lists_a_revised_agenda_with_no_items_picked():
+    m = meeting("2026-12-10", ["Other business"],
+                history=[{"at": "2026-12-03T10:00:00-05:00", "field": "agenda", "old": "1", "new": "2"}])
+    picked = reporters.week({"all": [m]}, TODAY, None)["picked"]
+    assert picked == [{"meeting": m, "entries": [], "revised": "2026-12-03T10:00:00-05:00"}]
+
+
+def test_picks_when_the_summaries_disagree_in_length():
+    # Actions that don't match the items are read as unknown; a translation with other items gives the English.
+    m = meeting("2026-12-08", ["Public hearing on parking", "Approve minutes"], ["hearing"])
+    m["preview"] = {"items": ["Audiencia pública"], "translated": True}
+    assert reporters.picks(m, None) == [{"text": "Public hearing on parking", "english": True, "reasons": ["hearing"]}]
+    m["preview"] = None
+    assert reporters.picks(m, None)[0]["text"] == "Public hearing on parking"
+
+
+def test_a_week_whose_agendas_have_no_items_yet():
+    m = meeting("2026-12-09", [])
+    week = reporters.week({"all": [m]}, TODAY, None)
+    assert week["with_agenda"] == 1 and week["summarized"] == 0
+
+
+def test_page_only_for_a_town_that_summarizes():
+    assert reporters.shown({"summaries": {"model": "a-model"}})
+    assert not reporters.shown({}) and not reporters.shown({"summaries": {}})
 
 
 def test_week_shows_the_translation_of_each_item_picked():

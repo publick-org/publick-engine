@@ -2063,7 +2063,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     if "meetings" in config:
         meeting_pages(pages, search_records)
         board_pages(pages)
-        if documents:
+        if documents and reporters.shown(config):
             reporters.page(pages)
     issues = digest_pages(pages) if english and "meetings" in config else []
     if "meetings" in config and common["digest_signup"]:

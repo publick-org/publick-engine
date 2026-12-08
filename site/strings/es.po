@@ -2022,11 +2022,11 @@ msgstr ""
 #: site/templates/reporters.html
 #, python-format
 msgid ""
-"A revised agenda was posted <time datetime=\"%(iso)s\">%(when)s</time>: <a href=\"%(url)s\">what "
-"changed</a>."
+"A revised agenda was posted <time datetime=\"%(iso)s\">%(when)s</time>. Its page lists the <a "
+"href=\"%(url)s\">changes since posting</a> and each version saved."
 msgstr ""
-"Se publicó una agenda revisada el <time datetime=\"%(iso)s\">%(when)s</time>: <a "
-"href=\"%(url)s\">qué cambió</a>."
+"Se publicó una agenda revisada el <time datetime=\"%(iso)s\">%(when)s</time>. Su página muestra "
+"los <a href=\"%(url)s\">cambios desde que se publicó</a> y cada versión guardada."
 
 #: site/templates/macros.html
 msgid "A revised agenda was posted."
@@ -7526,7 +7526,7 @@ msgstr "Algunos departamentos usan SeeClickFix más que otros."
 msgid "Some of this site's data is behind: see <a href=\"%(url)s\">Data status</a>."
 msgstr "Algunos datos de este sitio están atrasados: vea el <a href=\"%(url)s\">Estado de los datos</a>."
 
-#: site/pages/data/index.html
+#: site/pages/data/index.html site/templates/reporters.html
 #, python-format
 msgid ""
 "Some of what's here keeps its own terms, such as 311 requests: <a href=\"%(url)s\">what you can "
