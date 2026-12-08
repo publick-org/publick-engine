@@ -32,13 +32,10 @@ import hashlib
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import meeting_reader, meetingdocs, wordfile
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader, new_names, previous_status
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source
@@ -106,15 +103,13 @@ def read_listing(client, settings: dict, since: str) -> list[dict]:
     return events
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["meetingdocs_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
 
     events = [e for e in read_listing(client, settings, since) if since <= e["date"] <= until]
     # One event can be on two pages as the listing moves between requests.
@@ -160,9 +155,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             except FetchError as e:
                 errors.append(str(e))
 
-    save_store(data_dir, store, config)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = previous_status(data_dir, STATUS_FILE)
     # When a run last read any document: the history the next runs judge a missing stretch by ends there, so a
     # long one doesn't lower the town's own rate (meetingdocs.documents_missing()).
     seen_at = stamp if any(e["documents"] for e in events) else previous.get("documents_seen_at")
@@ -190,7 +182,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # No document across more listed past events than the town's history makes likely (documents_missing()).
         **({"documents_missing": missing} if missing else {}),
     }
-    save_json(status_path, status)
     return status
 
 
@@ -217,6 +208,10 @@ def documents_checks(config: dict, status: dict) -> int:
 
 READER = Reader("meetingdocs_meetings", "meetingdocs", "The city's listing of meeting documents", delay=2.0,
                 unplaced=("new_unrecognized", "No listed board for {name!r}"), checks=documents_checks)
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:

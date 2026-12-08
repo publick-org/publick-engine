@@ -16,12 +16,17 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import cached_property
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline.documents import open_documents
+from pipeline.files import save_json
 from pipeline.http import FetchError, HostLimiter, vendor_client
-from pipeline.meeting_store import meetings_dir
+from pipeline.meeting_store import load_store, meetings_dir, save_store
 
 
 @dataclass(frozen=True)
@@ -47,10 +52,68 @@ class Reader:
     checks: Callable[[dict, dict], int] = lambda config, status: 0
 
 
+    @property
+    def status_file(self) -> str:
+        """Where its runs' status is kept, under data/meetings ("boardbook_status.json")."""
+        return f"{self.table.removesuffix('_meetings')}_status.json"
+
+
+@dataclass
+class Run:
+    """One run of a reader: what it reads into, and what it knows from its last run."""
+    config: dict
+    client: object
+    data_dir: Path
+    settings: dict  # the reader's table in the town's config
+    now: datetime  # in the town's time
+    store: dict  # the town's meetings (pipeline/meeting_store.py), saved when the run ends
+    previous: dict  # the status its last run saved
+    stamp: str = field(init=False)  # now, to the second, as each record says when it changed
+
+    def __post_init__(self):
+        self.stamp = self.now.isoformat(timespec="seconds")
+
+    @cached_property
+    def storage(self):
+        """The town's document storage (pipeline/documents.py), opened the first time it's asked for."""
+        return open_documents(self.config, self.data_dir)
+
+    def save_store(self) -> None:
+        """Save the store now, as the run does when it ends: before a reader stops on an error it re-raises,
+        keeping what it read."""
+        save_store(self.data_dir, self.store, self.config)
+
+
+def run(reader: Reader, read: Callable[[Run], dict], config: dict, client, data_dir: Path,
+        now: datetime | None = None) -> dict:
+    """A run of the reader: read(Run) reads the platform into the town's store and returns the run's status; the
+    store and the status (Reader.status_file) are saved once it's done. A run that raises saves neither."""
+    job = Run(config, client, data_dir, config[reader.table], now or datetime.now(ZoneInfo(config["site"]["timezone"])),
+              load_store(data_dir), previous_status(data_dir, reader.status_file))
+    status = read(job)
+    job.save_store()
+    save_json(meetings_dir(data_dir) / reader.status_file, status)
+    return status
+
+
 def previous_status(data_dir: Path, status_file: str) -> dict:
-    """The status the reader's last run saved (data/meetings/<status_file>), or {}."""
+    """The status the reader's last run saved (data/meetings/<status_file>), or {}: also, with a warning, for a
+    file that can't be read as one. What a status keeps only saves requests (pages already read, what isn't a
+    meeting, where a listing was left off), so a run without it reads more, and its own status replaces the file;
+    a broken file never stops the town's meetings until someone mends it."""
     path = meetings_dir(data_dir) / status_file
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        status = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        status = e
+    if isinstance(status, dict):
+        return status
+    why = status if isinstance(status, Exception) else f"a JSON {type(status).__name__}"
+    print(f"::warning::{path} isn't a status this reader can read ({why}); this run reads as if it were the first, "
+          "and saves its own.")
+    return {}
 
 
 def new_names(field: str, names: Iterable[str], previous: dict) -> dict:

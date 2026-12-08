@@ -27,17 +27,13 @@ Usage:
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pipeline import identity, meeting_reader, sharpschool, wordfile
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_reader import Reader, new_names, previous_status
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
 from pipeline.http import FetchError
@@ -138,14 +134,12 @@ def save_minutes(client, meeting: dict, found: dict, storage, settings: dict, st
     counts["changed" if revision else "added"] += 1
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+def read(job: Run) -> dict:
+    config, client, now, stamp = job.config, job.client, job.now, job.stamp
+    store, storage, previous = job.store, job.storage, job.previous
     timezone_name = config["site"]["timezone"]
-    now = now or datetime.now(ZoneInfo(timezone_name))
-    stamp = now.isoformat(timespec="seconds")
-    settings = config["sharpschool_meetings"]
+    settings = job.settings
     since = str(settings["since"])
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
 
     found, unrecognized = sharpschool.files(read_library(client, settings), settings, timezone_name)
     found = [f for f in found if since <= f["date"] <= now.date().isoformat()]
@@ -189,8 +183,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         town = config.get("town", {}).get("name", "")
         tried = 0
         # A file that couldn't be read is tried again only once it's changed in the library.
-        previous = json.loads((meetings_dir(data_dir) / STATUS_FILE).read_text(encoding="utf-8")) \
-            if (meetings_dir(data_dir) / STATUS_FILE).exists() else {}
         unreadable = set(previous.get("unreadable", []))
         for item in sorted(agendas, key=lambda a: a["date"], reverse=True):
             meeting = board_meeting(store, settings["body"], item["date"], item["special"], town)
@@ -223,9 +215,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                 errors.append(str(e))
             tried += counts["added"] + counts["changed"] == before
 
-    save_store(data_dir, store, config)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    names = new_names("unrecognized", unrecognized, previous_status(data_dir, STATUS_FILE))
+    names = new_names("unrecognized", unrecognized, job.previous)
     status = {
         "updated_at": stamp,
         "files_listed": len(found),
@@ -244,12 +234,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "new_unrecognized": names["new_unrecognized"],
         "errors": errors,
     }
-    save_json(status_path, status)
     return status
 
 
 READER = Reader("sharpschool_meetings", "sharpschool", "The district's library of minutes", delay=2.0,
                 unplaced=("new_unrecognized", "Not a meeting's minutes by its name: {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
 
 
 def main() -> int:
