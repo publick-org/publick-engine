@@ -189,11 +189,11 @@ NEW_DAYS = 14
 RECENT_MEETING_DAYS = 60
 
 # A meeting's short headline, for a list's row (pipeline/row_line.py), which shows at most two lines on a phone: at most
-# row_line.ROW_CHARS characters, its most important fact first, held to the document by the fact check (factcheck.check()).
+# row_line.limit("en") characters, its most important fact first, held to the document by the fact check (factcheck.check()).
 # The headline stays the meeting page's. Asked of each kind after its headline, with an example of the kind's.
 def short_headline_label(example: str) -> str:
     return (f"""
-- short_headline: the headline's most important fact, in at most {row_line.ROW_CHARS} characters counting spaces, for a list of meetings on a phone. Put that fact first, with its name, street address, or dollar amount where the headline gives one (for example "{example}"). It says less than the headline, never anything else: use only names, places, and numbers in the headline. No board, date, time, or place.""")
+- short_headline: the headline's most important fact, in at most {row_line.limit('en')} characters counting spaces, for a list of meetings on a phone. Put that fact first, with its name, street address, or dollar amount where the headline gives one (for example "{example}"). It says less than the headline, never anything else: use only names, places, and numbers in the headline. No board, date, time, or place.""")
 
 
 # Each kind of document has its own instructions and output. Bump a kind's

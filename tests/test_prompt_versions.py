@@ -38,7 +38,7 @@ PROMPTS = {
     "translation (translate.VERSION)": lambda: (
         translate.VERSION,
         fingerprint(translate.SYSTEM, translate.PROMPT, translate.CORRECT, translate.READERS, translate.GLOSSARY,
-                    translate.schema("agenda"), translate.schema("minutes"))),
+                    translate.schema("agenda"), translate.schema("minutes"), translate.SHORT_HEADLINE)),
     "drafted text (translate.NAMES_VERSION)": lambda: (
         translate.NAMES_VERSION, fingerprint(translate.NAMES_SYSTEM, translate.NAMES_PROMPT, translate.GLOSSARY)),
     "digest subject (digest_subject.VERSION)": lambda: (
@@ -49,11 +49,13 @@ PROMPTS = {
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (11, "35b8d11aa55b95fc"),
-    "summary of minutes (summarize.KINDS)": (7, "bd43ac7458a2f66e"),
-    "summary of a recording's transcript (summarize.KINDS)": (7, "76cd6f38755e2625"),
+    # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
+    # before any release had it: nothing was made with the earlier wording.
+    "summary of an agenda (summarize.KINDS)": (11, "e506ed0f810bbe5b"),
+    "summary of minutes (summarize.KINDS)": (7, "9ef1e3bf9d44df47"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "f3160fd7bfebad5c"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),
-    "translation (translate.VERSION)": (7, "ce0bd075573fb358"),
+    "translation (translate.VERSION)": (8, "f06ed605563e3f18"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and
     # drafts made before it, each checked and reviewed, stay shown rather than all made again at once.
     "drafted text (translate.NAMES_VERSION)": (2, "3df0dba9c6397f65"),

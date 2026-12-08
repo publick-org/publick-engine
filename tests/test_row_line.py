@@ -1,22 +1,31 @@
 """A meeting's line in a list's row, in two lines on a phone (pipeline/row_line.py), and the short headline that gives
 it, held to the document by the fact check (pipeline/factcheck.py)."""
 
+import html
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from jinja2 import Environment, FileSystemLoader
 
+from conftest import BUILT_AT
+from pipeline.config import load_config
 from pipeline import build_site, digest, evaluate_short_headlines, factcheck, i18n, row_line, summarize, translate
-from pipeline.row_line import ROW_CHARS
+EN, ES = row_line.limit("en"), row_line.limit("es")
 
 HEADLINE = ("Recommended accepting a $759,000 conservation restriction and a $425,000 state grant for Magnolia "
             "Reserve property.")
-SHORT = "Recommended $759,000 conservation restriction for Magnolia Reserve"[:ROW_CHARS]
+LONG = "Recommended accepting a $759,000 conservation restriction for the Magnolia Reserve property"
 
 
 def meeting(source: str = "minutes", short: str | None = None, headline: str = HEADLINE, decided: list | None = None,
             **summary) -> dict:
+    """A meeting whose list line is from its summary of source, with a short headline (short), or none where None, as a
+    summary made before short headlines has."""
     record = {"headline": headline, **({"short_headline": short} if short is not None else {}), **summary}
     field = {"minutes": "minutes_summary", "recording": "recording_summary", "agenda": "preview"}[source]
     return {"preview_line": headline, "preview_from": source, field: record,
@@ -28,106 +37,127 @@ def decision(text: str, outcome: str = "approved", title: str | None = None, mai
     return build_site.Decision(text, outcome=outcome, title=title, main=main)
 
 
+def test_every_language_has_a_measured_limit():
+    """A row's limit is measured for each language's narrowest row (row_line.ROW_CHARS): a new language needs one."""
+    assert set(row_line.ROW_CHARS) == set(i18n.LANGUAGES)
+
+
 def test_the_short_headline_where_it_fits():
     short = "Recommended $759,000 for Magnolia Reserve conservation"
+    assert len(short) <= EN
     assert row_line.line(meeting(short=short)) == (short, False, "short")
     assert row_line.line(meeting("agenda", short="Public hearing on the Housing Compass Plan"))[0] == \
         "Public hearing on the Housing Compass Plan"
 
 
-def test_a_headline_that_fits_is_the_line_without_a_short_one():
-    assert row_line.line(meeting(headline="Approved the FY27 budget.")) == ("Approved the FY27 budget.", False, "headline")
+def test_a_summary_made_before_short_headlines_keeps_its_headline_whole():
+    """Its row shows the headline as before short headlines, whatever its length (in full under "What happened")."""
+    assert row_line.line(meeting("agenda")) == (HEADLINE, False, "headline")
+    decided = [decision("x", "approved", "$759,000 Magnolia Reserve conservation restriction")]
+    assert row_line.line(meeting(decided=decided)) == (HEADLINE, False, "headline")
+    assert row_line.line({"preview_line": None, "preview_from": None}) == (None, False, None)
 
 
-def test_a_headline_over_the_length_falls_back_to_the_decision_it_leads_with():
-    """Over ROW_CHARS (a short headline the model didn't keep to it, or a summary's from before short headlines), the
-    decision the headline leads with, as its outcome and title, where it fits."""
-    long = "Recommended accepting a $759,000 conservation restriction for the Magnolia Reserve property"
-    assert len(long) > ROW_CHARS
+def test_a_short_headline_over_the_length_falls_back_to_the_decision_it_leads_with():
+    """Over the limit (the model didn't keep to it), the decision the headline leads with, as its outcome and title,
+    where it fits."""
+    assert len(LONG) > EN
     decided = [decision("Approved the minutes", "approved", "Minutes", main=False),
-               decision("Approved $759,000 ...", "approved", "$759,000 Magnolia Reserve conservation restriction")]
-    assert row_line.line(meeting(short=long, decided=decided)) == (
-        "Approved $759,000 Magnolia Reserve conservation restriction", False, "decision")
-    assert row_line.line(meeting(decided=decided))[2] == "decision"
+               decision("Approved $759,000 ...", "approved", "$759,000 Magnolia Reserve conservation")]
+    assert row_line.line(meeting(short=LONG, decided=decided)) == (
+        "Approved $759,000 Magnolia Reserve conservation", False, "decision")
+    # The same where the check held the short headline back (shown() leaves it empty).
+    assert row_line.line(meeting(short="", decided=decided))[2] == "decision"
     # A committee's recommendation.
-    m = meeting(short=long, headline="Recommended a three-year schedule to pay off the $5.1 million snow and ice "
+    m = meeting(short=LONG, headline="Recommended a three-year schedule to pay off the $5.1 million snow and ice "
                                      "deficit, and two grants.")
     m["decisions"]["recommended"] = [decision("x", "recommended", "$100 Elks donation", main=False),
                                      decision("x", "recommended", "FY2026 snow and ice deficit schedule")]
     assert row_line.line(m)[0] == "Recommended FY2026 snow and ice deficit schedule"
     # A title starting with a word, lowercased after the verb (digest.lowercase_start()).
     decided = [decision("Tabled the parcel sale", "tabled", "Parcel sale on Main Street")]
-    assert row_line.line(meeting(headline="Tabled the sale of a parcel on Main Street to a developer for housing, and "
-                                          "set a hearing.", decided=decided))[0] == "Tabled parcel sale on Main Street"
+    assert row_line.line(meeting(short=LONG, headline="Tabled the sale of a parcel on Main Street to a developer for "
+                                 "housing, and set a hearing.", decided=decided))[0] == "Tabled parcel sale on Main Street"
 
 
 def test_a_decision_the_headline_isnt_about_isnt_its_line():
     """Worcester's Zoning Board of Appeals, 2026-11-30 (from its recording): its headline leads with Reservoir Point,
-    and its first decision approved is another; with no decision the headline is about, the headline stays, whole,
-    rather than a line about something else."""
+    and its first decision approved is another; with no decision the headline is about, the short headline is
+    shortened rather than a line about something else."""
     headline = "Reservoir Point, 249 homes at 195 Mill Street, approved with parking and other relief."
     decided = [decision("Approved the appeal ...", "approved", "Appeal of the 9 Longworth Road determination"),
                decision("Approved Reservoir Point ...", "approved", "Reservoir Point at 195 Mill Street")]
-    assert row_line.line(meeting("recording", headline=headline, decided=decided))[0] == \
+    assert row_line.line(meeting("recording", short=headline, headline=headline, decided=decided))[0] == \
         "Approved Reservoir Point at 195 Mill Street"
-    assert row_line.line(meeting("recording", headline=headline, decided=decided[:1])) == (headline, False, "headline")
+    assert row_line.line(meeting("recording", short=headline, headline=headline, decided=decided[:1]))[2] == "short"
     # One word in common isn't enough; nor is a decision marked routine.
     headline = "Approved the school budget of $98 million after a long public hearing on class sizes and staffing."
-    assert row_line.line(meeting(headline=headline, decided=[decision("x", "approved", "Budget transfer to DPW")]))[2] \
-        == "headline"
+    one = [decision("x", "approved", "Budget transfer to DPW")]
+    assert row_line.line(meeting(short=headline, headline=headline, decided=one))[2] == "short"
     routine = [decision("x", "approved", "School budget of $98 million", main=False)]
-    assert row_line.line(meeting(headline=headline, decided=routine))[2] == "headline"
-    assert row_line.line(meeting(headline=headline, decided=routine[:0] + [
-        decision("x", "approved", "School budget of $98 million")]))[0] == "Approved school budget of $98 million"
+    assert row_line.line(meeting(short=headline, headline=headline, decided=routine))[2] == "short"
+    main = [decision("x", "approved", "School budget of $98 million")]
+    assert row_line.line(meeting(short=headline, headline=headline, decided=main))[0] == \
+        "Approved school budget of $98 million"
 
 
 def test_a_short_headline_over_the_length_is_shortened_without_a_decision_title():
-    long = "Recommended accepting a $759,000 conservation restriction for the Magnolia Reserve property"
-    text, english, kind = row_line.line(meeting(short=long))
-    assert (text, kind) == ("Recommended accepting a $759,000 conservation restriction…", "short")
-    assert len(text) <= ROW_CHARS and long.startswith(text[:-1])
+    text, english, kind = row_line.line(meeting(short=LONG))
+    assert (text, kind) == ("Recommended accepting a $759,000 conservation…", "short")
+    assert len(text) <= EN and LONG.startswith(text[:-1])
     # A decision title that doesn't fit either, or one with an outcome that has no verb, isn't used.
-    decided = [decision("x", "approved", "A title of many words that runs far past what a phone's row has room for")]
-    assert row_line.line(meeting(short=long, decided=decided))[2] == "short"
-    assert row_line.line(meeting(short=long, decided=[decision("x", "other", "Pier")]))[2] == "short"
+    decided = [decision("x", "approved", "Magnolia Reserve conservation restriction of $759,000 and a state grant")]
+    assert row_line.line(meeting(short=LONG, decided=decided))[2] == "short"
+    assert row_line.line(meeting(short=LONG, decided=[decision("x", "other", "Magnolia Reserve, $759,000")]))[2] == "short"
     # Nor the decisions of another document than the line's (minutes' decisions, a recording's line).
-    m = meeting("recording", short=long, decided=[decision("x", "approved", "Pier")])
+    m = meeting("recording", short=LONG, decided=[decision("x", "approved", "Magnolia Reserve, $759,000")])
     m["decisions_from"] = "minutes"
     assert row_line.line(m)[2] == "short"
-
-
-def test_a_summary_made_before_short_headlines_keeps_its_headline():
-    assert row_line.line(meeting("agenda")) == (HEADLINE, False, "headline")
-    assert row_line.line(meeting(short="")) == (HEADLINE, False, "headline")
-    assert row_line.line({"preview_line": None, "preview_from": None}) == (None, False, None)
+    # A short headline the check held back, with no decision to fall back to: the headline, shortened.
+    assert row_line.line(meeting(short=""))[0] == row_line.shortened(HEADLINE, EN)
 
 
 def test_in_spanish():
-    """A translated short headline is the line; the English one of a summary not translated yet is marked as English;
-    a decision's title isn't made a line (its verb would be English)."""
+    """Spanish rows hold fewer characters (row_line.ROW_CHARS): a translated short headline within them is the line;
+    over them, the decision it leads with, in Spanish, or else the short headline shortened; the English one of a
+    summary not translated yet is marked as English, and has no decision line (its decisions aren't in Spanish)."""
     with i18n.use("es"):
-        assert row_line.line(meeting(short="Recomendó $759,000 para la Reserva Magnolia")) == (
-            "Recomendó $759,000 para la Reserva Magnolia", False, "short")
+        short = "Recomendó $759,000 para la Reserva Magnolia"
+        assert row_line.line(meeting(short=short)) == (short, False, "short")
         assert row_line.line(meeting(short="Recommended $759,000 for Magnolia", english=True))[:2] == (
             "Recommended $759,000 for Magnolia", True)
-        long = "x" * (ROW_CHARS + 1)
-        assert row_line.line(meeting(short=long, decided=[decision("x", "approved", "Pier")]))[2] == "short"
+        long = "Recomendó aceptar una restricción de conservación de $759,000 para la Reserva Magnolia"
+        headline = "Recomendó aceptar una restricción de conservación de $759,000 y una subvención estatal de $425,000."
+        decided = [decision("x", "recommended", "Restricción de conservación de $759,000")]
+        assert row_line.line(meeting(short=long, headline=headline, decided=decided)) == (
+            "Recomendó restricción de conservación de $759,000", False, "decision")
+        text, _english, kind = row_line.line(meeting(short=long, headline=headline))
+        assert kind == "short" and len(text) <= ES
+        assert row_line.line(meeting(short=long, headline=headline, decided=decided, english=True))[2] == "short"
 
 
 def test_shortened():
-    assert row_line.shortened("Approved the budget") == "Approved the budget"
-    text = row_line.shortened("Approved " + "the budget, " * 10)
-    assert len(text) <= ROW_CHARS and text.endswith(" the…")
+    assert row_line.shortened("Approved the budget", EN) == "Approved the budget"
+    text = row_line.shortened("Approved " + "the budget, " * 10, EN)
+    assert len(text) <= EN and text.endswith("…")
 
 
-def test_the_limit_is_asked_of_every_kind():
-    """Each kind's prompt asks for a short headline of at most ROW_CHARS characters, and its schema requires one; each
-    prompt's example keeps to it."""
+def test_the_limit_is_asked_of_every_kind_and_of_the_translation():
+    """Each kind's prompt asks for a short headline within the English limit, and its schema requires one; each
+    prompt's example keeps to it. A translation of a summary with one asks for the language's limit."""
     for kind, spec in summarize.KINDS.items():
         assert "short_headline" in spec["schema"]["required"], kind
-        assert f"at most {ROW_CHARS} characters" in spec["prompt"], kind
+        assert f"at most {EN} characters" in spec["prompt"], kind
         example = re.search(r'short_headline:.*?\(for example "([^"]+)"\)', spec["prompt"]).group(1)
-        assert len(example) <= ROW_CHARS, example
+        assert len(example) <= EN, example
+    config = {"town": {"name": "Gloucester"}}
+    meeting_ = {"title": "City Council", "date": "2026-12-08", "body": "City Council"}
+    record = {"headline": "h", "summary": "s", "decisions": ["d"], "short_headline": "Short"}
+    params = translate.translation_params(config, "es", "minutes", record, meeting_, names={})
+    assert f"at most {ES} characters" in params["messages"][0]["content"]
+    older = {k: v for k, v in record.items() if k != "short_headline"}
+    assert "characters" not in translate.translation_params(config, "es", "minutes", older, meeting_,
+                                                            names={})["messages"][0]["content"]
 
 
 MINUTES = """BUDGET & FINANCE STANDING COMMITTEE
@@ -223,7 +253,7 @@ def test_the_sets_main_matters_find_a_headline_that_leads_with_them():
     assert over["fits"] is False and over["leads"] is None
     t = evaluate_short_headlines.totals([{"short_headline": g} for g in (graded, dropped, over)])
     assert (t["graded"], t["fit"], t["main_written"], t["main_led"]) == (3, 2, 2, 1)
-    assert f"2 within {ROW_CHARS} characters" in evaluate_short_headlines.total_line(t)
+    assert f"2 within {EN} characters" in evaluate_short_headlines.total_line(t)
 
 
 def test_a_correction_reaches_the_short_headline():
@@ -234,3 +264,39 @@ def test_a_correction_reaches_the_short_headline():
     out, found = build_site.replace_words(record, "$795,000", "$759,000", "#corrections")
     assert found == 2
     assert out["short_headline"] == "Recommended $759,000 for Magnolia Reserve"
+
+
+@pytest.fixture(scope="module")
+def with_short_headlines(data_dir):
+    """The fixture town with a short headline in every summary: every other one its headline whole, mostly over the
+    limit, as a model that didn't keep to it would give; the others its first words, within it."""
+    base = Path(tempfile.mkdtemp(prefix="publick-rows-"))
+    shutil.copytree(data_dir, base / "data")
+    for i, path in enumerate(sorted((base / "data" / "summaries").glob("*.json"))):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("headline"):
+            record["short_headline"] = record["headline"] if i % 2 else row_line.shortened(record["headline"], 40)
+            path.write_text(json.dumps(record), encoding="utf-8")
+    config = load_config("gloucester")
+    config["site"]["languages"] = ["en", "es"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: config)
+        build_site.build("gloucester", base / "site", data_dir=base / "data", now=BUILT_AT)
+    return base / "site"
+
+
+ROW = re.compile(r'<p class="(meeting-preview[^"]*)">(.*?)</p>', re.S)
+
+
+@pytest.mark.parametrize("lang, pages", [("en", ("index.html", "meetings/index.html")),
+                                         ("es", ("es/index.html", "es/meetings/index.html"))])
+def test_no_built_row_runs_past_its_limit(with_short_headlines, lang, pages):
+    """Every row's line on the built home page and meetings page is within its language's limit, with the clamp kept
+    (.meeting-preview) as a net for anything missed; none is shown in full, since every summary has a short
+    headline."""
+    rows = [(cls, html.unescape(re.sub(r"<[^>]+>", "", text)).strip())
+            for page in pages for cls, text in ROW.findall((with_short_headlines / page).read_text(encoding="utf-8"))]
+    assert len(rows) >= 5
+    over = [text for cls, text in rows if len(text) > row_line.limit(lang)]
+    assert not over, over
+    assert all(cls == "meeting-preview" for cls, _text in rows), rows

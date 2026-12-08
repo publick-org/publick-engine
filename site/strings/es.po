@@ -2486,6 +2486,11 @@ msgstr "Edificios de apartamentos (4 unidades o más)"
 msgid "Appointed"
 msgstr "Por nombramiento"
 
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Approved"
+msgstr "Aprobó"
+
 #: site/templates/macros.html
 msgctxt "decision outcome"
 msgid "Approved"
@@ -3206,6 +3211,11 @@ msgstr "Contacto"
 msgid "Contingency"
 msgstr "Imprevistos"
 
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Continued"
+msgstr "Aplazó"
+
 #: site/templates/macros.html
 msgctxt "decision outcome"
 msgid "Continued"
@@ -3399,6 +3409,11 @@ msgstr "Decisiones sobre"
 #: site/pages/meetings/decisions/index.html
 msgid "Decisions without a topic are shown only under All topics."
 msgstr "Las decisiones sin tema solo aparecen en Todos los temas."
+
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Denied"
+msgstr "Rechazó"
 
 #: site/templates/macros.html
 msgctxt "decision outcome"
@@ -6926,6 +6941,11 @@ msgstr "Recientes"
 msgid "Recent months will change as requests close."
 msgstr "Las cifras de los meses recientes cambiarán a medida que se cierren solicitudes."
 
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Recommended"
+msgstr "Recomendó"
+
 #: site/templates/macros.html
 msgctxt "decision outcome"
 msgid "Recommended"
@@ -6971,6 +6991,11 @@ msgstr "Se inhibió"
 #: pipeline/common_strings.py
 msgid "Redevelopment Authority"
 msgstr "Autoridad de Reurbanización"
+
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Referred"
+msgstr "Remitió"
 
 #: site/templates/macros.html
 msgctxt "decision outcome"
@@ -8496,6 +8521,11 @@ msgstr "dom"
 msgctxt "weekday"
 msgid "Sunday"
 msgstr "domingo"
+
+#: pipeline/row_line.py
+msgctxt "before a decision's title"
+msgid "Tabled"
+msgstr "Pospuso"
 
 #: site/templates/macros.html
 msgctxt "decision outcome"

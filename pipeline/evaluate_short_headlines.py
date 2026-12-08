@@ -1,5 +1,5 @@
 """Each evaluation set's summaries' short headlines (pipeline/row_line.py), in its report: whether each fits a list's
-row (at most row_line.ROW_CHARS characters), whether the fact check would hold it back, and, for a document whose main
+row (at most row_line.limit("en") characters: the sets are in English), whether the fact check would hold it back, and, for a document whose main
 matter was written down by hand (its "short_headline": {"match": a pattern the short headline should find, "why":
 what the document's main matter is}), whether it leads with that matter rather than dropping it. For a person to weigh
 across runs: none of it fails a set's run, since a row whose short headline doesn't fit or isn't shown has another
@@ -20,7 +20,7 @@ def grade(record: dict, expected: dict | None = None) -> dict:
     fc = record.get("fact_check") or {"result": "unchecked", "problems": []}
     held = sorted({p["kind"] for p in fc["problems"] if p["field"] == "short_headline" and factcheck.hides(fc, p)})
     hand = (expected or {}).get("short_headline")
-    return {"text": text, "length": len(text), "fits": bool(text) and len(text) <= row_line.ROW_CHARS, "held_back": held,
+    return {"text": text, "length": len(text), "fits": bool(text) and len(text) <= row_line.limit("en"), "held_back": held,
             "leads": bool(re.search(hand["match"], text, re.I)) if hand and text else (False if hand else None)}
 
 
@@ -40,7 +40,7 @@ def total_line(t: dict) -> str:
     if not t["graded"]:
         return "- Short headlines: none graded."
     lengths = f"; median {t['median']} characters, longest {t['longest']}" if t["given"] else ""
-    return (f"- Short headlines: {t['given']} of {t['graded']} given, {t['fit']} within {row_line.ROW_CHARS} characters"
+    return (f"- Short headlines: {t['given']} of {t['graded']} given, {t['fit']} within {row_line.limit('en')} characters"
             f"{lengths}; held back by the check: {t['held_back']}; leading with the main matter written down by hand: "
             f"{t['main_led']} of {t['main_written']}.")
 
@@ -51,7 +51,7 @@ def document_line(g: dict | None) -> str | None:
         return None
     if not g["text"]:
         return "- Short headline: **none given**."
-    notes = [] if g["fits"] else [f"**over {row_line.ROW_CHARS}**"]
+    notes = [] if g["fits"] else [f"**over {row_line.limit('en')}**"]
     if g["held_back"]:
         notes.append(f"held back ({', '.join(g['held_back'])})")
     if g["leads"] is False:
