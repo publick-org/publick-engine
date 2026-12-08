@@ -6,7 +6,8 @@ builds the fixture town (tests/fixtures/build_time/) with each engine in turn, a
 build each to warm up, and fails when the head's median is more than TOLERANCE times the base's. Both builds run on
 the same runner in the same job, alternating, so a slow runner or a noisy neighbour slows both: the check compares
 the two, not a number of seconds. Where the base's engine can't build the fixture (a change to the config or the data
-it reads, or to build()'s arguments), there's nothing to compare: the check passes with a warning on the pull request.
+it reads, or to build()'s arguments), nothing is measured and the check fails, unless it's run with --unmeasured-ok
+(the pull request labeled `build-time-ok`): then it passes with a warning.
 A build that takes longer than BUILD_TIMEOUT fails it, and so does one that fails with the head's engine. Where the two
 engines build page counts more than PAGES_APART apart, the fixture may no longer exercise what it did: a warning says so.
 
@@ -90,7 +91,8 @@ def verdict(base: list[float], head: list[float], tolerance: float = TOLERANCE) 
     return ratio <= tolerance, line
 
 
-def compare(base_engine: Path, head_engine: Path, rounds: int = ROUNDS, tolerance: float = TOLERANCE) -> int:
+def compare(base_engine: Path, head_engine: Path, rounds: int = ROUNDS, tolerance: float = TOLERANCE,
+            unmeasured_ok: bool = False) -> int:
     with tempfile.TemporaryDirectory(prefix="build-time-") as tmp:
         tmp = Path(tmp)
         town_dir, town = unpack(tmp / "network")
@@ -105,10 +107,16 @@ def compare(base_engine: Path, head_engine: Path, rounds: int = ROUNDS, toleranc
                     return 1
                 except subprocess.CalledProcessError as error:
                     if which == "base":
-                        say("::warning::The base's engine can't build the fixture town, so this change's build time isn't "
-                            "compared: " + (error.stderr.strip().splitlines() or ["no error output"])[-1])
                         print(error.stderr, file=sys.stderr)
-                        return 0
+                        why = (error.stderr.strip().splitlines() or ["no error output"])[-1]
+                        if unmeasured_ok:
+                            say(f"::warning::The base's engine can't build the fixture town ({why}): this change's build "
+                                "time isn't measured, as the label build-time-ok allows.")
+                            return 0
+                        say(f"::error::The base's engine can't build the fixture town ({why}), so this change's build "
+                            "time can't be measured. Where the change is why (the config, the data, or build()'s "
+                            "arguments), a reviewer who has checked its build time by hand labels it build-time-ok.")
+                        return 1
                     print(error.stderr, file=sys.stderr)
                     say("::error::The fixture town doesn't build with this change's engine.")
                     return 1
@@ -176,6 +184,7 @@ def main() -> int:
     c.add_argument("base", type=Path)
     c.add_argument("head", type=Path)
     c.add_argument("--rounds", type=int, default=ROUNDS)
+    c.add_argument("--unmeasured-ok", action="store_true", help="pass where the base's engine can't build the fixture")
     f = commands.add_parser("fixture", help="make the fixture from a network checkout")
     f.add_argument("network", type=Path)
     f.add_argument("town")
@@ -184,7 +193,7 @@ def main() -> int:
     f.add_argument("out", type=Path)
     args = parser.parse_args()
     if args.command == "compare":
-        return compare(args.base.resolve(), args.head.resolve(), args.rounds)
+        return compare(args.base.resolve(), args.head.resolve(), args.rounds, unmeasured_ok=args.unmeasured_ok)
     fixture(args.network, args.town, args.since, args.chars, args.out)
     return 0
 
