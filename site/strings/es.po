@@ -10642,6 +10642,20 @@ msgstr "puntos de la agenda"
 msgid "agenda saved %(when)s"
 msgstr "orden del día guardado el %(when)s"
 
+#. a decision's time in its meeting's recording, shown after it, short: "at 1:12:30"; %(time)s is the
+#. time.
+#: site/templates/moment.html
+#, python-format
+msgid "at %(time)s"
+msgstr "en %(time)s"
+
+#. a decision's time in its meeting's recording, shown after it, short, when the meeting was recorded
+#. in parts: "at 45:00, part 2".
+#: site/templates/moment.html
+#, python-format
+msgid "at %(time)s, part %(part)s"
+msgstr "en %(time)s, parte %(part)s"
+
 #: pipeline/build_site.py
 msgid "building permits"
 msgstr "permisos de construcción"
@@ -10952,6 +10966,19 @@ msgstr "%(docs)s publicados por %(by)s"
 #, python-format
 msgid "the city's %(docs)s"
 msgstr "%(docs)s de la ciudad"
+
+#. what screen readers say for a decision's time in part of its meeting's recording ("at 45:00, part
+#. 2").
+#: site/templates/moment.html
+#, python-format
+msgid "the vote at %(time)s in part %(part)s of the recording"
+msgstr "la votación en el minuto %(time)s de la parte %(part)s de la grabación"
+
+#. what screen readers say for a decision's time in its meeting's recording ("at 1:12:30").
+#: site/templates/moment.html
+#, python-format
+msgid "the vote at %(time)s in the recording"
+msgstr "la votación en el minuto %(time)s de la grabación"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"

@@ -167,8 +167,9 @@ VERSION = 11
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
-# out, listed (unlisted()).
-RECORDING_VERSION = 1
+# out, listed (unlisted()). 2: each decision's time in the recording, kept
+# where the transcript has it by the decision's quote (pipeline/moments.py).
+RECORDING_VERSION = 2
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
@@ -1739,7 +1740,9 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     - a recording's misheard street name ("spelling") is shown as the town spells it, in a
       translation too (respelled());
     - each decision shown has its page and the quote found there under "decision_pages" ([page,
-      quote], or [None, None] where the page isn't known), where the check gave them.
+      quote], or [None, None] where the page isn't known), where the check gave them;
+    - a recording's decision shown has its time in the recording under "decision_times" ([seconds, part],
+      or None where it wasn't kept), where the check gave them (pipeline/moments.py).
     Weaker checks (scanned pages, a transcription) hide nothing else: what they can't find may be
     on a page they can't read."""
     if not display or not record or not record.get("fact_check"):
@@ -1814,6 +1817,11 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
         quotes = [(e or {}).get("quote") for e in record.get("decision_evidence") or []]
         out["decision_pages"] = [[page, quotes[j] if page and j < len(quotes) else None]
                                  for j, page in enumerate(on_page) if j + 1 not in gone]
+    # A recording's decision's time in it, [seconds, part] or None where it wasn't kept (pipeline/moments.py), for the
+    # site to link its moment, kept beside the decisions shown.
+    times = fc.get("times")
+    if times and len(times) == len(record.get("decisions") or []) == len(out.get("decisions") or []):
+        out["decision_times"] = [t for j, t in enumerate(times) if j + 1 not in gone]
     for field, entries in hidden.items():
         if isinstance(out[field], list):
             out[field] = [t for j, t in enumerate(out[field]) if j + 1 not in entries]

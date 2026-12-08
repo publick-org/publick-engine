@@ -51,7 +51,7 @@ PINNED = {
     # made with the earlier wording.
     "summary of an agenda (summarize.KINDS)": (9, "3a88af4992fc8b4f"),
     "summary of minutes (summarize.KINDS)": (6, "39703cc72fdd10b9"),
-    "summary of a recording's transcript (summarize.KINDS)": (5, "fd47319bfe6267c8"),
+    "summary of a recording's transcript (summarize.KINDS)": (6, "451310692cb94c33"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),
     "translation (translate.VERSION)": (7, "ce0bd075573fb358"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and

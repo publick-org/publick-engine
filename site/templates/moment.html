@@ -1,0 +1,24 @@
+{#- A recording's decision's moment in it (build_site.Decision's moment, pipeline/moments.py): " at 1:12:30", where a
+    minutes decision shows its page (macros.html cite), linking the recording at that time where its platform's links
+    can start at one; the time alone on another. A meeting recorded in parts says which part: " at 45:00, part 2".
+    Screen readers hear "the vote at 1:12:30 in the recording" instead. Its words are the page's language, inside a list
+    shown in English too. Nothing for a decision without one. -#}
+{% macro moment(d) -%}
+{%- if d.moment is defined and d.moment -%}
+{%- set at = d.moment.at -%}
+{%- if d.moment.part -%}
+{#- Translators: a decision's time in its meeting's recording, shown after it, short, when the meeting was recorded in parts: "at 45:00, part 2". #}
+{%- set short = _("at %(time)s, part %(part)s", time=at, part=d.moment.part) -%}
+{#- Translators: what screen readers say for a decision's time in part of its meeting's recording ("at 45:00, part 2"). #}
+{%- set said = _("the vote at %(time)s in part %(part)s of the recording", time=at, part=d.moment.part) -%}
+{%- else -%}
+{#- Translators: a decision's time in its meeting's recording, shown after it, short: "at 1:12:30"; %(time)s is the time. #}
+{%- set short = _("at %(time)s", time=at) -%}
+{#- Translators: what screen readers say for a decision's time in its meeting's recording ("at 1:12:30"). #}
+{%- set said = _("the vote at %(time)s in the recording", time=at) -%}
+{%- endif %} {% if d.moment.url %}<a class="cite" href="{{ d.moment.url }}"{% if page_lang != "en" %} lang="{{ page_lang }}"{% endif %}>
+{%- else %}<span class="cite"{% if page_lang != "en" %} lang="{{ page_lang }}"{% endif %}>{% endif -%}
+<span aria-hidden="true">{{ short }}</span><span class="visually-hidden">{{ said }}</span>
+{%- if d.moment.url %}</a>{% else %}</span>{% endif %}
+{%- endif -%}
+{%- endmacro %}

@@ -67,6 +67,10 @@ def test_a_recording_is_summarized_from_its_transcript(config, data_dir):
     assert record["fact_check"]["result"] == "ok", record["fact_check"]["problems"]
     assert "votes" not in record
     assert factcheck.how_checked(record) == "recording"
+    # The decision's time, which the transcript has, with the motion's words after it (pipeline/moments.py).
+    assert record["decision_evidence"][0]["time"] == "0:42:10"
+    assert record["fact_check"]["times"] == [[2530, 1]]
+    assert factcheck.shown(record, record, "recording")["decision_times"] == [[2530, 1]]
 
     # Done once.
     assert summarize.pending_documents(data_dir, "2026-10-28", config["summaries"]["model"]) == []
@@ -84,6 +88,21 @@ def test_what_isnt_in_the_transcript_fails_its_check(config, data_dir):
     record = summarize.cached(data_dir, meetings["ac-1"]["transcripts"][0]["sha256"], "recording")
     assert record["fact_check"]["result"] == "failed"
     assert factcheck.shown(record, record, "recording")["headline"] == ""
+
+
+def test_a_decisions_time_the_transcript_doesnt_have_is_dropped(config, data_dir):
+    decision = {**FakeAnthropic.RECORDING["decisions"][0], "time": "0:42:30"}
+    FakeAnthropic.RECORDING, saved = {**FakeAnthropic.RECORDING, "decisions": [decision]}, FakeAnthropic.RECORDING
+    try:
+        summarize.run(config, FakeAnthropic(), data_dir, limit=10, now=NOW)
+    finally:
+        FakeAnthropic.RECORDING = saved
+    meetings, _ = listings.read(data_dir)
+    record = summarize.cached(data_dir, meetings["ac-1"]["transcripts"][0]["sha256"], "recording")
+    # The decision is shown, without a time: no paragraph starts at 0:42:30.
+    assert record["fact_check"]["result"] == "ok" and record["fact_check"]["times"] == [None]
+    shown = factcheck.shown(record, record, "recording")
+    assert shown["decisions"] and shown["decision_times"] == [None]
 
 
 def test_the_minutes_replace_the_recording(config, data_dir):

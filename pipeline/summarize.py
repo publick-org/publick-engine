@@ -95,7 +95,7 @@ from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
 
-from pipeline import cost_log, factcheck, fetch_addresses, glossary, listings, pdftext, transcribe, translate, votes
+from pipeline import cost_log, factcheck, fetch_addresses, glossary, listings, moments, pdftext, transcribe, translate, votes
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
@@ -300,8 +300,11 @@ Return:
         # transcript doesn't have (pipeline/factcheck.py). remake_since: the two weeks before this version, so
         # the recording summaries still shown (until minutes come) are made again; meetings before it keep the
         # version they have.
-        "version": 5,
-        "remake_since": "2026-11-01",
+        # Version 6: each decision with the time in brackets of the paragraph where its vote is taken, for its meeting
+        # page to link its moment in the recording, where the time is checked against the transcript
+        # (pipeline/moments.py). remake_since: the two weeks before it, as for version 5.
+        "version": 6,
+        "remake_since": "2026-11-24",
         "folder": "transcripts",
         # The document is text (the transcript), not a PDF.
         "text": True,
@@ -324,7 +327,8 @@ Return:
 - decisions: each motion or vote whose result the transcript records, in order. Skip procedural motions such as adjourning, accepting the agenda, or approving minutes. For each:
   - decision: a short plain-English sentence that includes the outcome (for example "Approved ... 7-3" or "Referred ... to the Finance Subcommittee").
   - outcome: what happened, in one word: approved (also adopted, accepted, granted, or passed), denied (also rejected, or any motion that failed), tabled, continued, referred, recommended, withdrawn, or other.
-  - quote: the transcript's own words that record this decision, copied exactly, character for character, without the times in brackets: the motion and how it ended. One passage of at most 60 words; if the motion and how it ended are far apart, give both, joined by "...". Never reword, shorten, or correct the transcript's words.""" + DECISION_LABELS + """
+  - quote: the transcript's own words that record this decision, copied exactly, character for character, without the times in brackets: the motion and how it ended. One passage of at most 60 words; if the motion and how it ended are far apart, give both, joined by "...". Never reword, shorten, or correct the transcript's words.
+  - time: the time in brackets that starts the paragraph where the vote is taken (the motion, or the count or the chair saying how it ended), copied exactly as the transcript writes it, without the brackets (for example "1:12:30").""" + DECISION_LABELS + """
 - discussion: the matters the meeting spent the most time on, or that members of the public spoke on, at most 5, each in one or two sentences: what was discussed, with the specifics given (names, figures, dates, next steps), and the views raised, without saying who raised them except as the rule on estimates and claims allows. Start each with a short name for the matter, of at most 5 words, then a colon (for example "Law Department funding: Members debated whether ..."). An empty list if there was little discussion.""",
         "schema": {
             "type": "object",
@@ -337,9 +341,10 @@ Return:
                         "decision": {"type": "string"},
                         "outcome": {"type": "string", "enum": list(factcheck.OUTCOMES)},
                         "quote": {"type": "string"},
+                        "time": {"type": "string"},
                         **DECISION_LABEL_PROPERTIES,
                     },
-                    "required": ["decision", "outcome", "quote", *DECISION_LABEL_PROPERTIES],
+                    "required": ["decision", "outcome", "quote", "time", *DECISION_LABEL_PROPERTIES],
                     "additionalProperties": False,
                 }},
                 "discussion": {"type": "array", "items": {"type": "string"}},
@@ -508,14 +513,16 @@ def split_decisions(result: dict) -> dict:
     """A minutes summary as saved: its decisions as sentences, as every page and translation reads
     them, and each one's outcome and quote beside them, in "decision_evidence"; and where the summary
     gives them, each one's title, whether it's main, and its topic, in "decision_titles",
-    "decision_main" and "decision_topics"."""
+    "decision_main" and "decision_topics". A recording's decision's time in its transcript is kept with its quote
+    (pipeline/moments.py)."""
     if not result.get("decisions") or not isinstance(result["decisions"][0], dict):
         return result
     entries = result["decisions"]
     labels = {field: [d.get(key) for d in entries] for key, field in DECISION_LISTS.items()
               if all(key in d for d in entries)}
     return {**result, "decisions": [d["decision"] for d in entries],
-            "decision_evidence": [{"outcome": d["outcome"], "quote": d["quote"]} for d in entries], **labels}
+            "decision_evidence": [{"outcome": d["outcome"], "quote": d["quote"], **({"time": d["time"]} if "time" in d else {})}
+                                  for d in entries], **labels}
 
 
 def split_items(result: dict) -> dict:
@@ -1087,11 +1094,16 @@ def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes
     transcript mishears them, are taken as words, not checked as names; its addresses are held to the town's
     street names, where the town has them (town_streets()); and its amounts and addresses to the meeting's
     agendas, where they have text (meeting_agenda_text()), with the agendas it was checked against kept, so it's
-    checked again when they change (factcheck.current())."""
+    checked again when they change (factcheck.current()). Each decision's time in the recording is checked against
+    the transcript with its times (pipeline/moments.py), and kept under the check's "times"."""
     agendas = meeting_agendas(data_dir, meeting)
-    fc = recording_check(record, transcribe.untimed(transcript.decode("utf-8")), words, body_words(config, meeting["body"]),
+    timed = transcript.decode("utf-8")
+    fc = recording_check(record, transcribe.untimed(timed), words, body_words(config, meeting["body"]),
                          town_streets(data_dir), meeting_agenda_text(data_dir, agendas), meeting["body"])
-    return {**record, "transcript_source": "recording", "fact_check": {**fc, "agendas": agendas}}
+    # Each decision's time in the recording, where the transcript has it near the decision's quote.
+    times = moments.checked(record, timed)
+    return {**record, "transcript_source": "recording",
+            "fact_check": {**fc, "agendas": agendas, **({"times": times} if times is not None else {})}}
 
 
 def body_words(config: dict, body: str) -> set[str]:

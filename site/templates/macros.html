@@ -1,3 +1,4 @@
+{% from "moment.html" import moment %}
 {# Names as a list in a sentence: "A and B", "A, B, and C", "A, B, C, and D". #}
 {% macro and_list(items) -%}
 {% if items | length == 1 %}{{ items[0] }}
@@ -304,10 +305,10 @@
   <li{% if d.topic is defined and d.topic %} data-topic="{{ d.topic }}"{% endif %}{% if place %} style="--taken: {{ place }}"{% endif %}>
     {#- Translators: said by screen readers before each of a meeting's decisions when they're put in the order voted on: "Vote 3 of 5". #}
     {%- if place %}<span class="vote-taken visually-hidden">{{ _("Vote %(n)s of %(count)s", n=place, count=taken | length) }}</span>{% endif %}<span class="outcome">{{ outcome_word(o) }}{% if parts[1] %} <span class="tally">{{ parts[1] }}</span>{% endif %}</span>
-    <span class="decision-text"{% if english %} lang="en"{% endif %}>{% if title and not adds_to(title, body) %}<strong class="decision-title">{{ title }}</strong>{{ cite(doc, d) if doc else "" }}
-    {%- elif title %}<strong class="decision-title">{{ title }}</strong> <span class="decision-detail">{{ link(text, english) if link else text }}{{ cite(doc, d) if doc else "" }}</span>
-    {%- elif untitled %}<strong class="decision-title">{{ link(text, english) if link else text }}</strong>{{ cite(doc, d) if doc else "" }}
-    {%- else %}{{ link(text, english) if link else text }}{{ cite(doc, d) if doc else "" }}{% endif %}</span></li>
+    <span class="decision-text"{% if english %} lang="en"{% endif %}>{% if title and not adds_to(title, body) %}<strong class="decision-title">{{ title }}</strong>{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}
+    {%- elif title %}<strong class="decision-title">{{ title }}</strong> <span class="decision-detail">{{ link(text, english) if link else text }}{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}</span>
+    {%- elif untitled %}<strong class="decision-title">{{ link(text, english) if link else text }}</strong>{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}
+    {%- else %}{{ link(text, english) if link else text }}{{ cite(doc, d) if doc and d.page is defined and d.page else moment(d) }}{% endif %}</span></li>
   {% endfor %}
 </ul>
 {%- endmacro %}

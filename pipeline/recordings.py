@@ -493,7 +493,8 @@ def transcript_doc(parts: list[dict]) -> dict:
             "file": ts[0]["file"], "sha256": sha, "bytes": sum(t["bytes"] for t in ts),
             "fetched_at": max(t["transcribed_at"] for t in ts), "seconds": sum(t.get("seconds") or 0 for t in ts),
             "platform": first["platform"],
-            **({"parts": [{"file": t["file"], "title": r.get("title"), "url": r.get("url")} for r, t in zip(parts, ts)]}
+            **({"parts": [{"file": t["file"], "title": r.get("title"), "url": r.get("url"), "part": r.get("part")}
+                           for r, t in zip(parts, ts)]}
                if len(parts) > 1 else {})}
 
 
