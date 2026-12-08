@@ -1927,10 +1927,13 @@ msgid "<strong>Ward maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year
 msgstr "<strong>Mapas de distritos:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites de %(year)s."
 
 #: site/templates/reporters.html
-msgid "<strong>Zoning or permit:</strong> zoning, a special permit, a variance, or a site plan."
+msgid ""
+"<strong>Zoning or permit:</strong> zoning, a special permit or a special or conditional use "
+"permit, a variance, a special exception, a site plan, or a subdivision."
 msgstr ""
-"<strong>Zonificación o permiso:</strong> zonificación, un permiso especial, una variación o un "
-"plano del sitio."
+"<strong>Zonificación o permiso:</strong> zonificación, un permiso especial o un permiso de uso "
+"especial o condicional, una variación, una excepción especial, un plano del sitio o una "
+"subdivisión."
 
 #: site/pages/311/methodology/index.html
 msgid ""
@@ -2248,6 +2251,12 @@ msgstr "Agendas y actas: <a href=\"%(url)s\">%(name)s</a>."
 #, python-format
 msgid "Agendas from the city's <a href=\"%(url)s\">Agenda Center</a>."
 msgstr "Las agendas vienen del <a href=\"%(url)s\">Centro de Agendas</a> de la ciudad."
+
+#. %(count)s and %(total)s are numbers of agendas.
+#: site/templates/reporters.html
+#, python-format
+msgid "Agendas not summarized yet: %(count)s of %(total)s. Nothing is picked from them."
+msgstr "Agendas que todavía no se han resumido: %(count)s de %(total)s. No se escoge nada de ellas."
 
 #: pipeline/common_strings.py
 msgid "Airport Commission"

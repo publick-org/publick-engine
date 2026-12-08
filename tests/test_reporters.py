@@ -25,6 +25,7 @@ def test_amounts_read_from_an_item():
     assert reporters.amounts("A $1.2 million bond, and $40 for fees") == [1_200_000, 40]
     assert reporters.amounts("Approve the minutes of March 3") == []
     assert reporters.amounts("A $1.2M bond and a $500K grant") == [1_200_000, 500_000]
+    assert reporters.amounts("A $1.2-million bond") == [1_200_000]
 
 
 def test_threshold_is_the_towns_own_largest_tenth():
@@ -66,7 +67,14 @@ def test_item_rules():
     assert reporters.item_reasons("Appointment to the Board of Zoning Appeals", "referred", None) == []
     assert reporters.item_reasons("Appointment to the Zoning Hearing Board", "vote", None) == []
     assert reporters.item_reasons("Appointment to the Planning and Zoning Committee", "vote", None) == []
+    assert reporters.item_reasons("Referred to the Zoning & Planning Committee", "referred", None) == []
+    assert reporters.item_reasons("Report of the Planning, Zoning and Building Committee", "information", None) == []
+    # The words other states use for permits.
+    assert reporters.item_reasons("Conditional use permit, 4 Oak St.", "hearing", None) == ["hearing", "zoning"]
+    assert reporters.item_reasons("Special exception for a home office", "vote", None) == ["zoning"]
+    assert reporters.item_reasons("Two-lot subdivision, Elm Road", "vote", None) == ["zoning"]
     # Nor is a budget's variance.
+    assert reporters.item_reasons("Monthly revenue variances", "information", None) == []
     assert reporters.item_reasons("Budget variance report for October", "information", None) == []
     assert reporters.item_reasons("Variance report, school food services", "information", None) == []
     # An item put off to a later meeting isn't taken up at this one.
@@ -97,8 +105,10 @@ def test_week_leaves_out_meetings_not_taking_place_as_listed():
     items = ["Public hearing on a license"]
     gone = [meeting("2026-12-09", items, status=status) for status in ("cancelled", "postponed", "rescheduled")]
     removed = meeting("2026-12-10", items, listed=False)
+    doubtful = meeting("2026-12-10", items, correction={"note": "", "doubtful": True})
     held = meeting("2026-12-11", items)
-    assert [p["meeting"] for p in reporters.week({"all": [*gone, removed, held]}, TODAY, None)["picked"]] == [held]
+    week = reporters.week({"all": [*gone, removed, doubtful, held]}, TODAY, None)
+    assert [p["meeting"] for p in week["picked"]] == [held]
 
 
 def test_week_lists_a_revised_agenda_with_no_items_picked():
@@ -117,10 +127,13 @@ def test_picks_when_the_summaries_disagree_in_length():
     assert reporters.picks(m, None)[0]["text"] == "Public hearing on parking"
 
 
-def test_a_week_whose_agendas_have_no_items_yet():
-    m = meeting("2026-12-09", [])
-    week = reporters.week({"all": [m]}, TODAY, None)
-    assert week["with_agenda"] == 1 and week["summarized"] == 0
+def test_a_week_with_agendas_read_and_not():
+    # A summary with no items was read: nothing is picked from it, and it isn't waiting.
+    read = meeting("2026-12-09", [])
+    waiting = meeting("2026-12-10", [])
+    waiting.update(preview=None, preview_en=None)
+    week = reporters.week({"all": [read, waiting]}, TODAY, None)
+    assert (week["with_agenda"], week["summarized"], week["picked"]) == (2, 1, [])
 
 
 def test_page_only_for_a_town_that_summarizes():
