@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civicplus, digest, fetch_meetings, laserfiche, new_town
+from pipeline import build_site, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -550,8 +550,35 @@ def test_colors_from_the_stylesheet(town):
     counts, chosen = STYLESHEETS[town]
     picked, how = new_town.pick_colors(Counter(counts))
     assert {k: picked[k] for k in chosen} == chosen
-    assert all(new_town.contrast(v) >= 4.5 for k, v in picked.items() if k != "primary_soft")
-    assert new_town.link_contrast(picked["primary"]) >= 4.5
+    assert all(new_town.on_white(v) >= 4.5 for k, v in picked.items() if k != "primary_soft")
+    # Every pair the pages use passes, as python -m pipeline.contrast checks them.
+    assert contrast.check(town, contrast.palette({"site": {"colors": picked}}, contrast.stylesheet_colors()),
+                          contrast.load_pairs()) == []
+
+
+@pytest.mark.parametrize("town", STYLESHEETS)
+def test_picked_colors_pass_the_contrast_check(town, tmp_path):
+    """The colors written to a new town's config pass python -m pipeline.contrast, by construction."""
+    picked, _ = new_town.pick_colors(Counter(STYLESHEETS[town][0]))
+    config = tmp_path / "config" / "newtown.toml"
+    config.parent.mkdir()
+    config.write_text("[site.colors]\n" + "".join(f'{k} = "{v}"\n' for k, v in picked.items()))
+    assert contrast.main([str(tmp_path)]) == 0
+
+
+def test_a_pair_added_to_the_list_changes_the_colors_picked(tmp_path):
+    """A pairing a change adds to site/color-pairs.toml is one the picker meets too: Methuen's orange accent,
+    darkened to pass on white (4.5 to 1), falls short on the footer's gray, and is darkened further once accent
+    text on --soft is a pair."""
+    counts = Counter({"#362b80": 99, "#dc780d": 13})
+    before, _ = new_town.pick_colors(counts)
+    pairs = tmp_path / "color-pairs.toml"
+    pairs.write_text(contrast.PAIRS_FILE.read_text(encoding="utf-8")
+                     + '\n[[pair]]\ntext = "--accent"\non = "--soft"\nkind = "text"\nwhere = [".toc"]\n')
+    after, how = new_town.pick_colors(counts, contrast.load_pairs(pairs))
+    assert contrast.ratio(before["accent"], "#f3f5f8") < 4.5 <= contrast.ratio(after["accent"], "#f3f5f8")
+    assert after["accent"] != before["accent"] and after["primary"] == before["primary"]
+    assert any(h.startswith("accent darkened from #dc780d (--accent on") for h in how)
 
 
 def test_a_dark_muted_brand_color_is_a_candidate():
@@ -573,18 +600,17 @@ def test_primary_passes_on_every_background_its_links_are_on():
     darkened as far as it must be for all three."""
     picked, how = new_town.pick_colors(Counter({"#197cb7": 96, "#25347a": 13, "#96c13d": 19}))
     assert picked["primary"] == "#1773aa" and picked["primary_dark"] == "#25347a"
-    assert 4.5 <= new_town.link_contrast(picked["primary"]) < 4.6
-    assert min(new_town.contrast(picked["primary"], bg) for bg in ("#ffffff", new_town.SOFT, picked["primary_soft"])) >= 4.5
-    assert any("primary darkened from #197cb7" in h for h in how)
+    assert 4.5 <= min(contrast.ratio(picked["primary"], bg) for bg in ("#ffffff", "#f3f5f8", picked["primary_soft"])) < 4.6
+    assert any(h.startswith("primary darkened from #197cb7 (--primary on --primary-soft was 4.0") for h in how)
 
 
 def test_a_color_too_light_is_darkened_until_it_passes():
     # Methuen's orange (3.1 to 1), darkened only as far as it must be (its config has #a95c0a, 5.0 to 1).
     picked, how = new_town.pick_colors(Counter({"#362b80": 99, "#dc780d": 13}))
     assert picked["primary"] == "#362b80" and picked["primary_soft"] == "#ebeaf2"
-    assert picked["accent"] == "#b2610b" and 4.5 <= new_town.contrast(picked["accent"]) < 4.6
-    assert new_town.contrast(picked["primary_dark"]) >= 15
-    assert any("darkened" in h for h in how)
+    assert picked["accent"] == "#b2610b" and 4.5 <= new_town.on_white(picked["accent"]) < 4.6
+    assert new_town.on_white(picked["primary_dark"]) >= 15
+    assert any(h.startswith("accent darkened from #dc780d (--accent on --bg was 3.1") for h in how)
     assert new_town.pick_colors(Counter({"#0098f7": 54, "#333333": 40})) is None
 
 
