@@ -478,7 +478,9 @@ class Calendar:
     in an Agenda Center, agenda_listing), once (PAST_LINK_DAYS). filed_by_title, if given, lists the
     listings of the last events() filed under a committee their title names, not under the board the source
     files them under (an Agenda Center's category: agendacenter.body_for), kept in the run's status
-    (FILED_BY_TITLE) so a wrong filing is seen in the status, not only on the site. on_page, if set by
+    (FILED_BY_TITLE) so a wrong filing is seen in the status, not only on the site. videos(client, today), if
+    given, reads only the recordings its listings of the last VIDEO_DAYS days link, in one request, by listing
+    id (video_links()), for the recordings run, which comes between the daily runs. on_page, if set by
     events(), is how many entries the source lists, past ones too, where events() keeps only those in a window
     ahead (a year's schedule of dates): a calendar is taken as broken when that count drops to none, not when
     the window ahead is empty because the source's last listed date has passed."""
@@ -492,6 +494,7 @@ class Calendar:
     past_link: Callable[..., None] | None = None
     filed_by_title: list[str] | None = None
     past_wants: Callable[..., bool] | None = None
+    videos: Callable[..., dict[str, dict]] | None = None
     on_page: int | None = None
 
 
@@ -772,7 +775,17 @@ def civicclerk_calendar(config: dict) -> Calendar:
     def details(client, meeting, storage, stamp):
         fetch_agenda(client, meeting, meeting, storage, stamp)
 
-    return Calendar("CivicClerk", events, lambda m: m.get("source") == "civicclerk", details if api_url else None)
+    def videos(client, today):
+        # Only the events of today and the VIDEO_DAYS before that link a recording, which the API filters, newest
+        # first: one page (15 events) holds the latest.
+        url = civicclerk.events_url(settings["api_url"], today - timedelta(days=VIDEO_DAYS), today + timedelta(days=1),
+                                    linked=True)
+        found = civicclerk.parse_events(client.get(url).json(), settings["portal_url"], source.get("boards", []),
+                                        source.get("aliases", {}))
+        return {e["id"]: {k: e[k] for k in VIDEO_FIELDS if k in e} for e in found if e.get("video_id")}
+
+    return Calendar("CivicClerk", events, lambda m: m.get("source") == "civicclerk", details if api_url else None,
+                    videos=videos)
 
 
 def legistar_calendar(config: dict) -> Calendar:
@@ -1019,6 +1032,34 @@ def calendars(config: dict) -> list[Calendar]:
     if "schedule_meetings" in config:
         found.append(schedule_calendar(config))
     return found
+
+
+# A listing's recording, as its reader gives it: the YouTube video and where in it the meeting starts.
+VIDEO_FIELDS = ("video_id", "video_start")
+# Days back, before today, a calendar's videos() reads: a recording is linked the night of its meeting, or a
+# day or two after.
+VIDEO_DAYS = 3
+
+
+def video_links(config: dict, client, today: date) -> tuple[dict[str, dict], list[str]]:
+    """The recordings the town's listings of today and the VIDEO_DAYS before link now, by listing id
+    (VIDEO_FIELDS), from each of its calendars whose reader can read them alone (Calendar.videos): a request
+    each. Nothing is saved: the daily run records them with the rest of each listing. And the errors, a
+    calendar's each."""
+    links, errors = {}, []
+    if "meetings" not in config:
+        return links, errors
+    try:
+        readers = [c for c in calendars(config) if c.videos]
+    except Exception as e:  # a table its reader can't take: the daily run reports it
+        return links, [f"video links: {e!r}"]
+    for calendar in readers:
+        try:
+            links.update(calendar.videos(client, today))
+        except Exception as e:  # one calendar's failure leaves the links as the daily run saved them
+            errors.append(f"{calendar.name} video links: {e}" if isinstance(e, FetchError)
+                          else f"{calendar.name} video links: {e!r}")
+    return links, errors
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
