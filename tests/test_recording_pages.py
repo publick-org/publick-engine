@@ -82,8 +82,8 @@ def test_before_the_minutes_the_recording_is_what_was_decided(built):
                      r'<span class="decision-text">A \$1.5 million supplemental appropriation for the Fire Department\. '
                      # Its moment in the recording, where its page in the minutes would be: the time alone, since this
                      # platform's links can't start at a time (pipeline/moments.py).
-                     r'<span class="cite"><span aria-hidden="true">at 42:10</span>'
-                     r'<span class="visually-hidden">the vote at 42:10 in the recording</span></span><', decided)
+                     r'<span class="cite"><span aria-hidden="true">at 0:42:10</span>'
+                     r'<span class="visually-hidden">the vote at 0:42:10 in the recording</span></span><', decided)
     assert "Residents asked the council to keep the Flock camera pause in place." in decided
     # The recording, its length, and its machine transcript, in the line of links under the date.
     links = section(page, '<p class="doc-links">', "</p>")
@@ -94,7 +94,7 @@ def test_before_the_minutes_the_recording_is_what_was_decided(built):
     # Where it met comes after what it decided; with nothing to say, no heading.
     assert '<h2 id="details">' not in page and '<dl class="facts">' not in page
     es = (out / "es" / "meetings" / before["slug"] / "index.html").read_text()
-    assert '<span class="cite" lang="es"><span aria-hidden="true">en 42:10</span>' in es
+    assert '<span class="cite" lang="es"><span aria-hidden="true">en 0:42:10</span>' in es
     assert "Sobre esta página" in es and "Grabación" in es[es.index('<p class="doc-links">'):] and ">Aprobado <span" in es
 
 

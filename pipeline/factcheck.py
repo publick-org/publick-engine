@@ -167,8 +167,9 @@ VERSION = 11
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
-# out, listed (unlisted()).
-RECORDING_VERSION = 1
+# out, listed (unlisted()). 2: each decision's time in the recording, kept
+# where the transcript has it by the decision's quote (pipeline/moments.py).
+RECORDING_VERSION = 2
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the

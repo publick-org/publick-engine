@@ -11,7 +11,7 @@ A meeting recorded in parts (pipeline/recordings.py) has a transcript of each pa
 after a line "Part 2: <its title>" (summarize.document()), and each part's times from its own start: a time is
 kept with the part it was found in.
 
-moment() is what a meeting page shows beside a decision: its time ("1:12:30", or "12:30" in the first hour) and
+moment() is what a meeting page shows beside a decision: its time ("1:12:30", "0:07:15") and
 a link to its recording at that time, on a platform whose links can start at a time (OFFSETS); none on another.
 """
 
@@ -36,6 +36,8 @@ NEAR, BEFORE = 60, 15
 # How fast words are said, for how long a paragraph lasts where the next one's time doesn't say (when()): about 150
 # words a minute.
 CHARS_PER_SECOND = 15
+# A change to what checked() keeps (these numbers included) raises factcheck.RECORDING_VERSION, so the recordings'
+# summaries are checked again.
 
 
 def seconds(time) -> int | None:
@@ -78,25 +80,26 @@ def checked(record: dict, transcript: str) -> list | None:
         return None
     text, found = paragraphs(transcript)
     located = factcheck.Located(text)
+    starts = [start for _, _, start, _ in found]
     out = []
     for e in evidence[:len(decisions)]:
         at = seconds((e or {}).get("time"))
         quote = ((e or {}).get("quote") or "").strip()
         spans = located.find(quote) if at is not None and quote else []
-        said = [when(found, pos) for start, end in spans for pos in (start, end - 1)]
+        said = [when(found, starts, pos) for start, end in spans for pos in (start, end - 1)]
         parts = [part for part, time, _, _ in found if time == at]
         out.append(next(([at, part] for part in parts
                          if any(p == part and at - BEFORE <= t <= at + NEAR for p, t in said)), None))
     return out
 
 
-def when(found: list[tuple[int, int, int, int]], pos: int) -> tuple[int, float]:
+def when(found: list[tuple[int, int, int, int]], starts: list[int], pos: int) -> tuple[int, float]:
     """The part a place in the transcript's text is in, and about when it was said: its paragraph's time, and as far
     on towards the next paragraph's as it is through its paragraph's words, at most as long as its words take to
     say at CHARS_PER_SECOND. A paragraph can run for minutes (one of a transcript made a part at a time ends
     where its part does: Gloucester's City Council of 2026-10-27 has one from 0:32:26 to 0:40:00), so its time
     alone says little of when a vote late in it was taken."""
-    i = max(bisect.bisect_right([start for _, _, start, _ in found], pos) - 1, 0)
+    i = max(bisect.bisect_right(starts, pos) - 1, 0)
     part, time, start, end = found[i]
     following = found[i + 1][1] if i + 1 < len(found) and found[i + 1][0] == part else None
     length = max(end - start, 1)
@@ -109,9 +112,9 @@ def when(found: list[tuple[int, int, int, int]], pos: int) -> tuple[int, float]:
 
 
 def clock(at: int) -> str:
-    """A time in a recording as a meeting page shows it: "1:12:30", or "12:30" in the first hour."""
-    h, m, s = at // 3600, at // 60 % 60, at % 60
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+    """A time in a recording as a meeting page shows it, with its hours as the transcript writes them ("1:12:30",
+    "0:07:15"): "at 7:15" would read as a time of day."""
+    return f"{at // 3600}:{at // 60 % 60:02d}:{at % 60:02d}"
 
 
 def youtube(url: str, at: int) -> str:
@@ -129,9 +132,9 @@ OFFSETS = {"youtube": youtube}
 
 def moment(doc: dict | None, time) -> dict | None:
     """A decision's moment as its meeting page shows it, from its transcript's record (doc: the meeting's
-    transcript_doc, pipeline/recordings.py) and its time as checked() kept it: its time ("at"), its part's number in
-    a meeting recorded in parts, or None ("part"), and its recording's address at that time, or None on a platform
-    with no such address ("url")."""
+    transcript_doc, pipeline/recordings.py) and its time as checked() kept it: its time ("at"), in a meeting recorded
+    in parts the part's number as its recording's title gives it ("part", else None), and its recording's address at
+    that time, or None on a platform with no such address ("url")."""
     if not doc or not isinstance(time, list) or len(time) != 2:
         return None
     at, part = time
@@ -140,4 +143,5 @@ def moment(doc: dict | None, time) -> dict | None:
         return None
     url = parts[part - 1].get("url") if parts else doc.get("source_url")
     offset = OFFSETS.get(doc.get("platform"))
-    return {"at": clock(at), "part": part if parts else None, "url": offset(url, at) if offset and url else None}
+    label = (parts[part - 1].get("part") or part) if parts else None
+    return {"at": clock(at), "part": label, "url": offset(url, at) if offset and url else None}
