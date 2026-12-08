@@ -13,10 +13,15 @@ says, for the whole set and each agenda:
 - whether the meeting page would group the items (pipeline/build_site.py agenda_groups()), and in which groups;
 - which model ran, at what effort, and for each agenda its pages, tokens, seconds, and cost.
 
+- for an agenda whose written-comment deadline, address, or remote comment was read by hand ("comment": each part
+  written down, null where the agenda gives none), what the page would show of each (factcheck.comment_shown()):
+  right, missed (not shown), or wrong (shown, and not what the agenda says), and what the check took away.
+
 A wrong action the page would show (the item in a group it doesn't belong in) fails the run (exit status 1), and so
-do a summary cut off at the prompt's max_tokens, and fewer than RIGHT_AT_LEAST of the items written down given a
-right action (a prompt that stopped giving actions would otherwise pass). "unstated" is never wrong for the page: the
-item is shown with the items the agenda says nothing of, or in the list of all of them.
+do a wrong comment part the page would show, a summary cut off at the prompt's max_tokens, and fewer than
+RIGHT_AT_LEAST of the items written down given a right action (a prompt that stopped giving actions would otherwise
+pass). "unstated" is never wrong for the page: the item is shown with the items the agenda says nothing of, or in the
+list of all of them; nor is a comment part missed: the page says nothing of it.
 
     ANTHROPIC_API_KEY=... python -m pipeline.evaluate --set agendas [--only NAME] [--model MODEL] [--effort EFFORT] [--json FILE]
 """
@@ -44,6 +49,32 @@ def found(expected: dict, items: list[str]) -> int | None:
         if re.search(expected["match"], text) and not (expected.get("unless") and re.search(expected["unless"], text)):
             return i
     return None
+
+
+def comment_rows(expected: dict | None, record: dict) -> list[dict]:
+    """Each part of the comment written down by hand (deadline, as "YYYY-MM-DD HH:MM" or "YYYY-MM-DD"; send_to; remote),
+    against what the model gave and what the page would show of it (factcheck.comment_shown()): right, missed, or wrong.
+    A part written down as null is one the agenda doesn't give: anything shown for it is wrong."""
+    if expected is None:
+        return []
+    given = record.get("comment") or {}
+    shown = factcheck.comment_shown(record, record["fact_check"]) or {}
+    taken = {p["part"] for p in record["fact_check"]["problems"] if p["field"] == "comment"}
+    parts = {"deadline": (" ".join(filter(None, [shown.get("deadline_date"), shown.get("deadline_time")])) or None,
+                          " ".join(filter(None, [given.get("deadline_date"), given.get("deadline_time")])) or None),
+             "send_to": (shown.get("send_to"), given.get("send_to") or None),
+             "remote": (shown.get("remote", False), bool(given.get("remote_words")))}
+    rows = []
+    for part, want in expected.items():
+        on_page, gave = parts[part]
+        same = (lambda a, b: (a or "").casefold() == (b or "").casefold()) if part == "send_to" else (lambda a, b: a == b)
+        if part == "remote":
+            status = "right" if on_page == bool(want) else ("missed" if want else "wrong")
+        else:
+            status = "right" if same(on_page, want) else ("missed" if not on_page else "wrong")
+        rows.append({"part": part, "expected": want, "given": gave, "on_page": on_page, "status": status,
+                     "taken_away": part in taken})
+    return rows
 
 
 def judge(document: dict, result: dict, paid: float, transcript: str | None, pages: list[str] | None) -> dict:
@@ -84,7 +115,8 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
             "items": items, "actions": actions, "action_words": record.get("item_action_words") or [],
             "given": sum(a != "unstated" for a in actions), "taken_away": len(taken),
             "groups": [[g, len(entries)] for g, entries in groups] if groups else None,
-            "problems": [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"], "expected": rows}
+            "problems": [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"], "expected": rows,
+            "comment": comment_rows(document.get("comment"), record)}
 
 
 def evaluate(document: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -114,7 +146,8 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
 
 def totals_of(results: list[dict]) -> dict:
     out = {"agendas": len(results), "stopped": 0, "items": 0, "given": 0, "taken_away": 0, "right": 0, "wrong": 0,
-           "missing": 0, "wrong_caught": 0, "wrong_shown": 0, "right_taken_away": 0, "grouped": 0, "cost": 0.0}
+           "missing": 0, "wrong_caught": 0, "wrong_shown": 0, "right_taken_away": 0, "grouped": 0, "cost": 0.0,
+           "comment_right": 0, "comment_missed": 0, "comment_wrong": 0}
     for r in results:
         out["cost"] += r.get("cost", 0.0)
         if "stopped" in r:
@@ -129,12 +162,15 @@ def totals_of(results: list[dict]) -> dict:
             out["wrong_caught"] += bool(row.get("caught"))
             out["wrong_shown"] += row["status"] == "wrong" and not row.get("caught")
             out["right_taken_away"] += bool(row.get("taken_away"))
+        for row in r.get("comment", []):
+            out[f"comment_{row['status']}"] += 1
     out["cost"] = round(out["cost"], 4)
     return out
 
 
 def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
-    """The report, and whether it fails: a wrong action the page would show, a summary cut off, or too few right."""
+    """The report, and whether it fails: a wrong action or comment part the page would show, a summary cut off, or too
+    few right."""
     money = minutes_set.money
     lines = ["# Agenda prompt against item actions read by hand", ""]
     for r in results:
@@ -160,6 +196,11 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
             lines.append(f"- `{row['match']}`: {row['status']} (expected {'/'.join(row['expected'])}{given}){note}")
         for p in r["problems"]:
             lines.append(f"  - item {p['entry']}, action taken away ({p['what'][:120]}): {r['items'][p['entry'] - 1][:120]}")
+        for row in r.get("comment", []):
+            note = " — **shown**" if row["status"] == "wrong" else ""
+            away = ", taken away by the check" if row["taken_away"] else ""
+            lines.append(f"- comment {row['part']}: {row['status']} (expected {row['expected']!r}, given {row['given']!r}{away}, "
+                         f"the page: {row['on_page']!r}){note}")
         lines.append("")
     t = totals_of(results)
     written = t["right"] + t["wrong"] + t["missing"]
@@ -169,12 +210,14 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Written down by hand: {t['right']} right, {t['wrong']} wrong ({t['wrong_caught']} caught, {t['wrong_shown']} "
         f"shown), {t['missing']} missing; right but taken away: {t['right_taken_away']}.",
         f"- Agendas the page would group: {t['grouped']} of {t['agendas'] - t['stopped']}.",
+        f"- How to comment, written down by hand: {t['comment_right']} right, {t['comment_missed']} missed, "
+        f"{t['comment_wrong']} wrong and shown.",
         f"- Agendas whose summary was cut off: {t['stopped']}.",
         f"- Right: {t['right']} of {written} written down (at least {RIGHT_AT_LEAST:.0%} to pass).",
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} an agenda).",
         "",
     ]
-    return "\n".join(lines), bool(t["wrong_shown"] or t["stopped"] or t["right"] < RIGHT_AT_LEAST * written)
+    return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["stopped"] or t["right"] < RIGHT_AT_LEAST * written)
 
 
 def main(argv: list[str] | None = None) -> int:

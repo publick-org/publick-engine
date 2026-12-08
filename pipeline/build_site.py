@@ -72,6 +72,7 @@ from pipeline import structured
 from pipeline import summarize
 from pipeline import translate
 from pipeline import votes
+from pipeline import written_comment
 from pipeline.fetch_meetings import slugify
 from pipeline.i18n import N_, _, month_name, month_year, ngettext, pgettext, plain_date, weekday_name
 from pipeline.seeclickfix import block_address, category_label, sensitive, short_address
@@ -2135,6 +2136,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
         m["kind"] = meeting_names.kind(m["title"], m["body"], m["special"])
         m["title_says_more"] = meeting_names.says_more(m["title"], m["body"], config["town"]["name"])
         m["body"] = tr.board(m["body"])
+        # How its agenda says to comment in writing or remotely, without a deadline already past (pipeline/written_comment.py).
+        m["written_comment"] = written_comment.for_page((m["preview"] or {}).get("comment"), built_at, config["site"]["timezone"])
     for b in meetings["boards"]:
         b["board_name"] = board_name(b["name"])
         b["name"] = tr.board(b["name"])

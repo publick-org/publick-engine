@@ -300,6 +300,13 @@ msgid_plural "%(count)s with a public hearing"
 msgstr[0] ""
 msgstr[1] ""
 
+#. when written comment is due, in "Written comments by %(when)s": a short date ("Dec 8"), for
+#. languages that put an article before it.
+#: site/templates/written_comment.html
+#, python-format
+msgid "%(day)s"
+msgstr "el %(day)s"
+
 #: site/states/ct/schools.html
 #, python-format
 msgid "%(district)s compared with the state, from the Connecticut State Department of Education."
@@ -651,6 +658,16 @@ msgstr "%(sources)s de una calle, según registros públicos."
 #, python-format
 msgid "%(sources)s on any street in %(town)s, from public records."
 msgstr "%(sources)s en cualquier calle de %(town)s, según registros públicos."
+
+#. when written comment is due, in "Written comments by %(when)s": %(time)s is a time of day ("1:00
+#. PM"), %(day)s a short date ("Dec 8"); the count is the time's hour on a 12-hour clock, for languages
+#. whose article changes with it (Spanish "la 1:00", "las 4:00").
+#: site/templates/written_comment.html
+#, python-format
+msgid "%(time)s %(day)s"
+msgid_plural "%(time)s %(day)s"
+msgstr[0] "la %(time)s del %(day)s"
+msgstr[1] "las %(time)s del %(day)s"
 
 #. %(title)s is a meeting's name, such as "Planning Board" or "Ward 3 Community".
 #: site/templates/meeting.html
@@ -4272,6 +4289,10 @@ msgstr ""
 #: site/templates/home_happened.html
 msgid "From the minutes"
 msgstr "De las actas"
+
+#: site/templates/written_comment.html
+msgid "From the posted agenda."
+msgstr "Según el orden del día publicado."
 
 #. a meeting's name when its board meets more than once that day: %(name)s is the meeting, such as
 #. "Planning Board", %(when)s the date, and %(part)s which meeting it is, such as "1 of 2".
@@ -9348,6 +9369,10 @@ msgstr ""
 "href=\"%(url)s\">su política de privacidad</a>). Los correos no registran si usted los abre ni en"
 " qué enlaces hace clic, y este sitio no guarda nada de eso."
 
+#: site/templates/written_comment.html
+msgid "The posted agenda says public comment can be given remotely."
+msgstr "El orden del día publicado dice que se puede comentar a distancia."
+
 #: site/pages/officials/index.html
 msgid "The precinct map isn't available yet. Each member's seat is listed under its office below."
 msgstr ""
@@ -10454,6 +10479,24 @@ msgstr ""
 msgid "Written by AI from the meeting's minutes, or from its recording until the minutes come."
 msgstr ""
 
+#. %(when)s is when written comment is due ("noon Dec 8"); %(to)s an email or postal address.
+#: site/templates/written_comment.html
+#, python-format
+msgid "Written comments by %(when)s to %(to)s."
+msgstr "Comentarios por escrito hasta %(when)s, a %(to)s."
+
+#. %(when)s is when written comment is due ("noon Dec 8").
+#: site/templates/written_comment.html
+#, python-format
+msgid "Written comments by %(when)s."
+msgstr "Comentarios por escrito hasta %(when)s."
+
+#. %(to)s is an email or postal address.
+#: site/templates/written_comment.html
+#, python-format
+msgid "Written comments to %(to)s."
+msgstr "Comentarios por escrito a %(to)s."
+
 #: site/templates/meeting.html
 msgctxt "roll call"
 msgid "Yea"
@@ -10823,6 +10866,12 @@ msgstr "model y generated_at: el modelo de IA, y cuándo escribió el resumen;"
 #: pipeline/rhythms.py
 msgid "no data yet"
 msgstr "aún no hay datos"
+
+#. when written comment is due, in "Written comments by %(when)s": noon on a short date ("Dec 8").
+#: site/templates/written_comment.html
+#, python-format
+msgid "noon %(day)s"
+msgstr "el mediodía del %(day)s"
 
 #. why the list of elected officials is behind, such as "not checked since new members took office on
 #. December 7, 2026".

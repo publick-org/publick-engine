@@ -3,6 +3,7 @@
 {% from "search_text.html" import when_where %}
 {% from "recording_meeting.html" import known_from_recording %}
 {% from "speak_line.html" import speak_line %}
+{% from "written_comment.html" import written_comment, take_part_items %}
 {% from "latest_change.html" import change_line %}
 {% from "about_meeting.html" import about_section %}
 {% set report_url = report_link(page_url, meeting.body ~ ", " ~ (meeting.date | date)) %}
@@ -255,7 +256,7 @@
   {% endif %}
 </div>
 {# For a meeting to come whose agenda holds a public hearing, that a resident can speak there, before the agenda. #}
-{% if upcoming and m.status == "scheduled" and m.public_hearing %}{{ speak_line(m, english=(m.preview or {}).get("english")) }}{% endif %}
+{% if upcoming and m.status == "scheduled" and m.public_hearing %}{{ speak_line(m, english=(m.preview or {}).get("english"), deadline=written_comment(m.get("written_comment")) | trim) }}{% endif %}
 
 {# Where and when, how to take part, and where its recordings are. For a meeting to come, where and when are at the
    top, and how to take part comes after what's on the agenda, so a reader knows what the meeting is about first. For
@@ -294,6 +295,7 @@
   {% if m.in_person %}<li>{% trans place=m.location_name or m.address or m.location %}Attend in person at {{ place }}.{% endtrans %}</li>
   {% elif m.online_only %}<li>{% trans place=m.location_name or m.address or m.location %}It's held online only: {{ place }}.{% endtrans %}</li>{% endif %}
   {% if m.remote_url %}<li>{% trans url=m.remote_url %}Watch or take part online: <a href="{{ url }}">join by Zoom</a>.{% endtrans %}</li>{% endif %}
+  {{ take_part_items(m.get("written_comment")) }}
   {# Translators: after the city's own instructions for public comment; %(title)s is the page they come from. #}
   {% if part.get("comment") %}<li>{{ part.comment }} {% trans url=part.source_url, title=part.source_title %}Source: <a href="{{ url }}">{{ title }}</a>.{% endtrans %}</li>{% endif %}
   {# Translators: %(title)s is a local TV station or video channel. #}

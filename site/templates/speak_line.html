@@ -5,7 +5,8 @@
    the decisions.
 
    It names two hearings at most, or else the first and how many more, so it stays a few words on a phone.
-   `deadline`, a sentence saying when written comment is due, goes at its end where one is known. #}
+   `deadline`, a sentence saying by when and where to send written comments (written_comment.html), goes at its end
+   where the agenda says. #}
 {% macro speak_line(m, english=false, deadline=none) -%}
 {% set names = m.hearing_names or [] %}
 {% macro name(text) %}<span{% if english %} lang="en"{% endif %}>{{ text }}</span>{% endmacro %}
@@ -23,7 +24,7 @@
   {% else %}
   {{ _("Its agenda includes a public hearing.") }}
   {% endif %}
-  {% if deadline %}{{ deadline }}{% endif %}
+  {% if deadline %} {{ deadline }}{% endif %}
   <br><a href="#take-part">{{ _("How to take part") }}</a>
 {% endset %}
 {#- A name cut short ends in "…", which the sentence's own full stop would follow. #}
