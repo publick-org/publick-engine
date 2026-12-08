@@ -40,7 +40,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
@@ -50,14 +49,14 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from pipeline import htmlfile, tribe, wordfile, wordpress, wpdocs
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import htmlfile, meeting_reader, tribe, wordfile, wordpress, wpdocs
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import BrowserCheck, FetchError, HostLimiter, vendor_client
+from pipeline.http import BrowserCheck, FetchError
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "wordpress_status.json"
@@ -431,37 +430,34 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "wordpress_meetings"):
-        return 0
-    settings = config["wordpress_meetings"]
-    client = vendor_client("wordpress", config["site"]["user_agent"], settings=settings, delay=2.0, limiter=HostLimiter())
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        refused = isinstance(e, BrowserCheck) or e.status in REFUSED
-        print(f"::error::The city website's meetings could not be read: {e}"
-              + (". The site refused or checked the browser; Publick doesn't work around that." if refused else ""))
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k not in ("to_read", "unmatched")}, indent=2))
-    for name in status["new_unlisted_categories"]:
-        print(f"::warning::An event category not in [wordpress_meetings.categories]: {name!r}")
+def failure(e: FetchError) -> str:
+    refused = isinstance(e, BrowserCheck) or e.status in REFUSED
+    return (f"The city website's meetings could not be read: {e}"
+            + (". The site refused or checked the browser; Publick doesn't work around that." if refused else ""))
+
+
+def document_warnings(status: dict) -> list[str]:
+    warnings = []
     listed, unlinked = status["documents_listed"], status["documents_without_event"]
     if listed >= 4 and unlinked * 2 > listed:
-        print(f"::warning::{unlinked} of the {listed} documents listed link no event: has the site changed its "
-              f"document fields ({wpdocs.EVENT_FIELD}, {wpdocs.SNAPSHOT_FIELD})?")
+        warnings.append(f"{unlinked} of the {listed} documents listed link no event: has the site changed its "
+                        f"document fields ({wpdocs.EVENT_FIELD}, {wpdocs.SNAPSHOT_FIELD})?")
     if status["documents_error"]:
-        print("::warning::The document library wasn't read this run (listed again from the same time next run): "
-              f"{status['documents_error']}")
-    for error in status["errors"]:
-        if error != status["documents_error"]:
-            print(f"::warning::{error}")
-    return 0
+        warnings.append("The document library wasn't read this run (listed again from the same time next run): "
+                        f"{status['documents_error']}")
+    return warnings
+
+
+READER = Reader("wordpress_meetings", "wordpress", "The city website's meetings", delay=2.0, shared_pace=True,
+                hidden=("to_read", "unmatched"),
+                unplaced=("new_unlisted_categories", "An event category not in [wordpress_meetings.categories]: {name!r}"),
+                warnings=document_warnings,
+                errors=lambda status: [e for e in status["errors"] if e != status["documents_error"]],
+                failure=failure)
+
+
+def main() -> int:
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

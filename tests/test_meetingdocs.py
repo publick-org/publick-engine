@@ -13,7 +13,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
-from pipeline import absences, alerts, build_site, fetch_meetingdocs_meetings, http, meetingdocs, update
+from pipeline import absences, alerts, build_site, fetch_meetingdocs_meetings, http, meeting_reader, meetingdocs, update
 from pipeline.config import load_config
 
 PAGE = "https://www.somervillema.gov/meetingdocs?title_1=School+Committee"
@@ -382,8 +382,8 @@ def test_a_run_with_documents_missing_fails_with_its_own_kind(config, tmp_path, 
     assert status["documents_seen_at"] == NOW.isoformat(timespec="seconds")
     noted = tmp_path / "failed"
     monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
-    monkeypatch.setattr(fetch_meetingdocs_meetings, "load_config", lambda town: config)
-    monkeypatch.setattr(fetch_meetingdocs_meetings, "vendor_client", lambda *a, **k: FakeCity(blank))
+    monkeypatch.setattr(meeting_reader, "load_config", lambda town: config)
+    monkeypatch.setattr(meeting_reader, "vendor_client", lambda *a, **k: FakeCity(blank))
     monkeypatch.setattr(sys, "argv", ["x", "--data", str(tmp_path)])
     assert fetch_meetingdocs_meetings.main() == 1
     assert noted.read_text().split("\t")[2] == "documents_missing"

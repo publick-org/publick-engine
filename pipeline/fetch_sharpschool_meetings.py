@@ -26,7 +26,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
@@ -34,14 +33,14 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import identity, sharpschool, wordfile
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import identity, meeting_reader, sharpschool, wordfile
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names, previous_status
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "sharpschool_status.json"
@@ -226,7 +225,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     save_store(data_dir, store, config)
     status_path = meetings_dir(data_dir) / STATUS_FILE
-    reported = json.loads(status_path.read_text(encoding="utf-8")).get("unrecognized", []) if status_path.exists() else []
+    names = new_names("unrecognized", unrecognized, previous_status(data_dir, STATUS_FILE))
     status = {
         "updated_at": stamp,
         "files_listed": len(found),
@@ -237,38 +236,24 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # Files that aren't a meeting's minutes by their names: a date first, and "Minutes".
-        "unrecognized": sorted(set(unrecognized)),
+        "unrecognized": names["unrecognized"],
         # Files in the agendas library that aren't an agenda by their names: a date, and "Agenda".
         "not_agendas": sorted(set(not_agendas)),
         # Agenda files of a kind that isn't read (an old Word .doc), by address and when changed: not downloaded again.
         "unreadable": sorted(set(failed)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        "new_unrecognized": names["new_unrecognized"],
         "errors": errors,
     }
     save_json(status_path, status)
     return status
 
 
+READER = Reader("sharpschool_meetings", "sharpschool", "The district's library of minutes", delay=2.0,
+                unplaced=("new_unrecognized", "Not a meeting's minutes by its name: {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "sharpschool_meetings"):
-        return 0
-    client = vendor_client("sharpschool", config["site"]["user_agent"], settings=config["sharpschool_meetings"], delay=2.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The district's library of minutes could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::Not a meeting's minutes by its name: {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

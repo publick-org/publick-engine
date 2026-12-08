@@ -33,7 +33,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
@@ -41,14 +40,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import clerkbase, opengov
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import clerkbase, meeting_reader, opengov
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "opengov_status.json"
@@ -249,25 +248,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("opengov_meetings", None, "Rhode Island's Open Meetings portal", delay=2.0, timeout=90,
+                hidden=("not_meetings",))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "opengov_meetings"):
-        return 0
-    client = vendor_client(None, config["site"]["user_agent"], settings=config["opengov_meetings"], delay=2.0,
-                          timeout=90)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::Rhode Island's Open Meetings portal could not be read: {e}")
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k != "not_meetings"}, indent=2))
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

@@ -63,7 +63,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
@@ -72,14 +71,14 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import dates, finalsite, proudcity, wordfile, wordpress
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import dates, finalsite, meeting_reader, proudcity, wordfile, wordpress
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, Refused, vendor_client
+from pipeline.http import FetchError, Refused
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "proudcity_status.json"
@@ -459,8 +458,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         # Titles with no board: add them, or words in them, to [proudcity_meetings.bodies] if they're a board's.
         # The names (titles without their dates) of posts with no board, until bodies names them.
-        "unrecognized": unrecognized,
-        "new_unrecognized": sorted(set(unrecognized) - set(previous.get("unrecognized", []))),
+        **new_names("unrecognized", unrecognized, previous),
         # Minutes a packet links for a meeting not recorded: a board bodies doesn't name, or a meeting not read yet.
         "linked_minutes_unmatched": unmatched,
         "errors": errors,
@@ -474,26 +472,13 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("proudcity_meetings", "proudcity", "The city website's meetings", delay=2.0,
+                hidden=("to_read", "skipped", "linked_minutes"),
+                unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "proudcity_meetings"):
-        return 0
-    client = vendor_client("proudcity", config["site"]["user_agent"], settings=config["proudcity_meetings"], delay=2.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The city website's meetings could not be read: {e}")
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k not in ("to_read", "skipped", "linked_minutes")}, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

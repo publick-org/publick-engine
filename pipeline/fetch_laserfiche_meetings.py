@@ -47,7 +47,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
@@ -55,14 +54,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import dates, laserfiche
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import dates, laserfiche, meeting_reader
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import BrowserCheck, FetchError, HostLimiter, is_browser_check, vendor_client
+from pipeline.http import BrowserCheck, FetchError, is_browser_check
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "laserfiche_status.json"
@@ -476,8 +475,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # The boards named by entries of meetings from `since` on that bodies doesn't name (nor is there a body).
-        "unrecognized": sorted(unrecognized),
-        "new_unrecognized": sorted(unrecognized - set(previous.get("unrecognized", []))),
+        **new_names("unrecognized", unrecognized, previous),
         # Agendas and minutes whose names give no date.
         "undated": sorted(undated),
         "downloads_blocked": blocked,
@@ -491,27 +489,13 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("laserfiche_meetings", "laserfiche", "The town's Laserfiche repository", delay=2.0,
+                timeout=90.0, shared_pace=True, hidden=("skipped",),
+                unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "laserfiche_meetings"):
-        return 0
-    client = vendor_client("laserfiche", config["site"]["user_agent"], settings=config["laserfiche_meetings"], delay=2.0,
-                          timeout=90.0, limiter=HostLimiter())
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The town's Laserfiche repository could not be read: {e}")
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k != "skipped"}, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

@@ -54,21 +54,20 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import agenda_minutes, apptegy, linkpage
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import agenda_minutes, apptegy, linkpage, meeting_reader
 from pipeline.documents import open_documents
 from pipeline.fetch_finalsite_meetings import update_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader, new_names
 from pipeline.meeting_store import load_store, meetings_dir, merge, save_store, slugify, unique_slug
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "page_status.json"
@@ -196,7 +195,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                          today, recent, stamp, counts, errors)
 
     save_store(data_dir, store, config)
-    reported = previous.get("unrecognized", [])
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -208,8 +206,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         # Entries with a document but no date, or no board, or another body's name: add the board to
         # [page_meetings.bodies] if it's one.
-        "unrecognized": sorted(set(unrecognized)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
         # Where each short link on the pages leads, so it isn't asked again.
         "short_links": dict(sorted(short_links.used.items())),
@@ -220,26 +217,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("page_meetings", None, "The board's documents page",
+                unplaced=("new_unrecognized", "No date or no listed board for {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "page_meetings"):
-        return 0
-    client = vendor_client(None, config["site"]["user_agent"], settings=config["page_meetings"], delay=3.0)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The board's documents page could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for entry in status["new_unrecognized"]:
-        print(f"::warning::No date or no listed board for {entry!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

@@ -38,7 +38,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import html
 import json
 import re
@@ -47,13 +46,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import dates, identity
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
+from pipeline import dates, identity, meeting_reader
 from pipeline.documents import open_documents
 from pipeline.files import save_json
+from pipeline.meeting_reader import Reader
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import FetchError
 from pipeline.pdftext import plain_text
 
 FOLDER_URL = "https://drive.google.com/embeddedfolderview?id={folder}"
@@ -397,26 +396,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     return status
 
 
+READER = Reader("drive_meetings", "google-drive", "Google Drive folders", delay=1.0, timeout=60,
+                paced_by_table=False, unplaced=("new_unreadable_names", "No meeting date in the file name {name!r}"))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "drive_meetings"):
-        return 0
-    client = vendor_client("google-drive", config["site"]["user_agent"], delay=1.0, timeout=60)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::Google Drive folders could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for name in status["new_unreadable_names"]:
-        print(f"::warning::No meeting date in the file name {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":
