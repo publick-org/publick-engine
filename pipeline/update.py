@@ -47,12 +47,13 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
 from pipeline.http import (
-    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV, HELD,
-    PLATFORMS_ENV,
+    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
+    PLATFORMS_ENV, REFUSED_AS, parse_note,
 )
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
@@ -180,14 +181,15 @@ def noted_sources(path: Path) -> list[dict]:
 
 
 def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
-               sources: list[dict] = ()) -> tuple[str, int | None]:
+               blocked: list[str] = (), sources: list[dict] = ()) -> tuple[str, int | None]:
     """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
-    status if any: a browser check it met, else its timeout, else the last request that failed, else the kind a
-    source it couldn't read noted (sources: documents_missing), else reader_error (it stopped without a failed
-    request: most often a page it couldn't parse)."""
-    checks = [e for e in failed if e["kind"] == "browser_check"]
-    if checked or checks:
-        return "browser_check", (checks[-1]["status"] if checks else None)
+    status if any: a browser check it met, else a network block, else its timeout, else the last request that
+    failed, else the kind a source it couldn't read noted (sources: documents_missing), else reader_error (it
+    stopped without a failed request: most often a page it couldn't parse)."""
+    for kind, met in ((browser_checks.FIELD, checked), (browser_checks.BLOCK_FIELD, blocked)):
+        found = [e for e in failed if e["kind"] == kind]
+        if met or found:
+            return kind, (found[-1]["status"] if found else None)
     if timed_out:
         return "timeout", None
     if failed:
@@ -201,9 +203,9 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
 
 def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None,
              held: dict | None = None) -> dict:
-    """Run one step. A browser check it met (pipeline/http.py notes each) is its error, whether or not the
-    reader stopped at it: the site is asked to let the project in, never worked around. The hosts in held
-    (browser_checks.hold()) aren't asked: a request to one is noted as held, and is the step's error too. In a
+    """Run one step. A browser check or network block it met (pipeline/http.py notes each) is its error, whether
+    or not the reader stopped at it: the site is asked to let the project in, never worked around. The hosts in
+    held (browser_checks.hold()) aren't asked: a request to one is noted as held, and is the step's error too. In a
     dry run, dry_run is what the step's environment adds (dry_run_env())."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as folder:
@@ -230,22 +232,37 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
         # The platform each host's pages showed (pipeline/platforms.py), the last noted for each.
         platforms = dict(line.split("\t", 1) for line in seen.read_text(encoding="utf-8").splitlines()
                          if "\t" in line) if seen.exists() else {}
-    # A request to a host held back since an earlier run's browser check (pipeline/browser_checks.py) is noted
-    # as held: one of the step's browser checks all the same.
-    held_back = sorted({line.removeprefix(HELD) for line in lines if line.startswith(HELD)})
-    checked = sorted({line.removeprefix(HELD) for line in lines})
-    if checked:
-        shown = ", ".join(checked[:SHOWN_CHECKS]) + (f" and {len(checked) - SHOWN_CHECKS} more"
-                                                     if len(checked) > SHOWN_CHECKS else "")
-        error = f"answered with a browser check: {shown}" + (f"; {error}" if error else "")
+    # Each kind of refusal (browser_checks.FIELDS) the step met, by address. A request to a host held back since an
+    # earlier run's (pipeline/browser_checks.py) is noted as held: one of the step's refusals all the same.
+    refused: dict[str, dict[str, list[str]]] = {}
+    for kind, held_note, where in sorted(parse_note(line) for line in lines):
+        if kind == browser_checks.BLOCK_FIELD and not held_note and urlsplit(where).hostname in answered:
+            # A host that answered the step's other requests normally refused only this one: its owner's own rule
+            # for a path (a private file) more likely than a network refusing readers. The reader deals with it.
+            continue
+        found = refused.setdefault(kind, {"met": [], "held": []})
+        found["met"].append(where)
+        if held_note:
+            found["held"].append(where)
+    fields = {}
+    for kind in reversed(browser_checks.FIELDS):
+        if kind not in refused:
+            continue
+        met = sorted(set(refused[kind]["met"]))
+        shown = ", ".join(met[:SHOWN_CHECKS]) + (f" and {len(met) - SHOWN_CHECKS} more" if len(met) > SHOWN_CHECKS else "")
+        error = f"{REFUSED_AS[kind]}: {shown}" + (f"; {error}" if error else "")
+        fields[kind] = met
+        if refused[kind]["held"]:
+            fields[f"{kind}_held"] = sorted(set(refused[kind]["held"]))
+    checked = fields.get(browser_checks.FIELD, [])
     result = {"name": source.name, "ok": error is None, "required": source.required, "error": error,
-              "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {}),
-              **({"browser_check_held": held_back} if held_back else {}),
-              # The hosts that answered normally, which a browser check met elsewhere on them doesn't hold back.
-              **({"answered": answered} if checked and answered else {}),
+              "seconds": round(time.monotonic() - started, 1), **dict(sorted(fields.items())),
+              # The hosts that answered normally, which a refusal met elsewhere on them doesn't hold back.
+              **({"answered": answered} if fields and answered else {}),
               **({"platforms": platforms} if platforms else {})}
     if error:
-        kind, status = error_kind(timed_out, checked, failed, failed_sources)
+        kind, status = error_kind(timed_out, checked, failed, fields.get(browser_checks.BLOCK_FIELD, []),
+                                  failed_sources)
         result.update(error_kind=kind, error_status=status)
         if failed:
             result["fetch_errors"] = failed[-KEPT_FETCH_ERRORS:]
@@ -287,8 +304,8 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     now = now or datetime.now(timezone.utc)
     by_step = {r.step: r for r in rhythms.for_town(config)} if config is not None else {}
-    # Hosts that answered a recent run with a browser check aren't asked again until their weekly check
-    # (pipeline/browser_checks.py); a dry run asks them all the same.
+    # Hosts that answered a recent run with a browser check or a network block aren't asked again until their weekly
+    # check (pipeline/browser_checks.py); a dry run asks them all the same.
     checks = rhythms.load_checks(data_dir) if data_dir is not None else {}
     held = browser_checks.hold(checks, now, town) if dry_run is None else {}
     steps = []

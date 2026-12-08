@@ -40,6 +40,7 @@ from pipeline import absences
 from pipeline import bucket_data
 from pipeline import home_happened
 from pipeline import freshness
+from pipeline import browser_checks
 from pipeline import changes
 from pipeline import consent
 from pipeline import continued
@@ -2166,7 +2167,7 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     # (after annotate: whether a meeting's minutes are still to come is its minutes_gap).
     meetings["happened"] = home_happened.what_happened(meetings["past"], built_at.date(), main,
                                                        minutes=bool(meeting_links(config)["documents"]))
-    meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at)
+    meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at, browser_checks.load_checks(data_dir))
     return meetings
 
 

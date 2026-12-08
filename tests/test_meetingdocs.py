@@ -387,6 +387,6 @@ def test_a_run_with_documents_missing_fails_with_its_own_kind(config, tmp_path, 
     monkeypatch.setattr(sys, "argv", ["x", "--data", str(tmp_path)])
     assert fetch_meetingdocs_meetings.main() == 1
     assert noted.read_text().split("\t")[2] == "documents_missing"
-    assert update.error_kind(False, [], [], [{"table": "meetingdocs_meetings", "kind": "documents_missing"}]) == (
+    assert update.error_kind(False, [], [], sources=[{"table": "meetingdocs_meetings", "kind": "documents_missing"}]) == (
         "documents_missing", None)
     assert alerts.kind_text("documents_missing").startswith("lists meetings but none of their documents")

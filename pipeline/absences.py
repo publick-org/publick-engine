@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from pipeline import meeting_sources
+from pipeline import browser_checks, meeting_sources
 from pipeline.fetch_minutes import LINKED
 
 # Statuses of a meeting that wasn't held as listed: it has no minutes to wait for.
@@ -159,21 +159,29 @@ def annotate(meetings: dict, config: dict, today: date) -> None:
         m["summary_gap"] = summary_gap(config, m)
 
 
-def calendar_behind(config: dict, status: dict | None, now: datetime) -> dict | None:
+def calendar_behind(config: dict, status: dict | None, now: datetime, checks: dict | None = None) -> dict | None:
     """When the meetings calendar hasn't been read successfully within its allowed age (its
     [freshness] row for meetings/status.json, or CALENDAR_MAX_DAYS): {"since": the last good read,
-    or None if never}. A page then says meetings may be missing instead of listing none."""
+    or None if never}. A page then says meetings may be missing instead of listing none. A calendar whose site
+    refuses automated readers (a screening refusal in checks, the town's data/checks.json) is left out while
+    another is still read: the freshness row says why it's behind, and which boards (pipeline/browser_checks.py),
+    and the section's pages show that row instead (section_behind())."""
     if "meetings" not in config:
         return None
     max_days = next((s["max_days"] for s in config.get("freshness", {}).get("sources", [])
                      if s.get("file") == "meetings/status.json"), CALENDAR_MAX_DAYS)
     stamp = (status or {}).get("updated_at")
+    refused = browser_checks.refused_calendars(status, checks or {})
+    read = {name: c for name, c in ((status or {}).get("calendars") or {}).items()
+            if name not in refused and isinstance(c, dict) and c.get("updated_at")}
+    if refused and read:
+        stamp = min(c["updated_at"] for c in read.values())
     updated = datetime.fromisoformat(stamp) if stamp else None
     # A calendar that failed and has never been read (its status has no entry for it): the status's
     # updated_at counts it from the run that tried, so on a town's first runs a site whose calendar never
     # answers would read as checked, and the page would say no meetings are listed.
     never_read = [name for name in (status or {}).get("failed_calendars", [])
-                  if name not in (status or {}).get("calendars", {})]
+                  if name not in (status or {}).get("calendars", {}) and name not in refused]
     if never_read:
         return {"since": None}
     if updated and now - updated <= timedelta(days=max_days):
@@ -191,9 +199,12 @@ CALENDAR_FILE = "meetings/status.json"
 
 def section_behind(data_status: list[dict], section: str | None) -> list[dict]:
     """The freshness rows (pipeline/freshness.check) of a section's sources that are behind, for
-    its pages to say so; none for a page outside a section."""
+    its pages to say so; none for a page outside a section. The meetings calendar's row is left to the
+    calendar's own note, unless a site's refusal of automated readers is why it's behind: then the row says
+    which listing, and the boards whose documents are behind (pipeline/browser_checks.py)."""
     prefixes = SECTION_FILES.get(section or "", ())
-    return [r for r in data_status if r.get("stale") and r.get("file") != CALENDAR_FILE
+    return [r for r in data_status if r.get("stale")
+            and (r.get("file") != CALENDAR_FILE or any(r.get(f) for f in browser_checks.FIELDS))
             and str(r.get("file", "")).startswith(prefixes)] if prefixes else []
 
 

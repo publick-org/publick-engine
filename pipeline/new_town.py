@@ -103,7 +103,7 @@ from pipeline import (
 from pipeline import contrast as color_pairs
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import BOARD_WORD, matches, pdf_has_text
-from pipeline.http import FetchError, PoliteClient, is_browser_check
+from pipeline.http import FetchError, NetworkBlock, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
 from pipeline.meeting_names import GOVERNING, parse_name, words
 
@@ -1740,6 +1740,10 @@ def run(town: NewTown, client, network: Path, out: Path, checks: bool = True, fu
         return 2
     except Stop as e:
         town.stopped = str(e)
+        return 2
+    except NetworkBlock as e:
+        town.stopped = (f"{e}: the site's network refuses automated readers outright. Ask the town to allow "
+                        "Publick's crawler; never work around the block.")
         return 2
     except FetchError as e:
         town.stopped = f"The city's website could not be read: {e}"

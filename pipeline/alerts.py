@@ -14,8 +14,8 @@ check); else its reader (the update step, or the config table). The kind is what
 timeout, a reader error, nothing new, a figure due, and so on (KINDS). The update step's error_kind
 (pipeline/update.py) gives it for a fetch; a record from before that field is read from its error's words.
 
-A failed fetch names its source by the addresses it was refused at (the step's browser_check and
-fetch_errors): the config table holding a URL on that host is the source, whichever step met it. So a
+A failed fetch names its source by the addresses it was refused at (the step's browser_check, network_block
+and fetch_errors): the config table holding a URL on that host is the source, whichever step met it. So a
 School Committee's page refused to both its documents' reader and its schedule's counts once for the town.
 A source that's behind because its step failed this run isn't counted again as "nothing new".
 
@@ -65,6 +65,7 @@ SEVERITY = {PLATFORM: "a reader failing for several towns at once", MEETINGS: "a
 # The kinds of error, and how a line words each.
 KINDS = {
     "browser_check": "answered with a browser check",
+    "network_block": "refused by a bot manager or network block",
     "http": "HTTP error",
     "timeout": "timed out",
     "connection": "couldn't connect",
@@ -87,15 +88,17 @@ KINDS = {
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }
 # Kinds that are a source failing: they can be a platform's failure.
-FAILURES = {"browser_check", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items"}
+FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
-PLATFORM_KINDS = {"browser_check", "documents_missing", "http", "timeout", "connection", "reader_error"}
+PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
 # record doesn't say (since_map()); the rest (checks to make) at the run that found them.
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
 # How a line names what a check to make is about.
 REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
             "count_error": "Watched counts"}
+# The kinds of refusal a step's result lists the addresses of, each under its own name (pipeline/browser_checks.py).
+REFUSALS = ("browser_check", "network_block")
 # The steps that put the site up.
 SITE_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
 # The update steps that read a town's own meetings listings, and the freshness file they keep.
@@ -111,6 +114,8 @@ def kind_of(step: dict) -> tuple[str, int | None]:
     error = step.get("error") or ""
     if step.get("browser_check") or error.startswith("answered with a browser check"):
         return "browser_check", None
+    if step.get("network_block") or error.startswith("refused by a bot manager"):
+        return "network_block", None
     if error.startswith("stopped after"):
         return "timeout", None
     return "reader_error", None
@@ -214,35 +219,38 @@ def unnoted_causes(config: dict, step: dict, noted: list[dict]) -> list[tuple[li
     - The step stopped at its time limit: the source being read then noted nothing. The calendars are read one
       after another, so it's none that noted a failure: the tables the step's fallback names, less those
       (step_tables()), else the step itself. A request's own timeout, noted by its source, is not this.
-    - Browser checks met on hosts no failed source noted one for. One on a host no table's URL is on (a reader
-      whose config names no address) is accounted for by any source that noted a browser check."""
+    - Browser checks (and network blocks, each kind on its own) met on hosts no failed source noted one for. One
+      on a host no table's URL is on (a reader whose config names no address) is accounted for by any source that
+      noted one of its kind."""
     error = step.get("error") or ""
     done = {n["table"] for n in noted}
     found = []
     if "stopped after" in error:
-        fallback = step_tables(config, {**step, "browser_check": [], "fetch_errors": []})
+        fallback = step_tables(config, {**step, **{k: [] for k in REFUSALS}, "fetch_errors": []})
         found.append(([t for t in fallback if t not in done], "timeout", None))
-    checked = {n["table"] for n in noted if n["kind"] == "browser_check"}
     by_host = hosts(config)
-    rest: list[str] = []
-    unmapped = False
-    for url in step.get("browser_check") or []:
-        tables = by_host.get(urlsplit(url).netloc.lower(), [])
-        if tables and not set(tables) & checked:
-            rest.extend(t for t in tables if t not in rest)
-        elif not tables and not checked:
-            unmapped = True
-    if rest or unmapped:
-        tables = rest or [t for t in step_tables(config, {**step, "fetch_errors": []}) if t not in done]
-        status = step.get("error_status") if step.get("error_kind") == "browser_check" else None
-        found.append((tables, "browser_check", status))
+    for kind in REFUSALS:
+        checked = {n["table"] for n in noted if n["kind"] == kind}
+        rest: list[str] = []
+        unmapped = False
+        for url in step.get(kind) or []:
+            tables = by_host.get(urlsplit(url).netloc.lower(), [])
+            if tables and not set(tables) & checked:
+                rest.extend(t for t in tables if t not in rest)
+            elif not tables and not checked:
+                unmapped = True
+        if rest or unmapped:
+            others = {k: [] for k in REFUSALS if k != kind}
+            tables = rest or [t for t in step_tables(config, {**step, **others, "fetch_errors": []}) if t not in done]
+            status = step.get("error_status") if step.get("error_kind") == kind else None
+            found.append((tables, kind, status))
     return found
 
 
 def step_tables(config: dict, step: dict) -> list[str]:
     """The source tables a failed step's refused addresses are on; else the reader's own table; else, for the
     city's meetings, its one [meetings] reader."""
-    urls = list(step.get("browser_check") or []) + [e.get("url", "") for e in step.get("fetch_errors") or []]
+    urls = [u for k in REFUSALS for u in step.get(k) or []] + [e.get("url", "") for e in step.get("fetch_errors") or []]
     by_host = hosts(config)
     tables: list[str] = []
     for url in urls:
