@@ -595,6 +595,20 @@ def test_two_boards_named_equally_without_their_kind_are_left_unmatched():
     assert recordings.board_from_listings("Finance Meeting 10/27/2026", "2026-10-27", meetings) == "Finance Committee"
 
 
+def test_a_name_left_without_its_kind_keeps_a_word_of_its_own():
+    """A board whose name, without its kind, is only words any title has ("Town Board", "Special Committee")
+    doesn't take every title that names no board."""
+    meetings = listed_meetings(("a", "Town Board", "2026-11-16"), ("b", "City Council Special Committee", "2026-11-16"))
+    for title in ("Essex Fall Town Meeting", "Essex Special Meeting", "Essex Public Hearing"):
+        assert recordings.board_from_listings(title, "2026-11-16", meetings, "Essex") is None, title
+
+
+def test_a_board_word_the_towns_name_has_in_the_plural_stays_the_boards():
+    meetings = listed_meetings(("a", "Lake Advisory Committee", "2026-11-16"), ("b", "Advisory Committee", "2026-11-16"))
+    assert recordings.board_from_listings("Advisory Committee Meeting", "2026-11-16", meetings, "Twin Lakes") == \
+        "Advisory Committee"
+
+
 def test_town_meeting_by_its_session():
     meetings = listed_meetings(("a", "Town Meeting", "2026-11-16"), ("b", "Select Board", "2026-11-16"))
     for title in ("Manchester-By-The-Sea Special Fall Town Meeting | November 16, 2026",
@@ -610,6 +624,13 @@ def test_town_meeting_by_its_session():
     ("🚨LIVE🚨 - Essex Fall Town Meeting (Monday, Nov 16, 2026)", True),
     ("Town of Essex Annual Spring Town Meeting 5/4/2026", True),
     ("Essex Special Town Meeting", True),
+    # A sitting of a session held over several nights, or posted in parts.
+    ("Essex Annual Town Meeting Night 2 | May 5, 2026", True),
+    ("Essex Annual Town Meeting - Session 2", True),
+    ("Essex Fall Town Meeting Part 1 | November 16, 2026", True),
+    ("Essex Adjourned Annual Town Meeting", True),
+    ("Essex Fall Town Meeting Live Stream", True),
+    ("Essex Special Town Meeting Public Hearing", False),
     # Another town's, on a station that carries several; an event about it; another kind of body.
     ("Rockport Fall Town Meeting | September 14, 2026", False),
     ("Essex Town Meeting Public Forum | April 7, 2026", False),

@@ -58,8 +58,8 @@ nothing else but its date and session ("Essex Fall Town Meeting | November 16,
 2026", not "Town Meeting Public Forum", nor another town's), is kept as Town
 Meeting's ("makes_meeting"), and the daily run lists that day's meeting from
 it (pipeline/fetch_meetings.py), which the recording is
-then matched to as to any other. Its live stream and its edited recording are
-one meeting, transcribed once. See pipeline/recording_meetings.py.
+then matched to by its id. Its live stream and its edited recording are one
+meeting, transcribed once. See pipeline/recording_meetings.py.
 """
 
 from __future__ import annotations
@@ -245,11 +245,13 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
             return None
         own = own[:-1]
     town_stems = {stem(w) for w in town}
-    wanted = {stem(w) for w in own} - town_stems
+    wanted = {stem(w) for w in own if w not in town}
     have = {stem(w) for w in title}
     if not wanted or not wanted <= have or (have & STEMMED_KINDS) - wanted:
         return None
-    if bare and have & STEMMED_KINDS:
+    # A name left without its kind must keep a word of its own, not only words any title has ("Town Board"
+    # isn't "Town Meeting").
+    if bare and (have & STEMMED_KINDS or wanted <= {stem(w) for w in LEAD}):
         return None
     if (exact or bare) and said(title, wanted, town_stems) != wanted:
         return None
@@ -301,11 +303,28 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
 TOWN_MEETING = "Town Meeting"
 
 
+# Words that say which sitting of a Town Meeting a recording is ("Night 2", "Session 1", "Part 2", "Continued",
+# "Adjourned"), or that it's the live stream, besides LEAD's.
+SITTING = frozenset("session night day part continued adjourned reconvened stream livestream one two three four "
+                    "five first second third".split())
+
+
 def town_meeting_title(title: str, town: str) -> bool:
     """Whether a title names the town's Town Meeting and nothing else but its date and its session ("Essex
-    Fall Town Meeting | November 16, 2026", "LIVE - Essex Fall Town Meeting (Monday, Nov 16, 2026)"): not
-    another town's ("Rockport Fall Town Meeting"), nor an event about it ("Town Meeting Public Forum")."""
-    return name_score(TOWN_MEETING, words(title), words(town), exact=True) is not None
+    Fall Town Meeting | November 16, 2026", "LIVE - Essex Fall Town Meeting (Monday, Nov 16, 2026)", "Essex
+    Annual Town Meeting Night 2"): not another town's ("Rockport Fall Town Meeting"), nor an event about it
+    ("Town Meeting Public Forum", a public hearing on its articles)."""
+    title_words = words(title)
+    if "hearing" in title_words:
+        return False
+    return name_score(TOWN_MEETING, [w for w in title_words if w not in SITTING], words(town), exact=True) is not None
+
+
+def mentions_town_meeting(title: str, town: str) -> bool:
+    """Whether a title names the town and has "Town Meeting" in it, for the status's list of recordings not
+    matched: not another town's, on a station that carries several."""
+    said_ = " ".join(words(title))
+    return "town meeting" in said_ and f" {' '.join(words(town))} " in f" {said_} "
 
 
 def names_a_body(title: str) -> bool:

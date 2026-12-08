@@ -82,11 +82,14 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                 town = config.get("town", {}).get("name", "")
                 board = listed_board(item, meetings, moved, town)
                 if not board and recording_meetings.TABLE in config and recordings.town_meeting_title(item.get("title", ""), town):
-                    # The town's Town Meeting, which its calendars don't list: the daily run makes the meeting.
+                    # The town's Town Meeting, which its calendars don't list: the daily run makes the meeting, and
+                    # the recording is matched to it by its id, one a session (recording_meetings.made_id()).
                     board, item["makes_meeting"] = recordings.TOWN_MEETING, True
+                    item["listing"] = recording_meetings.made_id(item)
                 if not board:
                     # Another program, or a meeting not listed (yet): looked for again each run, not kept.
-                    if recordings.names_a_body(item.get("title", "")):
+                    if recordings.names_a_body(item.get("title", "")) or (
+                            recording_meetings.TABLE in config and recordings.mentions_town_meeting(item.get("title", ""), town)):
                         counts["unmatched"].append(f"{item.get('title')} ({item['id']}): no board listed that day "
                                                    "is named in its title")
                     continue

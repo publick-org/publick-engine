@@ -193,7 +193,7 @@ def test_a_town_meeting_made_from_its_recording(config, data_dir, tmp_path, monk
         "title": "Gloucester Fall Town Meeting | September 28, 2026", "url": "https://www.youtube.com/watch?v=tm0928",
         "seconds": 6400, "found_at": "2026-09-29T06:00:00-04:00", "source": 0, "makes_meeting": True}})
     town = copy.deepcopy(config)
-    town["recording_meetings"] = {"source_name": "1623 Studios", "page_url": "https://www.youtube.com/@1623Studios"}
+    town["recording_meetings"] = {"source_name": "1623 Studios"}
     monkeypatch.setattr(build_site, "load_config", lambda slug: town)
     out = tmp_path / "site"
     build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
@@ -205,3 +205,6 @@ def test_a_town_meeting_made_from_its_recording(config, data_dir, tmp_path, monk
     assert "This meeting on the City of Gloucester calendar" not in page
     links = section(page, '<p class="doc-links">', "</p>")
     assert 'href="https://www.youtube.com/watch?v=tm0928"' in links
+    # It isn't named among who posts the town's meetings (a school board's website).
+    index = (out / "meetings" / "index.html").read_text()
+    assert "1623 Studios" not in index
