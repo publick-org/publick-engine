@@ -401,6 +401,11 @@ def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = 
     for step, field, found in found_refusals:
         refused = {name: r for name, r in (listings.get(step) or {}).items() if r.get("kind", FIELD) == field}
         mark = {"stale": True, "behind": reason(config, step, found, blocked, field, refused), field: found}
+        # The boards of the listings refused, for a meeting's or a board's page to say it only where it's theirs
+        # (absences.section_behind); none, said on every page, when the step itself was refused or they're unknown.
+        boards = sorted({b for r in refused.values() for b in r.get("boards") or []})
+        if refused and boards and all(r.get("boards") for r in refused.values()):
+            mark["boards"] = boards
         targets = [f for f in (LISTING_STATUS.get(step) if refused else None, files.get(step))
                    if f and not f.endswith("/")]
         own = next((i for f in targets for i, r in enumerate(rows) if r.get("file") == f), None)
@@ -411,6 +416,10 @@ def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = 
                 mark["behind"] = f"{before}; {mark['behind']}"
             elif before:
                 mark["behind"] = before
+            if before:
+                # Both kinds' boards, or none if either is said on every page.
+                earlier = rows[own].get("boards")
+                mark["boards"] = sorted({*earlier, *mark["boards"]}) if earlier and mark.get("boards") else None
             rows[own] = {**rows[own], **mark}
             continue
         file = files.get(step)

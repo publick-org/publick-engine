@@ -217,9 +217,44 @@ def test_the_meetings_row_names_the_listing_and_its_boards():
     assert rows == [{**MEETINGS_ROW, "network_block": FOUND,
                      "behind": "Legistar (webapi.legistar.com) has refused automated readers since December 6, 2026, "
                                "so what it posts for the City Council, Planning Board, Fiscal Policy Advisory "
-                               "Committee and Finance Committee isn't updated here"}]
+                               "Committee and Finance Committee isn't updated here",
+                     "boards": ["City Council", "Finance Committee", "Fiscal Policy Advisory Committee", "Planning Board"]}]
     # The meetings section's pages say it, the calendar's row though it is.
     assert absences.section_behind(rows, "meetings") == rows
+
+
+def test_a_refused_listing_is_said_on_its_own_boards_pages():
+    school = {"Fetch meetings": {"Malden Public Schools schedule": {"kind": "browser_check", "boards": ["School Committee"]}}}
+    rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"browser_check": FOUND}}, None, school)
+    council = {"body": "City Council Rules and Ordinance Committee", "source": "agendacenter"}
+    committee = {"body": "School Committee", "source": "schedule"}
+    assert absences.section_behind(rows, "meetings", [council]) == []
+    assert absences.section_behind(rows, "meetings", [committee]) == rows
+    assert absences.section_behind(rows, "meetings", [council, committee]) == rows
+    # A list of meetings, or any other page of the section, says it.
+    assert absences.section_behind(rows, "meetings") == rows
+    # On a translated site, by the board's English name; a joint meeting by any of its listings' boards; a
+    # name in another form (the town's name first, a plural) as the same board.
+    translated = {**committee, "body": "Comité Escolar (School Committee)", "body_en": "School Committee"}
+    joint = {"body": "Joint City Council and School Committee", "body_names": ["City Council", "School Committee"]}
+    prefixed = {"body": "Malden School Committees"}
+    for meeting in (translated, joint, prefixed):
+        assert absences.section_behind(rows, "meetings", [meeting], "Malden") == rows, meeting
+    # Boards not known (a listing with none recorded lately): said on every page.
+    unknown = {"Fetch meetings": {"Legistar": {"kind": "network_block", "boards": []}}}
+    rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND}}, None, unknown)
+    assert "boards" not in rows[0] and absences.section_behind(rows, "meetings", [council]) == rows
+
+
+def test_a_row_refused_two_ways_keeps_both_kinds_boards():
+    both = {"Fetch meetings": {"Legistar": {"kind": "network_block", "boards": ["City Council"]},
+                               "school schedule": {"kind": "browser_check", "boards": ["School Committee"]}}}
+    checks = {"Fetch meetings": {"network_block": FOUND, "browser_check": FOUND}}
+    rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, checks, None, both)
+    assert rows[0]["boards"] == ["City Council", "School Committee"]
+    # One of the two said on every page: the row is too.
+    some = {"Fetch meetings": {**both["Fetch meetings"], "school schedule": {"kind": "browser_check", "boards": []}}}
+    assert browser_checks.annotate([MEETINGS_ROW], CONFIG, checks, None, some)[0].get("boards") is None
 
 
 def test_many_boards_are_counted():
