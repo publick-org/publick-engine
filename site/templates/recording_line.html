@@ -1,0 +1,16 @@
+{# The line on a board's page, and on each of its held meetings' pages, when no recording of its recent meetings has
+   been found that can be read (pipeline/recording_line.py): a fact about the board, so a reader can tell a board that
+   isn't recorded, or not where the site reads, from a summary that's late. Plain muted text, in no town color. Where
+   the town's config names where the board posts its video ([participation."<board>"] video_url), it links there.
+   On a meeting's page it goes under "About this page", with where the summary came from: nothing comes between a
+   held meeting's date and its decisions. #}
+{# board_en: the board's English name; meeting: on a meeting's page, the meeting, which shows it only once held. #}
+{% macro recording_line(board_en, meeting=none) -%}
+{% if no_recording_found(board_en, meeting.date if meeting else "") and (not meeting or (meeting.date < today and meeting.status not in ("cancelled", "postponed", "rescheduled"))) %}
+{% set video = config.get("participation", {}).get(board_en, {}).get("video_url") %}
+<p class="source-note recording-line">
+{#- Translators: %(site)s is this website's name. -#}
+{% trans site=site.name %}{{ site }} hasn't found a recording of this board's recent meetings that it can read, so summaries of its meetings come from their agendas and minutes.{% endtrans %}
+{%- if video %} {% trans url=video %}See <a href="{{ url }}">where the board posts its video</a>.{% endtrans %}{% endif %}</p>
+{% endif %}
+{%- endmacro %}

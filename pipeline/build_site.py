@@ -58,6 +58,7 @@ from pipeline import factcheck
 from pipeline import listings
 from pipeline import meeting_calendar
 from pipeline import meeting_names
+from pipeline import recording_line
 from pipeline import mentions as mentions_mod
 from pipeline import moments
 from pipeline.meeting_names import words
@@ -2256,6 +2257,8 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         env.globals.update(state_pages.TEMPLATE_GLOBALS)
     # Saved agenda and minutes PDFs: in the site itself, or in the town's bucket (see pipeline/documents.py).
     env.globals["document_url"] = open_documents(config, data_dir).url
+    # Whether a board gets the line saying no recording of its recent meetings was found (pipeline/recording_line.py).
+    env.globals["no_recording_found"] = recording_line.checker(config, data_dir, built_at.date())
     # A decision's page in its minutes (macros.html cite), said in this language.
     env.globals["page_link"] = lambda doc, d, site_url="": page_link(doc, d, env.globals["document_url"], site_url)
     env.globals["roll_call_link"] = lambda doc, v: roll_call_link(doc, v, env.globals["document_url"])

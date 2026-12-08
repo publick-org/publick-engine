@@ -604,6 +604,16 @@ msgstr ""
 "WCAG 2.1 AA que la norma de la ADA de 2024 exige a los sitios web de los gobiernos estatales y "
 "locales."
 
+#. %(site)s is this website's name.
+#: site/templates/recording_line.html
+#, python-format
+msgid ""
+"%(site)s hasn't found a recording of this board's recent meetings that it can read, so summaries "
+"of its meetings come from their agendas and minutes."
+msgstr ""
+"%(site)s no ha encontrado una grabación de las reuniones recientes de esta junta que pueda leer, "
+"así que los resúmenes de sus reuniones se basan en sus órdenes del día y actas."
+
 #: site/pages/about/index.html
 #, python-format
 msgid ""
@@ -7317,6 +7327,11 @@ msgstr "Secretario"
 #, python-format
 msgid "See <a href=\"%(url)s\">Data status</a> for every source."
 msgstr "Vea el <a href=\"%(url)s\">Estado de los datos</a> de cada fuente."
+
+#: site/templates/recording_line.html
+#, python-format
+msgid "See <a href=\"%(url)s\">where the board posts its video</a>."
+msgstr "Vea <a href=\"%(url)s\">dónde publica la junta sus videos</a>."
 
 #. the link from a meeting in the list of past meetings to all its decisions on its page; %(num)s is
 #. how many, 2 or more.
