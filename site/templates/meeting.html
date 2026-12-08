@@ -535,7 +535,7 @@
 {% endif %}
 {% endif %}
 {% if m.agenda and not m.preview %}
-{# Why a saved agenda has no summary (pipeline/absences.py summary_gap); a town without summaries says nothing. #}
+{# Why a saved agenda has no summary (pipeline/absences.py summary_gap); otherwise, that it's posted. #}
 {% if m.get("withheld", {}).get("agenda") %}<p>{{ _("The agenda's summary was taken down while a reported error is checked; the agenda is linked below.") }}</p>
 {% elif m.agenda_too_large %}<p>{{ _("The file is too large to summarize automatically; the agenda is linked below.") }}</p>
 {% elif m.summary_gap and m.summary_gap.reason == "before" %}<p>{% trans when=m.summary_gap.since | date("plain") %}Meetings before {{ when }} aren't summarized; the agenda is linked below.{% endtrans %}</p>

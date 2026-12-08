@@ -8671,7 +8671,7 @@ msgstr "La agenda está en el <a href=\"%(url)s\">portal de reuniones de la ciud
 
 #: site/templates/meeting.html
 msgid "The agenda is posted and linked below."
-msgstr "El orden del día está publicado y enlazado más abajo."
+msgstr "La agenda está publicada y enlazada abajo."
 
 #. %(town)s is the town's name.
 #: site/templates/reporters.html

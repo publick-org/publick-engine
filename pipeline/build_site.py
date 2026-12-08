@@ -729,7 +729,8 @@ def glossary_for(meeting: dict, entries: list[dict]) -> list[dict]:
 # Where each source lists a meeting, for sentences like "Not listed on the city calendar".
 LISTINGS = {"civicclerk": N_("city's meeting portal"), "legistar": N_("city's meeting portal"),
             "primegov": N_("city's meeting portal"), "agendacenter": N_("city's Agenda Center"),
-            **meeting_sources.LISTINGS}
+            # A meeting known from its documents in the Archive Center (fetch_minutes.new_meeting_from_archive).
+            "archive": N_("city's Archive Center"), **meeting_sources.LISTINGS}
 CALENDAR = N_("city calendar")
 
 

@@ -1,7 +1,8 @@
 """A meeting page says why something is missing, and links only where there's an address: a saved agenda whose summary
 was given up on (summarize.MAX_TRIES) says it's posted rather than leave its section empty, and a meeting listed in more
 than one place names a listing that has no address of its own without a link to "None". Both found by the site
-checks (site_checks/test_town_site.py; tests/test_site.py has the same), run here on the built pages."""
+checks (site_checks/test_town_site.py), whose empty-section and internal-link checks are run here on the built pages
+(the links check as tests/test_site.py has it, the empty-section one as SECTION below)."""
 import copy
 import json
 import re
@@ -31,15 +32,17 @@ def built(tmp_path_factory, data_dir, config):
     shutil.copytree(data_dir, data)
     store_path = data / "meetings" / "meetings.json"
     store = json.loads(store_path.read_text())
-    model = next(m for m in store.values() if m["slug"] == "2026-10-05-city-council-ordinances-and-administration-committee")
     town = copy.deepcopy(config)
+    # Any calendar meeting with a saved agenda small enough to summarize, as the model for the ones added.
+    model = next(m for m in store.values() if m.get("agendas") and not m.get("source") and m.get("source_url")
+                 and not summarize.too_large(m["agendas"][-1]))
     town["site"]["languages"] = ["en", "es"]
 
     held = copy.deepcopy(model)
     agenda = {**held["agendas"][-1], "sha256": GAVE_UP, "id": "9001", "file": "9001.pdf"}
     held.update({"id": "9001", "date": "2026-12-03", "body": "City Council", "slug": "2026-12-03-city-council",
                  "title": "City Council Meeting", "agendas": [agenda], "history": [],
-                 "source_url": "https://www.gloucester-ma.gov/Calendar.aspx?EID=9001"})
+                 "source_url": model["source_url"] + "-9001"})
     store[held["id"]] = held
     shutil.copy(data / "meetings" / "agendas" / model["agendas"][-1]["file"], data / "meetings" / "agendas" / "9001.pdf")
     (data / summarize.STOPPED_EARLY).write_text(json.dumps({GAVE_UP: {"summary": {
@@ -49,13 +52,15 @@ def built(tmp_path_factory, data_dir, config):
     calendar = copy.deepcopy(model)
     calendar.update({"id": "9002", "date": "2026-12-10", "body": "Ad-Hoc Search Committee", "history": [],
                      "slug": "2026-12-10-ad-hoc-search-committee", "title": "Ad-Hoc Search Committee",
-                     "start_time": "18:00", "source_url": "https://www.gloucester-ma.gov/Calendar.aspx?EID=9002"})
+                     "start_time": "18:00", "source_url": model["source_url"] + "-9002"})
     archive = {k: v for k, v in calendar.items() if k not in ("source_url", "address", "location_name")}
     archive.update({"id": "archive-9003", "source": "archive", "start_time": None, "history": [],
                     "slug": "2026-12-10-ad-hoc-search-committee-2"})
     store[calendar["id"]], store[archive["id"]] = calendar, archive
     store_path.write_text(json.dumps(store))
 
+    # The town summarizes agendas, so the held meeting's agenda waits for none only because its summary was given up on.
+    assert town["summaries"]["model"]
     out = base / "site"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(build_site, "load_config", lambda slug: town)
@@ -87,5 +92,10 @@ def test_a_listing_without_an_address_is_named_without_a_link(built):
         html = p.read_text()
         assert 'href="None"' not in html, p
     english = next(p.read_text() for p in pages if "/es/" not in str(p))
-    assert "listed in more than one place" in english or "posted more than once" in english
+    # The two listings, one meeting: one with a time, the other without.
+    assert "the same board on the same day, and only one listing gives a time" in english
+    # The Archive Center's, named for where it is, without a link; the calendar's, linked.
+    assert "<li>Ad-Hoc Search Committee, on the city&#39;s Archive Center</li>" in english or \
+        "<li>Ad-Hoc Search Committee, on the city's Archive Center</li>" in english
+    assert re.search(r'<li><a href="[^"]+-9002"[^>]*>Ad-Hoc Search Committee<.*?</a>, on the city calendar</li>', english)
     checks.test_internal_links_resolve(built, sorted(built.rglob("*.html")))
