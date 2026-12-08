@@ -62,10 +62,11 @@
 {% if about.notes %}<p>{% for n in about.notes %}{{ n | trim }}{% if not loop.last %} {% endif %}{% endfor %}</p>{% endif %}
 {% for b in about.blocks %}{{ b }}{% endfor %}
 {% set saved = about.saved %}
-{% if about.links or saved %}
+{% set saved = saved | selectattr("url") | list %}
+{% if about.links | selectattr("url") | list or saved %}
 <p class="source-links">
-  {%- for l in about.links %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% endfor %}
-  {%- if saved %}{% if about.links %}<span class="sep" aria-hidden="true"> · </span>{% endif %}
+  {%- for l in about.links | selectattr("url") %}{% if not loop.first %}<span class="sep" aria-hidden="true"> · </span>{% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% endfor %}
+  {%- if saved %}{% if about.links | selectattr("url") | list %}<span class="sep" aria-hidden="true"> · </span>{% endif %}
   {%- if saved | length == 1 %}<a href="{{ saved[0].url }}">{{ _("Saved copy") }}</a>
   {#- Translators: before links to the copies of a meeting's documents saved by this site, such as "minutes, agenda". -#}
   {%- else %}{{ _("Saved copies:") }} {% for c in saved %}<a href="{{ c.url }}">{{ c.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
