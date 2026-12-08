@@ -4,6 +4,8 @@ meetings (tests/fixtures/meetingdocs_page*.html)."""
 
 import copy
 import json
+import re
+import sys
 from datetime import datetime
 
 import pytest
@@ -11,7 +13,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
-from pipeline import absences, build_site, fetch_meetingdocs_meetings, meetingdocs
+from pipeline import absences, alerts, build_site, fetch_meetingdocs_meetings, http, meetingdocs, update
 from pipeline.config import load_config
 
 PAGE = "https://www.somervillema.gov/meetingdocs?title_1=School+Committee"
@@ -262,3 +264,129 @@ def test_site_says_where_the_meetings_come_from(somerville_site):
     assert "Minutes haven&#39;t been posted on the" in page or "Minutes haven't been posted on the" in page
     august = (somerville_site / "meetings" / "2026-08-31-school-committee" / "index.html").read_text()
     assert "cfMSuzjnEfM" in august
+
+
+# ---- The list layout (since November 2026) ----------------------------------------------------
+
+def listed() -> dict:
+    """The meetings of a page in the list layout (tests/fixtures/meetingdocs_list_page.html), by id."""
+    page = (FIXTURES / "meetingdocs_list_page.html").read_text()
+    return {m["id"]: m for m in meetingdocs.to_meetings(meetingdocs.parse_listing(page, PAGE), SETTINGS)[0]}
+
+
+def test_the_list_layout_gives_each_documents_label_type_and_posting():
+    page = (FIXTURES / "meetingdocs_list_page.html").read_text()
+    regular = next(e for e in meetingdocs.parse_listing(page, PAGE)
+                   if e["id"] == "2026-12-07-school-committee-regular-meeting")
+    amended = regular["documents"][0]
+    assert amended["label"] == "Amended Agenda- Regular School Committee Meeting 12-7-2026"
+    assert amended["type"] == "Agenda" and amended["posted"] == "2026-12-04T11:08"
+    assert amended["file"] == "Amended Regular SC Agenda 12-7-26.pdf"
+    assert amended["url"].startswith("https://s3.amazonaws.com/somervillema-live/")
+
+
+def test_the_list_layout_picks_the_newest_agenda_never_the_call_and_the_minutes_and_recording():
+    meetings = listed()
+    assert meetings["2026-12-07-school-committee-regular-meeting"]["agenda"]["label"].startswith("Amended Agenda-")
+    # Minutes posted two months after the meeting, under the clerk's own label.
+    october = meetings["2026-10-05-school-committee-regular-meeting"]
+    assert october["minutes"]["label"] == "Meeting Minutes" and october["minutes"]["posted"] == "2026-12-03T11:11"
+    assert october["agenda"]["label"].startswith("School Committee Agenda for the week of October")
+    assert meetings["2026-11-02-school-committee-regular-meeting"]["video"] == {"video_id": "sHAl2zXdP30"}
+    # The week's "Call and Agenda" is no meeting's agenda.
+    assert "agenda" not in meetings.get("2026-12-09-school-committee-executive-session", {})
+
+
+@pytest.mark.parametrize("label, url, kind", [
+    ("Meeting Minutes", "https://x.example/m.pdf", "Minutes"),
+    ("Minutes- Special Meeting of the Whole 8-10-26", "https://x.example/m.pdf", "Minutes"),
+    ("Regular Meeting Video Recording", "https://x.example/v", "Video Recording"),
+    ("Long Range Planning", "https://www.youtube.com/watch?v=sHAl2zXdP30", "Video Recording"),
+    ("Agenda", "https://x.example/a.pdf", "Agenda"),
+    ("Meeting Notice", "https://x.example/n.pdf", "Meeting Notice"),
+    ("Superintendent Remarks", "https://x.example/r.pdf", ""),
+    ("Agendas and Packet", "https://x.example/a.pdf", "Agenda"),
+    ("Agenda - Approval of Minutes", "https://x.example/a.pdf", "Agenda"),
+    ("Meeting Recordings", "https://x.example/v", "Video Recording"),
+])
+def test_a_documents_type_from_its_label(label, url, kind):
+    assert meetingdocs.document_type(label, url) == kind
+
+
+def test_links_in_a_layout_this_reader_doesnt_know_are_reported():
+    # Neither fixture's layout leaves a cell's links unread.
+    for page in [*pages(), (FIXTURES / "meetingdocs_list_page.html").read_text()]:
+        assert not any(e.get("unread_documents") for e in meetingdocs.parse_listing(page, PAGE))
+    row = ('<tbody><tr><td class="views-field-field-event-date">Mon, 12/07/2026 - 7:00pm</td>'
+           '<td class="views-field views-field-title"><a href="/events/2026/12/07/x">School Committee Regular Meeting</a></td>'
+           '<td class="views-field views-field-field-event-documents"><div class="new-layout">'
+           '<a href="https://x.example/a.pdf">Agenda</a></div></td></tr></tbody>')
+    assert meetingdocs.parse_listing(row, PAGE)[0]["unread_documents"] is True
+
+
+def test_a_run_lists_the_events_it_couldnt_read(config, tmp_path):
+    row = ('<tbody><tr><td class="views-field-field-event-date">Mon, 10/19/2026 - 7:00pm</td>'
+           '<td class="views-field views-field-title"><a href="/events/2026/10/19/x">School Committee Regular Meeting</a></td>'
+           '<td class="views-field views-field-field-event-documents"><div class="new-layout">'
+           '<a href="https://x.example/a.pdf">Agenda</a></div></td></tr></tbody>')
+    status = fetch_meetingdocs_meetings.run(config, FakeCity([row]), tmp_path, now=NOW)
+    assert status["unread_documents"] == ["2026-10-19-x"]
+
+
+def test_a_link_whose_href_isnt_first_is_read():
+    cell = ('<ul class="event-document-list"><li><a class="doc" target="_blank" href="https://x.example/a.pdf">'
+            'Agenda</a><div class="doc-posted-time">Mon, 12/07/2026 - 3:54pm</div></li></ul>')
+    assert meetingdocs.documents(cell, PAGE)[0]["url"] == "https://x.example/a.pdf"
+
+
+# ---- A stretch with no documents, judged by the town's own history ------------------------------
+
+def event(day, docs=()):
+    return {"date": day, "title": "School Committee Regular Meeting", "documents": list(docs)}
+
+
+def test_no_documents_across_more_events_than_the_history_makes_likely():
+    regular = [{"date": "2026-06-01", "agendas": [{}]}] * 9 + [{"date": "2026-06-02"}]
+    # Nine in ten meetings had a document: two events with none could be chance, three can't (0.1^3 < 1%).
+    assert meetingdocs.documents_missing([event("2026-11-02"), event("2026-11-16")], regular, "2026-12-08") is None
+    found = meetingdocs.documents_missing([event(d) for d in ("2026-11-02", "2026-11-16", "2026-12-07")],
+                                          regular, "2026-12-08")
+    assert found == {"events": 3, "needed": 3, "rate": 0.9}
+    # A board that posts for one meeting in four needs a long quiet stretch (0.75^17 < 1%).
+    sparse = [{"date": "2026-06-01", "minutes": [{}]}] + [{"date": "2026-06-02"}] * 3
+    assert meetingdocs.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 17)], sparse, "2026-12-08") is None
+    assert meetingdocs.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 18)], sparse,
+                                         "2026-12-08")["needed"] == 17
+
+
+def test_a_document_anywhere_or_no_history_says_nothing():
+    regular = [{"date": "2026-06-01", "agendas": [{}]}] * 4
+    events = [event(d) for d in ("2026-11-02", "2026-11-16", "2026-12-07")]
+    assert meetingdocs.documents_missing(events + [event("2026-12-21", [{"type": "Agenda"}])], regular,
+                                         "2026-12-08") is None
+    assert meetingdocs.documents_missing(events, [], "2026-12-08") is None
+    # Upcoming events don't count: their documents aren't due.
+    assert meetingdocs.documents_missing([event("2026-12-14")] * 5, regular, "2026-12-08") is None
+
+
+def test_a_run_with_documents_missing_fails_with_its_own_kind(config, tmp_path, monkeypatch, capsys):
+    # The fixture's history has a document for half its meetings, and lists three past events: at 30%, three are
+    # enough to tell (at 1%, seven would be).
+    monkeypatch.setattr(meetingdocs, "MISSING_CHANCE", 0.3)
+    fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
+    blank = [re.sub(r'<td[^>]*event-documents.*?</td>', '<td class="views-field-field-event-documents"></td>',
+                    page, flags=re.S) for page in pages()]
+    status = fetch_meetingdocs_meetings.run(config, FakeCity(blank), tmp_path, now=NOW)
+    assert status["documents_missing"]["events"] >= status["documents_missing"]["needed"]
+    # The history ends at the last run that read documents.
+    assert status["documents_seen_at"] == NOW.isoformat(timespec="seconds")
+    noted = tmp_path / "failed"
+    monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
+    monkeypatch.setattr(fetch_meetingdocs_meetings, "load_config", lambda town: config)
+    monkeypatch.setattr(fetch_meetingdocs_meetings, "PoliteClient", lambda *a, **k: FakeCity(blank))
+    monkeypatch.setattr(sys, "argv", ["x", "--data", str(tmp_path)])
+    assert fetch_meetingdocs_meetings.main() == 1
+    assert noted.read_text().split("\t")[2] == "documents_missing"
+    assert update.error_kind(False, [], [], sources=[{"table": "meetingdocs_meetings", "kind": "documents_missing"}]) == (
+        "documents_missing", None)
+    assert alerts.kind_text("documents_missing").startswith("lists meetings but none of their documents")

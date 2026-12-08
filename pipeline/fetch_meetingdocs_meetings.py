@@ -16,6 +16,12 @@ aren't saved. Newest meetings first, until a run has saved max_documents_per_run
 
 Meetings with no board are listed in the run's summary, not guessed at.
 
+Events whose documents cell links documents this reader finds none in (a layout it doesn't know)
+are listed in the status's unread_documents; more than a quarter of those that link documents
+(meetingdocs.UNREAD_SHARE) fails the step, so a change to the page isn't passed over unseen. So does a run whose listed past events have no document at all, when the
+source's own history says that many would have had one (meetingdocs.documents_missing(): the
+status's documents_missing). Both are the step's own kind of error, documents_missing.
+
 Usage:
     python -m pipeline.fetch_meetingdocs_meetings [--town somerville]
 """
@@ -35,7 +41,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import DOCUMENTS_MISSING, FetchError, PoliteClient, note_failed_source
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "meetingdocs_status.json"
@@ -172,7 +178,14 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     save_store(data_dir, store, config)
     status_path = meetings_dir(data_dir) / STATUS_FILE
-    reported = json.loads(status_path.read_text(encoding="utf-8")).get("unrecognized", []) if status_path.exists() else []
+    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    reported = previous.get("unrecognized", [])
+    # When a run last read any document: the history the next runs judge a missing stretch by ends there, so a
+    # long one doesn't lower the town's own rate (meetingdocs.documents_missing()).
+    seen_at = stamp if any(e["documents"] for e in events) else previous.get("documents_seen_at")
+    history = [m for m in store.values() if m.get("source") == meetingdocs.SOURCE and m["date"] < today
+               and (not seen_at or m["date"] < seen_at[:10])]
+    missing = meetingdocs.documents_missing(events, history, today)
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -185,6 +198,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "unrecognized": sorted(set(unrecognized)),
         "new_unrecognized": sorted(set(unrecognized) - set(reported)),
         "errors": errors,
+        # Events whose documents cell has links this reader found no document in: the page's layout has changed.
+        "unread_documents": sorted(e["id"] for e in events if e.get("unread_documents")),
+        # Of the events that link documents, how many, for the share unread (meetingdocs.UNREAD_SHARE).
+        "events_with_documents": sum(1 for e in events if e["documents"] or e.get("unread_documents")),
+        # Documents whose label says none of the types the reader knows (meetingdocs.TYPES).
+        "untyped_documents": sum(1 for e in events for d in e["documents"] if not d["type"]),
+        **({"documents_seen_at": seen_at} if seen_at else {}),
+        # No document across more listed past events than the town's history makes likely (documents_missing()).
+        **({"documents_missing": missing} if missing else {}),
     }
     save_json(status_path, status)
     return status
@@ -209,6 +231,23 @@ def main() -> int:
         print(f"::warning::No listed board for {name!r}")
     for error in status["errors"]:
         print(f"::warning::{error}")
+    # Its documents would be passed over unseen: the step fails with its own kind of error, so the run, checks.json
+    # and the daily alert say so.
+    name = config["meetingdocs_meetings"].get("source_name", "")
+    unread = status["unread_documents"]
+    if unread and len(unread) > meetingdocs.UNREAD_SHARE * max(status["events_with_documents"], 1):
+        note_failed_source("meetingdocs_meetings", name, kind=DOCUMENTS_MISSING)
+        print(f"::error::{len(unread)} of {status['events_with_documents']} events link documents this reader can't "
+              f"read (a changed layout?): {', '.join(unread)}")
+        return 1
+    if unread:
+        print(f"::warning::Events whose document links this reader can't read: {', '.join(unread)}")
+    if status.get("documents_missing"):
+        missing = status["documents_missing"]
+        note_failed_source("meetingdocs_meetings", name, kind=DOCUMENTS_MISSING)
+        print(f"::error::No document across {missing['events']} listed past events, where the town's history "
+              f"({missing['rate']:.0%} of meetings with one) makes {missing['needed']} enough to tell: has the page changed?")
+        return 1
     return 0
 
 

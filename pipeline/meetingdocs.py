@@ -12,6 +12,12 @@ Notice), the time it was posted, and a label of the clerk's own ("Amended Agenda
 School Committee Meeting 10-19-2026"). The page repeats an event's row once for each of
 its documents, each with all of them.
 
+Since November 2026 the page lists an event's documents as a list of links instead ("View Meeting
+Documents": `<ul class="event-document-list">`), each with its label and the time it was posted,
+and no type. The type is then read from the label (document_type()): "Agenda" or "Amended Agenda-
+Regular School Committee Meeting 12-7-2026" is an agenda, "Meeting Minutes" minutes, "Regular Meeting
+Video Recording" (or a YouTube link) a recording, "Meeting Notice" a notice. Both layouts are read.
+
 The machine-readable times beside each date and each document's posting aren't reliable
 (an event's repeated rows can differ by hours), so times are read from the text, which is
 the city's local time.
@@ -33,9 +39,10 @@ pipeline/fetch_meetingdocs_meetings.py.
 from __future__ import annotations
 
 import html
+import math
 import re
 from datetime import date
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from pipeline.finalsite import recording
 from pipeline.meeting_names import find_board, parse_name
@@ -49,9 +56,20 @@ WHEN = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s*-\s*(\d{1,2}):(\d{2})\s*([a
 DOCUMENT = re.compile(r'<div\s+class="paragraph paragraph--type--event-document.*?(?=<div\s+class="paragraph paragraph--type--event-document|$)', re.S)
 # A field of a document: its machine name, and the HTML of its value.
 FIELD = re.compile(r'field--name-field-([\w-]+).*?<div\s+class="field__item">(.*?)</div>', re.S)
-LINK = re.compile(r'<a\s+href="([^"]+)"')
+LINK = re.compile(r'<a\b[^>]*?\bhref="([^"]+)"')
 POSTED = re.compile(r'field--name-field-event-document-time-posted.*?<time[^>]*>([^<]+)</time>', re.S)
 URL_FIELD = re.compile(r'field--name-field-url.*?<a\s+href="([^"]+)"', re.S)
+# The list layout: each document a link (its label after a marker) and the time it was posted.
+LIST_ITEM = re.compile(r'<li\b[^>]*>\s*<a\b[^>]*?\bhref="([^"]+)"[^>]*>(.*?)</a>(.*?)</li>', re.S)
+LIST_POSTED = re.compile(r'class="doc-posted-time"[^>]*>([^<]+)<')
+# A document's type, from its label, where the page gives none: the first that matches. One that matches none is
+# counted in the run's status (untyped_documents), so labels it doesn't know are seen.
+# An agenda before minutes: "Agenda - Approval of Minutes" is an agenda.
+TYPES = (("Agenda", re.compile(r"\bagendas?\b", re.I)),
+         ("Minutes", re.compile(r"\bminutes\b", re.I)),
+         ("Video Recording", re.compile(r"\bvideos?\b|\brecord(?:ed|ings?)\b|\brecoding\b", re.I)),
+         ("Meeting Notice", re.compile(r"\bnotice\b", re.I)),
+         ("Presentation", re.compile(r"\bpresentation\b", re.I)))
 
 
 def text(fragment: str) -> str:
@@ -87,8 +105,36 @@ def when(cell: str) -> tuple[str, str | None] | None:
     return day_iso, f"{clock:02d}:{minute}"
 
 
+def document_type(label: str, url: str) -> str:
+    """A document's type, read from its label (TYPES), or a recording for a video link; "" for none of them."""
+    if recording(url):
+        return "Video Recording"
+    return next((name for name, pattern in TYPES if pattern.search(label)), "")
+
+
+def listed_documents(cell: str, page_url: str) -> list[dict]:
+    """The documents of a cell in the list layout (event-document-list): label, address, posting time, and the type
+    its label says."""
+    found = []
+    for href, label, rest in LIST_ITEM.findall(cell[cell.find("event-document-list"):]):
+        url = urljoin(page_url, html.unescape(href))
+        label = text(re.sub(r'<span[^>]*aria-hidden[^>]*>.*?</span>', " ", label, flags=re.S))
+        posted = LIST_POSTED.search(rest)
+        posted = when(posted.group(1)) if posted else None
+        found.append({
+            "type": document_type(label, url),
+            "label": label,
+            "file": unquote(urlsplit(url).path.rsplit("/", 1)[-1]),
+            "url": url,
+            "posted": f"{posted[0]}T{posted[1] or '00:00'}" if posted else "",
+        })
+    return found
+
+
 def documents(cell: str, page_url: str) -> list[dict]:
     """Every document in a row's documents cell: its type, label, address, and when it was posted."""
+    if "event-document-list" in cell:
+        return listed_documents(cell, page_url)
     found = []
     for block in DOCUMENT.findall(cell):
         fields = {name: value for name, value in FIELD.findall(block)}
@@ -111,7 +157,8 @@ def documents(cell: str, page_url: str) -> list[dict]:
 
 def parse_listing(page: str, page_url: str) -> list[dict]:
     """The events on a page of the listing, once each: their id (the event page's path), title,
-    date, time, page and documents."""
+    date, time, page and documents; unread_documents for one whose documents cell has links but no
+    document this reader can read (a changed layout)."""
     events = {}
     body = page[page.find("<tbody"):page.find("</tbody>")] if "<tbody" in page else page
     for row in ROW.findall(body):
@@ -129,10 +176,48 @@ def parse_listing(page: str, page_url: str) -> list[dict]:
             "url": urljoin(page_url, path), "documents": [],
         })
         docs_cell = next((v for k, v in cells.items() if "event-documents" in k), "")
-        for doc in documents(docs_cell, page_url):
+        docs = documents(docs_cell, page_url)
+        if not docs and "<a " in docs_cell:
+            # Links this reader found no document in: a layout it doesn't know, reported, not passed over.
+            event["unread_documents"] = True
+        for doc in docs:
             if doc["url"] not in {d["url"] for d in event["documents"]}:
                 event["documents"].append(doc)
     return list(events.values())
+
+
+# The share of a page's events with document links this reader can't read above which the step fails (a changed
+# layout); fewer are listed as a warning (pipeline/fetch_meetingdocs_meetings.py).
+UNREAD_SHARE = 0.25
+# A run whose listed past events have no document at all is taken for a page this reader no longer reads, not a
+# quiet stretch, once the town's own history makes that less likely than this by chance (documents_missing()).
+MISSING_CHANCE = 0.01
+# Never on fewer listed past events than this, however regular the history.
+MISSING_MIN_EVENTS = 3
+
+
+def documents_missing(events: list[dict], history: list[dict], today: str) -> dict | None:
+    """Whether the listing's documents have gone missing: its past, held events (events, parse_listing()) have no
+    document at all, though by the source's own history (history: its recorded past meetings, from before the
+    documents stopped) that many would have had some. The history's share of meetings with an agenda or minutes is
+    the chance an event has one; with rate r, n events with none happen by chance (1 - r)^n of the time, so it's
+    reported from the n where that falls below MISSING_CHANCE (at least MISSING_MIN_EVENTS). A board that posts
+    little (r low) needs a long quiet stretch; one that posts for every meeting, a few. None while any event has a
+    document, or with no history to judge by. Else {"events": n listed, "needed": the n it takes, "rate": r}."""
+    past = [e for e in events if e["date"] < today and not re.search(r"cancel", e.get("title", ""), re.I)]
+    if not past or any(e["documents"] for e in events):
+        return None
+    held = [m for m in history if m.get("status", "scheduled") != "cancelled"]
+    if not held:
+        return None
+    rate = sum(1 for m in held if m.get("agendas") or m.get("minutes")) / len(held)
+    if rate <= 0:
+        return None
+    needed = MISSING_MIN_EVENTS if rate >= 1 else max(MISSING_MIN_EVENTS,
+                                                      math.ceil(math.log(MISSING_CHANCE) / math.log(1 - rate)))
+    if len(past) < needed:
+        return None
+    return {"events": len(past), "needed": needed, "rate": round(rate, 2)}
 
 
 def newest(docs: list[dict]) -> dict | None:
