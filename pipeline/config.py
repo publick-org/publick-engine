@@ -94,6 +94,10 @@ EFFORT = ("low", "medium", "high", "xhigh", "max")
 TERM = "term"
 # What a language's column of a term may have, and each value's type.
 TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str}
+# Settings that hold for the whole network at once: in a network, only its defaults/network.toml may set them,
+# not a town's file or a state's (pipeline/youtube.py: the requests every town's runs may send Gemini in a day,
+# and the prices its requests are logged at).
+NETWORK_ONLY = (("recordings", "gemini_daily_requests"), ("recordings", "gemini_prices"))
 # What a layer may set, and each value's type. A table nests; ANY stands for any key (a term, a language).
 LAYER_KEYS = {
     "site": {"network": str, "network_url": str, "repo_url": str, "name_suffix": str, "timezone": str,
@@ -121,7 +125,9 @@ LAYER_KEYS = {
     "schools": {"portal": str},
     # How many of a board's recent meetings with no recording found give its pages the line saying so
     # (pipeline/recording_line.py); filled in only for a town with its own [recordings].
-    "recordings": {"recent_meetings": int},
+    # And what the network's runs may send Gemini a day, and its models' prices (pipeline/youtube.py).
+    "recordings": {"recent_meetings": int, "gemini_daily_requests": int,
+                   "gemini_prices": {ANY: {"input_price": NUMBER, "output_price": NUMBER}}},
     "terms": {ANY: TERM},
     "strings": {ANY: {ANY: str}},
 }
@@ -265,6 +271,14 @@ def check_town(own: dict, where: str) -> None:
                              + (f"; did you mean {key_name((close[0],))}?" if close else "."))
 
 
+def network_only(layer: dict, where: str) -> None:
+    """Stop at a setting only the network's defaults/network.toml may set (NETWORK_ONLY)."""
+    for table, key in NETWORK_ONLY:
+        if key in (layer.get(table) or {}):
+            raise SystemExit(f"{where}: {key_name((table, key))} holds for every town of the network at once; "
+                             f"set it in {LAYERS}/network.toml.")
+
+
 def check_types(config: dict, origins: dict, schema: dict = LAYER_KEYS, path: tuple = ()) -> None:
     """The keys layers carry have their types wherever they're set: in a town's own file too."""
     for key, value in config.items():
@@ -338,7 +352,11 @@ def read_config(path: Path, network: Path | None = None, origins: dict | None = 
     for layer_path in layer_files(network, own.get("town", {}).get("state_abbr")):
         layer = read_toml(layer_path)
         check_layer(layer, shown(layer_path))
+        if layer_path.name != "network.toml":
+            network_only(layer, shown(layer_path))
         fill(config, {k: v for k, v in layer.items() if k in own or k in EVERY_TOWN}, shown(layer_path), origins)
+    if network:
+        network_only(own, where)
     check_types(config, origins)
     define_glossary(config, where, origins)
     config["slug"] = path.stem

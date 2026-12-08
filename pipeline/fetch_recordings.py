@@ -45,7 +45,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import coverage, listings, recording_meetings, recordings, transcribe
+from pipeline import coverage, listings, recording_meetings, recordings, transcribe, youtube
 from pipeline.absences import NOT_HELD
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
@@ -282,7 +282,8 @@ class NeverFits(FetchError):
 
 
 def transcribe_one(config: dict, client, recording: dict, storage, model, user_agent: str, stamp: str,
-                   transcriber=transcribe.run, left: float | None = None, budget: float | None = None) -> bool:
+                   transcriber=transcribe.run, left: float | None = None, budget: float | None = None,
+                   meter=None) -> bool:
     """Read and transcribe one recording, keep its audio and transcript, and record the transcript. False,
     and nothing done, when its platform has no audio for it yet (still being processed). model is Whisper's,
     or a function that loads it, called only for a recording Whisper transcribes. A platform that reads its
@@ -290,7 +291,8 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
     (recordings.AudioOnly: a Zoom share with neither captions nor Zoom's transcript): it's transcribed as
     other platforms' are, and its audio isn't kept where the platform says so ("keep": False). WouldNotFit,
     and nothing done, where that would take longer than left seconds; NeverFits, a failed try, where longer
-    than the run's whole budget of seconds."""
+    than the run's whole budget of seconds. meter: the run's youtube.Meter, given to a platform whose requests
+    are paid for (METERED)."""
     source = config["recordings"]["sources"][recording["source"]]
     module = recordings.platform(source["platform"])
     name = recording["id"]
@@ -298,7 +300,9 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
     if hasattr(module, "transcript"):
         # A platform that makes its own (YouTube's, by Gemini), or reads it (Zoom's captions).
         try:
-            made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]))
+            metered = {"meter": meter} if meter is not None and getattr(module, "METERED", False) else {}
+            made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]),
+                                     **metered)
         except FetchError:
             recording.pop("audio_only", None)
             raise
@@ -370,43 +374,48 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     todo = [] if find_only else to_transcribe(store, meetings, since, lambda m: coverage.is_main(m, boards))
     started, done, waiting, not_ready, refused, errors = clock(), [], [], [], [], list(counts["errors"])
     storage, model = open_documents(config, data_dir), None
-    for recording in todo:
-        if hours is not None and clock() - started + likely_seconds(recording) > hours * 3600:
-            waiting.append(recording["id"])
-            continue
-        def whisper():
-            """Whisper's model, loaded once, when the first recording that needs it comes."""
-            nonlocal model
-            model = model or load_model()
-            return model
+    # Gemini's requests, counted and logged (pipeline/youtube.py); the cost log is opened by the first.
+    meter = youtube.Meter(config, data_dir, now)
+    try:
+        for recording in todo:
+            if hours is not None and clock() - started + likely_seconds(recording) > hours * 3600:
+                waiting.append(recording["id"])
+                continue
+            def whisper():
+                """Whisper's model, loaded once, when the first recording that needs it comes."""
+                nonlocal model
+                model = model or load_model()
+                return model
 
-        try:
-            if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
-                              transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
-                              budget=None if hours is None else hours * 3600):
-                done.append(recording["id"])
-            elif recording.get("refused_at") == today:
-                refused.append(recording["id"])
-            else:
-                not_ready.append(recording["id"])
-                if not recording.get("seconds"):
-                    # Its platform has no audio for it yet (no length: a stream yet to run, or deleted before
-                    # it did), not a transcriber unavailable for now: another recording of its meeting that
-                    # its platform has is chosen before it (recordings.chosen()), until it has.
-                    recording.setdefault("not_ready_since", stamp)
-        except WouldNotFit:
-            # Its audio to transcribe, longer than the run has left: the next run, counted at its length then.
-            waiting.append(recording["id"])
-        except (FetchError, transcribe.TranscribeError) as e:
-            recording["tries"] = recording.get("tries", 0) + 1
-            recording["error"] = str(e)
-            errors.append(f"{recording['id']} ({recording['board']} {recording['date']}): {e}")
-            if recording.get("refused_at") == today:
-                refused.append(recording["id"])
-            if not recordings.usable(recording):
-                # Out of tries (a Zoom recording with no captions): the meeting's next recording, this run.
-                todo += [r for r in next_recordings(store, meetings, recording) if r not in todo]
-        recordings.save(data_dir, store)
+            try:
+                if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
+                                  transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
+                                  budget=None if hours is None else hours * 3600, meter=meter):
+                    done.append(recording["id"])
+                elif recording.get("refused_at") == today:
+                    refused.append(recording["id"])
+                else:
+                    not_ready.append(recording["id"])
+                    if not recording.get("seconds"):
+                        # Its platform has no audio for it yet (no length: a stream yet to run, or deleted before
+                        # it did), not a transcriber unavailable for now: another recording of its meeting that
+                        # its platform has is chosen before it (recordings.chosen()), until it has.
+                        recording.setdefault("not_ready_since", stamp)
+            except WouldNotFit:
+                # Its audio to transcribe, longer than the run has left: the next run, counted at its length then.
+                waiting.append(recording["id"])
+            except (FetchError, transcribe.TranscribeError) as e:
+                recording["tries"] = recording.get("tries", 0) + 1
+                recording["error"] = str(e)
+                errors.append(f"{recording['id']} ({recording['board']} {recording['date']}): {e}")
+                if recording.get("refused_at") == today:
+                    refused.append(recording["id"])
+                if not recordings.usable(recording):
+                    # Out of tries (a Zoom recording with no captions): the meeting's next recording, this run.
+                    todo += [r for r in next_recordings(store, meetings, recording) if r not in todo]
+            recordings.save(data_dir, store)
+    finally:
+        meter.close()
 
     status = {
         "updated_at": stamp,
@@ -428,6 +437,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
         "not_ready": not_ready,
         # YouTube videos public by the Data API that Gemini refused (HTTP 403) this run (youtube.transcript).
         "refused": refused,
+        # Why Gemini was asked nothing more this run, if it wasn't: the network's requests for the day used up.
+        "gemini_stopped": meter.stopped,
         "requests": getattr(client, "request_count", None),
         "errors": errors,
     }

@@ -37,6 +37,12 @@ for in halves, down to MIN_PIECE: what can be transcribed is, and a piece
 still refused is a gap in the transcript (GAP, at its time), so one passage
 doesn't keep a whole meeting from being transcribed.
 
+Every request is paid for once answered, whatever it holds. The caller can
+be told of each one sent and each answered (transcribe()'s gate and paid):
+pipeline/youtube.py counts each against the network's requests for the day
+before it's sent (QUOTA_ZONE's day, as the API counts them) and writes each
+answered one to the town's cost log.
+
 The request is the Interactions API's (POST /v1beta/interactions, the key in
 x-goog-api-key), with the video as {"type": "video", "uri": <its link>} and
 store false, so Google keeps no copy of the conversation. The API key is
@@ -55,6 +61,8 @@ from pipeline.transcribe import TranscribeError, stamp
 API = "https://generativelanguage.googleapis.com/v1beta/interactions"
 KEY_ENV = "GEMINI_API_KEY"
 MODEL = "gemini-3.8-flash"
+# The API counts a key's requests a day from midnight Pacific time.
+QUOTA_ZONE = "America/Los_Angeles"
 CLIP_SECONDS = 20 * 60
 # A video's last part shorter than this is asked for with the part before it. The API refuses a part with no frame
 # in it (HTTP 400, "Request contains an invalid argument"): Lowell's Conservation Commission of 2026-10-28, 40:01
@@ -158,9 +166,13 @@ class Blocked(FetchError):
     """Gemini's filters refused this part of the video (HTTP 400, "blocked"): asking again won't help."""
 
 
-def ask(post, body: dict, key: str, sleep=time.sleep) -> tuple[dict, str]:
-    """One part's interaction and its text, asked again after a wait while the API is busy or answers nothing."""
+def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> tuple[dict, str]:
+    """One part's interaction and its text, asked again after a wait while the API is busy or answers nothing.
+    gate() is called before each request is sent, and raises Unavailable to send none; paid(model, interaction)
+    after each one answered (HTTP 2xx), which is paid for, even with nothing in it."""
     for wait in (*RETRY_WAITS, None):
+        if gate:
+            gate()
         try:
             response = post(API, json=body, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                             timeout=TIMEOUT)
@@ -169,6 +181,8 @@ def ask(post, body: dict, key: str, sleep=time.sleep) -> tuple[dict, str]:
         else:
             if response.status_code < 400:
                 data = response.json()
+                if paid:
+                    paid(body["model"], data)
                 text = output_text(data)
                 if text.strip():
                     return data, text
@@ -192,17 +206,17 @@ def ask(post, body: dict, key: str, sleep=time.sleep) -> tuple[dict, str]:
 
 
 def piece(post, video_id: str, start: int, end: int, title: str, date: str, key: str, model: str, sleep,
-          usage: dict) -> list[str]:
+          usage: dict, gate=None, paid=None) -> list[str]:
     """A part's paragraphs, "[h:mm:ss] ..." a line, adding its tokens to usage. A part the model's filters refuse
     is asked of FALLBACK; one both refuse is asked for in halves, down to MIN_PIECE, and a piece still refused
     is a GAP at its start."""
     try:
-        data, text = ask(post, request(video_id, start, end, title, date, model), key, sleep)
+        data, text = ask(post, request(video_id, start, end, title, date, model), key, sleep, gate, paid)
     except Blocked:
         data = None
         if model != FALLBACK:
             try:
-                data, text = ask(post, request(video_id, start, end, title, date, FALLBACK), key, sleep)
+                data, text = ask(post, request(video_id, start, end, title, date, FALLBACK), key, sleep, gate, paid)
                 usage["fallback_requests"] = usage.get("fallback_requests", 0) + 1
             except Blocked:
                 pass
@@ -210,8 +224,8 @@ def piece(post, video_id: str, start: int, end: int, title: str, date: str, key:
         if end - start <= MIN_PIECE:
             return [f"[{stamp(start)}] {GAP}"]
         middle = start + (end - start) // 2
-        return (piece(post, video_id, start, middle, title, date, key, model, sleep, usage)
-                + piece(post, video_id, middle, end, title, date, key, model, sleep, usage))
+        return (piece(post, video_id, start, middle, title, date, key, model, sleep, usage, gate, paid)
+                + piece(post, video_id, middle, end, title, date, key, model, sleep, usage, gate, paid))
     used = data.get("usage") or {}
     usage["requests"] += 1
     usage["input_tokens"] += used.get("total_input_tokens", 0)
@@ -230,7 +244,7 @@ def parts(start: int, seconds: int, clip: int = CLIP_SECONDS) -> list[tuple[int,
 
 def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: str, model: str = MODEL,
                clip: int = CLIP_SECONDS, sleep=time.sleep, done: dict | None = None,
-               keep=lambda done: None, start: int = 0) -> tuple[str, dict]:
+               keep=lambda done: None, start: int = 0, gate=None, paid=None) -> tuple[str, dict]:
     """The video's transcript, as transcribe.text() writes one ("[h:mm:ss] ..." a paragraph a line), and the
     tokens this call's requests took (output_tokens counts the model's thoughts too, as they're billed).
     post(url, json, headers, timeout) is requests.post, or a stand-in.
@@ -239,7 +253,7 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
     they aren't asked for again, except one with a GAP. keep(done) is called after each part, to save them;
     done holds no token counts, since it's kept in the documents bucket (one from before that has them
     loses them). start is where in the video the meeting starts (a link's &t=): the parts are from there,
-    their times still the video's."""
+    their times still the video's. gate and paid: ask()'s, for each request."""
     if not done or done.get("model") != model or done.get("clip") != clip:
         done = {"model": model, "clip": clip, "parts": {}}
     done.pop("usage", None)
@@ -248,7 +262,8 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
         # A part kept with a gap is asked for again: the filters, or FALLBACK, may let it through now.
         if str(start) in done["parts"] and not any(line.endswith(GAP) for line in done["parts"][str(start)]):
             continue
-        done["parts"][str(start)] = piece(post, video_id, start, end, title, date, key, model, sleep, usage)
+        done["parts"][str(start)] = piece(post, video_id, start, end, title, date, key, model, sleep, usage, gate,
+                                          paid)
         keep(done)
     lines = [line for start in sorted(done["parts"], key=int) for line in done["parts"][start]]
     if not lines:
