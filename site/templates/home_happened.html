@@ -23,7 +23,11 @@
       <a class="meeting-link" href="{{ m.url }}">{% if not m.get("same_day") %}{{ m.body }}{% else %}{{ m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}{% endif %}</a>
       <p class="meeting-preview meeting-preview-full">{{ m.preview_line }}</p>
       {% set meta = [] %}
-      {% if m.preview_from == "recording" %}{% set __ = meta.append(_("Minutes posted") if m.minutes_doc else _("Minutes not out yet")) %}{% endif %}
+      {# Only where the town's minutes are collected: none posted yet, or posted and not yet summarized (a file that
+         turned out not to be minutes says neither). #}
+      {% if m.preview_from == "recording" and documents %}
+      {% if not m.minutes_doc %}{% set __ = meta.append(_("Minutes not out yet")) %}{% elif not m.minutes_summary %}{% set __ = meta.append(_("Minutes posted")) %}{% endif %}
+      {% endif %}
       {% if unchecked_note(m.preview_checked) %}{% set __ = meta.append(unchecked_note(m.preview_checked)) %}{% endif %}
       {# A committee's recommendations aren't final until the governing body votes. #}
       {% if m.get("decisions") and m.decisions.recommended and not m.decisions.decided %}{% set __ = meta.append(_("Committee recommendation")) %}{% endif %}
@@ -33,16 +37,21 @@
   </li>
   {% endfor %}
 </ul>
+{# The rest of the last two weeks', for a town with more than the list shows. #}
+{% if happened.cut %}<p class="small"><a href="/meetings/past/">{% trans num=happened.cut %}{{ num }} more meeting from the last two weeks{% pluralize %}{{ num }} more meetings from the last two weeks{% endtrans %}</a></p>{% endif %}
 {% endif %}
 {% if happened.named %}
 {% set parts = [] %}
-{% for m in happened.named %}{% set link %}<a href="{{ m.url }}">{{ m.body }}</a> ({{ m.date | date("mon_day") }}){% endset %}{% set __ = parts.append(link) %}{% endfor %}
+{% for m in happened.named %}
+{#- Translators: a meeting in a list of those held lately; %(meeting)s is its board, linked, and %(date)s its date, such as "Nov 24". -#}
+{% set link %}{% trans meeting=('<a href="%s">%s</a>' | format(m.url | e, m.body | e)) | safe, date=m.date | date("mon_day") %}{{ meeting }} ({{ date }}){% endtrans %}{% endset %}{% set __ = parts.append(link) %}{% endfor %}
 {% if happened.more %}{% set __ = parts.append(ngettext("%(num)s more", "%(num)s more", happened.more)) %}{% endif %}
 {% set since = happened.since | date("mon_day") %}
 <p class="also-met">
-{%- if recorded and documents %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no recording found and no minutes yet: {{ meetings }}.{% endtrans %}
-{%- elif recorded %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no recording found: {{ meetings }}.{% endtrans %}
-{%- else %}{% trans meetings=list_text(parts) %}Also met since {{ since }}, with no minutes yet: {{ meetings }}.{% endtrans %}{% endif -%}
+{%- set count = happened.named | length + happened.more %}
+{%- if recorded and documents %}{% trans count=count, meetings=list_text(parts) %}Also met since {{ since }}, with no recording found and no minutes yet: {{ meetings }}.{% pluralize %}Also met since {{ since }}, with no recording found and no minutes yet: {{ meetings }}.{% endtrans %}
+{%- elif recorded %}{% trans count=count, meetings=list_text(parts) %}Also met since {{ since }}, with no recording found: {{ meetings }}.{% pluralize %}Also met since {{ since }}, with no recording found: {{ meetings }}.{% endtrans %}
+{%- else %}{% trans count=count, meetings=list_text(parts) %}Also met since {{ since }}, with no minutes yet: {{ meetings }}.{% pluralize %}Also met since {{ since }}, with no minutes yet: {{ meetings }}.{% endtrans %}{% endif -%}
 </p>
 {% endif %}
 {% endif %}

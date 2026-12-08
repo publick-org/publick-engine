@@ -403,6 +403,13 @@ msgstr "%(first)s, %(second)s y %(third)s"
 msgid "%(graduated)s of %(cohort)s"
 msgstr "%(graduated)s de %(cohort)s"
 
+#. a meeting in a list of those held lately; %(meeting)s is its board, linked, and %(date)s its date,
+#. such as "Nov 24".
+#: site/templates/home_happened.html
+#, python-format
+msgid "%(meeting)s (%(date)s)"
+msgstr "%(meeting)s del %(date)s"
+
 #: site/templates/meeting.html
 #, python-format
 msgid "%(name)s meeting portal"
@@ -470,6 +477,13 @@ msgstr[1] "%(num)s más"
 #, python-format
 msgid "%(num)s more categories"
 msgstr "%(num)s categorías más"
+
+#: site/templates/home_happened.html
+#, python-format
+msgid "%(num)s more meeting from the last two weeks"
+msgid_plural "%(num)s more meetings from the last two weeks"
+msgstr[0] "%(num)s reunión más de las últimas dos semanas"
+msgstr[1] "%(num)s reuniones más de las últimas dos semanas"
 
 #: site/pages/311/index.html
 #, python-format
@@ -2367,17 +2381,23 @@ msgstr "Todos los temas"
 #: site/templates/home_happened.html
 #, python-format
 msgid "Also met since %(since)s, with no minutes yet: %(meetings)s."
-msgstr "También se reunieron desde el %(since)s, sin actas todavía: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no minutes yet: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin actas todavía: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin actas todavía: %(meetings)s."
 
 #: site/templates/home_happened.html
 #, python-format
 msgid "Also met since %(since)s, with no recording found and no minutes yet: %(meetings)s."
-msgstr "También se reunieron desde el %(since)s, sin grabación encontrada ni actas todavía: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no recording found and no minutes yet: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin grabación ni actas todavía: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin grabación ni actas todavía: %(meetings)s."
 
 #: site/templates/home_happened.html
 #, python-format
 msgid "Also met since %(since)s, with no recording found: %(meetings)s."
-msgstr "También se reunieron desde el %(since)s, sin grabación encontrada: %(meetings)s."
+msgid_plural "Also met since %(since)s, with no recording found: %(meetings)s."
+msgstr[0] "También se reunió desde el %(since)s, sin grabación: %(meetings)s."
+msgstr[1] "También se reunieron desde el %(since)s, sin grabación: %(meetings)s."
 
 #: site/pages/officials/index.html
 msgid "Also representing you, elected citywide:"

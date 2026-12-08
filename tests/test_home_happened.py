@@ -6,7 +6,7 @@ from jinja2 import Environment, FileSystemLoader
 from markupsafe import Markup, escape
 
 from pipeline import build_site, i18n
-from pipeline.home_happened import lead_rank, what_happened
+from pipeline.home_happened import MAX_ROWS, lead_rank, what_happened
 
 TODAY = date(2026, 12, 7)
 MAIN = ["City Council", "School Committee", "Board of Education"]
@@ -36,9 +36,14 @@ def test_rows_by_meeting_date_the_last_two_weeks():
     assert found["since"] == "2026-11-24"
     assert [m["body"] for m in found["named"]] == ["School Committee", "School Committee Operations and Governance"]
     assert found["more"] == 0
-    # Many recorded boards in two weeks are all shown, not cut to three.
+    # Many recorded boards in two weeks are shown, not cut to three; past MAX_ROWS, the rest are counted.
     many = [meeting(f"2026-12-0{d}", f"Board {d}", "recording") for d in range(6, 0, -1)]
     assert len(what_happened(many, TODAY, MAIN)["rows"]) == 6
+    busy = [meeting(f"2026-12-0{d % 6 + 1}", f"Board {d}", "recording") for d in range(14)]
+    busy.sort(key=lambda m: m["date"], reverse=True)
+    found = what_happened(busy, TODAY, MAIN)
+    assert len(found["rows"]) == MAX_ROWS and found["cut"] == 14 - MAX_ROWS
+    assert found["since"] == found["rows"][-1]["date"]
 
 
 def test_at_least_three_rows_however_far_back():
@@ -48,6 +53,10 @@ def test_at_least_three_rows_however_far_back():
     found = what_happened(past, TODAY, MAIN)
     assert [m["date"] for m in found["rows"]] == ["2026-12-01", "2026-11-10", "2026-10-20"]
     assert found["since"] == "2026-10-20"
+    # But not months back, for a town whose summaries stopped.
+    stale = [meeting("2026-12-01", "City Council", "minutes"), meeting("2026-08-01", "Planning Board", "minutes"),
+             meeting("2026-07-01", "Board of Health", "minutes")]
+    assert [m["date"] for m in what_happened(stale, TODAY, MAIN)["rows"]] == ["2026-12-01"]
 
 
 def test_also_met_names_three_by_the_lead_rule_and_counts_the_rest():
@@ -63,6 +72,8 @@ def test_also_met_names_three_by_the_lead_rule_and_counts_the_rest():
             meeting("2026-11-23", "Library Board", minutes_doc={"file": "x.pdf"}),
             meeting("2026-11-23", "Recorded Board", recordings=[{"url": "v"}]),
             meeting("2026-11-23", "Gone Board", listed=False),
+            meeting("2026-11-23", "Moved Board", status="rescheduled"),
+            meeting("2026-11-23", "Doubtful Board", correction={"doubtful": True}),
             meeting("2026-11-23", "Postponed Board", status="postponed")]
     found = what_happened(past, TODAY, MAIN)
     assert [(m["body"], m["date"]) for m in found["named"]] == [
@@ -76,6 +87,11 @@ def test_the_lead_rule_is_the_week_lists():
     council, school = meeting("2026-12-01", "City Council"), meeting("2026-12-01", "School Committee")
     hearing, other = meeting("2026-12-01", "Licensing Board", public_hearing=True), meeting("2026-12-01", "Library Board")
     assert sorted([other, hearing, school, council], key=lambda m: lead_rank(m, MAIN)) == [council, school, hearing, other]
+    week = [meeting(f"2026-12-0{d}", f"Board {d}", status="scheduled") for d in range(1, 8)] + [hearing, council]
+    for m in week:
+        m["status"] = "scheduled"
+    chosen = build_site.home_meetings(week, MAIN)["full"]
+    assert council in chosen and hearing in chosen and len(chosen) == build_site.HOME_FULL
 
 
 def render(lang: str = "en", recordings: bool = True, documents: bool = True, **happened) -> str:
@@ -89,7 +105,7 @@ def render(lang: str = "en", recordings: bool = True, documents: bool = True, **
     with i18n.use(lang):
         return env.get_template("home_happened.html").render(
             config=config, meeting_links={"documents": documents}, lang=lang,
-            meetings={"happened": {"rows": [], "since": "2026-11-24", "named": [], "more": 0, **happened}})
+            meetings={"happened": {"rows": [], "cut": 0, "since": "2026-11-24", "named": [], "more": 0, **happened}})
 
 
 def test_each_row_says_where_it_is_from():
@@ -103,9 +119,19 @@ def test_each_row_says_where_it_is_from():
     assert '<span class="meeting-meta">From the minutes</span>' in minutes
     assert '<p class="meeting-preview meeting-preview-full">What the License Commission did.</p>' in recording
     assert "also-met" not in page
-    # Minutes posted but not yet summarized: the recording's row says they're posted.
+    # Minutes posted but not yet summarized: the recording's row says they're posted; a file that turned out not to
+    # be minutes, neither; a town that doesn't collect minutes says nothing of them.
     posted = render(rows=[meeting("2026-12-03", "License Commission", "recording", minutes_doc={"file": "m.pdf"})])
     assert "· Minutes posted</span>" in posted
+    not_minutes = render(rows=[meeting("2026-12-03", "License Commission", "recording", minutes_doc={"file": "m.pdf"},
+                                       minutes_summary={"is_minutes": False})])
+    assert '<span class="flag">From the recording</span></span>' in not_minutes
+    no_documents = render(documents=False, rows=[meeting("2026-12-03", "License Commission", "recording")])
+    assert '<span class="flag">From the recording</span></span>' in no_documents and "Minutes" not in no_documents
+    assert '<p class="small">Recorded meetings show up the next day.</p>' in no_documents
+    # Past MAX_ROWS, a link to the rest.
+    cut = render(rows=[meeting("2026-12-03", "License Commission", "recording")], cut=4)
+    assert '<a href="/meetings/past/">4 more meetings from the last two weeks</a>' in cut
 
 
 def test_the_also_met_line():
@@ -119,8 +145,9 @@ def test_the_also_met_line():
                     '<a href="/meetings/2026-12-02-school-committee-&amp;-co/">School Committee &amp; Co</a> (Dec 2), '
                     '<a href="/meetings/2026-12-03-planning-board/">Planning Board</a> (Dec 3), and 12 more.')
     spanish = re.search(r'<p class="also-met">(.*?)</p>', render("es", named=named[:1]), re.S).group(1)
-    assert spanish == ('También se reunieron desde el 24 nov, sin grabación encontrada ni actas todavía: '
-                       '<a href="/meetings/2026-11-24-city-council/">City Council</a> (24 nov).')
+    assert spanish == ('También se reunió desde el 24 nov, sin grabación ni actas todavía: '
+                       '<a href="/meetings/2026-11-24-city-council/">City Council</a> del 24 nov.')
+    assert "También se reunieron desde el 24 nov" in render("es", named=named[:2])
     assert "Lo que pasó" in render("es", named=named[:1])
     no_recordings = render(recordings=False, named=named[:2])
     assert "Also met since Nov 24, with no minutes yet:" in no_recordings and " and " in no_recordings

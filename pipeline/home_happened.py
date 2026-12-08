@@ -7,16 +7,17 @@ the minutes come. Every list here is built from the town's own meetings."""
 
 from datetime import date, timedelta
 
+from pipeline.absences import NOT_HELD
 from pipeline.meeting_names import words
 
-# The rows cover this many days back, and at least MIN_ROWS meetings however far back that reaches.
+# The rows cover this many days back, and at least MIN_ROWS meetings within OLDEST days; at most MAX_ROWS, the rest
+# counted, for a town with many recorded boards, whose lines are shown in full.
 DAYS = 14
 MIN_ROWS = 3
+OLDEST = 60
+MAX_ROWS = 10
 # The meetings with neither summary that the "Also met" line names; the rest it counts.
 NAMED = 3
-
-# Meetings that didn't take place as listed: never in "What happened", nor said to have met.
-NOT_HELD = ("cancelled", "postponed")
 
 
 def lead_rank(m: dict, main: list[str]) -> tuple[int, int]:
@@ -30,8 +31,8 @@ def lead_rank(m: dict, main: list[str]) -> tuple[int, int]:
 
 
 def held(m: dict) -> bool:
-    """A meeting that took place: still on the city's listing, not cancelled or moved, and not one Publick has
-    found most likely wrong."""
+    """A meeting that took place: still on the city's listing, not cancelled, postponed or moved to another day
+    (absences.NOT_HELD), and not one Publick has found most likely wrong."""
     return (m["status"] not in NOT_HELD and m.get("listed", True)
             and not (m.get("correction") or {}).get("doubtful"))
 
@@ -43,7 +44,8 @@ def summarized(m: dict) -> bool:
 
 def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
     """The rows and the "Also met" line, from the meetings before today (newest first, as build_site lists them).
-    {"rows": the summarized meetings of the last DAYS days, at least MIN_ROWS of them; "since": the date the line
+    {"rows": the summarized meetings of the last DAYS days, at least MIN_ROWS of them (within OLDEST days) and at
+    most MAX_ROWS; "cut": how many more of them there were; "since": the date the line
     counts from, the oldest row's (or DAYS ago, with no rows); "named": up to NAMED of the meetings held since then
     with no recording found and no minutes, the ones that lead (lead_rank), then the newest; "more": how many
     others}."""
@@ -52,7 +54,10 @@ def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
     start = (today - timedelta(days=DAYS)).isoformat()
     rows = [m for m in with_summary if m["date"] >= start]
     if len(rows) < MIN_ROWS:
-        rows = with_summary[:MIN_ROWS]
+        oldest = (today - timedelta(days=OLDEST)).isoformat()
+        rows = [m for m in with_summary if m["date"] >= oldest][:MIN_ROWS]
+    cut = len(rows[MAX_ROWS:])
+    rows = rows[:MAX_ROWS]
     since = min((m["date"] for m in rows), default=start)
     shown = {id(m) for m in rows}
     # Neither summary, and nothing to make one from yet: no minutes posted and no recording found.
@@ -60,4 +65,4 @@ def what_happened(past: list[dict], today: date, main: list[str]) -> dict:
               and not m.get("minutes_doc") and not m.get("recordings") and not m.get("transcript_doc")]
     others.sort(key=lambda m: m["date"], reverse=True)
     others.sort(key=lambda m: lead_rank(m, main))
-    return {"rows": rows, "since": since, "named": others[:NAMED], "more": len(others[NAMED:])}
+    return {"rows": rows, "cut": cut, "since": since, "named": others[:NAMED], "more": len(others[NAMED:])}
