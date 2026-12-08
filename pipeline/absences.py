@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from pipeline import browser_checks, meeting_sources
+from pipeline import browser_checks, identity, meeting_sources
 from pipeline.fetch_minutes import LINKED
 
 # Statuses of a meeting that wasn't held as listed: it has no minutes to wait for.
@@ -201,14 +201,16 @@ CALENDAR_FILE = "meetings/status.json"
 SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.READERS}
 
 
-def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None) -> list[dict]:
+def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None,
+                   town: str = "") -> list[dict]:
     """The freshness rows (pipeline/freshness.check) of a section's sources that are behind, for
     its pages to say so; none for a page outside a section. The meetings calendar's row is left to the
     calendar's own note, unless a site's refusal of automated readers is why it's behind: then the row says
     which listing, and the boards whose documents are behind (pipeline/browser_checks.py). meetings, for a
     page of some meetings only (a meeting's, a board's): a source with a reader of its own (SOURCE_FILES) is
     named only where one of them is listed by it, and a listing a site refuses (a row with the refused
-    listings' boards, browser_checks.annotate) only where one of them is of those boards, so a school
+    listings' boards, browser_checks.annotate) only where one of them is of those boards (its English name, or
+    the name of any of its listings, compared as identity.board_key compares them in the town), so a school
     district's site being behind isn't said on the Town Council's pages."""
     prefixes = SECTION_FILES.get(section or "", ())
     rows = [r for r in data_status if r.get("stale")
@@ -218,9 +220,10 @@ def section_behind(data_status: list[dict], section: str | None, meetings: list[
         return rows
     listed = {listing.get("source", "calendar") for m in meetings
               for listing in (m.get("listings") or [{"source": m.get("source", "calendar")}])}
-    bodies = {str(m.get("body") or "").casefold() for m in meetings}
+    bodies = {identity.board_key(name, town) for m in meetings
+              for name in [m.get("body_en") or m.get("body") or "", *(m.get("body_names") or [])] if name}
     return [r for r in rows if SOURCE_FILES.get(r.get("file")) in (None, *listed)
-            and (not r.get("boards") or bodies & {b.casefold() for b in r["boards"]})]
+            and (not r.get("boards") or bodies & {identity.board_key(b, town) for b in r["boards"]})]
 
 
 # The sections every town can have, in the order the About page lists what a town lacks.

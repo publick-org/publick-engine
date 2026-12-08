@@ -2576,7 +2576,8 @@ class LanguagePages:
             search_sort=sort, search_when=when,
             # Each term's first use on the page, linked to the glossary's page; a meeting's page links the terms it uses.
             gloss=glossary.Linker(context["meeting"]["glossary"] if "meeting" in context else self.terms, self.lang),
-            behind=absences.section_behind(common["data_status"], section_slug, page_meetings(template, context)),
+            behind=absences.section_behind(common["data_status"], section_slug, page_meetings(template, context),
+                                           self.config.get("town", {}).get("name", "")),
             moved_to=prefix + canonical if canonical else None,
             lang=self.lang, versions=versions,
         )

@@ -233,6 +233,13 @@ def test_a_refused_listing_is_said_on_its_own_boards_pages():
     assert absences.section_behind(rows, "meetings", [council, committee]) == rows
     # A list of meetings, or any other page of the section, says it.
     assert absences.section_behind(rows, "meetings") == rows
+    # On a translated site, by the board's English name; a joint meeting by any of its listings' boards; a
+    # name in another form (the town's name first, a plural) as the same board.
+    translated = {**committee, "body": "Comité Escolar (School Committee)", "body_en": "School Committee"}
+    joint = {"body": "Joint City Council and School Committee", "body_names": ["City Council", "School Committee"]}
+    prefixed = {"body": "Malden School Committees"}
+    for meeting in (translated, joint, prefixed):
+        assert absences.section_behind(rows, "meetings", [meeting], "Malden") == rows, meeting
     # Boards not known (a listing with none recorded lately): said on every page.
     unknown = {"Fetch meetings": {"Legistar": {"kind": "network_block", "boards": []}}}
     rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND}}, None, unknown)
