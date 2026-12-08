@@ -585,3 +585,40 @@ def test_the_newer_player_with_no_caption_track(tmp_path):
     with pytest.raises(FetchError, match="no caption track"):
         zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 8))
     assert not any("vtt" in u for u in client.urls)
+
+
+def test_a_row_left_without_its_end_and_a_row_of_two_cells():
+    page = ('<table><tr><td>11/30/26</td><td>Select Board Meeting</td><td><a href="x">Minutes</a><br>'
+            '<a href="https://us02web.zoom.us/rec/share/s1">Recording</a></td>'
+            '<tr><td>11/18/26</td><td>Planning Board Meeting</td><td><a href="x">Minutes</a><br>'
+            '<a href="https://us02web.zoom.us/rec/share/p1">Recording</a></td></table>'
+            '<table><tr><td>11/10/26 Select Board</td><td><a href="x">Agenda</a><br>'
+            '<a href="https://us02web.zoom.us/rec/share/s2">Recording</a></td></tr></table>')
+    found = zoom.parse(page, SOURCE, near=date(2026, 12, 8))
+    assert [(f["date"], f["title"]) for f in found] == [
+        ("2026-11-30", "11/30/26 | Select Board Meeting"), ("2026-11-18", "11/18/26 | Planning Board Meeting"),
+        ("2026-11-10", "11/10/26 Select Board")]
+
+
+def test_the_newer_players_answers_are_on_the_host_its_page_names():
+    class TownAddress(FakeUnified):
+        def get(self, url):
+            if url.startswith("https://hamden.zoom.us/rec/share/"):
+                self.urls.append(url)
+                return super().get(UNIFIED_SHARE)
+            return super().get(url)
+
+    client = TownAddress()
+    zoom.transcript(client, SOURCE, {"url": "https://hamden.zoom.us/rec/share/abc", "date": "2026-11-03"})
+    assert all(u.startswith("https://zoom.us/nws/") for u in client.urls[2:])
+
+
+def test_an_answer_giving_neither_the_recording_nor_a_page(tmp_path):
+    (tmp_path / "empty.json").write_text('{"status": true, "result": {}}')
+    with pytest.raises(FetchError, match="neither the recording nor the page"):
+        zoom.transcript(FakeUnified(play_info=str(tmp_path / "empty.json")), SOURCE, {"url": UNIFIED_SHARE})
+
+
+def test_an_agenda_center_categorys_alias():
+    row = {"category": "BOH", "title": "Agenda"}
+    assert zoom.agenda_center_title(row, {"BOH": "Board of Health"}) == "Board of Health - Agenda"

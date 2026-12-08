@@ -44,7 +44,7 @@ AGENDA_LINK = re.compile(r'<a id="(\d{8})-(\d+)"[^>]*href="(/AgendaCenter/ViewFi
 MINUTES_LINK = re.compile(r'href="(/AgendaCenter/ViewFile/Minutes/_\d{8}-\d+)(?:\?html=true)?"')
 POSTED = re.compile(r"Posted\s+(.*?\d{4}\s+\d{1,2}:\d{2}\s*[AP]M)", re.S)
 # The row's media cell: the links to its meeting's recordings (a video, a Zoom cloud recording's share).
-MEDIA = re.compile(r'<td class="media">(.*?)</td>', re.S)
+MEDIA = re.compile(r'<td\b[^>]*\bclass="[^"]*\bmedia\b[^"]*"[^>]*>(.*?)</td>', re.S)
 HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
 
 

@@ -71,6 +71,7 @@ refused share is a failed try the same way.
   platform = "zoom"
   agenda_center = "https://www.bangormaine.gov"   # the CivicPlus site, instead of page
   boards = "listed"
+  aliases = { "BOH" = "Board of Health" }          # optional: a category's board, as [meetings.aliases]
 
 Shapes of page known and not read: an Apptegy site's (its pages' content is
 in JSON embedded in the page, and its Zoom shares ask for a sign-in), and
@@ -91,6 +92,9 @@ from pipeline.http import FetchError
 PLATFORM = "zoom"
 # Reading a recording's captions is a few requests, not a transcription: counted against the run's hours as this.
 LIKELY_SECONDS = 60
+# Its transcript is read, from the captions, not made: of a meeting's recordings, it's the one transcribed
+# (recordings.chosen()).
+READS_TRANSCRIPT = True
 # Days after its meeting a recording with no caption track waits for one, without a failed try.
 CAPTION_WAIT_DAYS = 3
 # fetch_recordings.find() gives find() the run's day, for dates written without their year.
@@ -103,8 +107,10 @@ HOST = re.compile(r"(?:[\w-]+\.)?zoom(?:gov)?\.(?:us|com)", re.I)
 ANCHOR = re.compile(r"<a\b[^>]*>.*?</a>", re.I | re.S)
 # Where a line of the page ends: a paragraph, a list item, a table row, a heading, a line break.
 BLOCK_END = re.compile(r"</(?:p|li|tr|h[1-6]|div|blockquote)>|<br\s*/?>", re.I)
-TABLE_ROW = re.compile(r"(<tr\b.*?</tr>)", re.I | re.S)
-CELL_END = re.compile(r"</t[dh]>", re.I)
+# A table's row, to its end or, where the page leaves that out, to the next row or the table's end.
+TABLE_ROW = re.compile(r"(<tr\b.*?(?:</tr>|(?=<tr\b|</table>)))", re.I | re.S)
+CELL_START = re.compile(r"<t[dh]\b", re.I)
+CELL_END = re.compile(r"</t[dh]>|(?=<t[dh]\b)", re.I)
 PASSCODE = re.compile(r"\bpass(?:code|word)\s*:\s*(\S+)", re.I)
 # A link's address can carry what was pasted after it: a no-break space, its "Passcode:" label.
 PASTED = re.compile(r"(?:%C2%A0|%20|\u00a0).*$", re.I)
@@ -115,6 +121,7 @@ NWS = "/nws/recording/1.0/play"
 # Zoom's newer player, whose page names no recording but the addresses of its answers.
 UNIFIED = "/nws/recording/2.0/"
 PLAY_INFO_API = re.compile(r"""\bplayInfoApi\s*:\s*["']([^"']+)["']""")
+API_DOMAIN = re.compile(r"""\bapiDomain\s*:\s*["']([^"']+)["']""")
 FEATURE_CONFIG_API = re.compile(r"""\bfeatureConfigApi\s*:\s*["']([^"']+)["']""")
 
 
@@ -131,7 +138,7 @@ def agenda_center(source: dict) -> str | None:
 def check(source: dict, where: str) -> None:
     found = pages(source)
     if "agenda_center" in source:
-        if found or not re.match(r"https://[^/\s]+$", agenda_center(source) or ""):
+        if found or not re.match(r"https?://[^/\s]+$", agenda_center(source) or ""):
             raise SystemExit(f"{where} (zoom): agenda_center is the address of the CivicPlus site whose Agenda Center "
                              "links the recordings (\"https://www.example.gov\"), without page or pages.")
         return
@@ -175,10 +182,11 @@ def lines(page: str):
     table's cell is in a line of its own ("Minutes<br>Recording"), while its meeting's date and board are
     in the row's other cells."""
     for i, piece in enumerate(TABLE_ROW.split(page)):
-        cells = [text_of(c) for c in CELL_END.split(ANCHOR.sub(" ", piece))] if i % 2 else []
-        cells = [c for c in cells if c]
-        # A table that lays out a page, its lines in one cell, has no row of a meeting's.
-        row = " | ".join(cells) if len(cells) > 1 else None
+        # A table that lays out a page, its lines in one cell, has no row of a meeting's; a row's cells of
+        # links alone count, though their words aren't the meeting's.
+        several = i % 2 and len(CELL_START.findall(piece)) > 1
+        words = [text_of(c) for c in CELL_END.split(ANCHOR.sub(" ", piece))] if several else []
+        row = " | ".join(w for w in words if w) or None
         for block in BLOCK_END.split(piece):
             yield block, row
 
@@ -245,10 +253,11 @@ def parse(page: str, source: dict, near: date | None = None) -> list[dict]:
     return out
 
 
-def agenda_center_title(row: dict) -> str:
+def agenda_center_title(row: dict, aliases: dict | None = None) -> str:
     """An Agenda Center row's title, with its category's board before it where the title doesn't name it
-    ("City Council - Finance Committee Agenda"), so the title names the meeting as the town lists it."""
-    board = agendacenter.board_of(row, {})
+    ("City Council - Finance Committee Agenda"), so the title names the meeting as the town lists it. aliases:
+    the source's names for categories, as [meetings.aliases] gives the Agenda Center's (agendacenter.board_of())."""
+    board = agendacenter.board_of(row, aliases or {})
     return row["title"] if set(recordings.words(board)) <= set(recordings.words(row["title"])) else f"{board} - {row['title']}"
 
 
@@ -260,16 +269,15 @@ def parse_agenda_center(page: str, source: dict, base_url: str) -> list[dict]:
     Several in one row are the meeting's parts, in the row's order."""
     out, seen = [], set()
     for row in agendacenter.parse_listing(page, base_url):
-        links = list(dict.fromkeys(link_of(m) for m in row["media"] if re.fullmatch(RECORDING, m, re.I)))
-        title = agenda_center_title(row)
+        title = agenda_center_title(row, source.get("aliases") or {})
         board = recordings.board_for_title(title, source["boards"])
-        for i, link in enumerate(links):
-            name = recording_id(link)
-            if not board or name in seen:
-                continue
-            seen.add(name)
-            out.append({"id": name, "platform": PLATFORM, "board": board, "date": row["date"], "title": title,
-                        "url": link, "part": i + 1 if len(links) > 1 else None,
+        links = [link for link in dict.fromkeys(link_of(m.strip()) for m in row["media"]
+                                                if re.fullmatch(RECORDING, m.strip(), re.I))
+                 if recording_id(link) not in seen]
+        for i, link in enumerate(links if board else []):
+            seen.add(recording_id(link))
+            out.append({"id": recording_id(link), "platform": PLATFORM, "board": board, "date": row["date"],
+                        "title": title, "url": link, "part": i + 1 if len(links) > 1 else None,
                         "listing": f"agendacenter-{row['number']}"})
     return out
 
@@ -376,6 +384,12 @@ def unified_caption_track(client, origin: str, page: str, recording: dict) -> tu
     player's) gives the addresses of its two answers: the recording's (playInfoApi), whether it plays and its
     length, or the page shown instead (a passcode's, "You don't have permission to view this video"); and
     its features' (featureConfigApi), whose captions name the caption track (closedCaptionApi)."""
+    # Its answers are on the host the page names (apiDomain: zoom.us, for a share on a town's own Zoom address).
+    api = API_DOMAIN.search(page)
+    domain = unescaped(api.group(1)).rstrip("/") if api else origin
+    parts = urlsplit(domain)
+    if parts.scheme == "https" and HOST.fullmatch(parts.hostname or "") and parts.path in ("", "/"):
+        origin = f"https://{parts.hostname}"
     play_api = same_host(origin, unescaped(PLAY_INFO_API.search(page).group(1)), UNIFIED)
     found = FEATURE_CONFIG_API.search(page)
     features_api = same_host(origin, unescaped(found.group(1)), UNIFIED) if found else None
@@ -384,7 +398,9 @@ def unified_caption_track(client, origin: str, page: str, recording: dict) -> tu
     info = answer(client.get(play_api), "play info")
     media = info.get("mediaInfo") if isinstance(info.get("mediaInfo"), dict) else None
     if not media:
-        shown = info.get("middlePageInfo") if isinstance(info.get("middlePageInfo"), dict) else {}
+        shown = info.get("middlePageInfo") if isinstance(info.get("middlePageInfo"), dict) else None
+        if not shown:
+            raise FetchError("Zoom: the recording's answer gives neither the recording nor the page shown instead")
         kind = shown.get("pageType") or "no player"
         if kind == "verifyPasscode" or not shown.get("title"):
             printed = "; the town's page prints a passcode for it" if recording.get("passcode_printed") else ""
