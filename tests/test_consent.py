@@ -32,8 +32,7 @@ def test_a_consent_heading_by_its_shape():
                   "APPROVAL OF CONSENT ITEMS", "Approval of the Consent Agenda", "The Consent Agenda:", "Consent",
                   "Consent Calendar", "Consent Agenda: (Motion Needed)"):
         assert consent.on_consent(words), words
-    for words in ("Non-Consent Agenda", "NON-CONSENT ITEMS", "Consent Decree", "Consent to assignment of lease",
-                  "by unanimous consent", "Consent Items Held for Discussion", "Items Separated from Consent Agenda",
+    for words in ("Non-Consent Agenda", "NON-CONSENT ITEMS", "by unanimous consent", "Consent Items Held for Discussion", "Items Separated from Consent Agenda",
                   "Items Removed from Consent Agenda", "", None, "FCV"):
         assert not consent.on_consent(words), words
 

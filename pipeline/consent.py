@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import re
 
-# A consent agenda's heading, by its shape: the word "consent" leading it, alone or before what it lists ("Consent
-# Agenda", "Consent Calendar", "*CONSENT ITEMS", "Approval of the Consent Agenda", "Consent"). Not "Non-Consent
-# Agenda", nor the word in an item's own note ("Consent Decree", "consent to the assignment", "unanimous consent").
-CONSENT = re.compile(r"(?i)^\W*(?:(?:approval|adoption)\s+of\s+)?(?:the\s+)?consent"
-                     r"(?:\s+(?:agenda|calendar|items?|matters)\b|\W*$)")
+# A consent agenda's heading, by the one word every town's has: "consent" leading it, or after one word and "of"
+# ("Consent Agenda", "*CONSENT ITEMS", "Consent", "Approval of the Consent Agenda"). Not "Non-Consent Agenda", nor
+# "by unanimous consent", where the word is part of something else.
+CONSENT = re.compile(r"(?i)^\W*(?:\w+\s+of\s+)?(?:the\s+)?consent\b")
 # A heading for the items taken off the consent agenda, to be voted on one by one: "Consent Items Removed",
 # "Consent Agenda Items Held for Discussion".
 TAKEN_OFF = re.compile(r"(?i)\b(?:removed|pulled|withdrawn|separated|held|excluded)\b")
