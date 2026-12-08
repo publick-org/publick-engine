@@ -22,7 +22,9 @@ NAMED = 3
 
 def lead_rank(m: dict, main: list[str]) -> tuple[int, int]:
     """Which meetings lead the home page's lists: the main boards' (build_site.main_boards(), the governing body
-    first, in that order), then those with something to read (an agenda summary, a public hearing), then the rest."""
+    first, in that order), then those with something to read (an agenda summary, a public hearing), then the rest.
+    The main boards are matched by name ([meetings] governing_body, "City Council" by default, and the school
+    boards' usual names): a town whose governing body has another name and isn't set in its config has no lead."""
     main_words = [words(b) for b in main]
     body = words(m["body_en"])
     if body in main_words:
