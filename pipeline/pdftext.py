@@ -23,6 +23,7 @@ clerk uses Legistar posts minutes that look the same.
 
 from __future__ import annotations
 
+import bisect
 import io
 import re
 from collections import Counter, defaultdict
@@ -63,10 +64,8 @@ class Pdf:
         self.data = data
         self._reader = None
         self._lines = None
-        # Each page's share covered by images, and whether it's a drawing, read with its lines (image_shares(),
-        # drawings()).
-        self._image_shares = None
-        self._drawings = None
+        # What each page shows beside its text, read with its lines (page_marks()).
+        self._marks = None
         self._plain_text = None
 
     def reader(self):
@@ -158,7 +157,7 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
     pdf = read(pdf)
     if pdf._lines is None:
         try:
-            pdf._lines, pdf._image_shares, pdf._drawings = _lines(pdf.data)
+            pdf._lines, pdf._marks = _lines(pdf.data)
         except Exception as e:
             pdf._lines = e
     if isinstance(pdf._lines, Exception):
@@ -166,35 +165,72 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
     return [dict(row) for row in pdf._lines]
 
 
-def image_shares(pdf: bytes | Pdf) -> list[float]:
-    """Each page's share of its area that images cover (0 to 1), read with its lines (lines()); raises as lines()
-    does."""
+def page_marks(pdf: bytes | Pdf) -> list[dict]:
+    """What each page shows beside its text, read with its lines (lines(); raises as it does): "image_share", the share
+    of the page images cover; "pictures", the share images that aren't decoration cover (page_images()); "drawn",
+    whether it's a drawing of many vector shapes (DRAWN_SHAPES); "struck", how many of its characters a line crosses
+    through the middle (struck_through(); not counted on a drawing, which goes as its image anyway)."""
     pdf = read(pdf)
     lines(pdf)
-    return list(pdf._image_shares)
+    return [dict(m) for m in pdf._marks]
 
 
-def image_share(page) -> float:
-    """The share of a pdfplumber page's area its images cover, each clipped to the page (overlaps counted twice,
-    up to the whole page)."""
+# A letterhead's or a footer's image lies in the page's top or bottom band (these shares of its height).
+BANDS = (0.2, 0.15)
+# An image with at least this many characters drawn over it is behind the text: a background, a watermark.
+TEXT_OVER = 20
+
+
+def page_images(page) -> list[tuple[float, bool]]:
+    """A pdfplumber page's images: (the share of the page it covers, clipped to the page; whether it's decoration). An
+    image is decoration when it lies in the top or bottom band (BANDS: a letterhead, a footer's seal) or has text drawn
+    over it (TEXT_OVER: a background, a watermark); a photo, a map or a chart has its text around it, not on it."""
     width, height = float(page.width), float(page.height)
     if width <= 0 or height <= 0:
-        return 0.0
-    covered = 0.0
+        return []
+    centers = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2) for c in page.chars if c["text"].strip()]
+    out = []
     for image in page.images:
         x0, x1 = max(float(image["x0"]), 0.0), min(float(image["x1"]), width)
         top, bottom = max(float(image["top"]), 0.0), min(float(image["bottom"]), height)
-        covered += max(x1 - x0, 0.0) * max(bottom - top, 0.0)
-    return min(covered / (width * height), 1.0)
+        share = max(x1 - x0, 0.0) * max(bottom - top, 0.0) / (width * height)
+        banded = bottom <= BANDS[0] * height or top >= (1 - BANDS[1]) * height
+        under = sum(1 for x, y in centers if x0 <= x <= x1 and top <= y <= bottom) >= TEXT_OVER
+        out.append((share, banded or under))
+    return out
 
 
-def _lines(pdf: bytes) -> tuple[list[dict], list[float], list[bool]]:
+def struck_through(page) -> int:
+    """How many of a pdfplumber page's characters a horizontal line, or a rectangle thin as one, crosses through the
+    middle of: a redline's deleted words. An underline, under the characters, isn't counted."""
+    segments = [((r["top"] + r["bottom"]) / 2, r["x0"], r["x1"]) for r in page.lines if abs(r["top"] - r["bottom"]) < 1.5]
+    segments += [((r["top"] + r["bottom"]) / 2, r["x0"], r["x1"]) for r in page.rects if r["height"] < 2 and r["width"] > 3]
+    if not segments:
+        return 0
+    segments.sort()
+    heights = [y for y, _, _ in segments]
+    struck = 0
+    for c in page.chars:
+        if not c["text"].strip():
+            continue
+        middle, height = (c["x0"] + c["x1"]) / 2, c["bottom"] - c["top"]
+        # Only the segments at the character's middle, found by their height on the page.
+        low, high = bisect.bisect_left(heights, c["top"] + 0.3 * height), bisect.bisect_right(heights, c["bottom"] - 0.25 * height)
+        if any(x0 <= middle <= x1 for _, x0, x1 in segments[low:high]):
+            struck += 1
+    return struck
+
+
+def _lines(pdf: bytes) -> tuple[list[dict], list[dict]]:
     import pdfplumber
-    out, shares, drawn = [], [], []
+    out, marks = [], []
     with pdfplumber.open(io.BytesIO(pdf)) as doc:
         for p, page in enumerate(doc.pages):
-            shares.append(image_share(page))
-            drawn.append(len(page.curves) + len(page.lines) + len(page.rects) > DRAWN_SHAPES)
+            images = page_images(page)
+            drawn = len(page.curves) + len(page.lines) + len(page.rects) > DRAWN_SHAPES
+            marks.append({"image_share": min(sum(share for share, _ in images), 1.0),
+                          "pictures": min(sum(share for share, decoration in images if not decoration), 1.0),
+                          "drawn": drawn, "struck": 0 if drawn else struck_through(page)})
             rows = defaultdict(list)
             for w in page.extract_words(extra_attrs=["fontname", "size"]):
                 key = next((k for k in rows if abs(k - w["top"]) < 2.0), w["top"])
@@ -217,7 +253,7 @@ def _lines(pdf: bytes) -> tuple[list[dict], list[float], list[bool]]:
                     out.append({"page": p, "y": -top, "x": ws[0]["x0"], "tx": tx, "font": main[0], "size": main[1],
                                 "bold": "Bold" in main[0], "text": " ".join(w["text"] for w in ws),
                                 "xs": [w["x0"] for w in ws]})
-    return out, shares, drawn
+    return out, marks
 
 
 # A page's text layer is taken as its words when a second, independent reading of the page (pypdf's) agrees with it, each
@@ -231,22 +267,24 @@ UNMAPPED = re.compile(r"\(cid:\d+\)")
 
 def pages(pdf: bytes | Pdf) -> list[dict] | None:
     """Each page of a PDF made with text (not a scanner's: page_texts()), for sending as text: {"text": its every line,
-    top to bottom, running headers and footers kept; "image_share": what images cover (image_shares()); "read": whether
-    its text is its words (read_alike()); "drawn": whether it has what its text doesn't hold: a drawing of many vector
-    shapes (DRAWN_SHAPES: a plan, a chart, text turned to outlines), or annotations other than links (a stamp, a form's
-    fields, a note, a redaction)}. None for a scanner's PDF, or one that can't be read."""
+    top to bottom, running headers and footers kept; "image_share": what images cover; "pictures": what images that
+    aren't decoration cover (page_images()); "read": whether its text is its words (read_alike()); "drawn": whether it has
+    what its text doesn't hold: a drawing of many vector shapes (DRAWN_SHAPES: a plan, a chart, text turned to
+    outlines), or annotations other than links (a stamp, a form's fields, a note, a redaction); "struck": how many of
+    its characters are struck through (struck_through())}. None for a scanner's PDF, or one that can't be read."""
     pdf = read(pdf)
     if SCANNERS.search(made_by(pdf)):
         return None
     try:
-        rows, shares, second, drawn = lines(pdf), image_shares(pdf), pdf.reader().pages, drawings(pdf)
-        if len(second) != len(shares):
+        rows, marks, second = lines(pdf), page_marks(pdf), pdf.reader().pages
+        if len(second) != len(marks):
             return None
         out = []
-        for p, share in enumerate(shares):
+        for p, mark in enumerate(marks):
             text = "\n".join(r["text"] for r in rows if r["page"] == p)
-            out.append({"text": text, "image_share": share, "read": read_alike(text, second[p].extract_text() or ""),
-                        "drawn": drawn[p] or annotated(second[p])})
+            out.append({"text": text, "image_share": mark["image_share"], "pictures": mark["pictures"],
+                        "read": read_alike(text, second[p].extract_text() or ""),
+                        "drawn": mark["drawn"] or annotated(second[p]), "struck": mark["struck"]})
     except Exception:
         return None
     return out
@@ -273,13 +311,6 @@ def read_alike(text: str, second: str) -> bool:
 # text turned to outlines, which its text layer doesn't hold. A table's rules, a form's boxes and a letterhead's lines
 # come to far fewer.
 DRAWN_SHAPES = 300
-
-
-def drawings(pdf: bytes | Pdf) -> list[bool]:
-    """Whether each page is a drawing (DRAWN_SHAPES), read with its lines (lines()); raises as lines() does."""
-    pdf = read(pdf)
-    lines(pdf)
-    return list(pdf._drawings)
 
 
 def annotated(page) -> bool:

@@ -440,7 +440,8 @@ def used_text(r: dict) -> str:
     """A document's pages (and how many were sent as their text: summarize.sent_as()), tokens, seconds, and cost, in a
     line."""
     s = r["spent"]
-    sent = f" ({r['sent']['text_pages']} sent as text)" if (r.get("sent") or {}).get("text_pages") else ""
+    sent = r.get("sent") or {}
+    sent = (f" ({sent['text_pages']} sent as text)" if sent.get("text_pages") else " (sent whole, as a PDF)" if sent else "")
     text = (f"{r.get('pages') or '?'} pages{sent}; {s['requests']} requests, {s['input_tokens']:,} input and "
             f"{s['output_tokens']:,} output tokens, {s['seconds']:.0f} s, {money(s['cost'], 4)}")
     if r.get("transcript"):

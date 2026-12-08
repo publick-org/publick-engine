@@ -891,12 +891,13 @@ def members_note(members: list[str] | None) -> str:
 
 # A page of a PDF made with text is sent as its text unless it's read from its image (image_page()): its text isn't
 # its words (pdftext.pages()' "read"); it holds what its text doesn't ("drawn": a drawing, a stamp, a form's fields);
-# an image covers it nearly whole (FULL_PAGE: a scan with its text recognized); images cover some of it (IMAGE_SHARE)
-# beside little text (IMAGE_TEXT_CHARS: a plan, a chart, a slide, where a page of text over a background or letterhead
-# stays text); or it has almost no text (IMAGE_PAGE_CHARS: a divider, a picture, a page drawn in outlines).
+# some of its words are struck through (STRUCK_CHARS: a redline, whose deleted words would read as standing); an image
+# covers it nearly whole (FULL_PAGE: a scan with its text recognized); images that aren't decoration cover some of it
+# (PICTURES: a photo, a map, a chart, a slide, where a letterhead, a seal, a background or a watermark doesn't count:
+# pdftext.page_images()); or it has almost no text (IMAGE_PAGE_CHARS: a divider, a page drawn in outlines).
 FULL_PAGE = 0.9
-IMAGE_SHARE = 0.15
-IMAGE_TEXT_CHARS = 1000
+PICTURES = 0.05
+STRUCK_CHARS = 3
 IMAGE_PAGE_CHARS = 200
 # A document whose pages are images more than this share of the time is sent whole, as a PDF.
 MOST_IMAGES = 0.5
@@ -908,9 +909,8 @@ def pdf_source(pdf: bytes) -> dict:
 
 def image_page(page: dict) -> bool:
     """Whether a page (pdftext.pages()) is sent as its image rather than its text."""
-    chars, share = len(page["text"].strip()), page["image_share"]
-    return (not page["read"] or page["drawn"] or share >= FULL_PAGE or (share >= IMAGE_SHARE and chars < IMAGE_TEXT_CHARS)
-            or chars < IMAGE_PAGE_CHARS)
+    return (not page["read"] or page["drawn"] or page["struck"] >= STRUCK_CHARS or page["image_share"] >= FULL_PAGE
+            or page["pictures"] >= PICTURES or len(page["text"].strip()) < IMAGE_PAGE_CHARS)
 
 
 @functools.lru_cache(maxsize=2)

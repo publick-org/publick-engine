@@ -99,21 +99,77 @@ def test_a_pages_text_is_taken_only_when_a_second_reading_agrees():
 
 
 def test_a_page_is_read_from_its_image_when_its_text_cant_be_trusted_alone():
-    page = lambda text, share, read=True, drawn=False: {"text": text, "image_share": share, "read": read, "drawn": drawn}
+    page = lambda text, share=0.0, pictures=0.0, read=True, drawn=False, struck=0: {
+        "text": text, "image_share": share, "pictures": pictures, "read": read, "drawn": drawn, "struck": struck}
     words = "word " * 300
-    assert not summarize.image_page(page(words, 0.0))
-    # A page of text over a letterhead or a background stays text; a scan with its text recognized doesn't.
-    assert not summarize.image_page(page(words, 0.45))
-    assert summarize.image_page(page(words, 0.95))
-    # A plan or a chart with a caption; a divider with a picture; text that isn't its words.
-    assert summarize.image_page(page("Site plan, 12 Main St.", 0.4))
-    assert summarize.image_page(page("NEW BUSINESS", 0.05))
+    assert not summarize.image_page(page(words))
+    # A page of text over a letterhead, a seal or a background (decoration, not pictures) stays text; a scan with its
+    # text recognized doesn't.
+    assert not summarize.image_page(page(words, share=0.45))
+    assert summarize.image_page(page(words, share=0.95))
+    # A photo, a map or a chart beside the text, however much text there is.
+    assert summarize.image_page(page(words, share=0.2, pictures=0.16))
     # A page with almost no text, whatever's on it: a divider, or a plan or a notice drawn in outlines.
-    assert summarize.image_page(page("NEW BUSINESS", 0.0))
-    assert summarize.image_page(page("", 0.0))
-    assert summarize.image_page(page(words, 0.0, read=False))
+    assert summarize.image_page(page("NEW BUSINESS"))
+    assert summarize.image_page(page(""))
+    assert summarize.image_page(page(words, read=False))
     # A drawing, a stamp, a form's fields: what the text doesn't hold.
-    assert summarize.image_page(page(words, 0.0, drawn=True))
+    assert summarize.image_page(page(words, drawn=True))
+    # A redline: its struck words would read as standing. A line through a character or two isn't one.
+    assert summarize.image_page(page(words, struck=40))
+    assert not summarize.image_page(page(words, struck=summarize.STRUCK_CHARS - 1))
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_pictures_go_as_images_and_decoration_doesnt():
+    """A council packet's pages (Lewiston's, November 2026): an exhibit's aerial photo; the police department's
+    letterhead; the finance office's letterheads; a law firm's memo with a watermark behind its text, on two pages; and
+    a redline whose deletions are struck through."""
+    from pipeline import pdftext
+    pages = pdftext.pages((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    photo, letterhead, finance, finance_memo, firm_memo, underlined, redline = pages
+    assert summarize.image_page(photo) and photo["pictures"] > summarize.PICTURES
+    for page in (letterhead, finance, finance_memo, firm_memo, underlined):
+        assert not summarize.image_page(page) and page["pictures"] == 0
+    # Insertions underlined aren't struck; deletions struck through are.
+    assert underlined["struck"] == 0
+    assert summarize.image_page(redline) and redline["struck"] >= summarize.STRUCK_CHARS
+    text, images, count, as_text = summarize.text_and_images((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    assert (count, as_text) == (7, 5)
+    assert "[Page 1 of 7: an image, page 1 of the PDF after this text]" in text
+    assert "[Page 7 of 7: an image, page 2 of the PDF after this text]" in text
+
+
+def test_a_background_behind_the_text_is_decoration():
+    """Malden's minutes, their text over a background image on each page: sent as text, a page alone too."""
+    from pipeline import pdftext
+    pdf = (FIXTURES / "malden_minutes.pdf").read_bytes()
+    pages = pdftext.pages(pdf)
+    assert pages[0]["image_share"] > 0.4 and not any(summarize.image_page(p) for p in pages)
+    assert summarize.text_and_images(pdf)[1:] == (None, 3, 3)
+    first = pages_of(pdf, [0])
+    assert not summarize.image_page(pdftext.pages(first)[0])
+
+
+def test_a_picture_shown_twice_is_a_picture_both_times():
+    """The same photo on two pages (a staff report and its exhibit), stored once in the PDF."""
+    from pipeline import pdftext
+    photo = pages_of((FIXTURES / "lewiston_packet_pages.pdf").read_bytes(), [0, 0])
+    assert [summarize.image_page(p) for p in pdftext.pages(photo)] == [True, True]
+
+
+def pages_of(pdf: bytes, numbers: list[int]) -> bytes:
+    """These pages (counting from 0) of the PDF, as a PDF of their own."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    reader, writer = PdfReader(io.BytesIO(pdf)), PdfWriter()
+    for n in numbers:
+        writer.add_page(reader.pages[n])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 def test_a_pdf_that_cant_be_read_is_sent_whole():
