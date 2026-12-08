@@ -99,6 +99,7 @@ from pipeline import (
     agendacenter, civicclerk, civicplus, dates, fetch_place, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
     wordpress, wpdocs,
 )
+from pipeline import contrast as color_pairs
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import BOARD_WORD, matches, pdf_has_text
 from pipeline.http import FetchError, PoliteClient, is_browser_check
@@ -160,10 +161,6 @@ MIN_USES = 10
 COLORFUL = 0.16
 DARK = 0.4
 NEAR_BLACK = 0.25
-# WCAG AA for text on white.
-MIN_CONTRAST = 4.5
-# The site's light gray background (--soft in site/static/css/site.css): the footer, a page's contents.
-SOFT = "#f3f5f8"
 
 
 class BrowserCheck(Exception):
@@ -710,36 +707,54 @@ def _rgb(color: str) -> tuple[float, float, float]:
     return tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
 
-def luminance(color: str) -> float:
-    def channel(c):
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-    r, g, b = (channel(c) for c in _rgb(color))
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+def on_white(color: str) -> float:
+    """The color's contrast ratio with white (WCAG)."""
+    return color_pairs.ratio(color, "#ffffff")
 
 
-def contrast(color: str, background: str = "#ffffff") -> float:
-    """The color's contrast ratio with a background, white unless given (WCAG)."""
-    light, dark = sorted((luminance(color), luminance(background)), reverse=True)
-    return (light + 0.05) / (dark + 0.05)
+# The colors pick_colors chooses, in turn. Until one is chosen, the pairs it (or a color made from it) takes part
+# in aren't checked: they'd be checked against the default in its place, which the town won't use.
+PICKED = ("primary", "primary_dark", "accent")
 
 
-def link_contrast(color: str) -> float:
-    """The primary color's contrast where its links are: on white, on the site's light gray (the
-    footer, a page's contents), and on its own light tint (primary_soft, under a button's hover)."""
-    return min(contrast(color, bg) for bg in ("#ffffff", SOFT, tint(color)))
+def falls_short(picked: dict, pairs: list, base: dict, chosen: bool = False) -> list:
+    """The pairs in site/color-pairs.toml (pipeline/contrast.py) the colors picked so far fall short on, with
+    primary_soft made from primary as it's written, as the check would list them; those with a color not picked
+    yet are left out, unless chosen (every color is: one not picked keeps the default). base: the stylesheet's
+    colors (contrast.stylesheet_colors())."""
+    colors = {**picked, **({"primary_soft": tint(picked["primary"])} if "primary" in picked else {})}
+    waiting = [] if chosen else [n for n in PICKED if n not in picked] + ([] if "primary" in picked else ["primary_soft"])
+    waiting += [shade for shade, source in color_pairs.SHADE_SOURCES.items() if source in waiting]
+    skip = {f"--{n.replace('_', '-')}" for n in waiting}
+    town = color_pairs.palette({"site": {"colors": colors}}, base)
+    return [p for p in color_pairs.check("new town", town, pairs) if not {p.pair.text, p.pair.on} & skip]
+
+
+def passing(name: str, color: str, picked: dict, pairs: list, base: dict) -> tuple[str, object]:
+    """The color, darker by as little as it takes (its channels scaled down together) for the colors picked so far
+    to pass every pair, and the pair it fell furthest short of as it was (None if it passed). A color no shade
+    of passes with is kept as it was, for pick_colors to say so."""
+    first = None
+    for step in range(100, -1, -1):
+        shade = scaled(color, step / 100)
+        problems = falls_short({**picked, name: shade}, pairs, base)
+        if not problems:
+            return shade, first
+        first = first or min(problems, key=lambda p: p.ratio / p.pair.minimum)
+    return color, None
 
 
 def scaled(color: str, factor: float) -> str:
     return "#" + "".join(f"{round(c * factor * 255):02x}" for c in _rgb(color))
 
 
-def darkened(color: str, target: float = MIN_CONTRAST, measure=contrast) -> str:
+def darkened(color: str, target: float, measure=on_white) -> str:
     """The color, darker by as little as it takes to reach the target contrast (with white, or by
     measure)."""
-    factor = 1.0
-    while measure(scaled(color, factor)) < target and factor > 0:
-        factor -= 0.01
-    return scaled(color, factor)
+    for step in range(100, -1, -1):
+        if measure(scaled(color, step / 100)) >= target:
+            break
+    return scaled(color, step / 100)
 
 
 def tint(color: str, amount: float = 0.1) -> str:
@@ -773,12 +788,15 @@ def candidates(counts: Counter) -> list[str]:
     return [c for c, n in counts.most_common() if n >= MIN_USES and _colorful(c) and c not in CIVICPLUS_COLORS]
 
 
-def pick_colors(counts: Counter) -> tuple[dict, list[str]] | None:
+def pick_colors(counts: Counter, pairs: list | None = None) -> tuple[dict, list[str]] | None:
     """[site.colors] from a site's stylesheets, and how each was chosen. The city's colors are its
     most used colorful ones (not CivicPlus's own). The most used and the next most used of a close hue
     are primary (the lighter) and primary_dark (the darker); accent is the most used of another hue,
-    neither too light nor near black. A color under 4.5:1 on white is darkened until it passes, and
-    primary until it passes on every background its links are on (link_contrast)."""
+    neither too light nor near black. Each is darkened as far as it must be to pass every pair it takes part
+    in, in site/color-pairs.toml (pairs: those, unless given), so the colors pass python -m pipeline.contrast. A
+    pair no shade passes (darkening a background under light text, say) is noted, for a person to choose."""
+    pairs = color_pairs.load_pairs() if pairs is None else pairs
+    base = color_pairs.stylesheet_colors()
     colors = candidates(counts)
     if not colors:
         return None
@@ -786,13 +804,13 @@ def pick_colors(counts: Counter) -> tuple[dict, list[str]] | None:
     family = [c for c in colors if min(abs(hue(c) - hue(first)), 360 - abs(hue(c) - hue(first))) <= 30][:2]
     how = []
     if len(family) == 2:
-        dark, primary = sorted(family, key=contrast, reverse=True)
+        dark, primary = sorted(family, key=on_white, reverse=True)
         how.append(f"its two most used {_name(first)}s ({counts[family[0]]} and {counts[family[1]]} uses)")
     else:
         primary, dark = first, darkened(first, 15.0)
         how.append(f"its most used color ({counts[first]} uses), and a darker shade of it")
     others = [c for c in colors if c not in family and min(abs(hue(c) - hue(first)), 360 - abs(hue(c) - hue(first))) > 30
-              and contrast(c) <= 11]
+              and on_white(c) <= 11]
     accent = None
     if others:
         accent = others[0]
@@ -801,15 +819,19 @@ def pick_colors(counts: Counter) -> tuple[dict, list[str]] | None:
     for name, color in (("primary", primary), ("primary_dark", dark), ("accent", accent)):
         if not color:
             continue
-        measure = link_contrast if name == "primary" else contrast
-        if measure(color) < MIN_CONTRAST:
-            how.append(f"{name} darkened from {color} ({measure(color):.1f} to 1"
-                       + (" on the site's lightest background" if name == "primary" else "") + ") to pass")
-            color = darkened(color, measure=measure)
-        picked[name] = color
+        shade, problem = passing(name, color, picked, pairs, base)
+        if problem:
+            p = problem.pair
+            how.append(f"{name} darkened from {color} ({p.text} on {p.on} was {int(problem.ratio * 100) / 100:.2f} to 1, "
+                       f"{p.kind} needs {p.minimum:g}) to pass")
+        picked[name] = shade
     picked = {"primary": picked["primary"], "primary_dark": picked["primary_dark"],
               "primary_soft": tint(picked["primary"]), **({"accent": picked["accent"]} if "accent" in picked else {})}
     how.append("primary_soft a light tint of primary")
+    for problem in falls_short(picked, pairs, base, chosen=True):
+        p = problem.pair
+        how.append(f"{p.text} on {p.on} is still {int(problem.ratio * 100) / 100:.2f} to 1 ({p.kind} needs {p.minimum:g}) "
+                   "and no darker shade passes: choose by hand")
     return picked, how
 
 
@@ -844,7 +866,7 @@ def find_colors(town: NewTown, client) -> None:
     picked = pick_colors(counts)
     if picked:
         town.site["colors"], town.site["colors_how"] = picked
-        town.found(1, "Colors", ", ".join(f"{k} {v} ({contrast(v):.1f} to 1)" for k, v in picked[0].items()),
+        town.found(1, "Colors", ", ".join(f"{k} {v} ({on_white(v):.1f} to 1)" for k, v in picked[0].items()),
                    f"{host}'s stylesheets")
 
 
@@ -1124,16 +1146,18 @@ def config_text(town: NewTown, short: bool = False) -> Config:
 
     if site.get("colors"):
         colors = site["colors"]
-        ratios = ", ".join(f"{contrast(v):.1f}" for v in colors.values() if v != colors["primary_soft"])
+        ratios = ", ".join(f"{on_white(v):.1f}" for v in colors.values() if v != colors["primary_soft"])
         c.blank()
         c.comment(f"From the {place} website's stylesheets ({urlsplit(site['base_url']).netloc}): "
-                  + "; ".join(site["colors_how"]) + f". Each passes WCAG AA on white ({ratios} to 1).")
+                  + "; ".join(site["colors_how"]) + (". " if any("choose by hand" in h for h in site["colors_how"])
+                  else ". Each passes every pair in the engine's site/color-pairs.toml ")
+                  + f"(python -m pipeline.contrast; on white, {ratios} to 1).")
         c.fill_in(5, f"check the colors against the {place}'s website.")
         c.header("[site.colors]")
         c.set(**colors)
     else:
         c.blank()
-        c.fill_in(5, f"[site.colors], the most used colors in the {place} website's stylesheet, each 4.5:1 on white (primary also on the site's light gray and its own tint).")
+        c.fill_in(5, f"[site.colors], the most used colors in the {place} website's stylesheet, each passing every pair in the engine's site/color-pairs.toml (python -m pipeline.contrast).")
 
     c.table("town", name=town.name, state=town.state_name, state_abbr=town.state, official_site=town.url.rstrip("/"))
     if town.wards and not town.wards["wards"]:
