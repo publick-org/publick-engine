@@ -142,6 +142,26 @@ test("the recordings cron starts the network's recordings run, and nothing else"
   assert.deepEqual(calls[0].body, { ref: "main" });
 });
 
+test("the network's RECORDINGS_CRON starts the recordings run, and the default cron is then a daily run's", async () => {
+  const evening = "23 5,7,13,17,23 * * *";
+  routes["POST /repos/publick-org/publick.org/actions/workflows/recordings.yml/dispatches"] = [204, null];
+  await worker.scheduled({ scheduledTime: NOW.getTime(), cron: evening }, { ...env(), RECORDINGS_CRON: evening });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`),
+    ["POST /repos/publick-org/publick.org/actions/workflows/recordings.yml/dispatches"]);
+  calls.length = 0;
+  routes["POST /repos/publick-org/publick.org/actions/workflows/network.yml/dispatches"] = [204, null];
+  await worker.scheduled({ scheduledTime: NOW.getTime(), cron: RECORDINGS_CRON }, { ...env(), RECORDINGS_CRON: evening });
+  assert.ok(calls.some((c) => c.path.endsWith("/network.yml/dispatches")));
+  assert.ok(!calls.some((c) => c.path.endsWith("/recordings.yml/dispatches")));
+});
+
+test("an empty RECORDINGS_CRON is the default one", async () => {
+  routes["POST /repos/publick-org/publick.org/actions/workflows/recordings.yml/dispatches"] = [204, null];
+  await worker.scheduled({ scheduledTime: NOW.getTime(), cron: RECORDINGS_CRON }, { ...env(), RECORDINGS_CRON: "" });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`),
+    ["POST /repos/publick-org/publick.org/actions/workflows/recordings.yml/dispatches"]);
+});
+
 test("a refused recordings start fails the invocation", async () => {
   routes["POST /repos/publick-org/publick.org/actions/workflows/recordings.yml/dispatches"] = [403, { message: "nope" }];
   await assert.rejects(onSchedule({ scheduledTime: NOW.getTime(), cron: RECORDINGS_CRON }, env()),
