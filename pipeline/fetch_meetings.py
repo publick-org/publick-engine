@@ -785,12 +785,19 @@ def civicclerk_calendar(config: dict) -> Calendar:
 
     def videos(client, today):
         # Only the events of today and the VIDEO_DAYS before that link a recording, which the API filters, newest
-        # first: one page (15 events) holds the latest.
+        # first: one page (15 events) holds them where a town's boards meet a few times a week, and the next pages
+        # are read where they meet more (every board held in Zoom links its recording).
         url = civicclerk.events_url(settings["api_url"], today - timedelta(days=VIDEO_DAYS), today + timedelta(days=1),
                                     linked=True)
-        found = civicclerk.parse_events(client.get(url).json(), settings["portal_url"], source.get("boards", []),
-                                        source.get("aliases", {}))
-        return {e["id"]: {k: e[k] for k in VIDEO_FIELDS if k in e} for e in found if e.get("video_id")}
+        found = []
+        for _ in range(settings.get("max_pages", 200)):
+            data = client.get(url).json()
+            found += civicclerk.parse_events(data, settings["portal_url"], source.get("boards", []),
+                                             source.get("aliases", {}))
+            url = civicclerk.next_page(data)
+            if not url:
+                break
+        return {e["id"]: {k: e[k] for k in VIDEO_FIELDS if k in e} for e in found if linked_recording(e)}
 
     return Calendar("CivicClerk", events, lambda m: m.get("source") == "civicclerk", details if api_url else None,
                     videos=videos)
@@ -1048,8 +1055,14 @@ def calendars(config: dict) -> list[Calendar]:
     return found
 
 
-# A listing's recording, as its reader gives it: the YouTube video and where in it the meeting starts.
-VIDEO_FIELDS = ("video_id", "video_start")
+# A listing's recording, as its reader gives it: the YouTube video and where in it the meeting starts, or the
+# recording's share in Zoom's cloud (pipeline/zoom.py).
+VIDEO_FIELDS = ("video_id", "video_start", "zoom_url")
+
+
+def linked_recording(listing: dict) -> bool:
+    """Whether a listing links its recording: a YouTube video or a Zoom share."""
+    return bool(listing.get("video_id") or listing.get("zoom_url"))
 # Days back, before today, a calendar's videos() reads: a recording is linked the night of its meeting, or a
 # day or two after.
 VIDEO_DAYS = 3

@@ -22,6 +22,8 @@ from urllib.parse import quote
 
 from pipeline.finalsite import recording
 from pipeline.meeting_names import find_board, parse_name
+from pipeline.wrapped_links import unwrap
+from pipeline.zoom import share_link
 
 
 # Events that link their recording: the API gives a link left out as "" (Springfield's) or null (Nashua's).
@@ -141,7 +143,11 @@ def parse_events(data: dict, portal_url: str, boards: list[str] | None = None, a
             event["body"] = find_board(category, boards, aliases or {}) or event["body"]
         if api_url:
             event.update(documents(e, api_url))
-        # A portal that posts its recordings to YouTube links each event's (Nashua's, Springfield's).
-        event.update(recording(e.get("externalMediaUrl") or "") or {})
+        # A portal that posts its recordings to YouTube links each event's (Nashua's, Springfield's); one whose
+        # boards meet in Zoom, the recording's share in Zoom's cloud (Hamden's), read by pipeline/zoom.py.
+        media = unwrap(e.get("externalMediaUrl") or "")
+        event.update(recording(media) or {})
+        if zoom := share_link(media):
+            event["zoom_url"] = zoom
         events.append(event)
     return events

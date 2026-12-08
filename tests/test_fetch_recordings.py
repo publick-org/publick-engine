@@ -1129,3 +1129,19 @@ def test_a_listing_put_together_under_another_record_is_left(config, nashua):
     assert moved.get("civicclerk-7511") == "ac-1"
     status = fetch_recordings.run(config, FakeCivicClerk(), nashua, now=LINKED_NOW, find_only=True)
     assert status["videos_linked"] == 2 and "youtube-8h6NzPhVbEU" not in recordings.load(nashua)
+
+
+def test_a_zoom_share_its_listing_links_now_is_given_to_its_meeting(config, nashua):
+    """A portal linking its meetings' Zoom recordings (Hamden's): the recordings run reads them as it reads
+    videos, for a Zoom source taking the shares the listings link."""
+    share = "https://hamden.zoom.us/rec/share/abc.def?pwd=TOKEN"
+    data = {"value": [{"id": 7500, "eventName": "Board of Assessors", "startDateTime": "2026-12-03T14:00:00Z",
+                       "categoryName": "Board of Assessors", "publishedFiles": [], "externalMediaUrl": share}]}
+    client = SimpleNamespace(get=lambda url: SimpleNamespace(json=lambda: data))
+    config["recordings"] = {"sources": [{"platform": "zoom", "boards": "listed"}]}
+    assert fetch_recordings.reads_links(config)
+    links, errors = fetch_meetings.video_links(config, client, LINKED_NOW.date())
+    assert links == {"civicclerk-7500": {"zoom_url": share}} and errors == []
+    meetings = json.loads((nashua / "meetings" / "meetings.json").read_text())
+    given, errors = fetch_recordings.fresh_links(config, client, meetings, {}, LINKED_NOW.date())
+    assert given == 1 and meetings["civicclerk-7500"]["zoom_url"] == share

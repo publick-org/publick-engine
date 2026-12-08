@@ -181,6 +181,20 @@ def test_civicclerk_event_name_without_its_recurrence():
     assert event["body"] == "Joint Public Hearing with the Planning Board"
 
 
+def test_civicclerk_event_linking_its_zoom_recording():
+    """Hamden's portal links each meeting's recording in Zoom's cloud (externalMediaUrl), with spaces around it
+    at times; kept as the meeting's zoom_url (pipeline/zoom.py). A live meeting's link isn't a recording."""
+    share = "https://hamden.zoom.us/rec/share/majuo.qyW5?pwd=DDgIePL1"
+    data = {"value": [
+        {"id": 8536, "startDateTime": "2026-09-14T23:00:00Z", "publishedFiles": [], "eventName": "Legislative Council",
+         "externalMediaUrl": f" {share} "},
+        {"id": 8537, "startDateTime": "2026-09-25T23:00:00Z", "publishedFiles": [], "eventName": "Civil Service Commission",
+         "externalMediaUrl": "https://hamden.zoom.us/j/81223955364?pwd=x"}]}
+    council, civil = civicclerk.parse_events(data, PORTAL)
+    assert council["zoom_url"] == share and "video_id" not in council
+    assert "zoom_url" not in civil and "video_id" not in civil
+
+
 def test_civicclerk_event_named_only_for_its_recurrence():
     """An event named "One Time Event" and nothing else is its category's board."""
     data = {"value": [{"id": 9764, "startDateTime": "2026-09-23T18:00:00Z", "publishedFiles": [],

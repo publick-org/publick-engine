@@ -1,0 +1,85 @@
+"""Links an email-security filter has rewritten, read back to the address they wrap.
+
+A town's clerk often pastes a link copied from an email, which the town's
+mail filter rewrote to pass through its own server first: Barracuda's
+linkprotect (linkprotect.cudasvc.com/url?a=<address>), Microsoft's Safe Links
+(<region>.safelinks.protection.outlook.com/?url=<address>), Proofpoint's URL
+Defense v2 (urldefense.proofpoint.com/v2/url?u=<address, "%" written "-" and
+"/" written "_">) and v3 (urldefense.com/v3/__<address>__;<base64>!!..., each
+"*" in the address one of the characters encoded after the ";"). The address
+is read from the wrapper's own parameter; the wrapper itself is never
+requested. Hamden's CivicClerk portal links a Police Commission recording
+through Barracuda's.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+import string
+from urllib.parse import parse_qs, unquote, urlsplit
+
+BARRACUDA = re.compile(r"(?:[\w-]+\.)*linkprotect\.cudasvc\.com", re.I)
+SAFE_LINKS = re.compile(r"(?:[\w-]+\.)*safelinks\.protection\.outlook\.com", re.I)
+PROOFPOINT_V2 = re.compile(r"urldefense\.proofpoint\.com", re.I)
+PROOFPOINT_V3 = re.compile(r"https?://urldefense(?:\.proofpoint)?\.com/v3/__(?P<url>.+?)__(?:;(?P<chars>[^!]*))?!", re.I)
+# Proofpoint v3: "**" and a letter stands for a run of the encoded characters, 2 for "A", 3 for "B", and on.
+RUNS = {c: n for n, c in enumerate(string.ascii_uppercase + string.ascii_lowercase + string.digits + "-_", start=2)}
+# A wrapper can wrap another's link (a message forwarded between two towns' filters).
+MAX_LAYERS = 3
+
+
+def _query(url: str, name: str) -> str | None:
+    values = parse_qs(urlsplit(url).query).get(name)
+    return values[0] if values and values[0] else None
+
+
+def _v3(found: re.Match) -> str | None:
+    address = unquote(found.group("url"))
+    chars = found.group("chars") or ""
+    try:
+        decoded = base64.urlsafe_b64decode(chars + "=" * (-len(chars) % 4)).decode("utf-8") if chars else ""
+    except (binascii.Error, ValueError):
+        return None
+    out, used = [], 0
+    for token in re.split(r"(\*\*.|\*)", address):
+        if token == "*":
+            out.append(decoded[used:used + 1])
+            used += 1
+        elif token.startswith("**") and len(token) == 3:
+            run = RUNS.get(token[2])
+            if run is None:
+                return None
+            out.append(decoded[used:used + run])
+            used += run
+        else:
+            out.append(token)
+    return "".join(out) if used <= len(decoded) else None
+
+
+def unwrap_once(url: str) -> str | None:
+    """The address one wrapper wraps, or None where url isn't a wrapper's link (or its parameter is missing)."""
+    host = urlsplit(url).hostname or ""
+    if BARRACUDA.fullmatch(host):
+        return _query(url, "a")
+    if SAFE_LINKS.fullmatch(host):
+        return _query(url, "url")
+    if PROOFPOINT_V2.fullmatch(host) and urlsplit(url).path.startswith("/v2/"):
+        u = _query(url, "u")
+        return unquote(u.replace("-", "%").replace("_", "/")) if u else None
+    if found := PROOFPOINT_V3.match(url):
+        return _v3(found)
+    return None
+
+
+def unwrap(url: str) -> str:
+    """The address a link wraps, through each wrapper around it; the link itself where none is. Nothing is
+    requested."""
+    url = (url or "").strip()
+    for _ in range(MAX_LAYERS):
+        inner = unwrap_once(url)
+        if not inner or not re.match(r"https?://", inner, re.I):
+            break
+        url = inner.strip()
+    return url

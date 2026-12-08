@@ -4,8 +4,8 @@ See pipeline/recordings.py for the [recordings] table and what's kept, and
 pipeline/transcribe.py for how a recording is read and transcribed.
 
 Each run:
-0. Where a source's videos are those the town's meeting listings link
-   (youtube.from_meetings()), reads the links its listings of the last few
+0. Where a source's recordings are those the town's meeting listings link
+   (youtube.from_meetings(), zoom.from_meetings()), reads the links its listings of the last few
    days give now, from each calendar that can read them alone
    (fetch_meetings.video_links(), a request each): a video linked the night
    of its meeting is matched in the next run, not after the next daily run
@@ -48,7 +48,7 @@ from pipeline import coverage, listings, recording_meetings, recordings, transcr
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
-from pipeline.fetch_meetings import VIDEO_DAYS, save_json, video_links
+from pipeline.fetch_meetings import VIDEO_DAYS, linked_recording, save_json, video_links
 from pipeline.http import FetchError, PoliteClient
 
 MAX_TRIES = recordings.MAX_TRIES
@@ -126,6 +126,13 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                 # Its platform has its audio now (a stream that has run and been published).
                 recording.pop("not_ready_since", None)
             meeting = meetings.get((moved or {}).get(recording.get("meeting"), recording.get("meeting")))
+            listed = meetings.get((moved or {}).get(item.get("listing"), item.get("listing"))) if item.get("listing") else None
+            if meeting is not None and listed is not None and listed is not meeting:
+                # Posted with another listing now (a share a council's event links too, after its committee's):
+                # it goes there, its transcript with it.
+                recordings.rematch(recording, item["listing"], stamp)
+                meeting = listed
+                counts["matched"] += 1
             left = False
             if recording.get("meeting") and not recordings.fits(recording, meeting):
                 # Its title names another board or day than when it was matched: a live stream scheduled
@@ -186,25 +193,25 @@ def refit(store: dict, meetings: dict, moved: dict | None, stamp: str) -> list[s
 
 
 def reads_links(config: dict) -> bool:
-    """Whether a source of the town's recordings takes the videos its meeting listings link."""
+    """Whether a source of the town's recordings takes the recordings its meeting listings link."""
     return any(getattr(recordings.platform(source["platform"]), "from_meetings", lambda source: False)(source)
                for source in config["recordings"]["sources"])
 
 
 def fresh_links(config: dict, client, meetings: dict, moved: dict, today: date) -> tuple[int, list[str]]:
-    """Give each meeting without a video the one its listing links now (fetch_meetings.video_links()), in
-    memory. Returns how many were given one, and the errors. No request where every meeting of those days
-    has its video. A listing put together under another's record (moved) is left: a meeting has its own
+    """Give each meeting without a recording linked (a video or a Zoom share) the one its listing links now
+    (fetch_meetings.video_links()), in memory. Returns how many were given one, and the errors. No request
+    where every meeting of those days links one. A listing put together under another's record (moved) is left: a meeting has its own
     record's video (listings.combine()), so the daily run's link wouldn't reach it either."""
     since = (today - timedelta(days=VIDEO_DAYS)).isoformat()
-    if not any(since <= m["date"] <= today.isoformat() and not m.get("video_id") and m.get("status") != "cancelled"
+    if not any(since <= m["date"] <= today.isoformat() and not linked_recording(m) and m.get("status") != "cancelled"
                for m in meetings.values()):
         return 0, []
     links, errors = video_links(config, client, today)
     given = 0
     for listing, fields in links.items():
         meeting = meetings.get(listing)
-        if meeting is not None and listing not in (moved or {}) and not meeting.get("video_id"):
+        if meeting is not None and listing not in (moved or {}) and not linked_recording(meeting):
             meeting.update(fields)
             given += 1
     return given, errors
