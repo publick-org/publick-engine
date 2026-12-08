@@ -1,0 +1,15 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "accessLevel": "",
+  "canPlayFromShare": true,
+  "from": "share_recording_detail",
+  "continueMode": true,
+  "oldStyle": true,
+  "redirectUrl": "/rec/play/PLAY-ID.REDACTED",
+  "componentName": "rec-play",
+  "needRedirect": true
+ }
+}

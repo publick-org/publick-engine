@@ -70,13 +70,17 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
         try:
             # A platform that reads the town's own listings (YouTube's links) is given the meetings.
             found = module.find(client, source, since, config["site"]["timezone"],
-                                **({"meetings": meetings} if getattr(module, "READS_MEETINGS", False) else {}))
+                                **({"meetings": meetings} if getattr(module, "READS_MEETINGS", False) else {}),
+                                **({"today": date.fromisoformat(today)} if getattr(module, "READS_TODAY", False) else {}))
         except FetchError as e:
             counts["errors"].append(f"{source['platform']} (source {i + 1}): {e}")
             continue
         kept = []
         for item in found:
             if not item.get("date") or not since <= item["date"] <= today:
+                if item.get("undated"):
+                    # A line of the town's page whose date doesn't read (a typo): reported, not guessed at.
+                    counts["unmatched"].append(f"{item.get('title')} ({item['id']}): its date doesn't read")
                 continue
             if item.get("board") == recordings.LISTED:
                 town = config.get("town", {}).get("name", "")
@@ -156,6 +160,10 @@ def to_transcribe(store: dict, meetings: dict, since: str, main=lambda meeting: 
 def likely_seconds(recording: dict) -> float:
     """How long the recording is likely to take to read and transcribe: by Whisper here, or by Gemini (a
     fraction of that, YOUTUBE_SPEED)."""
+    fixed = getattr(recordings.platform(recording["platform"]), "LIKELY_SECONDS", None)
+    if fixed is not None:
+        # A platform whose transcript is read, not made (Zoom's captions): a few requests.
+        return fixed
     length = max((recording.get("seconds") or UNKNOWN_SECONDS) - (recording.get("video_start") or 0), 0)
     if recording.get("platform") in recordings.BACKUP:
         return length / YOUTUBE_SPEED
@@ -259,6 +267,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
         # Recordings of a board's meeting that couldn't be matched to one: none listed that day, or more than one.
         "unmatched": counts["unmatched"],
         "transcribed": done,
+        # The hours of meetings transcribed this run, by platform.
+        "hours": hours_by_platform(store, done),
         "waiting": waiting,
         # Matched, but their platform has no audio for them yet (still processing the upload).
         "not_ready": not_ready,
@@ -269,6 +279,16 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     }
     save_json(data_dir / "meetings" / recordings.STATUS_FILE, status)
     return status
+
+
+def hours_by_platform(store: dict, done: list[str]) -> dict[str, float]:
+    """The length of the recordings transcribed, in hours, by platform."""
+    out = {}
+    for name in done:
+        recording = store[name]
+        seconds = (recording.get("transcript") or {}).get("seconds") or recording.get("seconds") or 0
+        out[recording["platform"]] = out.get(recording["platform"], 0) + seconds
+    return {platform: round(seconds / 3600, 2) for platform, seconds in out.items()}
 
 
 def main() -> int:
@@ -285,6 +305,8 @@ def main() -> int:
     client = PoliteClient(config["site"]["user_agent"], delay=config["recordings"].get("request_delay", 2.0))
     status = run(config, client, args.data, hours=args.hours, find_only=args.find_only)
     print(json.dumps(status, indent=2))
+    for name, hours in status["hours"].items():
+        print(f"Transcribed {hours:g} hours of meetings from {name}.")
     for line in status["unmatched"]:
         print(f"::notice::Recording not matched to a meeting: {line}")
     for error in status["errors"]:
