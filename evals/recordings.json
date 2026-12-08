@@ -15,7 +15,7 @@
       "note": "Almost two hours. Four votes are in one paragraph, 0:32:26 to 0:40:00, where a part of the Gemini transcript ends; the consent agendas voted there aren't written down.",
       "decisions": [
         {"match": "Sanfilippo|Fisheries", "outcome": "approved", "vote": "9-0", "names": ["Sanfilippo"], "time": "0:32:26", "transcript": "recommend that the City Council appoint Angela Sanfilippo to the Fisheries Commission ... All those in favor? Aye. Opposed? Ayes have it, 9 to 0."},
-        {"match": "abutter|multi-?family|3\\.2\\.2|Planning (?:and|&) Development", "outcome": "referred", "vote": "9-0", "time": "0:32:26", "transcript": "I'd like to waive uh notice to abutters ... and vote to refer to P&D and planning board. ... Opposed? Ayes have it, 9 to 0."},
+        {"match": "abutter|multi-?family|3\\.2\\.2|Planning (?:and|&) Development|\\bP&D\\b|planning board", "outcome": "referred", "vote": "9-0", "time": "0:32:26", "transcript": "I'd like to waive uh notice to abutters ... and vote to refer to P&D and planning board. ... Opposed? Ayes have it, 9 to 0."},
         {"match": "Harbor ?Walk|Downtown Initiative|132,000", "outcome": "approved", "vote": "8-1", "amounts": [132000], "time": "1:01:05", "transcript": "All right. All those in favor? Aye. Opposed? Nay. Ayes have it 8 to 1."},
         {"match": "portrait|Senos", "outcome": "approved", "vote": "8-0", "time": "1:02:40", "transcript": "Ayes have it 8 to 0, 1 recused."},
         {"match": "RC.?40|lot area|Coastal Residential", "outcome": "withdrawn", "vote": "9-0", "time": "1:04:32", "transcript": "So I would move to withdraw without prejudice. ... Ayes have it 9 to 0."},
