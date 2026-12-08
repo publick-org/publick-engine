@@ -1280,17 +1280,6 @@ msgstr "Cómo responde la ciudad al 311"
 msgid "311 service requests"
 msgstr "Solicitudes de servicio 311"
 
-#: site/templates/agenda_list.html
-#, python-format
-msgid "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s item, voted on together"
-msgid_plural "<a class=\"term\" href=\"%(url)s\">Consent agenda</a>: %(count)s items, voted on together"
-msgstr[0] ""
-"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s punto, que se vota "
-"junto con los demás"
-msgstr[1] ""
-"<a class=\"term\" href=\"%(url)s\">Agenda de consentimiento</a>: %(count)s puntos, que se votan "
-"juntos"
-
 #. %(listing)s is where the city lists meetings, such as "city calendar"; %(title)s is the listing's
 #. own title.
 #: site/templates/meeting.html

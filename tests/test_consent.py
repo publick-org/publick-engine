@@ -83,5 +83,5 @@ def test_the_consent_agenda_in_one_line_on_the_page(tmp_path):
     assert vote.index("Routine grant 12<") < vote.index("Special permit for Day Court")
     # Three rows: no "Show more", though the group has fourteen items.
     assert "more-items" not in vote
-    # The term's glossary definition is linked where the town's glossary has it, or said in the opened row.
-    assert 'href="/meetings/glossary/#consent-agenda"' in summary or "in one motion" in vote
+    # No link inside the control that opens the row (a nested interactive control); the opened row says what one is.
+    assert "<a " not in summary and "in one motion" in vote
