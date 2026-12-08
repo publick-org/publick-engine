@@ -16,6 +16,10 @@ aren't saved. Newest meetings first, until a run has saved max_documents_per_run
 
 Meetings with no board are listed in the run's summary, not guessed at.
 
+An event whose documents cell links documents this reader finds none in (a layout it doesn't know)
+fails the step, with the events in the status's unread_documents, so a change to the page isn't
+passed over unseen.
+
 Usage:
     python -m pipeline.fetch_meetingdocs_meetings [--town somerville]
 """
@@ -35,7 +39,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import load_store, meetings_dir, merge, pdf_has_text, record_change, save_json, save_store, slugify, unique_slug
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, note_failed_source
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "meetingdocs_status.json"
@@ -185,6 +189,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "unrecognized": sorted(set(unrecognized)),
         "new_unrecognized": sorted(set(unrecognized) - set(reported)),
         "errors": errors,
+        # Events whose documents cell has links this reader found no document in: the page's layout has changed.
+        "unread_documents": sorted(e["id"] for e in events if e.get("unread_documents")),
     }
     save_json(status_path, status)
     return status
@@ -209,6 +215,12 @@ def main() -> int:
         print(f"::warning::No listed board for {name!r}")
     for error in status["errors"]:
         print(f"::warning::{error}")
+    if status["unread_documents"]:
+        # Its documents would be passed over unseen: the step fails, so the run and the alert say so.
+        note_failed_source("meetingdocs_meetings", config["meetingdocs_meetings"].get("source_name", ""))
+        print(f"::error::{len(status['unread_documents'])} events link documents this reader can't read "
+              f"(a changed layout?), such as {status['unread_documents'][0]}")
+        return 1
     return 0
 
 

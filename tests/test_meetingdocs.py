@@ -262,3 +262,67 @@ def test_site_says_where_the_meetings_come_from(somerville_site):
     assert "Minutes haven&#39;t been posted on the" in page or "Minutes haven't been posted on the" in page
     august = (somerville_site / "meetings" / "2026-08-31-school-committee" / "index.html").read_text()
     assert "cfMSuzjnEfM" in august
+
+
+# ---- The list layout (since November 2026) ----------------------------------------------------
+
+def listed() -> dict:
+    """The meetings of a page in the list layout (tests/fixtures/meetingdocs_list_page.html), by id."""
+    page = (FIXTURES / "meetingdocs_list_page.html").read_text()
+    return {m["id"]: m for m in meetingdocs.to_meetings(meetingdocs.parse_listing(page, PAGE), SETTINGS)[0]}
+
+
+def test_the_list_layout_gives_each_documents_label_type_and_posting():
+    page = (FIXTURES / "meetingdocs_list_page.html").read_text()
+    regular = next(e for e in meetingdocs.parse_listing(page, PAGE)
+                   if e["id"] == "2026-12-07-school-committee-regular-meeting")
+    amended = regular["documents"][0]
+    assert amended["label"] == "Amended Agenda- Regular School Committee Meeting 12-7-2026"
+    assert amended["type"] == "Agenda" and amended["posted"] == "2026-12-04T11:08"
+    assert amended["file"] == "Amended Regular SC Agenda 12-7-26.pdf"
+    assert amended["url"].startswith("https://s3.amazonaws.com/somervillema-live/")
+
+
+def test_the_list_layout_picks_the_newest_agenda_never_the_call_and_the_minutes_and_recording():
+    meetings = listed()
+    assert meetings["2026-12-07-school-committee-regular-meeting"]["agenda"]["label"].startswith("Amended Agenda-")
+    # Minutes posted two months after the meeting, under the clerk's own label.
+    october = meetings["2026-10-05-school-committee-regular-meeting"]
+    assert october["minutes"]["label"] == "Meeting Minutes" and october["minutes"]["posted"] == "2026-12-03T11:11"
+    assert october["agenda"]["label"].startswith("School Committee Agenda for the week of October")
+    assert meetings["2026-11-02-school-committee-regular-meeting"]["video"] == {"video_id": "sHAl2zXdP30"}
+    # The week's "Call and Agenda" is no meeting's agenda.
+    assert "agenda" not in meetings.get("2026-12-09-school-committee-executive-session", {})
+
+
+@pytest.mark.parametrize("label, url, kind", [
+    ("Meeting Minutes", "https://x.example/m.pdf", "Minutes"),
+    ("Minutes- Special Meeting of the Whole 8-10-26", "https://x.example/m.pdf", "Minutes"),
+    ("Regular Meeting Video Recording", "https://x.example/v", "Video Recording"),
+    ("Long Range Planning", "https://www.youtube.com/watch?v=sHAl2zXdP30", "Video Recording"),
+    ("Agenda", "https://x.example/a.pdf", "Agenda"),
+    ("Meeting Notice", "https://x.example/n.pdf", "Meeting Notice"),
+    ("Superintendent Remarks", "https://x.example/r.pdf", ""),
+])
+def test_a_documents_type_from_its_label(label, url, kind):
+    assert meetingdocs.document_type(label, url) == kind
+
+
+def test_links_in_a_layout_this_reader_doesnt_know_are_reported():
+    # Neither fixture's layout leaves a cell's links unread.
+    for page in [*pages(), (FIXTURES / "meetingdocs_list_page.html").read_text()]:
+        assert not any(e.get("unread_documents") for e in meetingdocs.parse_listing(page, PAGE))
+    row = ('<tbody><tr><td class="views-field-field-event-date">Mon, 12/07/2026 - 7:00pm</td>'
+           '<td class="views-field views-field-title"><a href="/events/2026/12/07/x">School Committee Regular Meeting</a></td>'
+           '<td class="views-field views-field-field-event-documents"><div class="new-layout">'
+           '<a href="https://x.example/a.pdf">Agenda</a></div></td></tr></tbody>')
+    assert meetingdocs.parse_listing(row, PAGE)[0]["unread_documents"] is True
+
+
+def test_a_run_lists_the_events_it_couldnt_read(config, tmp_path):
+    row = ('<tbody><tr><td class="views-field-field-event-date">Mon, 10/19/2026 - 7:00pm</td>'
+           '<td class="views-field views-field-title"><a href="/events/2026/10/19/x">School Committee Regular Meeting</a></td>'
+           '<td class="views-field views-field-field-event-documents"><div class="new-layout">'
+           '<a href="https://x.example/a.pdf">Agenda</a></div></td></tr></tbody>')
+    status = fetch_meetingdocs_meetings.run(config, FakeCity([row]), tmp_path, now=NOW)
+    assert status["unread_documents"] == ["2026-10-19-x"]
