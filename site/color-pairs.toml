@@ -1,0 +1,254 @@
+# Every pairing of colors the pages use where one is a town's own color ([site.colors]: --primary,
+# --primary-dark, --primary-soft, --accent, --network): text on a background, or a border or bar against it.
+# pipeline/contrast.py checks each pair for every town, at 4.5:1 for "text" and 3:1 for "large"
+# (large text: 24px, or 18.66px bold) and "graphic" (borders, bars, other parts of a control).
+#
+# A change to site/static/css/site.css, a template, or a page that puts a town's color on a
+# background adds its pair here (or its selector to a pair already here). Colors are the
+# stylesheet's custom properties (its :root, then the town's [site.colors], then the shades made from
+# them, such as --accent-text: pipeline/contrast.py shades()), or a hex color.
+# "where" lists, one to a line, the selectors of the rules in site.css that use the pair, exactly as
+# written there, or a template that sets the colors in its own markup (site/templates/...). The tests
+# check that every rule in site.css that uses a town's color, and every template that does, is listed
+# under a pair with that color, and that everything listed is still there.
+
+# The network's name in the masthead.
+[[pair]]
+text = "--network"
+on = "--bg"
+kind = "text"
+where = [
+  ".brand span",
+]
+
+# Text in the town's accent: the menu's current page, the tabs, flags, day headings, notices.
+[[pair]]
+text = "--accent"
+on = "--bg"
+kind = "text"
+where = [
+  ".nav-list a[aria-current]",
+  ".tabs a[aria-current]",
+  ".flag",
+  ".meeting-meta .flag",
+  ".day-heading",
+  ".meeting-day",
+  ".notice h3",
+]
+
+# Links, and controls drawn in the town's color.
+[[pair]]
+text = "--primary"
+on = "--bg"
+kind = "text"
+where = [
+  "a",
+  ".skip-link",
+  ".language-switch",
+  ".nav-list a:hover",
+  ".tabs a:hover",
+  ".report-link",
+  ".button",
+  ".search-try a",
+  ".search-filters button",
+  ".search-upcoming",
+  ".meeting-link:hover",
+  "button.fold-more",
+  ".vote-order label",
+  "details.all-votes > summary",
+  ".topic-filter button",
+  ".share-button",
+  "details.expand > summary",
+  ".map .leaflet-popup-content a",
+  ".map .leaflet-control-attribution a",
+]
+
+# Links on the light gray panels: the footer, a page's contents, a callout (and its rule).
+[[pair]]
+text = "--primary"
+on = "--soft"
+kind = "text"
+where = [
+  ".site-footer",
+  ".toc",
+  ".callout",
+]
+
+# Links and controls on the town's light tint: a hovered button, a note's number, a ward or address answer.
+[[pair]]
+text = "--primary"
+on = "--primary-soft"
+kind = "text"
+where = [
+  ".button:hover",
+  ".search-try a:hover",
+  ".note-ref",
+  ".ward-result:not(:empty)",
+  ".address-result:not(:empty)",
+]
+
+# Headings and names in the town's dark color.
+[[pair]]
+text = "--primary-dark"
+on = "--bg"
+kind = "text"
+where = [
+  "h1, h2, h3",
+  ".brand",
+  ".line-form label",
+  ".stat-value",
+  ".meeting-link",
+  ".month-fold .month-name",
+  ".decision-meeting h3 a",
+  ".board-list a",
+  "dl.defs dt",
+  ".follow-sentence",
+]
+
+# The town's name in the footer.
+[[pair]]
+text = "--primary-dark"
+on = "--soft"
+kind = "text"
+where = [
+  ".footer-brand",
+]
+
+# Body text on the town's light tint (and the map's ground, under its labels before the tiles load).
+[[pair]]
+text = "--ink"
+on = "--primary-soft"
+kind = "text"
+where = [
+  ".search-decision",
+  ".map",
+]
+
+# White on a filled button, and on its hover.
+[[pair]]
+text = "#ffffff"
+on = "--primary"
+kind = "text"
+where = [
+  ".button-primary",
+  '.search-filters button[aria-pressed="true"]',
+]
+
+[[pair]]
+text = "#ffffff"
+on = "--primary-dark"
+kind = "text"
+where = [
+  ".button-primary:hover",
+]
+
+# Borders, rules, bars, and outlines against the page.
+[[pair]]
+text = "--accent"
+on = "--bg"
+kind = "graphic"
+where = [
+  ".notice",
+  ".columns .col.noted",
+]
+
+[[pair]]
+text = "--primary"
+on = "--bg"
+kind = "graphic"
+where = [
+  ".search-answer",
+  ".search-filters button + button",
+  ".columns .col",
+  ".columns .col.recent",
+  ".hbar .bar",
+  ".ward-list > li.is-selected",
+  "dl.glossary dt:target",
+]
+
+[[pair]]
+text = "--primary-dark"
+on = "--bg"
+kind = "graphic"
+where = [
+  ".site-nav",
+  ".stats",
+  ".data-table thead th",
+]
+
+# The weekly digest's email (site/templates/digest_email.html) sets its colors in its markup: the same
+# town colors on white as the site's pairs above, and its top story on a light gray panel.
+[[pair]]
+text = "--network"
+on = "--bg"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "--accent"
+on = "--bg"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "--primary"
+on = "--bg"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "--primary-dark"
+on = "--bg"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "#ffffff"
+on = "--primary"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+# The top story's label on the panel, in the town's accent darkened as far as it needs
+# (pipeline/contrast.py shades()), and the panel's rule in the accent itself.
+[[pair]]
+text = "--accent-text"
+on = "#f3f5f7"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "--accent"
+on = "#f3f5f7"
+kind = "graphic"
+where = [
+  "site/templates/digest_email.html",
+]
+
+# The top story's link, and its headline (21px bold: large text).
+[[pair]]
+text = "--primary"
+on = "#f3f5f7"
+kind = "text"
+where = [
+  "site/templates/digest_email.html",
+]
+
+[[pair]]
+text = "--primary-dark"
+on = "#f3f5f7"
+kind = "large"
+where = [
+  "site/templates/digest_email.html",
+]

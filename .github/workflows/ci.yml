@@ -52,3 +52,20 @@ jobs:
 
       - name: Test Worker
         run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js
+
+      # Every town's colors in the Publick network (its towns' configs and shared defaults, nothing else) against
+      # each pair in site/color-pairs.toml, so a pairing a change adds is checked against every town, not only
+      # the fixtures' (pipeline/contrast.py).
+      - name: Check out the network's town configs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: publick-org/publick.org
+          path: .network
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /towns/*/config/
+            /defaults/
+
+      - name: Town colors
+        run: python -m pipeline.contrast .network
