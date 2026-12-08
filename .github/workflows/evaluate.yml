@@ -14,14 +14,20 @@
 #     run on each of DIGEST_MODELS and compared side by side, which fails
 #     when too few of a model's answers would be used or too few of its
 #     picks are good;
+#   - the summary prompts or the fact check, again, or how a recording's
+#     transcript is read (pipeline/transcribe.py) or its decisions' times
+#     checked (pipeline/moments.py): the recording set (evals/recordings.json,
+#     pipeline/evaluate_recordings.py), which fails when a decision's wrong
+#     outcome would be shown, and reports the times the check keeps;
 #   - the translator (pipeline/translate.py, pipeline/glossary.py): the
 #     translation set (evals/translations.json,
 #     pipeline/evaluate_translations.py), which fails when a threshold is
 #     missed;
 #   - a set or its runner: that set;
 #   - the pinned requirements (requirements.txt), above all the anthropic
-#     SDK that every set calls the model through: every set. Of them only a
-#     change to the SDK's pin is held for a label (evaluate-label.yml).
+#     SDK that every set calls the model through, or this workflow, which
+#     names the models and runs the sets: every set. Of them only a change
+#     to the SDK's pin is held for a label (evaluate-label.yml).
 # Each with the models the network runs (its defaults/network.toml
 # [summaries]): MODEL and EFFORT for summaries and translation drafts, and
 # REVIEW_MODEL and REVIEW_EFFORT for the review of each translation; and
@@ -48,13 +54,18 @@ on:
       - pipeline/evaluate.py
       - pipeline/evaluate_translations.py
       - pipeline/evaluate_agendas.py
+      - pipeline/evaluate_recordings.py
+      - pipeline/transcribe.py
+      - pipeline/moments.py
       - pipeline/digest_subject.py
       - pipeline/evaluate_digest.py
       - evals/minutes.json
       - evals/agendas.json
+      - evals/recordings.json
       - evals/translations.json
       - evals/digest_subjects.json
       - requirements.txt
+      - .github/workflows/evaluate.yml
 
 permissions:
   contents: read
@@ -104,10 +115,11 @@ jobs:
           sets=""
           if grep -qxE 'pipeline/(summarize|factcheck|evaluate)\.py|evals/minutes\.json' <<< "$changed"; then sets="minutes"; fi
           if grep -qxE 'pipeline/(summarize|factcheck|evaluate|evaluate_agendas)\.py|evals/agendas\.json' <<< "$changed"; then sets="$sets agendas"; fi
+          if grep -qxE 'pipeline/(summarize|factcheck|evaluate|evaluate_recordings|transcribe|moments)\.py|evals/recordings\.json' <<< "$changed"; then sets="$sets recordings"; fi
           if grep -qxE 'pipeline/(translate|glossary|evaluate_translations)\.py|evals/translations\.json' <<< "$changed"; then sets="$sets translations"; fi
           if grep -qxE 'pipeline/(digest_subject|evaluate_digest)\.py|evals/digest_subjects\.json' <<< "$changed"; then sets="$sets digest"; fi
-          # The requirements are under every set: all of them, each once.
-          if grep -qx 'requirements\.txt' <<< "$changed"; then sets="minutes agendas translations digest"; fi
+          # The requirements, and this workflow, are under every set: all of them, each once.
+          if grep -qxE 'requirements\.txt|\.github/workflows/evaluate\.yml' <<< "$changed"; then sets="minutes agendas recordings translations digest"; fi
           echo "Sets to run: ${sets:-none}"
           echo "sets=$sets" >> "$GITHUB_OUTPUT"
 
@@ -133,6 +145,7 @@ jobs:
             case "$set" in
               minutes) args=(--model "$MODEL" --effort "$EFFORT") ;;
               agendas) args=(--set agendas --model "$MODEL" --effort "$EFFORT") ;;
+              recordings) args=(--set recordings --model "$MODEL" --effort "$EFFORT") ;;
               digest) args=(--set digest --models "$DIGEST_MODELS") ;;
               translations) args=(--set translations --model "$MODEL" --effort "$EFFORT"
                                   --review-model "$REVIEW_MODEL" --review-effort "$REVIEW_EFFORT") ;;

@@ -69,6 +69,9 @@ pipeline/                   Python package
                             A recording's vote counts are read as a chair says them ("seven in the affirmative, none in the negative")
   evaluate.py               The minutes prompt run against the real model on minutes checked by hand (evals/minutes.json), with the
                             checks, before a prompt change ships: `ANTHROPIC_API_KEY=... python -m pipeline.evaluate`
+  evaluate_recordings.py    The recording prompt run the same way on recorded meetings from towns in six states, their
+                            decisions checked by hand against the transcripts (evals/recordings.json), with the time of each
+                            vote once the prompt asks for it: `python -m pipeline.evaluate --set recordings`
   evaluate_translations.py  The translation prompt run the same way on summaries from towns in six states (evals/translations.json),
                             each with its town's glossary, scored on the glossary's gold terms and failing under the set's
                             thresholds: `python -m pipeline.evaluate --set translations`
@@ -161,6 +164,7 @@ tests/fixtures/town/        The tests' town: Gloucester's config, ward file, and
 site_checks/                Checks for one town's built site, run by the town workflow before deploying
 starter/                    A new town's repository, ready to copy: a config to fill in, and the workflow that publishes it
 evals/minutes.json          Minutes checked by hand, decision by decision, for pipeline/evaluate.py
+evals/recordings.json       Recordings' transcripts checked by hand, each decision with its vote's time, for pipeline/evaluate_recordings.py
 evals/factcheck/            Real summaries with their PDFs' page text, and what the fact check made of each, for pipeline/evaluate_factcheck.py
 worker/                     The Cloudflare Workers: index.js serves every site published with deploy.py, by hostname
                             (the logic in sites.js); scheduler-index.js starts a network's daily runs, the engine's
@@ -174,9 +178,9 @@ worker/                     The Cloudflare Workers: index.js serves every site p
 .github/workflows/town.yml  The daily update, build, check, and deploy that town repositories call
 .github/workflows/ci.yml    The engine's lint (ruff, ruff.toml) and tests, on pushes to main and every pull request
 .github/workflows/release.yml   The daily release (see stand-alone.md, Versions)
-.github/workflows/evaluate.yml  The minutes and translation sets against the model, on a pull request labeled `evaluate`
-                                that changes a summary prompt, the fact check, the translator, or the pinned requirements
-                                (requirements.txt, which runs every set; never on any other)
+.github/workflows/evaluate.yml  The evaluation sets against the model, on a pull request labeled `evaluate` that changes
+                                a summary prompt, the fact check, a recording's transcript or its times, the translator, a set,
+                                the pinned requirements or this workflow (which run every set; never on any other)
 .github/workflows/evaluate-label.yml  Fails a pull request that changes those files (of requirements.txt, only the anthropic
                                       SDK's pin) until it's labeled `evaluate` or `no evaluate`
 .github/scripts/commit-data.sh  Commits a run's data, retrying against other runs' pushes

@@ -37,19 +37,22 @@ SCRIPT = block(LABEL, "run")
 
 EVALUATE = text("evaluate.yml")
 # The pinned requirements: evaluated when a pull request is labeled for it, but held for a label only when the SDK's
-# pin changes (SDK_PIN), not by the file's name.
-UNLABELED = {"requirements.txt"}
+# pin changes (SDK_PIN), not by the file's name; and the Evaluate workflow itself.
+UNLABELED = {"requirements.txt", ".github/workflows/evaluate.yml"}
+# Named before it's in the repository: pipeline/moments.py, which checks a recording's decisions' times, which the
+# recording set reports once it's there.
+NOT_YET = {"pipeline/moments.py"}
 REQUIREMENTS = "anthropic==1.11.0\nboto3==1.44.6\n"
 
 
 def test_the_label_check_names_the_files_evaluate_runs_for():
     paths = {line[2:] for line in block(EVALUATE, "paths").splitlines()}
-    assert len(paths) == 14 and all(re.fullmatch(r"[a-z_/.]+", p) for p in paths), paths
+    assert len(paths) == 19 and all(re.fullmatch(r"[a-z_/.]+", p) for p in paths), paths
     files = {p.relative_to(ROOT).as_posix() for folder in ("pipeline", "evals") for p in (ROOT / folder).rglob("*") if p.is_file()}
-    files |= {p.name for p in ROOT.glob("requirements*.txt")}
-    assert paths <= files, "evaluate.yml names a file that isn't there"
+    files |= {p.name for p in ROOT.glob("requirements*.txt")} | {".github/workflows/evaluate.yml"}
+    assert paths <= files | NOT_YET, "evaluate.yml names a file that isn't there"
     assert UNLABELED <= paths
-    assert {f for f in files if re.search(EVALUATED, f)} == paths - UNLABELED
+    assert {f for f in files | NOT_YET if re.search(EVALUATED, f)} == paths - UNLABELED
 
 
 def test_the_label_check_runs_again_when_a_label_is_added_or_taken_off():
@@ -78,9 +81,10 @@ def pull_request(tmp_path):
                                "-c", "core.hooksPath=/dev/null", *args], cwd=tmp_path, check=True, capture_output=True,
                               text=True).stdout.strip()
     git("init", "-q")
-    for name in ("pipeline/summarize.py", "pipeline/dates.py", "pipeline/translate.py", "evals/minutes.json", "README.md",
-                 "requirements.txt"):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
+    for name in ("pipeline/summarize.py", "pipeline/dates.py", "pipeline/translate.py", "pipeline/transcribe.py",
+                 "pipeline/moments.py", "pipeline/evaluate_recordings.py", "evals/minutes.json", "evals/recordings.json",
+                 ".github/workflows/evaluate.yml", "README.md", "requirements.txt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(REQUIREMENTS if name == "requirements.txt" else "1\n")
     git("add", "."), git("commit", "-qm", "Base")
     base = git("rev-parse", "HEAD")
@@ -122,6 +126,10 @@ def pull_request(tmp_path):
     ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "evaluate", True),
     ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "no evaluate", True),
     (["requirements.txt", "pipeline/summarize.py"], "", False),
+    # The recording set and what it runs for; not the Evaluate workflow, whose change is in its own diff.
+    (["pipeline/transcribe.py"], "", False),
+    (["evals/recordings.json"], "", False),
+    ([".github/workflows/evaluate.yml"], "", True),
 ])
 def test_the_label_check_asks_for_a_label_only_when_the_evaluated_files_change(pull_request, changed, labels, passes):
     result = pull_request(changed, labels)
@@ -142,13 +150,19 @@ def test_evaluate_on_a_pull_request_from_a_fork_doesn_t_pass(pull_request):
 
 
 @pytest.mark.parametrize("changed, sets", [
-    (["pipeline/summarize.py"], "minutes agendas"),
+    (["pipeline/summarize.py"], "minutes agendas recordings"),
     (["pipeline/translate.py"], "translations"),
     (["pipeline/dates.py"], ""),
-    # The SDK and the other pinned requirements are under every set.
-    (["requirements.txt"], "minutes agendas translations digest"),
-    ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "minutes agendas translations digest"),
-    (["requirements.txt", "pipeline/summarize.py"], "minutes agendas translations digest"),
+    # A recording's transcript, its decisions' times, and the set itself: the recording set alone.
+    (["pipeline/transcribe.py"], "recordings"),
+    (["pipeline/moments.py", "evals/recordings.json"], "recordings"),
+    (["pipeline/evaluate_recordings.py"], "recordings"),
+    (["evals/minutes.json"], "minutes"),
+    # The SDK and the other pinned requirements, and the workflow that runs the sets, are under every set.
+    (["requirements.txt"], "minutes agendas recordings translations digest"),
+    ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "minutes agendas recordings translations digest"),
+    (["requirements.txt", "pipeline/summarize.py"], "minutes agendas recordings translations digest"),
+    ([".github/workflows/evaluate.yml"], "minutes agendas recordings translations digest"),
 ])
 def test_evaluate_runs_every_set_when_the_requirements_change(pull_request, changed, sets):
     result = pull_request(changed, script=block(EVALUATE, "run"))
