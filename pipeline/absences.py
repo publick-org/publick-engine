@@ -198,7 +198,7 @@ CALENDAR_FILE = "meetings/status.json"
 
 
 # The status file of each meeting source with a reader of its own, and the `source` its meetings carry.
-SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.SOURCES}
+SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.READERS}
 
 
 def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None) -> list[dict]:
