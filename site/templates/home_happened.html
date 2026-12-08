@@ -5,6 +5,7 @@
    without minutes or recordings (a calendar only) has no section; the note and the line say only what the town has. #}
 {% set happened = meetings.happened %}
 {% from "macros.html" import unchecked_note %}
+{% from "also_at.html" import also_at %}
 {% set recorded = config.recordings is defined and config.recordings %}
 {% set documents = meeting_links.documents %}
 {# A town with neither minutes nor recordings (a calendar only) has nothing to say here. #}
@@ -22,6 +23,7 @@
     <div class="meeting-main">
       <a class="meeting-link" href="{{ m.url }}">{% if not m.get("same_day") %}{{ m.body }}{% else %}{{ m.title }}{% if m.get("day_part") %} ({{ m.day_part }}){% endif %}{% endif %}</a>
       <p class="meeting-preview meeting-preview-full">{{ m.preview_line }}</p>
+      {% if m.get("also_at") %}{{ also_at(m.also_at) }}{% endif %}
       {% set meta = [] %}
       {# Only where the board's minutes are collected (absences.minutes_gap): none posted or linked yet, or posted and
          not yet summarized (a file that turned out not to be minutes says neither). #}

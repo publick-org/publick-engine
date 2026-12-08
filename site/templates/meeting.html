@@ -362,7 +362,7 @@
 {% endif %}
 {% if ms.get("is_minutes") == false %}
 {% elif ms.decisions %}
-{{ decision_groups(m.minutes_doc, ms.decisions, ms.get("english"), gloss, "minutes-votes") }}
+{{ decision_groups(m.minutes_doc, ms.decisions, ms.get("english"), gloss, "minutes-votes", also=true) }}
 {% elif not ms.get("not_shown") and not m.roll_calls %}
 <p>{{ _("The minutes do not record any votes or decisions.") }}</p>
 {% endif %}

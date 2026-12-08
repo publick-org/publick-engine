@@ -331,6 +331,8 @@ main .meeting-list > li { max-width: none; margin: 0; }
 .also-met { margin: 0.75rem 0 0; }
 .meeting-list ~ .also-met { margin: 0; padding: 0.9rem 0 0; border-top: 1px solid var(--line); }
 .meeting-meta { display: block; margin-top: 0.3rem; color: var(--muted); font-size: 0.875rem; }
+/* Where a decision's item was taken up at other meetings too (also_at.html): one quiet line under it. */
+.also-at { display: block; margin-top: 0.2rem; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 .meeting-meta .flag { color: var(--accent); }
 /* The home page's list isn't grouped by day: each meeting's day sits above its time. */
 .meeting-day { display: block; color: var(--accent); font-size: 0.8rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.3; }
