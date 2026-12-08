@@ -150,7 +150,8 @@ def shown(config: dict) -> bool:
 def page(pages) -> None:
     """Render the page for one language (build_site.LanguagePages)."""
     threshold, counted = amount_threshold(pages.meetings["all"], pages.today)
-    pages.render(TEMPLATE, URL, lastmod=pages.today.isoformat(),
+    # Changed when a meeting's page does, as the lists of meetings are (build_site.MEETING_LISTS).
+    pages.render(TEMPLATE, URL, lastmod=max(pages.changed.values(), default=None),
                  reporters={**week(pages.meetings, pages.today, threshold), "threshold": threshold,
                             "threshold_text": None if threshold is None else f"${threshold:,.0f}" if threshold == int(threshold)
                             else f"${threshold:,.2f}",

@@ -15,8 +15,8 @@
 <p class="lede">{{ _("What's on this week's agendas that may be worth a story, and how to use what this site publishes.") }}</p>
 
 <h2 id="this-week">{{ _("Worth a look this week") }}</h2>
-{# Translators: %(start)s and %(end)s are dates, such as "December 8, 2026". #}
-<p>{% trans start=r.start | date, end=r.end | date %}Agenda items for meetings from {{ start }} to {{ end }}, picked by the rules below from each agenda's summary. Each links its meeting's page and the city's agenda.{% endtrans %}</p>
+{# No dates here: the page stays the same from one day to the next while no meeting enters or leaves the week. #}
+<p>{{ _("Agenda items for the meetings of today and the next six days, picked by the rules below from each agenda's summary. Each links its meeting's page and the city's agenda.") }}</p>
 {% if r.picked %}
 {% for p in r.picked %}{% set m = p.meeting %}
 <h3><a href="{{ m.url }}">{{ m.body if not m.get("same_day") else m.title }}</a></h3>

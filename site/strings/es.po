@@ -2194,15 +2194,14 @@ msgstr "Agenda y actas"
 msgid "Agenda items"
 msgstr "Puntos de la agenda"
 
-#. %(start)s and %(end)s are dates, such as "December 8, 2026".
 #: site/templates/reporters.html
-#, python-format
 msgid ""
-"Agenda items for meetings from %(start)s to %(end)s, picked by the rules below from each agenda's"
-" summary. Each links its meeting's page and the city's agenda."
+"Agenda items for the meetings of today and the next six days, picked by the rules below from each"
+" agenda's summary. Each links its meeting's page and the city's agenda."
 msgstr ""
-"Puntos de las agendas de las reuniones del %(start)s al %(end)s, escogidos del resumen de cada "
-"agenda con las reglas de abajo. Cada uno enlaza la página de su reunión y la agenda de la ciudad."
+"Puntos de las agendas de las reuniones de hoy y de los próximos seis días, escogidos del resumen "
+"de cada agenda con las reglas de abajo. Cada uno enlaza la página de su reunión y la agenda de la"
+" ciudad."
 
 #. %(name)s is where the city keeps older documents, such as "city's Archive Center".
 #: site/templates/meeting.html
