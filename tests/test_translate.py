@@ -3,6 +3,7 @@ with a stand-in model client (no API calls)."""
 
 import json
 import shutil
+from datetime import timedelta
 
 import pytest
 
@@ -1132,12 +1133,16 @@ def test_a_translation_that_stops_early_twice_isnt_sent_a_third_time(tmp_path):
     assert translation_calls(third) == []
     documents = {doc["sha256"]: (kind, record) for kind, _, doc, record in summarize.summarized_documents(tmp_path)}
     assert all(translate.failed(tmp_path, "es", sha, record, kind) for sha, (kind, record) in documents.items())
-    # A new glossary is a new translation, with tries of its own; one saved clears its tries.
+    # A new glossary is a new translation, with tries of its own, spread over GLOSSARY_RETRY_DAYS days, a day each
+    # (translate.waits_for_glossary()); one saved clears its tries.
     config["terms"] = {"abatement": {"en": {"definition": "A reduction of a tax."},
                                      "es": {"term": "reducción", "definition": "Una reducción de un impuesto."}}}
-    fourth = FakeAnthropic()
-    summarize.run(config, fourth, tmp_path, limit=50, now=FETCHED_AT)
-    assert len(summary_translation_calls(fourth)) == 16 and len(translations(tmp_path)) == 16
+    sent = []
+    for day in range(translate.GLOSSARY_RETRY_DAYS):
+        later = FakeAnthropic()
+        summarize.run(config, later, tmp_path, limit=50, now=FETCHED_AT + timedelta(days=day))
+        sent.append(len(summary_translation_calls(later)))
+    assert sum(sent) == 16 and max(sent) < 16 and len(translations(tmp_path)) == 16
     assert not (tmp_path / translate.FAILED_TRIES).exists()
 
 
@@ -1172,3 +1177,34 @@ def test_a_translation_that_cant_be_read_counts_as_a_try(tmp_path, monkeypatch):
     # The English changing is a new translation too.
     assert not translate.done(tmp_path, "es", sha, {**english, "headline": "Another."}, kind,
                               translate.glossary.entries(config))
+
+
+def test_translations_failed_for_good_are_tried_with_a_new_glossary_over_several_days(tmp_path):
+    """A glossary change gives every translation that failed for good its tries again: each on a day of its own
+    out of GLOSSARY_RETRY_DAYS, the same day however often the runs ask, so a network's runs don't send them all
+    at once. Without a per-town list: the day comes from the document and the glossary."""
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(review_problems=[{"id": "headline", "problem": "a wrong word"}]), tmp_path,
+                  limit=50, now=FETCHED_AT)
+    summarize.run(config, FakeAnthropic(review_problems=[{"id": "headline", "problem": "a wrong word"}]), tmp_path,
+                  limit=50, now=FETCHED_AT)
+    assert all(r["attempts"] == translate.ATTEMPTS and r["review"] != "ok" for r in translations(tmp_path).values())
+    config["terms"] = {"abatement": {"en": {"definition": "A reduction of a tax."},
+                                     "es": {"term": "reducción", "definition": "Una reducción de un impuesto."}}}
+    key = translate.glossary_key(translate.glossary.entries(config), "es")
+    days = {}
+    for day in range(translate.GLOSSARY_RETRY_DAYS):
+        now = FETCHED_AT + timedelta(days=day)
+        client = FakeAnthropic()
+        summarize.run(config, client, tmp_path, limit=50, now=now)
+        # A second run the same day sends nothing more.
+        again = FakeAnthropic()
+        summarize.run(config, again, tmp_path, limit=50, now=now)
+        assert summary_translation_calls(again) == []
+        for sha, record in translations(tmp_path).items():
+            if record["glossary"] == key and sha not in days:
+                days[sha] = now.date().toordinal() % translate.GLOSSARY_RETRY_DAYS
+                assert days[sha] == translate.retry_day(sha, key)
+    # Every one tried, each on its day, and not all on one.
+    assert len(days) == len(translations(tmp_path)) and len(set(days.values())) > 1
+    assert all(r["review"] == "ok" for r in translations(tmp_path).values())
