@@ -1,0 +1,45 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "accessLevel": "",
+  "fileStartTime": 1792533955000,
+  "expiredTime": 4862000,
+  "viewMp4Url": "https://ssrweb.zoom.us/replay04/2026/10/20/4D90DE59-05E8-4B72-AA1F-92E7633D20D8/GMT20261020-220555_Recording_640x360.mp4?REDACTED",
+  "mp4Url": "https://ssrweb.zoom.us/replay04/2026/10/20/4D90DE59-05E8-4B72-AA1F-92E7633D20D8/GMT20261020-220555_Recording_640x360.mp4?REDACTED",
+  "duration": 2431,
+  "ccUrl": "/rec/play/vtt?type=cc&fid=REDACTED&action=play",
+  "chapterUrl": "/nws/recording/1.0/play/vtt?fid=REDACTED&action=play",
+  "transcribing": false,
+  "disableDownload": true,
+  "hasTranscript": false,
+  "showCcDropDown": false,
+  "meet": {
+   "topic": "Select Board Meeting",
+   "onZoom": false,
+   "byokKms": false,
+   "zoomKms": false,
+   "movingRegion": false,
+   "meetingStartTimeStr": "Oct 20, 2026 05:34 PM"
+  },
+  "recording": {
+   "displayFileName": "Shared screen with speaker view",
+   "fileSizeInMB": "126 MB",
+   "highlightFile": false,
+   "uploadVideo": false,
+   "audioSeparateFile": false,
+   "videoFile": true,
+   "aslFile": false
+  },
+  "vttRanges": {
+   "share": [
+    {
+     "startTime": "00:00:00.000",
+     "endTime": "00:40:31.240",
+     "text": "Recording Started\n\n"
+    }
+   ]
+  }
+ }
+}
