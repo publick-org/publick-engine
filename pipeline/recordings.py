@@ -73,7 +73,8 @@ STATUS_FILE = "recordings_status.json"
 # - media(client, source, recording): where its audio is read from ({"url", "headers"}), or None if
 #   the platform has none for it yet;
 # - and, for a platform whose recordings can't be downloaded, transcript(client, source, recording): the
-#   transcript made some other way, and how, or None while it can't be made yet (pipeline/youtube.py).
+#   transcript made some other way, and how, or None while it can't be made yet (pipeline/youtube.py), or
+#   read (pipeline/zoom.py, from captions); such a module may set LIKELY_SECONDS, the time one takes.
 PLATFORMS = {
     "telvue": "pipeline.telvue",
     "cablecast": "pipeline.cablecast",
@@ -81,6 +82,7 @@ PLATFORMS = {
     "civicclerk": "pipeline.civicclerk_media",
     "internet_archive": "pipeline.internet_archive",
     "youtube": "pipeline.youtube",
+    "zoom": "pipeline.zoom",
 }
 # Platforms read only for a meeting the others don't have: YouTube, whose videos Gemini transcribes
 # (pipeline/youtube.py), is the backup to the town's or its station's own.

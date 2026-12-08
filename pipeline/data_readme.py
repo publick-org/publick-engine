@@ -130,7 +130,8 @@ STATE_SOURCES = {
 
 # Recording platforms ([[recordings.sources]] platform), as their names are written.
 PLATFORM_NAMES = {"telvue": "TelVue", "cablecast": "Cablecast", "castus": "Castus", "civicclerk": "CivicClerk",
-                  "internet_archive": "the Internet Archive", "youtube": "YouTube"}
+                  "internet_archive": "the Internet Archive", "youtube": "YouTube",
+                  "zoom": "Zoom"}
 AREAS = {"wards": "Ward", "precincts": "Voting precinct", "districts": "District"}
 
 
