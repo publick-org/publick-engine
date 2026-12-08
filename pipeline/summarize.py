@@ -1295,6 +1295,8 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
             {"custom_id": f"tr-{i}", "type": request["type"], "lang": lang, "kind": kind, "older": doc["sha256"] in older,
              "source_hash": translate.source_hash(record, kind), "model": request["model"], "prices": request["prices"],
              **({"tries_as": request["tries_as"]} if "tries_as" in request else {}),
+             # The entries its translation keeps from before, which it doesn't ask for (translate.kept_entries()).
+             **({"keep": request["keep"]} if "keep" in request else {}),
              "meeting": {k: meeting[k] for k in ("title", "date", "body") if k in meeting},
              "doc": {k: doc[k] for k in ("id", "sha256") if k in doc}}
             for i, (kind, meeting, doc, record, lang, request) in enumerate(translations)],
