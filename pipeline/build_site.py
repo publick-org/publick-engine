@@ -2040,6 +2040,8 @@ def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | N
             missing[lang] = {"config": sorted(tr.missing), "data": sorted(tr.missing_data), "drafted": sorted(tr.drafted)}
     write_support_files(out_dir, config["site"], f"https://{config['site']['domain']}", urls, redirects,
                         preview=bool(preview))
+    if not preview:
+        write_llms_txt(out_dir, config, langs)
     # The site's search, from every language's pages and decisions (pipeline/search_index.py).
     site_search.write(out_dir, search_records)
     return urls
@@ -3221,6 +3223,65 @@ def write_support_files(out_dir: Path, site: dict, base_url: str, urls: dict[str
     )
     (out_dir / REDIRECTS_FILE).write_text(json.dumps(redirects or {}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
+
+# /llms.txt's links, each listed only where the build wrote it: (path, title, what it holds).
+def llms_entries(config: dict) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    """The pages and the data files /llms.txt may list, described as this town's config makes them: a town with
+    no meetings, only a meeting calendar (no agendas or minutes), or no summaries is described as it is."""
+    meetings = "meetings" in config
+    documents = meetings and meeting_links(config)["documents"]
+    summaries = documents and bool(config.get("summaries"))
+    held = "agendas, minutes and summaries" if summaries else "agendas and minutes" if documents else ""
+    pages = [
+        ("/meetings/", "Meetings", "every board's meetings, upcoming and past" + (f", with their {held}" if held else "")),
+        ("/about/", "About", "how the site works and its sources" + (", how its AI summaries are made" if summaries else "")
+         + ", and how to ask for a correction"),
+        (DATA_PAGE, "Data", "the site's downloads and what's in them"),
+    ]
+    files = [
+        ("/data/meetings.json", "Meetings as JSON", "every meeting with its board and date"
+         + (", its documents" if documents else "") + (", summary and decisions" if summaries else "")
+         + " (format and fields on the Data page)"),
+        ("/meetings/calendar.ics", "Calendar", "the meetings, as iCalendar"),
+    ]
+    if documents:
+        files.append(("/feed.xml", "Feed", "new agendas and minutes as they're posted, as RSS"))
+    if summaries:
+        files.insert(1, ("/meetings/data/decisions.csv", "Decisions as CSV",
+                         "one row per decision, with its meeting and where it was read"))
+    return pages, files
+
+
+def llms_path(path: str) -> str:
+    """The file a site path is served from: a folder's index.html."""
+    return f"{path.strip('/')}/index.html".lstrip("/") if path.endswith("/") else path.lstrip("/")
+
+
+def write_llms_txt(out_dir: Path, config: dict, langs: list[str]) -> None:
+    """/llms.txt (llmstxt.org): the site in a few lines, for a language model or an agent reading it, with links to
+    the pages and data files this build wrote. Nothing in it changes from day to day, so it's uploaded once."""
+    site, town = config["site"], config["town"]
+    base_url = f"https://{site['domain']}"
+    pages, files = llms_entries(config)
+
+    def lines(entries):
+        return [f"- [{title}]({base_url}{path}): {note}" for path, title, note in entries
+                if (out_dir / llms_path(path)).exists()]
+
+    text = [f"# {site['name']}", "", f"> {site['tagline']}", ""]
+    if "meetings" in config:
+        documents = meeting_links(config)["documents"]
+        text += [f"Public meetings of {town['name']}, {town['state']}"
+                 + (": each meeting's agenda and minutes as they were posted" if documents else "")
+                 + (", with a plain-language summary and the decisions taken. Summaries are written by a language "
+                    "model and labeled as such, and each links what it summarizes, which is the record."
+                    if documents and config.get("summaries") else "."), ""]
+    text += ["## Pages", "", f"- [Home]({base_url}/): the site's front page", *lines(pages), ""]
+    if data := lines(files):
+        text += ["## Data", "", *data, ""]
+    if others := [lang for lang in langs if lang != "en"]:
+        text += ["## Other languages", "", *(f"- [{i18n.LANGUAGES[lang]}]({base_url}/{lang}/)" for lang in others), ""]
+    (out_dir / "llms.txt").write_text("\n".join(text), encoding="utf-8")
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

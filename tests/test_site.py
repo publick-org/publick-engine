@@ -2,6 +2,7 @@
 technology and every internal link resolves."""
 
 import asyncio
+import copy
 import csv
 import html
 import json
@@ -1731,3 +1732,41 @@ def render_home_find(lang: str, config: dict | None = None, **context) -> str:
         return env.get_template("home_find.html").render(
             config={"meetings": {}} if config is None else config, site={"name": "Gloucester Publick"}, lang=lang,
             **context)
+
+
+def test_llms_txt(site_dir, config):
+    """/llms.txt names the site and links only what the build wrote, on the town's own address."""
+    text = (site_dir / "llms.txt").read_text()
+    base = f"https://{config['site']['domain']}"
+    assert text.startswith(f"# {config['site']['name']}\n\n> {config['site']['tagline']}\n")
+    links = re.findall(r"\]\((https://[^)]+)\)", text)
+    assert f"{base}/data/meetings.json" in links and f"{base}/meetings/" in links
+    for url in links:
+        assert url.startswith(base + "/"), url
+        path = url[len(base):]
+        assert (site_dir / build_site.llms_path(path)).exists(), path
+    assert "\n## Data\n" in text
+
+
+@pytest.mark.parametrize("change, absent", [
+    (lambda c: c.pop("summaries", None), ("summar", "decision", "decisions.csv")),
+    (lambda c: c["meetings"].__setitem__("documents", False), ("summar", "agenda", "minutes", "feed.xml")),
+    (lambda c: c.pop("meetings"), ("Public meetings", "summar", "meetings.json", "calendar.ics")),
+])
+def test_llms_txt_says_only_what_the_town_has(tmp_path, config, change, absent):
+    """A town without summaries, with only a meeting calendar, or without meetings isn't described as having them,
+    even where its files are there."""
+    town = copy.deepcopy(config)
+    change(town)
+    for path in ("index.html", "meetings/index.html", "about/index.html", "data/index.html", "data/meetings.json",
+                 "meetings/data/decisions.csv", "meetings/calendar.ics", "feed.xml"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("")
+    if "meetings" not in town:
+        for path in ("data/meetings.json", "meetings/data/decisions.csv", "meetings/calendar.ics", "feed.xml"):
+            (tmp_path / path).unlink()
+    build_site.write_llms_txt(tmp_path, town, ["en"])
+    text = (tmp_path / "llms.txt").read_text()
+    body = text.split("\n", 4)[4]  # past the name and the tagline, which are the town's own words
+    for word in absent:
+        assert word not in body, word

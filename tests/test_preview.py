@@ -68,6 +68,7 @@ def test_no_page_views_are_counted(preview_dir, site_dir):
 
 def test_crawlers_are_turned_away(preview_dir):
     assert (preview_dir / "robots.txt").read_text() == "User-agent: *\nDisallow: /\n"
+    assert not (preview_dir / "llms.txt").exists()
     assert (preview_dir / "CNAME").read_text().strip() == HOST
 
 
