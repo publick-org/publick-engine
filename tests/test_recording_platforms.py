@@ -688,3 +688,43 @@ def test_a_recording_its_platform_has_no_audio_for_comes_after_one_it_has():
     own = {"id": "telvue-1", "platform": "telvue", "found_at": "2026-10-28T06:00", "source": 0,
            "not_ready_since": "2026-10-28T06:00"}
     assert recordings.chosen([upload, own]) == [own]
+
+
+def test_youtube_asks_the_data_api_through_the_runs_client(monkeypatch):
+    """The Data API is asked through the run's client (pipeline/http.py), as every reader's requests are: spaced,
+    retried, and an error says what the API said."""
+    from pipeline.http import FetchError, PoliteClient
+    monkeypatch.setenv("YOUTUBE_API_KEY", "test-key")
+    asked, answers = [], [(200, {"items": [playlist_item("4DvgJgx_Q6U", "Methuen School Committee 10/26/2026")]}),
+                          (403, {"error": {"message": "The request cannot be completed: quota exceeded."}})]
+
+    def get(url, timeout, **kwargs):
+        asked.append((url, kwargs))
+        status, data = answers.pop(0)
+        return SimpleNamespace(status_code=status, headers={}, json=lambda: data, text=json.dumps(data),
+                               content=json.dumps(data).encode())
+    client = PoliteClient("test", delay=0)
+    client.session = SimpleNamespace(get=get)
+    with pytest.raises(FetchError, match="YouTube Data API: HTTP 403: .*quota exceeded"):
+        youtube.find(client, METHUEN_SCHOOLS, "2026-10-20", "America/New_York")
+    assert [url for url, _ in asked] == [youtube.PLAYLIST_ITEMS, youtube.VIDEOS]
+    assert all(kwargs["headers"] == {"x-goog-api-key": "test-key"} for _, kwargs in asked)
+    assert client.request_count == 2
+
+
+def test_a_failing_data_api_is_retried_once_and_says_why(monkeypatch):
+    from pipeline import http
+    from pipeline.http import FetchError, PoliteClient
+    monkeypatch.setenv("YOUTUBE_API_KEY", "test-key")
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    asked = []
+
+    def get(url, timeout, **kwargs):
+        asked.append(timeout)
+        return SimpleNamespace(status_code=503, headers={}, text='{"error": {"message": "Backend Error"}}')
+    client = PoliteClient("test", delay=0, timeout=30)
+    client.session = SimpleNamespace(get=get)
+    with pytest.raises(FetchError, match="YouTube Data API: HTTP 503: .*Backend Error") as raised:
+        youtube.find(client, METHUEN_SCHOOLS, "2026-10-20", "America/New_York")
+    # Asked once and tried again once (each request counts against the key's quota), with the API's own timeout.
+    assert asked == [60, 60] and raised.value.status == 503

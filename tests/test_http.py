@@ -264,3 +264,26 @@ def test_a_page_notes_its_sites_platform_and_a_browser_check_doesnt(monkeypatch,
     with pytest.raises(http.BrowserCheck):
         c.get("https://www.other.org/board")
     assert noted.read_text() == "www.district.org\tFinalsite\n"
+
+
+def test_a_get_with_a_query_and_headers_keeps_them_out_of_its_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    noted = tmp_path / "errors"
+    monkeypatch.setenv(http.FETCH_ERRORS_ENV, str(noted))
+    asked = []
+    answers = iter([(200, "{}"), (403, '{"error": "quota"}')])
+
+    def get(url, timeout, **kwargs):
+        asked.append((url, kwargs))
+        status, text = next(answers)
+        return SimpleNamespace(status_code=status, headers={}, text=text, content=text.encode())
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(get=get)
+    c.get("https://api.example/v1/items", params={"id": "a"}, headers={"x-api-key": "secret"})
+    assert asked == [("https://api.example/v1/items", {"params": {"id": "a"}, "headers": {"x-api-key": "secret"}})]
+    with pytest.raises(FetchError) as raised:
+        c.get("https://api.example/v1/items", params={"id": "b"}, headers={"x-api-key": "secret"})
+    # The error keeps the server's answer, and no part of the query or the key.
+    assert raised.value.status == 403 and raised.value.body == '{"error": "quota"}'
+    assert "secret" not in str(raised.value) and "id=" not in str(raised.value)
+    assert "secret" not in noted.read_text() and "id=" not in noted.read_text()
