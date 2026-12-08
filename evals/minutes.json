@@ -65,7 +65,7 @@
       "title": "Board of Mayor and Aldermen", "date": "2026-06-02",
       "decisions": [
         {"match": "Sapienza.Kantor", "outcome": "denied", "vote": "2-12", "names": ["Sapienza", "Kantor"], "minutes": "\"Alderman Sapienza moved to approve the Sapienza-Kantor budget ... Aldermen Sapienza and Kantor voted yea. The motion failed.\" (2 yea, 12 nay)"},
-        {"match": "override|tax cap", "outcome": "denied", "vote": "9-5", "minutes": "Two-thirds needed: \"Aldermen Bonilla, ... and Fajardo voted yea. Aldermen Kantor, Terrio, Sapienza, Vincent, and Thomas voted nay. The motion failed.\" (9 yea, 5 nay)"},
+        {"match": "override|tax cap", "unless": "budget resolution", "outcome": "denied", "vote": "9-5", "minutes": "Two-thirds needed: \"Aldermen Bonilla, ... and Fajardo voted yea. Aldermen Kantor, Terrio, Sapienza, Vincent, and Thomas voted nay. The motion failed.\" (9 yea, 5 nay)"},
         {"match": "budget resolution", "unless": "remov|override|Sapienza", "outcome": "tabled", "minutes": "\"it was voted to table the Budget Resolutions\""},
         {"match": "exemption", "outcome": "referred", "minutes": "\"it was voted to refer to the Committee on Administration/Information Systems a review of the disabled and elderly tax exemptions\""},
         {"match": "nominat|appointment", "unless": "retire", "outcome": ["approved", "other"], "minutes": "\"it was voted to confirm the nominations as presented\""}
