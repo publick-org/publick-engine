@@ -49,9 +49,9 @@ PROMPTS = {
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (10, "2d1fd2615c91f30c"),
-    "summary of minutes (summarize.KINDS)": (6, "39703cc72fdd10b9"),
-    "summary of a recording's transcript (summarize.KINDS)": (6, "451310692cb94c33"),
+    "summary of an agenda (summarize.KINDS)": (11, "35b8d11aa55b95fc"),
+    "summary of minutes (summarize.KINDS)": (7, "bd43ac7458a2f66e"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "76cd6f38755e2625"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),
     "translation (translate.VERSION)": (7, "ce0bd075573fb358"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and

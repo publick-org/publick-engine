@@ -95,7 +95,7 @@ from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
 
-from pipeline import cost_log, factcheck, fetch_addresses, glossary, listings, moments, pdftext, transcribe, translate, votes
+from pipeline import cost_log, factcheck, fetch_addresses, glossary, listings, moments, pdftext, row_line, transcribe, translate, votes
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
@@ -188,6 +188,14 @@ DRAFT_FLOOR = 0.05
 NEW_DAYS = 14
 RECENT_MEETING_DAYS = 60
 
+# A meeting's short headline, for a list's row (pipeline/row_line.py), which shows at most two lines on a phone: at most
+# row_line.ROW_CHARS characters, its most important fact first, held to the document by the fact check (factcheck.check()).
+# The headline stays the meeting page's. Asked of each kind after its headline, with an example of the kind's.
+def short_headline_label(example: str) -> str:
+    return (f"""
+- short_headline: the headline's most important fact, in at most {row_line.ROW_CHARS} characters counting spaces, for a list of meetings on a phone. Put that fact first, with its name, street address, or dollar amount where the headline gives one (for example "{example}"). It says less than the headline, never anything else: use only names, places, and numbers in the headline. No board, date, time, or place.""")
+
+
 # Each kind of document has its own instructions and output. Bump a kind's
 # version when its prompt or schema changes; cached results from an older
 # version are regenerated on the next run. Another [summaries] model (or effort)
@@ -211,8 +219,9 @@ KINDS = {
         # to a later meeting says it's moved, with its date, in its phrase and the headline ("Continued public
         # hearings on ..." read as held that night). Version 10: how the agenda says to comment in writing or remotely
         # (COMMENT_LABELS), for the meeting page to say it. Agendas of meetings before remake_since keep the version
-        # they have.
-        "version": 10,
+        # they have. Version 11: a short headline, for a list's row (short_headline_label()); remake_since: today, so the
+        # upcoming meetings' agendas, which the home page's "Coming up" lists, are made again.
+        "version": 11,
         "remake_since": "2026-12-08",
         "folder": "agendas",
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
@@ -225,7 +234,7 @@ KINDS = {
         "prompt": """This is the posted agenda for: {title}, {date}.
 
 Return:
-- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out.
+- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
 - summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items. Do not repeat the board's name, the date, the time, or the place.
 - items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
@@ -235,6 +244,7 @@ Return:
             "type": "object",
             "properties": {
                 "headline": {"type": "string"},
+                "short_headline": {"type": "string"},
                 "summary": {"type": "string"},
                 "items": {"type": "array", "items": {
                     "type": "object",
@@ -247,7 +257,7 @@ Return:
                 "comment": {"type": "object", "properties": COMMENT_PROPERTIES, "required": list(COMMENT_PROPERTIES),
                             "additionalProperties": False},
             },
-            "required": ["headline", "summary", "items", "start_time", "location", "comment"],
+            "required": ["headline", "short_headline", "summary", "items", "start_time", "location", "comment"],
             "additionalProperties": False,
         },
     },
@@ -257,9 +267,10 @@ Return:
         # for, as the agenda's (version 5) does. Version 5: each decision with a short title, whether it's
         # main or routine, and its topic (DECISION_LABELS). Minutes of meetings before remake_since keep the
         # version they have. Version 6: the summary rules on voice, lists, and repeating the headline
-        # (SUMMARY_RULES).
-        "version": 6,
-        "remake_since": "2026-11-04",
+        # (SUMMARY_RULES). Version 7: a short headline, for a list's row (short_headline_label()); remake_since: the two
+        # weeks the home page's "What happened" lists (home_happened.DAYS).
+        "version": 7,
+        "remake_since": "2026-11-24",
         "folder": "minutes",
         # Long scanned minutes take the model most of 16,000 tokens before it writes (Beverly's City
         # Council, 2026-03-16, 26 decisions): what isn't used isn't paid for.
@@ -272,7 +283,7 @@ Return:
         "prompt": """These are the posted minutes for: {title}, {date}.
 
 Return:
-- headline: one sentence of at most 25 words on what the meeting decided, or what it discussed if it decided nothing. Lead with the decisions residents are most likely to look for, named as they would search for them: projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine decisions (such as accepting a road, approving minutes, or accepting reports) after these, or leave them out. Start with the outcome itself, not with who met (write "Approved seven board appointments ...", not "Committee approved seven board appointments ..."). Do not mention the board, the date, the time, or the place; readers already see those.
+- headline: one sentence of at most 25 words on what the meeting decided, or what it discussed if it decided nothing. Lead with the decisions residents are most likely to look for, named as they would search for them: projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine decisions (such as accepting a road, approving minutes, or accepting reports) after these, or leave them out. Start with the outcome itself, not with who met (write "Approved seven board appointments ...", not "Committee approved seven board appointments ..."). Do not mention the board, the date, the time, or the place; readers already see those.""" + short_headline_label("Recommended $759,000 for Magnolia Reserve conservation") + """
 - summary: 1 to 3 short sentences on what the meeting covered and what was decided. Do not repeat the board's name, the date, the time, or the place.
 - is_minutes: true if this document is minutes of a meeting that took place; false if it is something else, such as an agenda or notice filed under minutes.
 - decisions: each motion, vote, or other decision the minutes record, in order. Skip procedural motions such as adjourning or accepting the agenda. For each:
@@ -283,6 +294,7 @@ Return:
             "type": "object",
             "properties": {
                 "headline": {"type": "string"},
+                "short_headline": {"type": "string"},
                 "summary": {"type": "string"},
                 "is_minutes": {"type": "boolean"},
                 "decisions": {"type": "array", "items": {
@@ -297,7 +309,7 @@ Return:
                     "additionalProperties": False,
                 }},
             },
-            "required": ["headline", "summary", "is_minutes", "decisions"],
+            "required": ["headline", "short_headline", "summary", "is_minutes", "decisions"],
             "additionalProperties": False,
         },
     },
@@ -321,7 +333,9 @@ Return:
         # Version 6: each decision with the time in brackets of the paragraph where its vote is taken, for its meeting
         # page to link its moment in the recording, where the time is checked against the transcript
         # (pipeline/moments.py). remake_since: the two weeks before it, as for version 5.
-        "version": 6,
+        # Version 7: a short headline, for a list's row (short_headline_label()); remake_since: the two weeks the home
+        # page's "What happened" lists (home_happened.DAYS), as for version 6.
+        "version": 7,
         "remake_since": "2026-11-24",
         "folder": "transcripts",
         # The document is text (the transcript), not a PDF.
@@ -340,7 +354,7 @@ Return:
         "prompt": """This is a machine transcript of the recording of: {title}, {date}. Each paragraph starts with its time in the recording, in brackets.{members}
 
 Return:
-- headline: one sentence of at most 25 words on the meeting's most consequential matter, whether it was decided or presented. A proposal presented at length, or a matter many members of the public spoke on, comes before routine votes. Name it as residents would search for it: projects and developments, with their names, street addresses, sizes, or dollar amounts; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Say what was decided, or what was presented and by whom (by role or organization), not that nothing was voted on. Put routine decisions after these, or leave them out. Start with the matter itself, not with who met. Do not mention the board, the date, the time, or the place.
+- headline: one sentence of at most 25 words on the meeting's most consequential matter, whether it was decided or presented. A proposal presented at length, or a matter many members of the public spoke on, comes before routine votes. Name it as residents would search for it: projects and developments, with their names, street addresses, sizes, or dollar amounts; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Say what was decided, or what was presented and by whom (by role or organization), not that nothing was voted on. Put routine decisions after these, or leave them out. Start with the matter itself, not with who met. Do not mention the board, the date, the time, or the place.""" + short_headline_label("Developer presented a data center proposal") + """
 - summary: 1 to 4 short sentences. First what the headline leaves out about its matter: the specifics the meeting gave (names of projects, companies, and places; sizes and dollar amounts; dates; what happens next, where the meeting said). Then any other main matter, then what else was decided. Do not repeat the board's name, the date, the time, or the place.
 - decisions: each motion or vote whose result the transcript records, in order. Skip procedural motions such as adjourning, accepting the agenda, or approving minutes. For each:
   - decision: a short plain-English sentence that includes the outcome (for example "Approved ... 7-3" or "Referred ... to the Finance Subcommittee").
@@ -352,6 +366,7 @@ Return:
             "type": "object",
             "properties": {
                 "headline": {"type": "string"},
+                "short_headline": {"type": "string"},
                 "summary": {"type": "string"},
                 "decisions": {"type": "array", "items": {
                     "type": "object",
@@ -367,7 +382,7 @@ Return:
                 }},
                 "discussion": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["headline", "summary", "decisions", "discussion"],
+            "required": ["headline", "short_headline", "summary", "decisions", "discussion"],
             "additionalProperties": False,
         },
     },

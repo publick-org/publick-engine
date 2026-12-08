@@ -163,8 +163,11 @@ DECIDED_WORDS = re.compile(
 
 
 def decided_line(m: dict) -> str | None:
-    """A meeting's headline where it reports what was decided (DECIDED_WORDS), for "What was decided"; else None."""
-    line = m.get("preview_line")
+    """A meeting's line (its row's, pipeline/row_line.py) where it reports what was decided (DECIDED_WORDS), for "What
+    was decided"; else None, as for a line made from its first main decision, which is listed as a row."""
+    if m.get("row_from") == "decision":
+        return None
+    line = m.get("row_line", m.get("preview_line"))
     return line if line and DECIDED_WORDS.search(line) else None
 
 
@@ -242,7 +245,7 @@ def headline(entry: dict, limit: int = SUBJECT_LENGTH) -> str | None:
     characters ("City Council approved ..."), or alone. An entry whose headline doesn't report a decision (its line,
     from decided()) has its first main decision's instead ("City Council approved retiree cost-of-living increase").
     None for a meeting with neither."""
-    line = entry["line"] if "line" in entry else entry["meeting"].get("preview_line")
+    line = entry["line"] if "line" in entry else entry["meeting"].get("row_line", entry["meeting"].get("preview_line"))
     if not line and entry.get("main"):
         first = entry["main"][0]
         outcome, title = getattr(first, "outcome", None), getattr(first, "title", None)

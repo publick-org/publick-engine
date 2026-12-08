@@ -78,7 +78,7 @@
 <ul class="digest-quiet">
   {% for e in dz.quiet %}
   {% set m = e.meeting %}
-  <li><a href="{{ m.url }}">{{ e.name }}</a>, <time datetime="{{ m.date }}">{{ m.date | date("plain") }}</time>{% if m.preview_line %}: {{ m.preview_line }}{% endif %}</li>
+  <li><a href="{{ m.url }}">{{ e.name }}</a>, <time datetime="{{ m.date }}">{{ m.date | date("plain") }}</time>{% if m.preview_line %}: {{ m.get("row_line", m.preview_line) }}{% endif %}</li>
   {% endfor %}
 </ul>
 {% endif %}

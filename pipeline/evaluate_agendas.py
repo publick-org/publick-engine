@@ -37,6 +37,7 @@ from pathlib import Path
 
 from pipeline import build_site, factcheck, summarize
 from pipeline import evaluate as minutes_set
+from pipeline import evaluate_short_headlines as short_headlines
 
 SET = Path(__file__).resolve().parent.parent / "evals" / "agendas.json"
 # The least share of the items written down that a run must give a right action, whether or not the check keeps it.
@@ -116,7 +117,8 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
             "given": sum(a != "unstated" for a in actions), "taken_away": len(taken),
             "groups": [[g, len(entries)] for g, entries in groups] if groups else None,
             "problems": [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"], "expected": rows,
-            "comment": comment_rows(document.get("comment"), record)}
+            "comment": comment_rows(document.get("comment"), record),
+            "short_headline": short_headlines.grade(record, document)}
 
 
 def evaluate(document: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -165,6 +167,7 @@ def totals_of(results: list[dict]) -> dict:
         for row in r.get("comment", []):
             out[f"comment_{row['status']}"] += 1
     out["cost"] = round(out["cost"], 4)
+    out["short_headlines"] = short_headlines.totals(results)
     return out
 
 
@@ -186,6 +189,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
             lines.append(minutes_set.used_text(r))
         if r.get("transcript_stopped"):
             lines.append(f"Its transcription **{r['transcript_stopped']}**, so no item's action would be shown.")
+        if short := short_headlines.document_line(r.get("short_headline")):
+            lines.append(short)
         for row in r["expected"]:
             note = ""
             if row["status"] == "wrong":
@@ -212,6 +217,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Agendas the page would group: {t['grouped']} of {t['agendas'] - t['stopped']}.",
         f"- How to comment, written down by hand: {t['comment_right']} right, {t['comment_missed']} missed, "
         f"{t['comment_wrong']} wrong and shown.",
+        short_headlines.total_line(t["short_headlines"]),
         f"- Agendas whose summary was cut off: {t['stopped']}.",
         f"- Right: {t['right']} of {written} written down (at least {RIGHT_AT_LEAST:.0%} to pass).",
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} an agenda).",

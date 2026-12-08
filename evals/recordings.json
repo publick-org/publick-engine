@@ -1,5 +1,5 @@
 {
-  "about": "Recorded meetings whose decisions were checked by hand against each one's machine transcript (2026-12-08), for python -m pipeline.evaluate --set recordings (pipeline/evaluate_recordings.py): each transcript is summarized by the real model with the current recording prompt, checked as the site checks it, and compared with what's written here. A meeting recorded in parts lists each part, joined as the site joins them (summarize.document()). Members: the body's members as the town lists them, sent with the transcript as a town's run sends them; none where the town lists none. A decision is found by its regular expression (match, and not unless) among the model's decisions; at least one of those must have the outcome given (or one of them, where the transcript reads either way), and none the opposite. time: the time in brackets of the paragraph where the vote is counted or the chair says how it ended (part: which part, for a meeting in parts). Only decisions the transcript plainly records are written down; transcript: its words for each. Chosen across towns, states, platforms, and both transcribers (Gemini for YouTube, Whisper for the others), for what's easy to get wrong: a paragraph minutes long with four votes, roll calls a line each, a meeting in parts, a motion that failed, a finding that carried, a withdrawal, a tabling, and a meeting with no decision at all.",
+  "about": "Recorded meetings whose decisions were checked by hand against each one's machine transcript (2026-12-08), for python -m pipeline.evaluate --set recordings (pipeline/evaluate_recordings.py): each transcript is summarized by the real model with the current recording prompt, checked as the site checks it, and compared with what's written here. A meeting recorded in parts lists each part, joined as the site joins them (summarize.document()). Members: the body's members as the town lists them, sent with the transcript as a town's run sends them; none where the town lists none. A decision is found by its regular expression (match, and not unless) among the model's decisions; at least one of those must have the outcome given (or one of them, where the transcript reads either way), and none the opposite. time: the time in brackets of the paragraph where the vote is counted or the chair says how it ended (part: which part, for a meeting in parts). Only decisions the transcript plainly records are written down; transcript: its words for each. Chosen across towns, states, platforms, and both transcribers (Gemini for YouTube, Whisper for the others), for what's easy to get wrong: a paragraph minutes long with four votes, roll calls a line each, a meeting in parts, a motion that failed, a finding that carried, a withdrawal, a tabling, and a meeting with no decision at all. A document may also give short_headline: a pattern (match) its summary's short headline should find, for the main matter it shouldn't drop, and why; every summary's short headline is measured against the length a list's row shows (pipeline/evaluate_short_headlines.py).",
   "meetings": [
     {
       "name": "gloucester-council-2026-10-27",
@@ -159,6 +159,7 @@
       "sha256": "b3348d1e9e1d1e20070598c0a860a54ac0579e6e09a1ef62d7d578d8a1acc31f",
       "members": ["Isaac B. \"Zac\" Bears", "Emily Lazzaro", "Anna Callahan", "Matt Leming", "Liz Mullane", "George A. Scarpelli", "Justin Tseng"],
       "note": "A special meeting with one vote, by roll call.",
+      "short_headline": {"match": "law department|legal|52,507", "why": "Its one vote: the Law Department's funding."},
       "decisions": [
         {"match": "law department|\\blegal|52,507", "outcome": "approved", "vote": "6-0", "amounts": [52507.63], "time": "0:08:06", "transcript": "Yes, six the affirmative one absent the motion passes."}
       ]
@@ -175,6 +176,7 @@
       "sha256": "942c47880d16c3202a3c50bb68f6e0fa02e7dfb2378f0aaad987aaa6e4243107",
       "members": [],
       "note": "Six minutes; its one decision tables a 150-unit application at the applicant's request.",
+      "short_headline": {"match": "Paradise|1795|26-1403|150.units?", "why": "Its one decision: the 150-unit application tabled."},
       "decisions": [
         {"match": "Paradise|1795|26-1403|150.units?", "outcome": "tabled", "time": "0:04:32", "transcript": "All those in favor of tabling this item please say aye. Opposed? Abstentions? The item is tabled."}
       ]

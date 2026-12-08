@@ -105,7 +105,7 @@
 {%- if m.start_time %}<span style="color:#545c65;"> · {{ m.start_time | time }}</span>{% endif %}
 {%- if where and m.status != "cancelled" %}<span style="color:#545c65;"> · {{ where }}</span>{% endif %}
 {%- set flags = meeting_flags(m) | striptags %}{% if flags %} <span style="font-weight:700;color:{{ palette.accent }};">({{ flags }})</span>{% endif %}</p>
-{% if m.preview_line %}<p style="margin:2px 0 0;">{{ m.preview_line }}{% if m.preview_checked in ("partial", "none") %} <span style="font-size:14px;color:#545c65;">({{ checked_short(m.preview_checked) }})</span>{% endif %}</p>{% elif m.status == "scheduled" and not (m.agenda or m.get("documents_url")) %}<p style="margin:2px 0 0;font-size:14px;color:#545c65;">{{ _("No agenda posted yet") }}</p>{% endif %}
+{% if m.preview_line %}<p style="margin:2px 0 0;">{{ m.get("row_line", m.preview_line) }}{% if m.preview_checked in ("partial", "none") %} <span style="font-size:14px;color:#545c65;">({{ checked_short(m.preview_checked) }})</span>{% endif %}</p>{% elif m.status == "scheduled" and not (m.agenda or m.get("documents_url")) %}<p style="margin:2px 0 0;font-size:14px;color:#545c65;">{{ _("No agenda posted yet") }}</p>{% endif %}
 {% endfor %}
 {% endfor %}
 {% endif %}

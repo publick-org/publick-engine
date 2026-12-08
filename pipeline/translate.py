@@ -229,9 +229,11 @@ LISTS = ("items", "decisions", "discussion", "decision_titles")
 
 
 def fields(kind: str, record: dict | None = None) -> tuple:
-    """The parts of a summary of this kind that are translated: FIELDS, and its decisions' titles where it has
-    them (summarize.DECISION_LABELS), so a summary made before them is translated as it was."""
-    return FIELDS[kind] + (("decision_titles",) if kind != "agenda" and (record or {}).get("decision_titles") else ())
+    """The parts of a summary of this kind that are translated: FIELDS, its short headline where it has one
+    (pipeline/row_line.py), and its decisions' titles where it has them (summarize.DECISION_LABELS), so a summary
+    made before them is translated as it was."""
+    return (FIELDS[kind] + (("short_headline",) if (record or {}).get("short_headline") else ())
+            + (("decision_titles",) if kind != "agenda" and (record or {}).get("decision_titles") else ()))
 
 
 def english(record: dict, kind: str) -> dict:
@@ -419,7 +421,7 @@ PREVIOUS = ("source_hash", "check", "review", "model", "prompt_version", "glossa
 
 
 def previous_of(found: dict, kind: str) -> dict:
-    return {key: found[key] for key in (*FIELDS[kind], "decision_titles", *PREVIOUS) if key in found}
+    return {key: found[key] for key in (*FIELDS[kind], "short_headline", "decision_titles", *PREVIOUS) if key in found}
 
 
 def what_failed(data_dir: Path, found: dict, record: dict, kind: str, lang: str, terms: list[dict] = ()) -> str | None:
