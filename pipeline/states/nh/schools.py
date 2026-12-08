@@ -22,7 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import PoliteClient
+from pipeline.http import PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.states.nh import figures
 from pipeline.rhythms import Part, Rhythm, latest_year, on
@@ -46,7 +46,7 @@ RHYTHM = Rhythm(N_("School figures"), "schools/schools.json", "Fetch school figu
 
 def client(config: dict) -> PoliteClient:
     """Nothing is fetched: the figures are in the engine."""
-    return PoliteClient(config["site"]["user_agent"])
+    return vendor_client(None, config["site"]["user_agent"])
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None, force: bool = False) -> dict:

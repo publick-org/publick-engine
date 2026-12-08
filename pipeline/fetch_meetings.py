@@ -57,7 +57,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import BrowserCheck, FetchError, PoliteClient, note_failed_source
+from pipeline.http import BrowserCheck, FetchError, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -1222,7 +1222,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["meetings"], delay=3.0)
     status = run(config, client, args.data)
     print(json.dumps(status, indent=2))
     for error in status["errors"]:

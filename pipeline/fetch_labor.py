@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.i18n import N_, _, month_year
 from pipeline.rhythms import Part, Rhythm, add_months, month_of, month_period
 
@@ -123,7 +123,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "labor"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=2.0, timeout=120)
+    client = vendor_client("bls", config["site"]["user_agent"], delay=2.0, timeout=120)
     try:
         print(json.dumps(run(config, client, args.data), indent=2))
     except FetchError as e:

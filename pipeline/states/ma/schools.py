@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 from pipeline.states.ma import statewide
@@ -88,7 +88,7 @@ def series(rows: list[dict], district: str, value: str) -> list[dict]:
 
 
 def client(config: dict) -> PoliteClient:
-    return PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=60)
+    return vendor_client(None, config["site"]["user_agent"], delay=1.0, timeout=60)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None, force: bool = False) -> dict:

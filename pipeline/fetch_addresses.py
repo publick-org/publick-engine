@@ -69,7 +69,7 @@ from pipeline import officials
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
 from pipeline.geo import PrecinctLookup
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 ADDRFEAT_URL = "https://www2.census.gov/geo/tiger/TIGER{year}/ADDRFEAT/tl_{year}_{county}_addrfeat.zip"
 COUNTIES_URL = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query"
@@ -571,7 +571,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "officials"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=120.0)
+    client = vendor_client("census", config["site"]["user_agent"], delay=1.0, timeout=120.0)
     try:
         result = run(config, client, args.data, force=args.force)
     except (FetchError, KeyError, ValueError, zipfile.BadZipFile) as e:

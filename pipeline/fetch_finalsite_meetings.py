@@ -57,7 +57,7 @@ from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 
 def new_meeting(store: dict, post: dict, info: dict, settings: dict, stamp: str, meeting_id: str | None = None,
@@ -274,7 +274,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "finalsite_meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["finalsite_meetings"].get("request_delay", 3.0))
+    client = vendor_client("finalsite", config["site"]["user_agent"], settings=config["finalsite_meetings"], delay=3.0)
     try:
         status = run(config, client, args.data)
     except FetchError as e:

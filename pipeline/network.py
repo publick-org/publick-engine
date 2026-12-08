@@ -987,7 +987,7 @@ def refresh_states(root: Path, now: datetime | None = None) -> dict:
     what was saved, and behind lists a state whose checks keep failing."""
     from importlib import import_module
 
-    from pipeline.http import PoliteClient
+    from pipeline.http import vendor_client
 
     now = now or datetime.now(timezone.utc)
     configs = [town_config(root, name) for name in town_dirs(root)]
@@ -1001,7 +1001,8 @@ def refresh_states(root: Path, now: datetime | None = None) -> dict:
         previous = json.loads(status_path.read_text()) if status_path.exists() else {}
         status = {"state": code, "checked_at": now.isoformat(timespec="seconds")}
         try:
-            result = module.refresh(root / STATES, towns, PoliteClient(module.USER_AGENT, delay=2.0), now)
+            client = vendor_client(None, module.USER_AGENT, delay=2.0)
+            result = module.refresh(root / STATES, towns, client, now)
             status.update(ok=True, failures=0, error=None, last_ok_at=status["checked_at"], **result)
         except Exception as e:  # recorded for the daily alert; the towns keep what was saved
             status.update(ok=False, failures=previous.get("failures", 0) + 1, error=str(e)[:300],

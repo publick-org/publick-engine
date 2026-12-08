@@ -52,7 +52,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import VIDEO_DAYS, linked_recording, video_links
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 MAX_TRIES = recordings.MAX_TRIES
 # Reading the audio, counted against the run's hours as a share of the recording's length, erring slow:
@@ -468,7 +468,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "recordings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["recordings"].get("request_delay", 2.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["recordings"], delay=2.0)
     status = run(config, client, args.data, hours=args.hours, find_only=args.find_only)
     print(json.dumps(status, indent=2))
     for name, hours in status["hours"].items():

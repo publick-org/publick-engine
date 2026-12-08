@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 from pipeline import states
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.i18n import N_, _, month_year
 from pipeline.rhythms import Part, Rhythm, add_months, latest_year, month_of, month_period, on
 
@@ -245,7 +245,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "housing"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=2.0, timeout=60.0)
+    client = vendor_client(None, config["site"]["user_agent"], delay=2.0, timeout=60.0)
     state = states.for_town(config).housing_module()
     try:
         result = run(config, client, args.data, force=args.force, state_client=state.client(config) if state else None)

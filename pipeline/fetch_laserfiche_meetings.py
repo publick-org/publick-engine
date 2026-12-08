@@ -62,7 +62,7 @@ from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient, is_browser_check
+from pipeline.http import BrowserCheck, FetchError, HostLimiter, is_browser_check, vendor_client
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "laserfiche_status.json"
@@ -499,7 +499,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "laserfiche_meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["laserfiche_meetings"].get("request_delay", 2.0),
+    client = vendor_client("laserfiche", config["site"]["user_agent"], settings=config["laserfiche_meetings"], delay=2.0,
                           timeout=90.0, limiter=HostLimiter())
     try:
         status = run(config, client, args.data)

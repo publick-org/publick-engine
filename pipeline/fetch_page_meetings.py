@@ -68,7 +68,7 @@ from pipeline.fetch_finalsite_meetings import update_documents
 from pipeline.files import save_json
 from pipeline.meeting_store import load_store, meetings_dir, merge, save_store, slugify, unique_slug
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "page_status.json"
@@ -228,7 +228,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "page_meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["page_meetings"].get("request_delay", 3.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["page_meetings"], delay=3.0)
     try:
         status = run(config, client, args.data)
     except FetchError as e:

@@ -49,7 +49,7 @@ from zoneinfo import ZoneInfo
 from pipeline import officials
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 RESULT_FILE = "officials_check.json"
 CHECK_DAYS = 7
@@ -241,7 +241,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "officials"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=2.0, timeout=60.0)
+    client = vendor_client(None, config["site"]["user_agent"], delay=2.0, timeout=60.0)
     result = run(config, client, args.data, force=args.force)
     if "skipped" in result:
         print(f"::notice::Officials not checked: {result['skipped']}.")

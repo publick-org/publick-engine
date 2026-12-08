@@ -53,7 +53,7 @@ from pipeline.documents import open_documents
 from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.pdftext import plain_text
 
 FOLDER_URL = "https://drive.google.com/embeddedfolderview?id={folder}"
@@ -405,7 +405,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "drive_meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=60)
+    client = vendor_client("google-drive", config["site"]["user_agent"], delay=1.0, timeout=60)
     try:
         status = run(config, client, args.data)
     except FetchError as e:

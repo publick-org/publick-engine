@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 REFRESH_DAYS = 7
 FOLDER_URL = "https://drive.google.com/embeddedfolderview?id={folder}"
@@ -111,7 +111,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "permits"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=2.0, timeout=180.0)
+    client = vendor_client("google-drive", config["site"]["user_agent"], delay=2.0, timeout=180.0)
     try:
         print(json.dumps(run(config, client, args.data, force=args.force), indent=2))
     except FetchError as e:

@@ -43,7 +43,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 from pipeline.states.ct import opendata
@@ -64,7 +64,7 @@ RHYTHM = Rhythm(N_("Tax bill (calculated)"), "finance/tax_bill.json", "Fetch tax
 
 
 def client(config: dict) -> PoliteClient:
-    return PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=90)
+    return vendor_client("socrata", config["site"]["user_agent"], delay=1.0, timeout=90)
 
 
 def mill_rate(row: dict) -> float | None:

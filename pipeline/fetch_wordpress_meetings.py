@@ -57,7 +57,7 @@ from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import BrowserCheck, FetchError, HostLimiter, PoliteClient
+from pipeline.http import BrowserCheck, FetchError, HostLimiter, vendor_client
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "wordpress_status.json"
@@ -440,7 +440,7 @@ def main() -> int:
     if not configured(config, "wordpress_meetings"):
         return 0
     settings = config["wordpress_meetings"]
-    client = PoliteClient(config["site"]["user_agent"], delay=settings.get("request_delay", 2.0), limiter=HostLimiter())
+    client = vendor_client("wordpress", config["site"]["user_agent"], settings=settings, delay=2.0, limiter=HostLimiter())
     try:
         status = run(config, client, args.data)
     except FetchError as e:
