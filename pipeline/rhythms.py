@@ -159,9 +159,11 @@ def load_checks(data_dir: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def record_checks(data_dir: Path, steps: list[dict], at: str) -> None:
+def record_checks(data_dir: Path, steps: list[dict], at: str, held: dict | None = None,
+                  known: set[str] | None = None) -> None:
     """Keep each step's run of failures, so one that keeps failing can be reported, and the browser check that
-    stops it, if one does (pipeline/browser_checks.py)."""
+    stops it, if one does (pipeline/browser_checks.py): held is the hold the run gave its steps, and known the
+    update's steps, whose browser checks are the only ones kept."""
     from pipeline import browser_checks
     checks = load_checks(data_dir)
     for step in steps:
@@ -171,7 +173,7 @@ def record_checks(data_dir: Path, steps: list[dict], at: str) -> None:
                 checks[step["name"]].pop(browser_checks.FIELD, None)
             continue
         entry = checks.setdefault(step["name"], {"failures": 0})
-        browser_checks.record(entry, step, at)
+        browser_checks.record(entry, step, at, held)
         if step["ok"]:
             entry.update(failures=0, last_ok=at)
             entry.pop("error", None)
@@ -180,6 +182,8 @@ def record_checks(data_dir: Path, steps: list[dict], at: str) -> None:
             entry.update(error=step.get("error"), last_failed=at)
         else:
             entry.update(failures=entry.get("failures", 0) + 1, error=step.get("error"), last_failed=at)
+    if known is not None:
+        browser_checks.prune(checks, known)
     write_atomic(data_dir / CHECKS_FILE, json.dumps(checks, indent=2, sort_keys=True) + "\n")
 
 

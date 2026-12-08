@@ -10241,6 +10241,12 @@ msgstr ""
 msgid "What this site doesn't cover"
 msgstr "Lo que este sitio no incluye"
 
+#. a data source on the Data status table. {host} is a website, such as "www.example.org".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "What this site reads from {host}"
+msgstr "Lo que este sitio lee de {host}"
+
 #: site/templates/digest.html site/templates/digest_email.html site/templates/meeting.html
 msgid "What was decided"
 msgstr "Qué se decidió"
@@ -10974,28 +10980,6 @@ msgstr "%(docs)s publicados por %(by)s"
 msgid "the city's %(docs)s"
 msgstr "%(docs)s de la ciudad"
 
-#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the school district's website ({host}) has not let automated readers in since {date}, so new "
-"school board documents aren't shown here"
-msgstr ""
-"el sitio web del distrito escolar ({host}) no deja entrar a lectores automáticos desde el {date},"
-" así que los documentos nuevos de la junta escolar no aparecen aquí"
-
-#. why a source is behind. {host} is a website, such as
-#. "www.example.org", {date} a date, and {listing} where the documents come from instead, such as
-#. "school district's meeting portal".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the school district's website ({host}) has not let automated readers in since {date}; school "
-"board documents come from the {listing} instead"
-msgstr ""
-"el sitio web del distrito escolar ({host}) no deja entrar a lectores automáticos desde el {date};"
-" los documentos de la junta escolar vienen del {listing}"
-
 #. what screen readers say for a decision's time in part of its meeting's recording ("at 45:00, part
 #. 2").
 #: site/templates/moment.html
@@ -11018,6 +11002,29 @@ msgid ""
 msgstr ""
 "el sitio web ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que "
 "publica no se actualiza aquí"
+
+#. why a source is behind. {source} is where the documents were read, such as "school
+#. district's website", {host} a website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the {source} ({host}) has not let automated readers in since {date}, so new school board "
+"documents aren't shown here"
+msgstr ""
+"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}, así que los "
+"documentos nuevos de la junta escolar no aparecen aquí"
+
+#. why a source is behind. {source} is where the documents were read, such as "school
+#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
+#. the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the {source} ({host}) has not let automated readers in since {date}; school board documents come "
+"from the {listing} instead"
+msgstr ""
+"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}; los documentos de la "
+"junta escolar vienen del {listing}"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"

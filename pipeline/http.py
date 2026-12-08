@@ -48,6 +48,9 @@ PLATFORMS_ENV = "PUBLICK_PLATFORMS"
 # that's lifted is noticed.
 BROWSER_CHECK_HOLD_ENV = "PUBLICK_BROWSER_CHECK_HOLD"
 HELD = "held "
+# A file each host that answered a request normally is noted in, once a client, a line each: a host that answers
+# some requests and screens others (a portal that screens only its downloads) isn't held back.
+ANSWERED_ENV = "PUBLICK_ANSWERED_HOSTS"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
@@ -243,6 +246,16 @@ def note_platform(host: str, response) -> None:
                 f.write(f"{host}\t{name}\n")
     except Exception:  # noqa: BLE001 - a note for the alert never stops a fetch
         pass
+def note_answered(host: str) -> None:
+    path = os.environ.get(ANSWERED_ENV)
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(host + "\n")
+        except OSError:
+            pass  # Only the hold is less precise.
+
+
 def browser_check_hold() -> dict:
     """The hosts held back (BROWSER_CHECK_HOLD_ENV): {host: {"since", "until"}}, those whose hold hasn't ended."""
     try:
@@ -287,6 +300,7 @@ class PoliteClient:
         self._refused: dict[str, float] = {}
         self.request_count = 0
         self.held = browser_check_hold()
+        self._answered: set[str] = set()
 
     def _refused_until(self, host: str, lane: Lane) -> float | None:
         if self.limiter:
@@ -394,6 +408,9 @@ class PoliteClient:
             if response.status_code >= 400:
                 raise FetchError(f"{url}: HTTP {response.status_code}", response.status_code)
             note_platform(host.lower(), response)
+            if host not in self._answered:
+                self._answered.add(host)
+                note_answered(host)
             return response
         if lane and getattr(last_error, "status", None) == 429:
             # Still too many after every retry and every Retry-After: refused.

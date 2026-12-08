@@ -87,7 +87,7 @@ def test_a_check_is_recorded_with_since_and_kept_while_it_lasts(tmp_path):
     rhythms.record_checks(tmp_path, [step(met=[URL])], FIRST)
     entry = rhythms.load_checks(tmp_path)[STEP]
     assert entry["browser_check"] == {"since": FIRST, "checked_at": FIRST, "hosts": ["www.district.example"],
-                                      "urls": [URL]}
+                                      "checked": {"www.district.example": FIRST}, "urls": [URL]}
     # Its own kind: not counted as a failed check.
     assert entry["failures"] == 0 and entry["last_failed"] == FIRST
     # A run that held it back doesn't move checked_at; one that asked again does. since stays.
@@ -115,14 +115,60 @@ def test_a_check_is_cleared_when_the_town_no_longer_has_the_source(tmp_path):
     assert "browser_check" not in rhythms.load_checks(tmp_path)[STEP]
 
 
-def test_a_host_is_held_for_a_week_after_it_was_last_asked():
+def test_a_host_that_also_answered_normally_is_not_held(tmp_path):
+    """A portal that screens its downloads but answers its search lets readers in: its reader deals with the
+    downloads, and the search isn't held back for a week."""
+    rhythms.record_checks(tmp_path, [{**step(met=[URL]), "answered": ["www.district.example"]}], FIRST)
+    assert "browser_check" not in rhythms.load_checks(tmp_path)[STEP]
+    assert browser_checks.hold(rhythms.load_checks(tmp_path), datetime.fromisoformat(FIRST)) == {}
+
+
+def test_a_step_first_held_takes_the_hold_dates_not_its_own():
+    """Two steps on one host: the second, held the day after the first met the check, keeps the first's dates,
+    so the host is still asked again a week after it was asked."""
+    held = {"www.district.example": {"since": FIRST, "checked_at": FIRST, "until": "2026-12-08T06:00:00+00:00"}}
+    entry = {}
+    browser_checks.record(entry, {**step(held=[URL]), "name": "Fetch minutes"}, "2026-12-02T06:00:00+00:00", held)
+    assert (entry["browser_check"]["since"], entry["browser_check"]["checked_at"]) == (FIRST, FIRST)
+
+
+def test_each_host_keeps_its_own_week():
+    """A step held back from one host that meets a check on another doesn't restart the first host's week."""
+    other = "https://other.example/agendas"
+    held = {"www.district.example": {"since": FIRST, "checked_at": FIRST, "until": "2026-12-08T06:00:00+00:00"}}
+    entry = {"browser_check": {"since": FIRST, "checked_at": FIRST, "hosts": ["www.district.example"],
+                               "checked": {"www.district.example": FIRST}, "urls": [URL]}}
+    browser_checks.record(entry, step(met=[other], held=[URL]), "2026-12-03T06:00:00+00:00", held)
+    assert entry["browser_check"]["checked"] == {"other.example": "2026-12-03T06:00:00+00:00",
+                                                 "www.district.example": FIRST}
+
+
+def test_a_host_is_held_for_about_a_week_after_it_was_last_asked():
     checks = {STEP: {"failures": 0, "browser_check": {"since": FIRST, "checked_at": FIRST,
                                                       "hosts": ["www.district.example"], "urls": [URL]}},
               "Fetch meetings": {"failures": 0}}
     first = datetime.fromisoformat(FIRST)
-    assert browser_checks.hold(checks, first + timedelta(days=6)) == {
-        "www.district.example": {"since": FIRST, "until": "2026-12-08T06:00:00+00:00"}}
-    assert browser_checks.hold(checks, first + timedelta(days=7)) == {}
+    spread = browser_checks.spread("essex", "www.district.example")
+    assert abs(spread) <= timedelta(hours=browser_checks.SPREAD_HOURS)
+    held = browser_checks.hold(checks, first + timedelta(days=5), "essex")["www.district.example"]
+    assert held["since"] == FIRST and held["until"] == (first + browser_checks.RECHECK + spread).isoformat()
+    # The daily run a week later asks it, even starting a little earlier in the day than the run that asked.
+    assert browser_checks.hold(checks, first + timedelta(days=7, seconds=-5) + spread + timedelta(hours=12), "essex") == {}
+    assert browser_checks.hold(checks, first + timedelta(days=7, hours=-11) + timedelta(hours=24), "essex") == {}
+    # The same day each week for one town and host; other towns' rechecks are spread around it.
+    assert len({browser_checks.spread(f"town{n}", "www.district.example") for n in range(50)}) > 10
+
+
+def test_an_entry_that_cant_be_read_holds_nothing_and_stops_nothing():
+    checks = {STEP: {"browser_check": {"since": FIRST, "checked_at": "not a date", "hosts": ["a.example"]}},
+              "Fetch minutes": {"browser_check": "?"}, "Fetch meetings": "?"}
+    assert browser_checks.hold(checks, datetime.fromisoformat(FIRST)) == {}
+
+
+def test_a_step_the_update_no_longer_has_is_forgotten(tmp_path):
+    rhythms.record_checks(tmp_path, [step(met=[URL])], FIRST)
+    rhythms.record_checks(tmp_path, [], "2026-12-02T06:00:00+00:00", known={"Fetch meetings"})
+    assert "browser_check" not in rhythms.load_checks(tmp_path)[STEP]
 
 
 # ---- The daily update ---------------------------------------------------------------------
@@ -169,9 +215,14 @@ def test_the_update_records_a_check_and_holds_its_host_until_the_weekly_check(st
     held = next(s for s in result["steps"] if s["name"] == DRIVE)
     assert (held["browser_check_held"], held["error_kind"]) == ([URL], "browser_check")
 
-    # A week after it was asked: asked again. --force and a dry run ask all the same.
+    # --force (figures due or not) still holds it; a dry run asks.
+    update.run("gloucester", "meetings", config=config, data_dir=data, force=True,
+               now=datetime.fromisoformat(found["checked_at"]) + timedelta(days=1))
+    assert list(json.loads(steps.read_text())) == ["www.district.example"]
+
+    # About a week after it was asked: asked again.
     update.run("gloucester", "meetings", config=config, data_dir=data,
-               now=datetime.fromisoformat(found["checked_at"]) + timedelta(days=7, minutes=1))
+               now=datetime.fromisoformat(found["checked_at"]) + timedelta(days=8, hours=1))
     assert json.loads(steps.read_text()) == {}
 
 
@@ -204,12 +255,21 @@ def test_a_source_without_a_row_gets_one():
     rows = browser_checks.annotate([], {"wordpress_meetings": {}},
                                    {"Fetch the city's WordPress meetings": {"browser_check": FOUND}})
     assert rows == [{"label": "Meetings on the city's website", "file": "meetings/wordpress_status.json",
-                     "updated_at": FOUND["checked_at"], "max_days": None, "stale": True, "browser_check": FOUND,
+                     "updated_at": None, "max_days": None, "stale": True, "browser_check": FOUND,
                      "behind": "the website (www.district.example) has not let automated readers in since "
                                "December 1, 2026, so what it posts isn't updated here"}]
-    # A step that shares the city's files gets a row of its own, in the meetings section.
-    rows = browser_checks.annotate([], {}, {"Fetch meetings": {"browser_check": FOUND}})
+    # The steps that share the city's files and host get one row, in the meetings section, named by the host.
+    rows = browser_checks.annotate([], {}, {"Fetch meetings": {"browser_check": FOUND},
+                                            "Fetch minutes": {"browser_check": FOUND}})
+    assert len(rows) == 1 and rows[0]["label"] == "What this site reads from www.district.example"
     assert rows[0]["file"] == "meetings/" and absences.section_behind(rows, "meetings") == rows
+
+
+def test_the_since_date_is_the_towns_own_day():
+    late = {**FOUND, "since": "2026-12-02T03:00:00+00:00"}
+    rows = browser_checks.annotate([ROW], {"finalsite_meetings": {}, "site": {"timezone": "America/New_York"}},
+                                   {STEP: {"browser_check": late}})
+    assert "since December 1, 2026" in rows[0]["behind"]
 
 
 def test_freshness_marks_the_row(tmp_path):
