@@ -40,12 +40,14 @@ from pipeline import absences
 from pipeline import bucket_data
 from pipeline import home_happened
 from pipeline import freshness
+from pipeline import browser_checks
 from pipeline import changes
 from pipeline import consent
 from pipeline import continued
 from pipeline import glossary
 from pipeline import hearings
 from pipeline import threads
+from pipeline import next_step
 from pipeline import common_strings
 from pipeline import contrast
 from pipeline import digest
@@ -2166,6 +2168,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     meetings["threads"] = threads.attach(meetings["all"], config["town"]["name"],
                                          english_config.get("meetings", {}).get("item_number"),
                                          pages_built=bool(meeting_links(config)["documents"]))
+    # Where the row's decision sends its item next, as the minutes say it (pipeline/next_step.py).
+    next_step.attach(meetings["all"])
     meetings["home"] = home_meetings(meetings["this_week"], main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())
@@ -2173,7 +2177,7 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     # (after annotate: whether a meeting's minutes are still to come is its minutes_gap).
     meetings["happened"] = home_happened.what_happened(meetings["past"], built_at.date(), main,
                                                        minutes=bool(meeting_links(config)["documents"]))
-    meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at)
+    meetings["calendar_behind"] = absences.calendar_behind(config, meetings["status"], built_at, browser_checks.load_checks(data_dir))
     return meetings
 
 

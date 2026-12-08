@@ -29,6 +29,11 @@ posts their agendas in its Agenda Center. A meeting listed in more than one
 place is kept as one record for each, and shown as one (pipeline/listings.py); which
 meeting each record is, is decided as it's saved (save_store, pipeline/identity.py).
 
+A calendar whose site refuses automated readers (a browser check, or a bot manager's or network's block: the
+client's BrowserCheck) is never worked around. The run's status names it in refused_calendars, with the kind of
+refusal and the boards whose meetings it listed in the last year, and the site's freshness row says why those
+boards' documents are behind (pipeline/browser_checks.py).
+
 Usage:
     python -m pipeline.fetch_meetings [--town gloucester]
 """
@@ -55,8 +60,8 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
-from pipeline.http import FetchError, PoliteClient, note_failed_source
-from pipeline.meeting_names import distinct_words, words
+from pipeline.http import BrowserCheck, FetchError, PoliteClient, note_failed_source
+from pipeline.meeting_names import GOVERNING, distinct_words, words
 
 # Fields whose changes are recorded in a meeting's history.
 TRACKED_FIELDS = ("title", "date", "start_time", "location_name", "address", "status", "listed")
@@ -1089,6 +1094,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # Each calendar's last successful check, kept when a check fails.
     checked = {name: c for name, c in previous.get("calendars", {}).items()}
     errors, failed = [], []
+    # The calendars whose site refused automated readers this run (a browser check or a network block), with the
+    # boards they list: the site's freshness row and notes name them (pipeline/browser_checks.py).
+    refused: dict[str, dict] = {}
     seen: dict[str, Calendar] = {}
     new_count = 0
     # Each board's name as first recorded, so one listed in two places is one board.
@@ -1104,6 +1112,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             errors.append(f"{calendar.name}: {e}" if isinstance(e, FetchError) else f"{calendar.name}: {e!r}")
             failed.append(calendar.name)
             note_failed_source(calendar.table or "", calendar.name, e)
+            if isinstance(e, BrowserCheck):
+                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "boards": boards_listed(
+                    store, calendar.owns, today, config.get("meetings", {}).get("governing_body"))}
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a
         # changed layout), not emptied: it counts as failed, every run until it lists meetings again. One that
@@ -1226,9 +1237,36 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         "errors": errors,
         "failed_calendars": failed,
+        **({"refused_calendars": refused} if refused else {}),
     }
     save_json(status_path, status)
     return status
+
+
+# The boards a refused calendar is said to list (boards_listed()): those with a meeting from it within this many days.
+REFUSED_BOARDS_DAYS = 365
+
+
+def refused_hosts(error: Exception) -> list[str]:
+    """The host a refusal names (the client's message starts with the address it was refused at)."""
+    found = re.match(r"https?://([^/:\s]+)", str(error))
+    return [found.group(1).lower()] if found else []
+
+
+def boards_listed(store: dict, owns: Callable[[dict], bool], today: date, governing: str | None = None) -> list[str]:
+    """The boards whose recorded meetings came from a calendar within the last REFUSED_BOARDS_DAYS days: what a
+    calendar the site refuses would have kept current. The governing body first ([meetings] governing_body, or a
+    name of one, meeting_names.GOVERNING), then those with the most meetings."""
+    oldest = (today - timedelta(days=REFUSED_BOARDS_DAYS)).isoformat()
+    counts: Counter = Counter()
+    for m in store.values():
+        try:
+            if m.get("body") and str(m.get("date") or "") >= oldest and owns(m):
+                counts[m["body"]] += 1
+        except Exception:  # noqa: BLE001 - a record it can't read is left out; the names are only a note
+            continue
+    names = {n.lower() for n in ([governing] if governing else GOVERNING)}
+    return [body for body, _ in sorted(counts.items(), key=lambda item: (item[0].lower() not in names, -item[1], item[0]))]
 
 
 def listing_day(line: str) -> str:

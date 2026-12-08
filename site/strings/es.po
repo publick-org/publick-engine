@@ -5584,6 +5584,13 @@ msgstr "Reuniones"
 msgid "Meetings (Agenda Center)"
 msgstr "Reuniones (Centro de Agendas)"
 
+#. a data source on the Data status table. {listing} is where meetings are listed, such as
+#. "Legistar".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "Meetings and documents from {listing}"
+msgstr "Reuniones y documentos de {listing}"
+
 #. %(title)s is a local TV station or video channel.
 #: site/templates/board.html site/templates/meeting.html
 #, python-format
@@ -6042,6 +6049,13 @@ msgstr "Próxima reunión: %(when)s a las %(time)s"
 #, python-format
 msgid "Next meeting: %(when)s."
 msgstr "Próxima reunión: %(when)s."
+
+#. under a meeting's line on the home page, the board its decision sends the item to next, as the
+#. minutes say; %(board)s is the board, such as "City Council".
+#: site/templates/also_at.html
+#, python-format
+msgid "Next: %(board)s"
+msgstr "Pasa a: %(board)s"
 
 #: site/states/ma/schools.html
 msgid ""
@@ -11175,6 +11189,16 @@ msgstr ""
 "el sitio web ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que "
 "publica no se actualiza aquí"
 
+#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the website ({host}) has refused automated readers since {date}, so what it posts isn't updated "
+"here"
+msgstr ""
+"el sitio web ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
+"no se actualiza aquí"
+
 #. why a source is behind. {source} is where the documents were read, such as "school
 #. district's website", {host} a website, such as "www.example.org", and {date} a date.
 #: pipeline/browser_checks.py
@@ -11196,6 +11220,29 @@ msgid ""
 "from the {listing} instead"
 msgstr ""
 "el {source} ({host}) no deja entrar a lectores automáticos desde el {date}; los documentos de la "
+"junta escolar vienen del {listing}"
+
+#. why a source is behind. {source} is where the documents were read, such as "school
+#. district's website", {host} a website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the {source} ({host}) has refused automated readers since {date}, so new school board documents "
+"aren't shown here"
+msgstr ""
+"el {source} ({host}) rechaza a los lectores automáticos desde el {date}, así que los documentos "
+"nuevos de la junta escolar no aparecen aquí"
+
+#. why a source is behind. {source} is where the documents were read, such as "school
+#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
+#. the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"the {source} ({host}) has refused automated readers since {date}; school board documents come "
+"from the {listing} instead"
+msgstr ""
+"el {source} ({host}) rechaza a los lectores automáticos desde el {date}; los documentos de la "
 "junta escolar vienen del {listing}"
 
 #: pipeline/meeting_sources.py
@@ -11233,6 +11280,20 @@ msgstr "{address}. Enviada el {date}."
 #, python-brace-format
 msgid "{arrow} {amount}{unit} from {since}"
 msgstr "{arrow} {amount}{unit} desde {since}"
+
+#. the boards a source lists, such as "City Council, Finance Committee and 3 more boards".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "{boards} and {count} more board"
+msgid_plural "{boards} and {count} more boards"
+msgstr[0] "{boards} y {count} junta más"
+msgstr[1] "{boards} y {count} juntas más"
+
+#. the boards a source lists, such as "City Council, Finance Committee and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "{boards} and {last}"
+msgstr "{boards} y {last}"
 
 #: pipeline/build_site.py pipeline/mentions.py
 #, python-brace-format
@@ -11290,6 +11351,50 @@ msgstr "{i} de {n}"
 #, python-brace-format
 msgid "{label} {n}"
 msgstr "{label} {n}"
+
+#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host}
+#. a website, such as "www.example.org", {date} a date, and {boards} the boards it lists, such as "City
+#. Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{listing} ({host}) has not let automated readers in since {date}, so what it posts for the "
+"{boards} isn't updated here"
+msgstr ""
+"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
+"para {boards} no se actualiza aquí"
+
+#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host} a
+#. website, such as "www.example.org", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{listing} ({host}) has not let automated readers in since {date}, so what it posts isn't updated "
+"here"
+msgstr ""
+"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
+"no se actualiza aquí"
+
+#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host}
+#. a website, such as "webapi.legistar.com", {date} a date, and {boards} the boards it lists, such as
+#. "City Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{listing} ({host}) has refused automated readers since {date}, so what it posts for the {boards} "
+"isn't updated here"
+msgstr ""
+"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
+"para {boards} no se actualiza aquí"
+
+#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host} a
+#. website, such as "webapi.legistar.com", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "{listing} ({host}) has refused automated readers since {date}, so what it posts isn't updated here"
+msgstr ""
+"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica no "
+"se actualiza aquí"
 
 #: pipeline/build_site.py
 #, python-brace-format
