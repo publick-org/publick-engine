@@ -48,8 +48,14 @@ data/costs/ has a .gitignore that leaves all of it out of git, so its lines are 
 whatever the repository's own .gitignore says.
 
 Each run adds an object to its month, so a month's reads would grow with its runs: once a month has
-MERGE_AT runs' objects, the next run to open the log merges them into one (merge_month), named after
-the last run it holds with "-merged" at the end, so it sorts where that run did; the seed stays apart.
+MERGE_AT runs' objects, the next run to open the log merges those started more than OPEN_HOURS ago into
+one (merge_month), named after the last run it holds with "-merged" at the end, so it sorts where that
+run did; the seed stays apart, and so do runs that may still be open.
+
+Two runs of a town can have its log open at once (a recordings run beside the daily one). Each writes
+only its own run's object; the ledger's month row is counted again from every run's object at each
+save, after the ledger is read, and the ledger written only if no other run wrote it since (If-Match),
+so neither run's lines drop out of the row or the network's total.
 
 A line cut short by a stop is skipped when the lines are read, and the next one starts on a line of
 its own.
@@ -124,7 +130,7 @@ import os
 import random
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -165,6 +171,8 @@ TOTAL_EVERY = 60
 TOTAL_TRIES = 8
 # A month's run objects are merged into one at a run's open once there are this many (merge_month).
 MERGE_AT = 20
+# Hours a run's log may be open: a run object started more recently may still be written, so no merge takes it in.
+OPEN_HOURS = 24
 # The end of a merged object's name: after the name of the last run it holds.
 MERGED = "-merged"
 # The network's monthly budget for summaries and translations, and a month with its own
@@ -304,7 +312,14 @@ class LocalStore:
     def named_logs(self, month: str) -> list[tuple[str, str]]:
         folder = self.folder / month
         names = [f.stem for f in folder.glob("*.jsonl")] if folder.is_dir() else []
-        return [(name, (folder / f"{name}.jsonl").read_text(encoding="utf-8")) for name in ordered(names)]
+        out = []
+        for name in ordered(names):
+            try:
+                out.append((name, (folder / f"{name}.jsonl").read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                # Merged and deleted by another run since it was listed: its lines are in the merged object.
+                continue
+        return out
 
     def delete(self, month: str, name: str) -> None:
         self.copy(month, name).unlink(missing_ok=True)
@@ -318,6 +333,11 @@ class LocalStore:
 
     def save_ledger(self, ledger: dict) -> None:
         write_atomic(self.data_dir / LEDGER, json.dumps(ledger, indent=2) + "\n")
+
+    def update_ledger(self, change, written=None) -> dict:
+        ledger = change(self.ledger() or {}, None)
+        self.save_ledger(ledger)
+        return ledger
 
     def started(self) -> bool:
         return (self.folder / STARTED).exists()
@@ -411,6 +431,29 @@ class BucketStore:
     def save_ledger(self, ledger: dict) -> None:
         self._put(LEDGER, (json.dumps(ledger, indent=2) + "\n").encode("utf-8"), "application/json")
 
+    def read_ledger(self) -> tuple[dict | None, str | None]:
+        """The ledger and its ETag; (None, None) if there's none."""
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=self.key(LEDGER))
+            return json.loads(response["Body"].read()), response.get("ETag")
+        except self.client.exceptions.NoSuchKey:
+            return None, None
+        except Exception as e:  # botocore errors, or a body that isn't JSON
+            raise StoreError(f"the private store couldn't be read ({type(e).__name__})") from e
+
+    def update_ledger(self, change, written=None) -> dict:
+        """The ledger changed by change(ledger, its ETag), written only if no other run wrote it since it was read,
+        else read and changed again (update_object): two runs of the town at once each count the other's lines.
+        written(etag): as update_object()'s."""
+        seen = {}
+
+        def read():
+            ledger, seen["etag"] = self.read_ledger()
+            return ledger, seen["etag"]
+
+        return update_object(self.client, self.bucket, self.key(LEDGER), read,
+                             lambda ledger: change(ledger or {}, seen["etag"]), "the ledger", written=written) or {}
+
     def started(self) -> bool:
         return self._get(STARTED) is not None
 
@@ -475,12 +518,14 @@ class NetworkTotal:
                              "the network's total", self.sleep)
 
     def record(self, month: str, prefix: str, cost: float) -> None:
-        """A town's cost for the month so far, in place of the one the total had."""
+        """A town's cost for the month so far, in place of the one the total had, if it's more."""
         cost = round(cost, 6)
 
         def change(total):
             total = total or {"towns": {}}
-            if total["towns"].get(prefix) == cost:
+            # A month's cost only grows as lines are added: a run's view older than another's, written after it,
+            # doesn't take the total back.
+            if total["towns"].get(prefix, -1) >= cost:
                 return None
             total["towns"][prefix] = cost
             return total
@@ -488,11 +533,12 @@ class NetworkTotal:
         self.update(month, change)
 
 
-def update_object(client, bucket: str, key: str, read, change, what: str, sleep=time.sleep) -> dict | None:
+def update_object(client, bucket: str, key: str, read, change, what: str, sleep=time.sleep, written=None) -> dict | None:
     """An object of the private store that many runs write at once, changed by change(object or None), which
     gives the new object, or None to leave it as it is: read() gives it and its ETag, and it's written only if
     no other run wrote it since (If-Match, or If-None-Match for its first), else read and changed again, up to
-    TOTAL_TRIES times."""
+    TOTAL_TRIES times. written(etag), if given, gets the ETag the store gives the object written (None if none).
+    """
     for attempt in range(TOTAL_TRIES):
         current, etag = read()
         new = change(json.loads(json.dumps(current)) if current else None)
@@ -500,8 +546,10 @@ def update_object(client, bucket: str, key: str, read, change, what: str, sleep=
             return current
         condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
         try:
-            client.put_object(Bucket=bucket, Key=key, ContentType="application/json",
-                              Body=(json.dumps(new, sort_keys=True) + "\n").encode("utf-8"), **condition)
+            response = client.put_object(Bucket=bucket, Key=key, ContentType="application/json",
+                                         Body=(json.dumps(new, sort_keys=True) + "\n").encode("utf-8"), **condition)
+            if written:
+                written((response or {}).get("ETag"))
             return new
         except Exception as e:  # botocore errors
             if not conflict(e):
@@ -558,6 +606,49 @@ class DailyRequests:
         return taken
 
 
+def lock_file(copy: Path) -> Path:
+    """Beside a run's local copy, the file its run holds a lock on while its log is open (hold())."""
+    return copy.with_name(copy.name + ".lock")
+
+
+def hold(copy: Path) -> int:
+    """Lock a run's local copy as open (flock on lock_file()), so another run on the machine doesn't take it for one
+    a stopped run left (in_use()); the lock goes with the process, however it stops."""
+    import fcntl
+
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_file(copy), os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def release(copy: Path, fd: int) -> None:
+    import fcntl
+
+    lock_file(copy).unlink(missing_ok=True)
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
+def in_use(copy: Path) -> bool:
+    """Whether a run on this machine has this local copy's log open (holds its lock)."""
+    import fcntl
+
+    try:
+        fd = os.open(lock_file(copy), os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def is_month(name: str) -> bool:
     return len(name) == 7 and name[4] == "-" and name[:4].isdigit() and name[5:].isdigit()
 
@@ -579,20 +670,41 @@ def lines_text(entries: list[dict]) -> str:
     return "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in entries)
 
 
-def merge_month(store, month: str, warn=print) -> list[dict]:
+def started(name: str) -> datetime | None:
+    """When a run object's run started, from its name (run_name(); a merged object's, from the last run it holds)."""
+    try:
+        return datetime.strptime(name[:23], "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def closed(name: str, now: datetime | None = None) -> bool:
+    """Whether a run object's run started more than OPEN_HOURS ago, so its log is closed and its object written
+    for the last time. An object whose name gives no time isn't taken for closed."""
+    began = started(name)
+    return began is not None and (now or datetime.now(timezone.utc)) - began > timedelta(hours=OPEN_HOURS)
+
+
+def merge_month(store, month: str, warn=print, now: datetime | None = None) -> list[dict]:
     """A month's lines, as read_month, with its runs' objects merged into one once there are MERGE_AT of
     them, so a month's reads stop growing with its runs: the merged object is written first, named after
     the last run it holds (so it sorts where that run did, before any later run), then the runs it holds
     are deleted, the newest first, so the runs a stop or a failed delete leaves are the oldest, still
     read before the merged object: lines in two objects count once (each key once), in their order. The
-    seed stays an object of its own. It assumes no other run of the town has its log open (the network
-    runs a town's steps one at a time): a merge would take in and delete that run's object."""
+    seed stays an object of its own. Runs started in the last OPEN_HOURS are left out (closed()): another run
+    of the town may have its log open at the same time, and its object is still being written."""
     named = store.named_logs(month)
     entries = unique([e for _, text in named for e in parse(text)])
     runs = [name for name, _ in named if name != SEED]
     if len(runs) < MERGE_AT:
         return entries
-    merged = unique([e for name, text in named if name != SEED for e in parse(text)])
+    # Only runs that can't still be open: another run of the town (a recordings run beside the daily one) may be
+    # writing its object now, and a merge that deleted it after that run's last upload would lose its lines.
+    runs = [name for name in runs if closed(name, now)]
+    # Enough of them that a merge isn't made at every open of a town with many runs a day.
+    if len(runs) < max(2, MERGE_AT // 2):
+        return entries
+    merged = unique([e for name, text in named if name in runs for e in parse(text)])
     try:
         store.put(month, f"{runs[-1]}{MERGED}", lines_text(merged))
         for name in reversed(runs):
@@ -698,10 +810,19 @@ class Log:
     def __init__(self, store, month: str, tz: ZoneInfo | None = None, seed=None, warn=print):
         self.store, self.month, self.tz, self.warn = store, month, tz, warn
         self.uploaded = True
-        # A stopped run's copies, uploaded before the month is read, so their lines count.
+        # A stopped run's copies, uploaded before the month is read, so their lines count. One another run on this
+        # machine still has open (in_use()) is left to it: it uploads its copy itself, and a run closing deletes
+        # its copy before it lets its lock go, so a copy no run holds is one a stopped run left.
         for m, name, copy in store.leftovers():
-            store.upload(m, name, copy)
-            copy.unlink()
+            if in_use(copy):
+                continue
+            try:
+                store.upload(m, name, copy)
+            except FileNotFoundError:
+                continue
+            copy.unlink(missing_ok=True)
+            lock_file(copy).unlink(missing_ok=True)
+        self.lock, self.ledger_etag = None, None
         self.name = run_name()
         self.copy = store.copy(month, self.name)
         self.entries = merge_month(store, month, warn)
@@ -726,7 +847,9 @@ class Log:
             rows[month] = self.row
         self.ledger = ledger
         if rows or (store.private and not started and ledger):
-            self.ledger = save_ledger(store, rows, ledger)
+            # Written as each save writes it (save()), so a run saving at the same moment isn't overwritten.
+            self.ledger = store.update_ledger(lambda current, etag: self.recount({**(current or ledger), **rows}, None),
+                                              self.wrote)
         if not started:
             store.start()
         if store.private and (self.ledger or self.entries):
@@ -760,6 +883,11 @@ class Log:
                  **{k: v for k, v in fields.items() if v is not None}, "cost": round(cost, 6)}
         if "usage" in entry:
             entry["usage"] = usage_line(entry["usage"])
+        began = started(self.name)
+        if began and datetime.now(timezone.utc) - began > timedelta(hours=OPEN_HOURS / 2):
+            self.rotate()
+        if self.store.private and self.lock is None:
+            self.lock = hold(self.copy)
         append(self.copy, [entry])
         self.entries.append(entry)
         self.keys.add(key)
@@ -772,8 +900,10 @@ class Log:
         tried again on the next line, at close, or by the next run."""
         try:
             self.store.upload(self.month, self.name, self.copy)
-            # Only this run writes the town's ledger while it runs (the network runs a town's steps one at a time).
-            self.ledger = save_ledger(self.store, {self.month: self.row}, self.ledger)
+            # Another run of the town may have its log open too (a recordings run beside the daily one): the month's
+            # row is counted again from every run's lines, read after the ledger, and the ledger written only if no
+            # other run wrote it since, so neither drops the other's lines (recount()).
+            self.ledger = self.store.update_ledger(self.recount, self.wrote)
             if self.recorded is None or time.monotonic() - self.recorded >= TOTAL_EVERY:
                 self.record_total()
         except StoreError as e:
@@ -784,14 +914,51 @@ class Log:
         self.uploaded = True
         return True
 
+    def rotate(self) -> None:
+        """A log open half of OPEN_HOURS goes on in a new run object, so no merge takes in one still written."""
+        # A copy that couldn't be uploaded stays, for a later run to upload: no run holds it once its lock goes.
+        if self.copy.exists() and self.save() and self.store.private:
+            self.copy.unlink()
+        if self.lock is not None:
+            release(self.copy, self.lock)
+            self.lock = None
+        self.name = run_name()
+        self.copy = self.store.copy(self.month, self.name)
+
+    def recount(self, ledger: dict, etag: str | None) -> dict:
+        """The ledger with this month's row made from every run's lines as the store has them now, with this run's
+        own (read_month()); self.row becomes it, so the network's total has every run's cost too. When the ledger
+        read is the one this run last wrote (etag), no run has written it since, so the lines this run knows are
+        all there are to count: a run that has uploaded lines since writes the ledger after this one, and counts
+        them. A month without lines keeps the row it has."""
+        if etag is None or etag != self.ledger_etag:
+            self.entries = unique(read_month(self.store, self.month) + self.entries)
+            self.keys = {e["key"] for e in self.entries}
+        self.row = totals(self.entries)
+        return dict(sorted({**ledger, **({self.month: self.row} if self.entries else {})}.items()))
+
+    def wrote(self, etag: str | None) -> None:
+        self.ledger_etag = etag
+
     def close(self) -> None:
         """At the end of a run: its copy uploaded (again, if the last try failed) and, once in the private
         store, deleted."""
         if not self.store.private:
             return
-        if self.copy.exists() and self.save():
-            self.copy.unlink()
+        if self.copy.exists():
+            if self.save():
+                self.copy.unlink()
+        else:
+            # No line of its own, or none since its copy was uploaded: the month counted again before its cost is
+            # written to the total, so it doesn't write the cost it read at its open.
+            try:
+                self.ledger = self.store.update_ledger(self.recount, self.wrote)
+            except StoreError as e:
+                self.warn(f"::warning::cost log: {e}; the month is counted again by the next run")
         self.record_total()
+        if self.lock is not None:
+            release(self.copy, self.lock)
+            self.lock = None
 
     def request(self, response, kind: str, cost: float, **fields) -> bool:
         """Log a request answered on its own, by its response's id."""
