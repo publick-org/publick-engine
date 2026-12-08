@@ -104,7 +104,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
 
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements.txt
 
       - name: Choose the sets
         id: sets

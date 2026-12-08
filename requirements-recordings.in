@@ -1,0 +1,7 @@
+# What pipeline.fetch_recordings needs besides requirements.in: Whisper, to transcribe meetings' recordings
+# (pipeline/transcribe.py), with ffmpeg installed apart. Only the step that transcribes installs these.
+faster-whisper==1.2.1
+
+# The engine's own, at the versions requirements.txt locks them to.
+-r requirements.in
+-c requirements.txt

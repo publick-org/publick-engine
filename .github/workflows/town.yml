@@ -47,7 +47,7 @@ jobs:
           cache: pip
           cache-dependency-path: .publick-engine/requirements*.txt
 
-      - run: pip install -r .publick-engine/requirements.txt
+      - run: pip install --require-hashes -r .publick-engine/requirements.txt
 
       - name: Fetch meetings
         if: inputs.sources != '311'
@@ -333,7 +333,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r .publick-engine/requirements.txt -r .publick-engine/requirements-dev.txt
+          pip install --require-hashes -r .publick-engine/requirements.txt -r .publick-engine/requirements-dev.txt
           python -m playwright install chromium
 
       # Chromium's system packages, from Ubuntu's archive. The runner image already has the libraries Chromium
