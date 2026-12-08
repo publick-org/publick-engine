@@ -1,0 +1,183 @@
+{
+  "about": "Recorded meetings whose decisions were checked by hand against each one's machine transcript (2026-12-08), for python -m pipeline.evaluate --set recordings (pipeline/evaluate_recordings.py): each transcript is summarized by the real model with the current recording prompt, checked as the site checks it, and compared with what's written here. A meeting recorded in parts lists each part, joined as the site joins them (summarize.document()). Members: the body's members as the town lists them, sent with the transcript as a town's run sends them; none where the town lists none. A decision is found by its regular expression (match, and not unless) among the model's decisions; at least one of those must have the outcome given (or one of them, where the transcript reads either way), and none the opposite. time: the time in brackets of the paragraph where the vote is counted or the chair says how it ended (part: which part, for a meeting in parts). Only decisions the transcript plainly records are written down; transcript: its words for each. Chosen across towns, states, platforms, and both transcribers (Gemini for YouTube, Whisper for the others), for what's easy to get wrong: a paragraph minutes long with four votes, roll calls a line each, a meeting in parts, a motion that failed, a finding that carried, a withdrawal, a tabling, and a meeting with no decision at all.",
+  "meetings": [
+    {
+      "name": "gloucester-council-2026-10-27",
+      "town": "gloucester-ma",
+      "body": "City Council",
+      "title": "City Council Meeting",
+      "date": "2026-10-27",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/gloucester-ma/transcripts/youtube-Kb0teFwRY1s.txt",
+      "sha256": "e603c5a0de91f62d6dcd96f8293ab0d5a37046b0d38bd4d5664521d2ff4a9783",
+      "members": ["Tony Gross", "Jason Grow", "Hannah Kimberley", "Patti-Ann Page", "Scott Memhard", "Dylan Benson", "Marjorie Grace", "Frank Margiotta", "Sean Nolan"],
+      "note": "Almost two hours. Four votes are in one paragraph, 0:32:26 to 0:40:00, where a part of the Gemini transcript ends; the consent agendas voted there aren't written down.",
+      "decisions": [
+        {"match": "Sanfilippo|Fisheries", "outcome": "approved", "vote": "9-0", "names": ["Sanfilippo"], "time": "0:32:26", "transcript": "recommend that the City Council appoint Angela Sanfilippo to the Fisheries Commission ... All those in favor? Aye. Opposed? Ayes have it, 9 to 0."},
+        {"match": "abutter|multi-?family|3\\.2\\.2|Planning (?:and|&) Development|\\bP&D\\b|planning board", "outcome": "referred", "vote": "9-0", "time": "0:32:26", "transcript": "I'd like to waive uh notice to abutters ... and vote to refer to P&D and planning board. ... Opposed? Ayes have it, 9 to 0."},
+        {"match": "Harbor ?Walk|Downtown Initiative|132,000", "outcome": "approved", "vote": "8-1", "amounts": [132000], "time": "1:01:05", "transcript": "All right. All those in favor? Aye. Opposed? Nay. Ayes have it 8 to 1."},
+        {"match": "portrait|Senos", "outcome": "approved", "vote": "8-0", "time": "1:02:40", "transcript": "Ayes have it 8 to 0, 1 recused."},
+        {"match": "RC.?40|lot area|Coastal Residential", "outcome": "withdrawn", "vote": "9-0", "time": "1:04:32", "transcript": "So I would move to withdraw without prejudice. ... Ayes have it 9 to 0."},
+        {"match": "parity|factor of (?:one|1)(?![.\\d])|equal (?:tax )?rates|single (?:tax )?rate", "unless": "0\\.9973", "outcome": "denied", "vote": "2-7", "time": "1:40:17", "transcript": "Aye. Aye. Opposed? No. Um, the it's uh, it's seven um opposed, two two in favor, seven opposed. Motion fails."},
+        {"match": "0\\.9973|1\\.03", "unless": "parity|factor of (?:one|1)(?![.\\d])|\\bfail", "outcome": "approved", "time": "1:41:01", "transcript": "All those in favor. Aye. Aye. Opposed? No. Ayes have it 8 to 0, 1 opposed."},
+        {"match": "newspaper", "outcome": "approved", "vote": "8-0", "time": "1:46:12", "transcript": "Seeing none, all those in favor? Aye. Aye. Opposed? Ayes have it 7 uh 8 to 0, 1 absent."}
+      ]
+    },
+    {
+      "name": "bangor-council-2026-11-09",
+      "town": "bangor-me",
+      "body": "City Council",
+      "title": "City Council",
+      "date": "2026-11-09",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/bangor-me/transcripts/youtube-X2Sgbuv_ZO8.txt",
+      "sha256": "e7acfbdb950b7158d8bb54f0b9849dcae28fa399360899b80786c2f3615d51f6",
+      "members": ["Daniel Carson", "Michael Beck", "Anthony Cote", "Terry Dinkins", "Susan Faloon", "Susan Hawes", "Wayne Mallar", "Joseph Pratt", "Angela Walker"],
+      "note": "Eleven minutes: an organizational meeting whose one decision is the chair's election by roll call, which reads either as an order adopted or as an election.",
+      "decisions": [
+        {"match": "Carson", "outcome": ["approved", "other"], "vote": "7-2", "names": ["Carson"], "time": "0:09:33", "transcript": "Councilor Carson? Carson. We had two for Falloon and seven for Carson."}
+      ]
+    },
+    {
+      "name": "portland-school-board-2026-11-10",
+      "town": "portland-me",
+      "body": "Board of Public Education",
+      "title": "Board of Public Education Meeting",
+      "date": "2026-11-10",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "parts": [
+        {"title": "November 10, 2026 Portland Board of Public Education Business Meeting & Executive Session, PART 1", "url": "https://files.publick.org/portland-me/transcripts/youtube-QjPZJD7bWf4.txt", "sha256": "ce7b5d781a96be57a91c2612ffaf5f084114bee4054e948ed1ecbe97fc4f4214"},
+        {"title": "November 10, 2026 Portland Board of Public Education Business Meeting & Executive Session, PART 2", "url": "https://files.publick.org/portland-me/transcripts/youtube-70-0vS3Wcd0.txt", "sha256": "db3eacea2338890d6310c75aef0647a5779a1f7e9e9722934a399da58eaba063"}
+      ],
+      "members": ["Abusana \"Micky\" Bondo", "Abdul Ali", "Julianne Opperman", "Fatuma Noor", "Sarah Brydon", "Sarah Lentz", "Usira Ali", "Maya Lena", "Jayne Sawtelle"],
+      "note": "Recorded in two parts, each timed from its own start; both votes are in part 2.",
+      "decisions": [
+        {"match": "executive session", "unless": "adopt|ratif|contract|bargaining agreement", "outcome": "approved", "vote": "5-0", "time": "0:04:57", "part": 2, "transcript": "all those in favor of entering into executive session? 1 2 3 4 5, okay, so that is unanimous."},
+        {"match": "contract|collective bargaining|agreement", "unless": "(?:enter\\w*|go\\w*) (?:into )?(?:an? )?executive session", "outcome": "approved", "vote": "7-0", "time": "0:20:53", "part": 2, "transcript": "Chair Lentz? Yes. So that motion passes unanimously"}
+      ]
+    },
+    {
+      "name": "derry-council-2026-11-17",
+      "town": "derry-nh",
+      "body": "Town Council",
+      "title": "Town Council",
+      "date": "2026-11-17",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/derry-nh/transcripts/youtube-N-T5Fe3Owek.txt",
+      "sha256": "daab714726ba8d871d63f82dfea4b755b867c5f78b9e12397037c427079d8534",
+      "members": ["Erin Spencer", "Charles Foote", "Dan Healey", "Randall Chase", "Jack Webb", "Doug Flood", "David Milz"],
+      "note": "Roll calls a line each, so the motion and its count are several paragraphs apart; the time is the count's.",
+      "decisions": [
+        {"match": "consent agenda", "outcome": "approved", "vote": "5-0", "time": "0:06:25", "transcript": "Is there a motion to accept the consent agenda? ... And Chair votes yes. Motion passes 5-0."},
+        {"match": "Gateway|\\bTIF\\b|rail trail|128,000", "unless": "^(?:Opened|Closed|Held)\\b", "outcome": "approved", "vote": "5-0", "amounts": [128000], "time": "0:31:56", "transcript": "be it resolved in council that the sum of 128,000 shall be appropriated ... And Chair votes yes. Motion passes 5-0."},
+        {"match": "Abbott Court|Master Development Agreement|Lansing Melbourne|\\bLMG\\b", "outcome": "approved", "vote": "5-0", "time": "0:35:39", "transcript": "the town administrator is hereby authorized to execute an amendment to the Master Development Agreement ... And Chair votes yes. Motion passes 5-0."}
+      ]
+    },
+    {
+      "name": "central-falls-school-building-2026-11-04",
+      "town": "central-falls-ri",
+      "body": "School Building Committee",
+      "title": "School Building Committee Meeting",
+      "date": "2026-11-04",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/central-falls-ri/transcripts/youtube-qhMr9kf484o.txt",
+      "sha256": "a57899c13d027f03b698d0579ba89fd8be31ae755e7fb873fd17257eff2306a1",
+      "members": [],
+      "decisions": [
+        {"match": "bathroom|\\bLRS\\b", "outcome": "approved", "time": "0:28:42", "transcript": "Okay. Um, all right. The motion passes. We'll proceed with the LRS bathroom project."},
+        {"match": "requisition|Facilities Opportunity|276,273", "outcome": "approved", "amounts": [276273.36], "time": "0:30:08", "transcript": "Any opposed? Okay, hearing none, we are moving forward with the payment of the bills."}
+      ]
+    },
+    {
+      "name": "wallingford-wetlands-2026-11-04",
+      "town": "wallingford-ct",
+      "body": "Inland Wetlands & Watercourses Commission",
+      "title": "Inland Wetlands & Watercourses Commission Meeting",
+      "date": "2026-11-04",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/wallingford-ct/transcripts/youtube-GG0_DdZPlTc.txt",
+      "sha256": "be4d51cc1d6db4b56857944df48e6ebdd8ac26beacf48e6db01c6e508b4462e2",
+      "members": [],
+      "note": "A finding that carried (a fence 'deemed not a significant impact activity') reads either as approved or as other, as a zoning board's finding of no increase in a non-conformity does in the minutes set.",
+      "decisions": [
+        {"match": "significan", "unless": "\\bhand|\\bcondition", "outcome": ["approved", "other"], "time": "0:12:18", "transcript": "be deemed not a significant impact activity. ... Motion made and seconded. Call for a vote. Aili? Yes. Nick? Yes. Deb? Yes. Yes. Yes."},
+        {"match": "\\bhand|\\bcondition", "outcome": "approved", "time": "0:13:50", "transcript": "be approved with the condition of hand-digging the post for the fence. ... motion made, seconded, I call for a vote. ... Yes. You're all set."},
+        {"match": "South Colony|1052|26-10", "outcome": "tabled", "time": "0:17:20", "transcript": "Okay, so the application 26-10.1 is tabled."},
+        {"match": "bond|Northford|Northrup|\\b932\\b", "outcome": "approved", "time": "0:20:07", "transcript": "I like to make a motion that of the bond be released on property 932 Northrup Road. ... Call for a vote. Ally? Yes."}
+      ]
+    },
+    {
+      "name": "burlington-development-review-2026-11-17",
+      "town": "burlington-vt",
+      "body": "Development Review Board",
+      "title": "Development Review Board Meeting",
+      "date": "2026-11-17",
+      "platform": "youtube",
+      "transcriber": "gemini",
+      "url": "https://files.publick.org/burlington-vt/transcripts/youtube-LxJLpP7XNPU.txt",
+      "sha256": "e146539f764cc0dc076ec9da4a63fdfe0a8c20b3aa1f71e3da3b7960f8ad8247",
+      "members": [],
+      "note": "The board closes the hearing on a sign plan and goes into deliberative session: the recording records no decision.",
+      "decisions": []
+    },
+    {
+      "name": "manchester-community-improvement-2026-11-17",
+      "town": "manchester-nh",
+      "body": "Committee on Community Improvement",
+      "title": "Committee on Community Improvement",
+      "date": "2026-11-17",
+      "platform": "castus",
+      "transcriber": "whisper",
+      "url": "https://files.publick.org/manchester-nh/transcripts/castus-6afdcfb4dce81600023d9764.txt",
+      "sha256": "9014a95fe73eb30b64070b3c515e8e04e6dd7dcc2a19f7ffdd4a4be6589a3755",
+      "members": [],
+      "note": "Whisper: a paragraph a minute, several votes in each; 'The ayes have it' ends each.",
+      "decisions": [
+        {"match": "3,706|document preservation", "outcome": "approved", "amounts": [3706], "time": "0:04:36", "transcript": "for CIP 040080127 document preservation project. by Alderman Berry, by seconded by Alderman Goenen. All those in favor? Opposed? The ayes have it."},
+        {"match": "15,000|shelter", "outcome": ["approved", "other", "recommended"], "amounts": [15000], "time": "0:05:33", "transcript": "I need a motion for reporting out. Alderman Vincent by Alderman Barry. All those in favor? Opposed? The ayes have it.", "note": "The vote to approve isn't announced (the chair goes on to the next motion); the vote to report the item out to the full board is. Carried, it reads as approved, other, or recommended."},
+        {"match": "4,181,173|lead hazard", "outcome": "approved", "amounts": [4181173.39], "time": "0:08:18", "transcript": "on item three motion by all the men Barry second by all all men Vincent all those in favor pose the eyes have it"},
+        {"match": "93,000|Violence Against Women", "outcome": "approved", "amounts": [93000], "time": "0:09:18", "transcript": "Motion by Alderman Goonen. Seconded by Alderman Berry. All those in favor? Aye. Opposed? The ayes have it."},
+        {"match": "189,279|Weston|South Willow", "outcome": "approved", "amounts": [189279.25], "time": "0:09:18", "transcript": "Weston Road and South Willow Street intersection improvements I'll been Vincent by all of them and Barry all those in favor post the ayes have it"},
+        {"match": "ARPA|expenditure report", "outcome": ["approved", "other"], "time": "0:09:18", "transcript": "submitting the expenditure report of the city's ARPA funds through September 30th 2026 motion by Alderman Vincent ... all those in favor pose the ayes have it"}
+      ]
+    },
+    {
+      "name": "medford-council-2026-11-02",
+      "town": "medford-ma",
+      "body": "City Council",
+      "title": "Special Meeting of the City Council, November 2, 2026",
+      "date": "2026-11-02",
+      "platform": "castus",
+      "transcriber": "whisper",
+      "url": "https://files.publick.org/medford-ma/transcripts/castus-6aea79ae47ed8d0002c2269c.txt",
+      "sha256": "b3348d1e9e1d1e20070598c0a860a54ac0579e6e09a1ef62d7d578d8a1acc31f",
+      "members": ["Isaac B. \"Zac\" Bears", "Emily Lazzaro", "Anna Callahan", "Matt Leming", "Liz Mullane", "George A. Scarpelli", "Justin Tseng"],
+      "note": "A special meeting with one vote, by roll call.",
+      "decisions": [
+        {"match": "law department|\\blegal|52,507", "outcome": "approved", "vote": "6-0", "amounts": [52507.63], "time": "0:08:06", "transcript": "Yes, six the affirmative one absent the motion passes."}
+      ]
+    },
+    {
+      "name": "hamden-planning-zoning-2026-11-24",
+      "town": "hamden-ct",
+      "body": "Planning & Zoning Commission",
+      "title": "Planning & Zoning Commission Regular Meeting",
+      "date": "2026-11-24",
+      "platform": "civicclerk",
+      "transcriber": "whisper",
+      "url": "https://files.publick.org/hamden-ct/transcripts/civicclerk-video-7612.txt",
+      "sha256": "942c47880d16c3202a3c50bb68f6e0fa02e7dfb2378f0aaad987aaa6e4243107",
+      "members": [],
+      "note": "Six minutes; its one decision tables a 150-unit application at the applicant's request.",
+      "decisions": [
+        {"match": "Paradise|1795|26-1403|150.units?", "outcome": "tabled", "time": "0:04:32", "transcript": "All those in favor of tabling this item please say aye. Opposed? Abstentions? The item is tabled."}
+      ]
+    }
+  ]
+}

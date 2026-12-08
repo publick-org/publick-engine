@@ -12,7 +12,8 @@
 # check reads the pull request's labels, file names and requirements.txt's
 # diff, runs nothing against the model, and has no secrets. EVALUATED below
 # names the same files as evaluate.yml's paths but requirements.txt
-# (tests/test_workflows.py holds the two together): of the pinned
+# (tests/test_workflows.py holds the two together), the Evaluate workflow
+# itself among them, since it names the models the sets run with: of the pinned
 # requirements, only a change to the anthropic SDK's pin (SDK_PIN), which
 # every request to the model goes through, is held for a label. Another
 # dependency update passes without one, and can still be labeled `evaluate`.
@@ -41,7 +42,7 @@ jobs:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           EVALUATED: >-
-            ^(pipeline/(summarize|factcheck|translate|glossary|evaluate|evaluate_translations|evaluate_agendas|digest_subject|evaluate_digest)\.py|evals/(minutes|translations|agendas|digest_subjects)\.json)$
+            ^(pipeline/(summarize|factcheck|translate|glossary|evaluate|evaluate_translations|evaluate_agendas|evaluate_recordings|transcribe|moments|digest_subject|evaluate_digest)\.py|evals/(minutes|translations|agendas|recordings|digest_subjects)\.json|\.github/workflows/evaluate\.yml)$
           # A line of requirements.txt's diff that adds or removes the SDK's pin.
           SDK_PIN: >-
             ^[-+]anthropic(\[|[=<>!~;[:space:]]|$)
