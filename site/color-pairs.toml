@@ -35,6 +35,8 @@ where = [
   ".meeting-day",
   ".notice h3",
   ".speak-line strong",
+  ".change-line",
+  ".meeting-meta .change-note",
 ]
 
 # Links, and controls drawn in the town's color.

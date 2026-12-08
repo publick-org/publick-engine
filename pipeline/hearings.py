@@ -3,9 +3,15 @@ resident can speak there (site/templates/speak_line.html), and for build_site.ha
 import re
 
 PUBLIC_HEARING = re.compile(r"\bpublic hearing", re.I)
+# A meeting or a date as "moved to" names it: "December 8, 2026", "the Dec. 15 meeting", "12/15", "2026-12-15",
+# "Monday's meeting", "the next meeting", "a later date". Not "the stabilization fund": money is moved to a fund too.
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d"
+WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+MOVED_TO = (rf"moved\s+to\s+(?:the\s+|a\s+|an\s+)?(?:{MONTH}|\d{{1,2}}/\d{{1,2}}\b|\d{{4}}-\d{{2}}-\d{{2}}\b|{WEEKDAY}"
+            r"|(?:next|later|following|future|another|subsequent)\b|(?:regular\s+|special\s+)?meeting\b)")
 # An item that says it's put off to another meeting: "moved to December 8, 2026" (the agenda prompt's words,
 # summarize.ITEM_LABELS), "continued to", "postponed until".
-PUT_OFF = re.compile(r"(?i)\b(?:moved|continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b")
+PUT_OFF = re.compile(rf"(?i)\b(?:{MOVED_TO}|(?:continued|postponed|deferred|rescheduled|tabled)\s+(?:to|until)\b)")
 # The words an item's phrase starts with that the line already says ("Public hearings on ..."), in each language
 # a page is written in: the English the model writes, and its Spanish translation.
 LEAD_IN = re.compile(r"(?i)^\s*(?:(?:continued\s+)?public\s+hearings?\s*(?:on|for|regarding|about|to\s+consider|:|-|–)?"

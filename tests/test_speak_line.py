@@ -46,6 +46,22 @@ def test_held_items_follow_has_public_hearing():
             assert build_site.has_public_hearing(preview)
 
 
+def test_moved_to_a_meeting_or_a_date_puts_a_hearing_off():
+    """"Moved to" puts an item off only with a meeting or a date after it: money is moved to a fund too."""
+    for item in ("Public hearing on shopping cart regulations, moved to December 8, 2026",
+                 "Public hearing on Deacon Farm Lane, moved to the Dec. 15 meeting", "Public hearing on X, moved to 12/15",
+                 "Public hearing on X, moved to 2026-12-15", "Public hearing on X, moved to Monday's meeting",
+                 "Public hearing on X, moved to the next meeting", "Public hearing on X, moved to a later date",
+                 "Public hearing on X, continued to the next meeting", "Public hearing on X, postponed until January"):
+        assert hearings.put_off(item, "unstated"), item
+    fund = "Public hearing on $250,000 in free cash moved to the stabilization fund"
+    assert not hearings.put_off(fund, "unstated")
+    assert hearings.held_items({"items": [fund], "item_actions": ["unstated"]}) == [0]
+    assert hearings.names({"items": [fund], "item_actions": ["hearing"]}, {"items": [fund]}) == [
+        "$250,000 in free cash moved to the stabilization fund"]
+    assert build_site.has_public_hearing({"items": [fund, "Minutes"], "item_actions": ["unstated", "vote"]})
+
+
 def test_short_names():
     assert hearings.short_name("Public hearing on Wheeler Street parking") == "Wheeler Street parking"
     assert hearings.short_name("Continued public hearing: 5 Main Street.") == "5 Main Street"
