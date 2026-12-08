@@ -52,7 +52,9 @@ module's prompt (VERSION) made it, as long as it passes the checks as they
 are now: the one without AI, run again with the town's glossary as it is
 now, and the AI's review, as saved. It's made again only when its English
 summary changes, when it fails those checks (a glossary change it no longer
-writes as given, say), with ATTEMPTS of its own for each glossary, or when
+writes as given, say), with ATTEMPTS of its own for each glossary (those that failed for good with
+the glossary before are tried again over GLOSSARY_RETRY_DAYS days, a day each:
+waits_for_glossary()), or when
 it was made with a prompt older than REMAKE_BELOW, which a prompt change
 raises on purpose when what the older prompts made is known to be wrong in
 a way the checks can't see. Raising VERSION alone makes nothing again; a
@@ -92,7 +94,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -385,12 +387,56 @@ def given_up(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, te
             else "")
 
 
+# A glossary changed gives each translation that failed for good with the one before its tries again (current()):
+# spread over this many days, a day for each, so a change to the network's glossary doesn't send every town's failed
+# translations at once.
+GLOSSARY_RETRY_DAYS = 7
+
+
+def retry_day(sha256: str, glossary: str, days: int = GLOSSARY_RETRY_DAYS) -> int:
+    """The day, of every days (by date.toordinal()), a translation failed with an older glossary is tried again
+    with this one: the same for the same document and glossary, spread evenly across documents."""
+    return int(hashlib.sha256(f"{sha256} {glossary}".encode()).hexdigest()[:8], 16) % days
+
+
+def waits_for_glossary(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
+                       today: date | None = None) -> bool:
+    """Whether this translation is tried again with a new glossary on a later day (retry_day()): it failed for good
+    with an older glossary, its tries spent (the ones saved, or those that couldn't be saved), made from this
+    English with a prompt from RETRY_BELOW on, and today isn't its day. A translation that passes, that passed when
+    it was made and fails only with this glossary (or the one it replaced did), whose English or prompt changed,
+    that waits only for its review (review_due()), or that has been tried with this glossary already (a try that
+    couldn't be saved), doesn't wait."""
+    key = glossary_key(terms, lang)
+    found = saved(data_dir, lang, sha256)
+    if review_due(data_dir, found, record, kind, lang, terms) or failed_tries(data_dir, lang, sha256, record, kind, terms):
+        return False
+    # Passed when it was made, the latest or the one it replaced: it fails only with this glossary, and is made again
+    # at once, so its page isn't left in English for days.
+    passed = any(made_from(f, record, kind) and (f.get("check"), f.get("review")) == ("ok", "ok")
+                 for f in (found, (found or {}).get("previous")) if f)
+    spent = bool(found) and (made_from(found, record, kind) and not to_remake(found) and not retry_due(found)
+                             and found.get("attempts", 1) >= ATTEMPTS and found.get("glossary", "") != key
+                             and not passed and not shown(data_dir, lang, sha256, record, kind, terms))
+    if not spent and not found:
+        # Tries that couldn't be saved, with an older glossary.
+        file = data_dir / FAILED_TRIES
+        entry = json.loads(file.read_text(encoding="utf-8")).get(lang, {}).get(sha256) if file.exists() else None
+        if entry and entry["tries"] >= ATTEMPTS:
+            below, glossary, source = (entry["key"].split(" ") + ["", "", ""])[:3]
+            spent = (below == str(RETRY_BELOW) and source == source_hash(record, kind) and glossary != key)
+    today = today or date.today()
+    return spent and today.toordinal() % GLOSSARY_RETRY_DAYS != retry_day(sha256, key)
+
+
 def done(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
-         how: str | None = None) -> bool:
+         how: str | None = None, today: date | None = None) -> bool:
     """Whether this summary's translation isn't to be made now: the saved one is current(), or its tries are
-    spent (tried_out(); how: as there)."""
+    spent (tried_out(); how: as there), or it failed for good with an older glossary and waits for its day to be
+    tried with this one (waits_for_glossary(); today: the run's date)."""
     return (bool(current(data_dir, lang, sha256, record, kind, terms))
-            or tried_out(data_dir, lang, sha256, record, kind, terms, how))
+            or tried_out(data_dir, lang, sha256, record, kind, terms, how)
+            or waits_for_glossary(data_dir, lang, sha256, record, kind, terms, today))
 
 
 def passes(data_dir: Path, found: dict, record: dict, kind: str, lang: str, terms: list[dict] = ()) -> bool:
@@ -445,8 +491,11 @@ def what_failed(data_dir: Path, found: dict, record: dict, kind: str, lang: str,
 def failed(data_dir: Path, lang: str, sha256: str, record: dict, kind: str, terms: list[dict] = (),
            how: str | None = None) -> bool:
     """Whether this English summary's translation failed for good, with no translation to show: made and
-    failing its checks, or its tries spent though none could be saved (done(); how: as there)."""
-    return done(data_dir, lang, sha256, record, kind, terms, how) and not shown(data_dir, lang, sha256, record, kind, terms)
+    failing its checks, or its tries spent though none could be saved (current(), tried_out(); how: as there).
+    Not one that waits for its day to be tried with a new glossary (waits_for_glossary()): it will be."""
+    return ((bool(current(data_dir, lang, sha256, record, kind, terms))
+             or tried_out(data_dir, lang, sha256, record, kind, terms, how))
+            and not shown(data_dir, lang, sha256, record, kind, terms))
 
 
 # A number as the summaries write it: "1,500", "4.5", "7:00", "2026", the 5 and the 0 of "5-0".
