@@ -539,7 +539,9 @@
 {% if m.get("withheld", {}).get("agenda") %}<p>{{ _("The agenda's summary was taken down while a reported error is checked; the agenda is linked below.") }}</p>
 {% elif m.agenda_too_large %}<p>{{ _("The file is too large to summarize automatically; the agenda is linked below.") }}</p>
 {% elif m.summary_gap and m.summary_gap.reason == "before" %}<p>{% trans when=m.summary_gap.since | date("plain") %}Meetings before {{ when }} aren't summarized; the agenda is linked below.{% endtrans %}</p>
-{% elif not m.summary_gap and not m.agenda_gave_up %}<p>{{ _("A plain-English summary of the agenda will be added: agendas for upcoming meetings are summarized first, and older ones a few each day.") }}</p>{% endif %}
+{% elif not m.summary_gap and not m.agenda_gave_up %}<p>{{ _("A plain-English summary of the agenda will be added: agendas for upcoming meetings are summarized first, and older ones a few each day.") }}</p>
+{# One whose summary was given up on (summarize.MAX_TRIES), or another gap: the section still says the agenda is there. #}
+{% else %}<p>{{ _("The agenda is posted and linked below.") }}</p>{% endif %}
 {% endif %}
 {% if m.agenda %}
 {# Where the agenda is posted, under "About this page", and the copy saved here in case it changes, with any earlier version. #}
@@ -625,7 +627,9 @@
 <ul>
   {% for x in m.listings %}
   {# Translators: %(listing)s is where the city lists meetings, such as "city calendar"; %(title)s is the listing's own title. #}
-  <li>{% trans url=x.source_url, listing=x.listing, title=x.title %}<a href="{{ url }}">{{ title }}</a>, on the {{ listing }}{% endtrans %}{% if x.status != "scheduled" or not x.listed %} ({{ meeting_flags(x) }}){% endif %}</li>
+  {# A listing with no address of its own (an Archive Center record has none) is named without a link. #}
+  <li>{% if x.source_url %}{% trans url=x.source_url, listing=x.listing, title=x.title %}<a href="{{ url }}">{{ title }}</a>, on the {{ listing }}{% endtrans %}
+  {%- else %}{% trans listing=x.listing, title=x.title %}{{ title }}, on the {{ listing }}{% endtrans %}{% endif %}{% if x.status != "scheduled" or not x.listed %} ({{ meeting_flags(x) }}){% endif %}</li>
   {% endfor %}
 </ul>
 {% endset %}{% set __ = about.blocks.append(b) %}

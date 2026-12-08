@@ -658,6 +658,11 @@ msgstr "%(sources)s en cualquier calle de %(town)s, según registros públicos."
 msgid "%(title)s meeting"
 msgstr "%(title)s: reunión"
 
+#: site/templates/meeting.html
+#, python-format
+msgid "%(title)s, on the %(listing)s"
+msgstr "%(title)s, en el %(listing)s"
+
 #. %(town)s is the town, %(year)s the rate's tax year, such as "2026", and %(rate)s the rate, such as
 #. "2.1234".
 #: site/states/vt/budget.html
@@ -8663,6 +8668,10 @@ msgstr ""
 #, python-format
 msgid "The agenda is on the <a href=\"%(url)s\">city's meeting portal</a>."
 msgstr "La agenda está en el <a href=\"%(url)s\">portal de reuniones de la ciudad</a>."
+
+#: site/templates/meeting.html
+msgid "The agenda is posted and linked below."
+msgstr "El orden del día está publicado y enlazado más abajo."
 
 #. %(town)s is the town's name.
 #: site/templates/reporters.html
