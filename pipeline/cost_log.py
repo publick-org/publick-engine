@@ -115,6 +115,9 @@ STARTED = "started"
 # bucket, and a key that can read and write that bucket. Every step that reads or writes costs gets
 # them; no other step does (pipeline/network.py's keyed, pipeline/update.py's step_env).
 PRIVATE_KEYS = ("PRIVATE_ENDPOINT", "PRIVATE_BUCKET", "PRIVATE_ACCESS_KEY_ID", "PRIVATE_SECRET_ACCESS_KEY")
+# The private store's region, optional: R2 takes "auto", the default; Amazon S3 needs the bucket's own
+# (us-east-2, say), with PRIVATE_ENDPOINT its regional address (https://s3.us-east-2.amazonaws.com).
+PRIVATE_REGION = "PRIVATE_REGION"
 # The network's monthly budget for summaries and translations, and a month with its own
 # (YYYY-MM=amount, several separated by commas). Secrets, so the run logs never show them.
 BUDGET_KEYS = ("SUMMARY_BUDGET", "SUMMARY_BUDGET_MONTH")
@@ -138,7 +141,8 @@ def private_configured(env=None) -> bool:
 def private_client():
     import boto3
 
-    return boto3.client("s3", endpoint_url=os.environ["PRIVATE_ENDPOINT"], region_name="auto",
+    return boto3.client("s3", endpoint_url=os.environ["PRIVATE_ENDPOINT"],
+                        region_name=os.environ.get(PRIVATE_REGION) or "auto",
                         aws_access_key_id=os.environ["PRIVATE_ACCESS_KEY_ID"],
                         aws_secret_access_key=os.environ["PRIVATE_SECRET_ACCESS_KEY"])
 

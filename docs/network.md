@@ -49,7 +49,7 @@ GitHub starts scheduled workflows when it can, sometimes hours late. A network c
 Setup, once for the network:
 
 1. **Create a bucket** for sites (**R2 object storage → Create bucket**), separate from the documents bucket and with no public address: only the Worker reads it.
-2. **Create an API token** with *Object Read & Write* on that bucket only. Set the secrets `SITES_ACCESS_KEY_ID` and `SITES_SECRET_ACCESS_KEY`, and `SITES_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`) and `SITES_BUCKET`.
+2. **Create an API token** with *Object Read & Write* on that bucket only. Set the secrets `SITES_ACCESS_KEY_ID` and `SITES_SECRET_ACCESS_KEY`, and `SITES_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`) and `SITES_BUCKET`. On Amazon S3, `SITES_ENDPOINT` is the region's (`https://s3.<region>.amazonaws.com`) and `SITES_REGION` is set to that region too (R2 needs none: it takes `auto`, the default).
 3. **Deploy the Worker** from `worker/index.js` with an R2 binding named `SITES` to that bucket.
 4. **Route the sites to it:** a proxied (orange cloud) DNS record for each site's hostname, or one wildcard such as `*.example.org`, and a Worker route such as `*.example.org/*`. A site's specific DNS record takes precedence over the wildcard, so delete a town's GitHub Pages `CNAME` to move it to the Worker.
 

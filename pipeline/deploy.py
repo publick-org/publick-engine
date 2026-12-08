@@ -41,6 +41,8 @@ which are too new to delete.
 
 The bucket comes from the SITES_ENDPOINT and SITES_BUCKET environment
 variables, and its keys from SITES_ACCESS_KEY_ID and SITES_SECRET_ACCESS_KEY.
+Its region from SITES_REGION, optional: R2 takes "auto", the default; Amazon S3
+needs the bucket's own.
 """
 
 from __future__ import annotations
@@ -343,7 +345,8 @@ def make_client():
         raise SystemExit(f"Set {', '.join(missing)} to deploy.")
     import boto3
 
-    return boto3.client("s3", endpoint_url=os.environ["SITES_ENDPOINT"], region_name="auto",
+    return boto3.client("s3", endpoint_url=os.environ["SITES_ENDPOINT"],
+                        region_name=os.environ.get("SITES_REGION") or "auto",
                         aws_access_key_id=os.environ["SITES_ACCESS_KEY_ID"],
                         aws_secret_access_key=os.environ["SITES_SECRET_ACCESS_KEY"])
 

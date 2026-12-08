@@ -46,4 +46,4 @@ One-time setup, with Cloudflare R2:
 
 1. **Create a bucket** (**R2 object storage → Create bucket**), separate from the documents and sites buckets. Give it no custom domain and leave its `r2.dev` address off, and bind it to no Worker: nothing should serve it.
 2. **Create an API token** (**R2 object storage → API Tokens → Manage → Create Account API token**) with *Object Read & Write* on that bucket only.
-3. **Set the secrets** `PRIVATE_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`), `PRIVATE_BUCKET`, and the token's `PRIVATE_ACCESS_KEY_ID` and `PRIVATE_SECRET_ACCESS_KEY`; for a network, `SUMMARY_BUDGET` (and `SUMMARY_BUDGET_MONTH` when a month has its own).
+3. **Set the secrets** `PRIVATE_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`), `PRIVATE_BUCKET`, and the token's `PRIVATE_ACCESS_KEY_ID` and `PRIVATE_SECRET_ACCESS_KEY`; on Amazon S3, the endpoint is the region's (`https://s3.<region>.amazonaws.com`) and the repository variable (not a secret) `PRIVATE_REGION` is set to that region too (R2 needs none: it takes `auto`, the default); for a network, `SUMMARY_BUDGET` (and `SUMMARY_BUDGET_MONTH` when a month has its own).
