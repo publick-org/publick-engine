@@ -63,6 +63,8 @@ def fake_steps(monkeypatch, tmp_path):
             # Writes a file into the data folder it was given.
             "write": "import os, pathlib; p = pathlib.Path(os.environ['PUBLICK_TOWN_DIR']) / 'data' / 'written'; "
                      "p.write_text('x')",
+            # A reader that read a page whose site it recognized.
+            "seen": "import os; open(os.environ['PUBLICK_PLATFORMS'], 'a').write('www.d.org\\tFinalsite\\n')",
             # A reader whose last request failed with HTTP 404, then stopped.
             "http": "import sys; from pipeline import http; "
                     "http.note_fetch_error(http.FetchError('x', 500), 'https://example.org/a'); "
@@ -118,6 +120,13 @@ def test_a_failed_step_says_what_kind_of_error_stopped_it(fake_steps):
     assert update.error_kind(True, [], []) == ("timeout", None)
     assert update.error_kind(False, ["https://x.org"], [{"kind": "browser_check", "status": 403, "url": ""}]) == (
         "browser_check", 403)
+
+
+def test_a_step_gives_the_platforms_its_pages_showed(fake_steps):
+    fake_steps["Fetch meetings"] = "seen"
+    step, *others = update.run("gloucester")["steps"]
+    assert step["ok"] and step["platforms"] == {"www.d.org": "Finalsite"}
+    assert all("platforms" not in s for s in others)
 
 
 def test_a_steps_many_browser_checks_are_counted_and_its_exit_kept(fake_steps):

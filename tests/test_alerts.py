@@ -39,9 +39,10 @@ FINALSITE = '[finalsite_meetings]\npage_url = "https://www.{host}/board/meetings
 SCHEDULE = '[schedule_meetings]\nurl = "https://www.{host}/school-committee/dates"\nsource_name = "{host}"\n{extra}'
 
 
-def six_finalsite_towns(root, since: dict | None = None) -> None:
+def six_finalsite_towns(root, since: dict | None = None, extra: str = "") -> None:
     """Six towns whose school districts' sites are all Finalsite's, read by three readers: the Finalsite reader,
-    a page of links whose table names its platform, and a schedule whose table does too."""
+    and, for four, a page of links or a schedule, readers of any site, whose hosts the towns' earlier good fetches
+    saw on Finalsite (the run record's platforms, pipeline/platforms.py). No config names a platform."""
     key = "platform:finalsite|browser_check"
     for n in range(2):
         host = f"district{n}.org"
@@ -52,16 +53,17 @@ def six_finalsite_towns(root, since: dict | None = None) -> None:
               "max_days": 3, "stale": True}]))
     for n in range(2, 5):
         host = f"district{n}.org"
-        town(root, f"page{n}-ma", PAGE.format(host=host, extra='platform = "Finalsite"\n'), behind_record(
+        town(root, f"page{n}-ma", PAGE.format(host=host, extra=extra), behind_record(
             [browser_check("Fetch school board documents", f"https://www.{host}/school-committee/meetings")],
             {key: since[n]} if since else None,
             [{"label": "School Committee meetings (school district website)", "file": "meetings/page_status.json",
-              "max_days": 3, "stale": True}]))
+              "max_days": 3, "stale": True}], platforms={f"www.{host}": "Finalsite"}))
     host = "district5.org"
-    town(root, "schedule5-ma", SCHEDULE.format(host=host, extra='platform = "finalsite"\n'), behind_record(
+    town(root, "schedule5-ma", SCHEDULE.format(host=host, extra=extra), behind_record(
         [browser_check("Fetch meetings", f"https://www.{host}/school-committee/dates")],
         {key: since[5]} if since else None,
-        [{"label": "Meetings (Agenda Center)", "file": "meetings/status.json", "max_days": 2, "stale": True}]))
+        [{"label": "Meetings (Agenda Center)", "file": "meetings/status.json", "max_days": 2, "stale": True}],
+        platforms={f"www.{host}": "Finalsite"}))
 
 
 def causes(root):
@@ -261,3 +263,54 @@ def test_a_malformed_record_doesnt_stop_the_alert(tmp_path):
                                   "problems_since": {"x": "garbage"}, "steps": [{"name": "Check site", "ok": False}]})
     (cause,) = causes(tmp_path)
     assert cause["key"] == "step:Check site|site_failed"
+
+
+def test_a_tables_platform_key_wins_over_what_was_seen(tmp_path):
+    six_finalsite_towns(tmp_path, extra='platform = "Other CMS"\n')
+    keys = sorted((c["key"], c["town_count"]) for c in causes(tmp_path))
+    assert keys == [("platform:finalsite|browser_check", 2), ("platform:other cms|browser_check", 4)]
+
+
+def test_a_host_never_seen_well_is_grouped_by_its_reader(tmp_path):
+    town(tmp_path, "page0-ma", PAGE.format(host="d.org", extra=""), behind_record(
+        [browser_check("Fetch school board documents", "https://www.d.org/school-committee/meetings")],
+        platforms={"www.other.org": "Finalsite"}))
+    assert [c["key"] for c in causes(tmp_path)] == ["reader:page_meetings|browser_check"]
+
+
+def test_figures_due_and_checks_to_make_are_never_escalated(tmp_path):
+    figure = {"label": "City budget", "file": "finance/budget.json", "max_days": None, "cadence": "yearly",
+              "stale": True, "behind": "later than usual"}
+    town(tmp_path, "hamden-ct", "", behind_record([], since={"figure:finance/budget.json|figure_due": stamp(7)},
+                                                  sources=[figure]))
+    town(tmp_path, "lawrence-ma", "", {**behind_record([], since={"corrections|correction": stamp(5)}),
+                                       "stale": False, "last_good_at": stamp(0.2), "corrections": ["a"]})
+    found = {c["kind"]: c for c in causes(tmp_path)}
+    figure, review = found["figure_due"], found["correction"]
+    assert not figure["escalated"] and not review["escalated"] and figure["days_open"] == 7
+    text = alerts.what_broke_text([review, figure])
+    assert "City budget: figure due; 1 town (hamden-ct), due since Dec 1." in text
+    assert "Corrections: no longer shown, to check again; 1 town (lawrence-ma), waiting since Dec 3." in text
+    assert "**" not in text.split("\n\n", 2)[2]
+
+
+def test_platforms_from_a_sites_pages_and_files():
+    from pipeline import platforms
+    page = '<link href="https://resources.finalsite.net/images/v1/site.css"><div class="fsElement">'
+    assert platforms.of_page(page) == "Finalsite"
+    assert platforms.of_page('<link href="/wp-content/plugins/wp-proud-core/x.css">') == "ProudCity"
+    assert platforms.of_page("<html><title>Just a moment...</title></html>") is None
+    # A city page linking a district's file isn't the district's site: only a file's own host is.
+    assert platforms.of_url("https://www.mersd.org/fs/resource-manager/view/1b2c3d4e-0000-0000-0000-000000000000") == \
+        "Finalsite"
+    assert platforms.of_url("https://www.city.gov/files/agenda.pdf") is None
+
+
+def test_a_towns_saved_documents_show_their_hosts_platform(tmp_path):
+    from pipeline import platforms
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps({"1": {"source": "page", "documents": [
+        {"url": "https://www.mersd.org/fs/resource-manager/view/1b2c3d4e-0000-0000-0000-000000000000"},
+        {"url": "https://drive.google.com/file/d/abc"}]}}))
+    assert platforms.stored(tmp_path) == {"www.mersd.org": "Finalsite"}
+    assert platforms.stored(tmp_path / "missing") == {}

@@ -38,6 +38,11 @@ from pipeline.filelist import date_of
 from pipeline.meeting_names import find_board, parse_name
 
 SOURCE = "finalsite"
+# What a Finalsite site's pages and files show of it (pipeline/platforms.py): its pages load their files from
+# Finalsite's host and carry its templates' classes and generator tag; its own files are in its resource manager.
+SITE_MARK = (r"resources\.finalsite\.net|<meta[^>]+name=\"generator\"[^>]+finalsite|"
+             r"\bclass=\"fs(?:Element|Header|Body|PostLink|Title|Article)\b|\bid=\"fsArticle_")
+URL_MARK = r"^https?://[^/]+/fs/resource-manager/view/"
 
 ARTICLE = re.compile(r"<article\b[^>]*\bdata-post-id=\"(\d+)\"[^>]*>(.*?)</article>", re.S)
 ELEMENT = re.compile(r'id="fsArticle_(\d+)_\d+"')

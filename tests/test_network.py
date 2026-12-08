@@ -549,6 +549,13 @@ def test_a_fetching_run_keeps_when_each_problem_was_first_found(tmp_path, steps,
     record = root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD
     network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
     first = json.loads(record.read_text())["problems_since"]
+    # The platforms the last good fetch saw are kept while the site is refused.
+    assert json.loads(record.read_text())["platforms"] == {}
+    report["steps"][0]["platforms"] = {"www.d.org": "Finalsite"}
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    del report["steps"][0]["platforms"]
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert json.loads(record.read_text())["platforms"] == {"www.d.org": "Finalsite"}
     assert list(first) == ["step:Fetch meetings|browser_check"]
     network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
     assert json.loads(record.read_text())["problems_since"] == first

@@ -453,6 +453,9 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
         count_watched(result, town_dir / "data", previous, name)
+        # The platform each host the town's sources read was last seen on (pipeline/platforms.py), for the daily
+        # alert's causes once a site stops answering: its pages' this run, its saved documents', and the last run's.
+        result["platforms"] = town_platforms(town_dir / "data", previous, result)
         # The problems this run found, each with when it was first found, so the daily alert can say how long
         # a cause has lasted and what's new (pipeline/alerts.py): kept here, as the alert job reads only the
         # towns' configs and run records.
@@ -1009,6 +1012,20 @@ def behind_text(rows: list[dict], hours: float, limit: int = TABLE_ROWS) -> str:
     if len(rows) > limit:
         lines += ["", f"And {len(rows) - limit} more: `python -m pipeline.network alerts --json` lists every town by cause."]
     return "\n".join(lines) + "\n"
+
+
+def town_platforms(data: Path, previous: dict, result: dict) -> dict[str, str]:
+    """Each host's platform as last seen (pipeline/platforms.py): the last record's, then what the town's saved
+    documents show, then what this run's pages showed. A failure to read them keeps the last record's."""
+    seen = dict(previous.get("platforms") or {})
+    try:
+        from pipeline import platforms
+        seen.update(platforms.stored(data))
+    except Exception as e:  # noqa: BLE001 - the alert's platforms never stop a run
+        print(f"::warning::platforms in the saved meetings couldn't be read: {e!r}")
+    for s in (result.get("update") or {}).get("steps") or []:
+        seen.update(s.get("platforms") or {})
+    return dict(sorted(seen.items()))
 
 
 def town_alert_problems(root: Path, name: str, record: dict) -> list[dict]:

@@ -50,7 +50,7 @@ from pathlib import Path
 
 from pipeline import cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
-from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV
+from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV, PLATFORMS_ENV
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
 
@@ -186,8 +186,9 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
     with tempfile.TemporaryDirectory() as folder:
         noted = Path(folder) / "browser-checks"
         failures = Path(folder) / "fetch-errors"
+        seen = Path(folder) / "platforms"
         env = {**step_env(source, dry_run is not None), **(dry_run or {}), "TOWN": town, STEP_ENV: source.name,
-               BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures)}
+               BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures), PLATFORMS_ENV: str(seen)}
         timed_out = False
         try:
             code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
@@ -196,12 +197,16 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
             error, timed_out = f"stopped after {timeout:g} seconds", True
         checked = sorted(set(noted.read_text(encoding="utf-8").splitlines()) - {""}) if noted.exists() else []
         failed = fetch_errors(failures)
+        # The platform each host's pages showed (pipeline/platforms.py), the last noted for each.
+        platforms = dict(line.split("\t", 1) for line in seen.read_text(encoding="utf-8").splitlines()
+                         if "\t" in line) if seen.exists() else {}
     if checked:
         shown = ", ".join(checked[:SHOWN_CHECKS]) + (f" and {len(checked) - SHOWN_CHECKS} more"
                                                      if len(checked) > SHOWN_CHECKS else "")
         error = f"answered with a browser check: {shown}" + (f"; {error}" if error else "")
     result = {"name": source.name, "ok": error is None, "required": source.required, "error": error,
-              "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {})}
+              "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {}),
+              **({"platforms": platforms} if platforms else {})}
     if error:
         kind, status = error_kind(timed_out, checked, failed)
         result.update(error_kind=kind, error_status=status)

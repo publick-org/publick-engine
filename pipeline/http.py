@@ -38,6 +38,9 @@ BROWSER_CHECKS_ENV = "PUBLICK_BROWSER_CHECKS"
 # timeout, connection), its HTTP status if any, and the address without its query, tab-separated. A step that
 # fails is given the last as its kind of error (pipeline/update.py), for the daily alert's causes.
 FETCH_ERRORS_ENV = "PUBLICK_FETCH_ERRORS"
+# And a file the platform of each host whose page it got is noted in (pipeline/platforms.py), a line each: the
+# host and the platform, tab-separated. Kept in the town's run record for when the site stops answering.
+PLATFORMS_ENV = "PUBLICK_PLATFORMS"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
@@ -219,6 +222,21 @@ def note_fetch_error(error: FetchError, where: str) -> None:
             pass  # The error raised still says so.
 
 
+def note_platform(host: str, response) -> None:
+    """Note the platform a page shows, if it shows one (pipeline/platforms.py), when the environment names a file."""
+    path = os.environ.get(PLATFORMS_ENV)
+    if not path or "html" not in (response.headers.get("content-type") or "").lower():
+        return
+    try:
+        from pipeline import platforms
+        name = platforms.of_page(getattr(response, "text", "") or "")
+        if name:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{host}\t{name}\n")
+    except Exception:  # noqa: BLE001 - a note for the alert never stops a fetch
+        pass
+
+
 class Refused(FetchError):
     """A lane the host refused (Lane): this request, or another process's within the cool-down."""
 
@@ -351,6 +369,7 @@ class PoliteClient:
                 raise self._refuse(host, lane, 403)
             if response.status_code >= 400:
                 raise FetchError(f"{url}: HTTP {response.status_code}", response.status_code)
+            note_platform(host.lower(), response)
             return response
         if lane and getattr(last_error, "status", None) == 429:
             # Still too many after every retry and every Retry-After: refused.

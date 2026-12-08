@@ -6,10 +6,11 @@ every town it hosts, each reading "School Committee (district website) behind", 
 that's due. This module reads the same run records (towns/*/data/run.json) and the towns' configs, and
 groups their problems by cause: the platform or reader of the source, and the kind of error.
 
-A cause's key is "<subject>|<kind>". The subject is the source's platform, when it's known: from a
-`platform` key on the source's config table (`platform = "Finalsite"` under [page_meetings]), or the
-reader's own (meeting_sources.MeetingSource.platform, meeting_sources.CITY_READERS); else its reader
-(the update step, or the config table). The kind is what went wrong: a browser check, an HTTP status, a
+A cause's key is "<subject>|<kind>". The subject is the source's platform, when it's known: a `platform`
+key on the source's config table, which wins; the reader's own (meeting_sources.MeetingSource.platform,
+meeting_sources.CITY_READERS); or the platform its hosts were last seen on, kept in the run record
+(platforms, pipeline/platforms.py), for a reader of any site whose site now shows nothing of it (a browser
+check); else its reader (the update step, or the config table). The kind is what went wrong: a browser check, an HTTP status, a
 timeout, a reader error, nothing new, a figure due, and so on (KINDS). The update step's error_kind
 (pipeline/update.py) gives it for a fetch; a record from before that field is read from its error's words.
 
@@ -26,7 +27,8 @@ Since when: each town's run record keeps the problems its runs found and when ea
 (problems_since, updated by each fetching run: since_map()). A problem not in the town's last record is
 taken to have started at its last good update (failures and sources behind) or at its last run. A cause is
 new when every town's problem started within NEW_HOURS, worse when some did and others are older, and
-ongoing otherwise; ongoing for ESCALATE_DAYS or more, its line says so. Nothing here grows with the
+ongoing otherwise; a failure ongoing for ESCALATE_DAYS or more, its line says so. A figure due or a check
+waiting for a person (CALM) is slow by nature: never escalated or worse, and its line is never bold. Nothing here grows with the
 network but the run records themselves: one pass over them, no requests, and the text is capped
 (MAX_CAUSES lines, NAMED_TOWNS towns a line) with the rest counted.
 
@@ -54,6 +56,9 @@ NAMED_TOWNS = 3
 
 # Severity, most urgent first.
 PLATFORM, MEETINGS, DOCUMENT, REVIEW, FIGURE = 1, 2, 3, 4, 5
+# Severities that are slow by nature (a figure due, a check waiting for a person): never escalated, and never
+# called worse, so a bold line is always something failing.
+CALM = (REVIEW, FIGURE)
 SEVERITY = {PLATFORM: "a reader failing for several towns at once", MEETINGS: "a town's meetings source",
             DOCUMENT: "a single source", REVIEW: "needs a person's eye", FIGURE: "figures due"}
 
@@ -147,15 +152,21 @@ def hosts(config: dict) -> dict[str, list[str]]:
     return found
 
 
-def platform(config: dict, table: str) -> str | None:
-    """A source table's platform: its config's platform key, else its reader's."""
+def platform(config: dict, table: str, seen: dict | None = None) -> str | None:
+    """A source table's platform: its config's platform key, which wins; else its reader's; else the one its
+    hosts were last seen on (seen: the run record's platforms, pipeline/platforms.py)."""
     settings = source_tables(config).get(table) or {}
     if isinstance(settings.get("platform"), str) and settings["platform"].strip():
         return settings["platform"].strip()
     if table.startswith("meetings."):
-        return meeting_sources.CITY_READERS.get(table.split(".", 1)[1])
-    source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
-    return source.platform if source else None
+        own = meeting_sources.CITY_READERS.get(table.split(".", 1)[1])
+    else:
+        source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
+        own = source.platform if source else None
+    if own:
+        return own
+    found = {seen[h] for h in {urlsplit(u).netloc.lower() for u in urls_in(settings)} if h in (seen or {})}
+    return found.pop() if len(found) == 1 else None
 
 
 def reader(table: str) -> str:
@@ -166,9 +177,9 @@ def reader(table: str) -> str:
     return f"{source.listing} ([{table}] reader)" if source else f"[{table}]"
 
 
-def subject(config: dict, tables: list[str], step: str) -> tuple[str, str]:
+def subject(config: dict, tables: list[str], step: str, seen: dict | None = None) -> tuple[str, str]:
     """(key, words) for what failed: the platform its tables share, else the one table's reader, else the step."""
-    names = {platform(config, t) for t in tables}
+    names = {platform(config, t, seen) for t in tables}
     if len(names) == 1 and None not in names:
         name = names.pop()
         return f"platform:{name.lower()}", name
@@ -226,6 +237,7 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     cause's key, subject, kind, severity, and the town's own detail. watched: the network's words for the
     record's watched counts (network.watched_problems()), each a problem to check."""
     found: dict[str, dict] = {}
+    seen = record.get("platforms") if isinstance(record.get("platforms"), dict) else {}
 
     def add(p: dict) -> None:
         found.setdefault(p["key"], p)
@@ -237,7 +249,7 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
         kind, status = kind_of(step)
         tables = step_tables(config, step)
         failed_tables.update(tables)
-        key, words = subject(config, tables, step["name"])
+        key, words = subject(config, tables, step["name"], seen)
         meetings = step["name"] == MEETINGS_STEP or any(t.startswith("meetings.") for t in tables)
         add(problem(f"{key}|{kind}", words, kind, MEETINGS if meetings else DOCUMENT,
                     f"{step['name']}: {step.get('error') or 'failed'}", status))
@@ -260,7 +272,7 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
         elif tables or file.startswith("meetings/"):
             if failed_tables.intersection(tables) or (file == MEETINGS_FILE and MEETINGS_STEP in failed_names):
                 continue  # behind because its step failed: that's its cause
-            key, words = subject(config, tables, label)
+            key, words = subject(config, tables, label, seen)
             add(problem(f"{key}|no_new_items", words, "no_new_items",
                         MEETINGS if file == MEETINGS_FILE else DOCUMENT, f"{label} behind"))
         elif "cadence" in row or row.get("max_days") is None:
@@ -334,7 +346,7 @@ def causes(towns: list[dict], at: datetime | None = None) -> list[dict]:
         since = min(t["since"] for t in towns_since.values())
         new_towns = sorted(name for name, t in towns_since.items() if t["listed"] >= recent and t["known"])
         new = len(new_towns) == len(towns_since)
-        worse = bool(new_towns) and not new
+        worse = bool(new_towns) and not new and severity not in CALM
         days = max((at - since).days, 0)
         status = cause["statuses"].most_common(1)[0][0] if cause["statuses"] else None
         names = sorted(towns_since, key=lambda n: (towns_since[n]["since"], n))
@@ -345,7 +357,8 @@ def causes(towns: list[dict], at: datetime | None = None) -> list[dict]:
             "towns": names, "town_count": len(names), "new_towns": new_towns,
             "since": since.isoformat(timespec="seconds"), "days_open": days,
             "since_known": all(t["known"] for t in towns_since.values()),
-            "new": new, "worse": worse, "ongoing": not new_towns, "escalated": not new_towns and days >= ESCALATE_DAYS,
+            "new": new, "worse": worse, "ongoing": not new_towns,
+            "escalated": not new_towns and days >= ESCALATE_DAYS and severity not in CALM,
             "details": {n: towns_since[n]["detail"] for n in names},
         })
     result.sort(key=lambda c: (c["severity"], -c["town_count"], c["since"], c["key"]))
@@ -401,6 +414,10 @@ def line(cause: dict) -> str:
     who = (f"{cause['town_count']} town{'s' if cause['town_count'] != 1 else ''} ({named(cause['towns'])})"
            if cause["towns"] else cause["details"].get("", ""))
     since = f"since {day(cause['since'])}" if cause.get("since_known", True) else f"since {day(cause['since'])} or before"
+    if cause["severity"] in CALM:
+        # Slow by nature, so never bold: due, or waiting for a person, not "still broken".
+        return (f"{cause['subject']}: {cause['kind_text']}; {who}, {'due' if cause['severity'] == FIGURE else 'waiting'} "
+                f"{since}." + (" New." if cause["new"] else ""))
     return (f"**{cause['subject']}**: {cause['kind_text']}, {since}; {who}. "
             f"{state_of(cause)}.")
 
