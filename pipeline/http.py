@@ -243,10 +243,21 @@ def mount_extra_certificates(session: requests.Session) -> None:
         session.mount(f"https://{host}/", ExtraCertificate((CERTS_DIR / name).read_text(encoding="ascii")))
 
 
+def answer_text(response) -> str | None:
+    """The start of a server's answer, as an error keeps it."""
+    try:
+        return response.text[:300]
+    except Exception:
+        return None
+
+
 class FetchError(Exception):
-    def __init__(self, message: str, status: int | None = None, kind: str | None = None):
+    def __init__(self, message: str, status: int | None = None, kind: str | None = None, body: str | None = None):
         super().__init__(message)
         self.status = status
+        # The start of the server's answer, for an HTTP error: what an API says went wrong is in its body. Only its
+        # text is kept, never the request, whose headers may carry a key.
+        self.body = body
         # browser_check, network_block, http, timeout or connection (note_fetch_error()); None for one that isn't a
         # request's.
         self.kind = kind or ("http" if status else None)
@@ -430,8 +441,12 @@ class PoliteClient:
         URL's host (a client that reads several services, such as a town's several calendars)."""
         return self.vendor or (urlsplit(url).hostname or "").lower()
 
-    def get(self, url: str) -> requests.Response:
-        return self._request(url)
+    def get(self, url: str, params: dict | None = None, headers: dict | None = None, timeout: float | None = None,
+            retries: int | None = None) -> requests.Response:
+        """A GET, spaced and retried. params are the query, kept out of the address an HTTP error gives; headers are
+        added to the client's (an API's key). timeout and retries, if given, are this request's, in place of the
+        client's (an API whose every request counts against a quota is retried less)."""
+        return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries)
 
     def location(self, url: str) -> str | None:
         """Where a link that redirects leads (a short link's file): the Location it answers with, read with a
@@ -452,17 +467,21 @@ class PoliteClient:
         return self._request(url, body)
 
     def _request(self, url: str, body: dict | None = None, method: str = "GET",
-                 follow: bool = True) -> requests.Response:
+                 follow: bool = True, params: dict | None = None, headers: dict | None = None,
+                 timeout: float | None = None, retries: int | None = None) -> requests.Response:
         try:
-            return self._send(url, body, method, follow)
+            return self._send(url, body, method, follow, params, headers, timeout, retries)
         except FetchError as e:
             parts = urlsplit(url)
             # The host and path only: never the query, which may carry a key.
             note_fetch_error(e, f"{parts.scheme}://{parts.hostname or ''}{parts.path}")
             raise
 
-    def _send(self, url: str, body: dict | None, method: str, follow: bool) -> requests.Response:
+    def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
+              headers: dict | None = None, timeout: float | None = None,
+              retries: int | None = None) -> requests.Response:
         last_error, asked = None, None
+        timeout = self.timeout if timeout is None else timeout
         parts = urlsplit(url)
         host = parts.hostname or ""
         lane = self.lanes.get(parts.path.rstrip("/"))
@@ -477,7 +496,7 @@ class PoliteClient:
             note_browser_check(where, held=True, kind=kind)
             raise refusal(kind, f"{where}: {REFUSED_AS[kind]} since {str(hold.get('since', ''))[:10]}; "
                                 f"not asked again before {str(hold['until'])[:10]}", None)
-        for attempt in range(self.retries + 1):
+        for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
                 time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
@@ -486,13 +505,15 @@ class PoliteClient:
             self.request_count += 1
             try:
                 if body is not None:
-                    response = self.session.post(url, json=body, timeout=self.timeout)
+                    response = self.session.post(url, json=body, timeout=timeout)
                 elif method == "HEAD":
-                    response = self.session.head(url, timeout=self.timeout, allow_redirects=False)
+                    response = self.session.head(url, timeout=timeout, allow_redirects=False)
                 elif not follow:
-                    response = self.session.get(url, timeout=self.timeout, allow_redirects=False)
+                    response = self.session.get(url, timeout=timeout, allow_redirects=False)
                 else:
-                    response = self.session.get(url, timeout=self.timeout)
+                    response = self.session.get(url, timeout=timeout,
+                                                **({"params": params} if params else {}),
+                                                **({"headers": headers} if headers else {}))
             except requests.RequestException as e:
                 last_error, asked = e, None
                 continue
@@ -505,7 +526,7 @@ class PoliteClient:
                     self._refuse(host, lane, response.status_code)
                 raise refusal(kind, f"{where}: {REFUSED_AS[kind]}", response.status_code)
             if response.status_code in RETRY_STATUS:
-                last_error = FetchError(f"HTTP {response.status_code}", response.status_code)
+                last_error = FetchError(f"HTTP {response.status_code}", response.status_code, body=answer_text(response))
                 asked = retry_after(response.headers.get("Retry-After", ""))
                 if asked and self.limiter:
                     self.limiter.hold(host, asked)
@@ -513,7 +534,7 @@ class PoliteClient:
             if lane and response.status_code == 403:
                 raise self._refuse(host, lane, 403)
             if response.status_code >= 400:
-                raise FetchError(f"{url}: HTTP {response.status_code}", response.status_code)
+                raise FetchError(f"{url}: HTTP {response.status_code}", response.status_code, body=answer_text(response))
             note_platform(host.lower(), response)
             if host not in self._answered:
                 self._answered.add(host)
@@ -524,7 +545,7 @@ class PoliteClient:
             raise self._refuse(host, lane, 429)
         status = getattr(last_error, "status", None)
         kind = "http" if status else "timeout" if isinstance(last_error, requests.Timeout) else "connection"
-        raise FetchError(f"{url}: {last_error}", status, kind)
+        raise FetchError(f"{url}: {last_error}", status, kind, body=getattr(last_error, "body", None))
 
 
 def vendor_client(vendor: str | None, user_agent: str, *, settings: dict | None = None, delay: float = 3.0,
