@@ -83,6 +83,7 @@ KINDS = {
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
+    "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "http", "timeout", "connection", "reader_error", "no_new_items"}
@@ -287,11 +288,27 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     if corrections:
         add(problem("corrections|correction", REVIEWED["correction"], "correction", REVIEW,
                     f"{len(corrections)} not shown: {corrections[0]}"))
+    governing = governing_text(record.get("governing_body"))
+    if governing:
+        add(problem("governing_body|governing_body_unmatched", "Governing body", "governing_body_unmatched", REVIEW,
+                    governing))
     for text in watched or []:
         kind = ("agenda_actions" if text.startswith("agenda item actions") else
                 "count_error" if text.startswith("couldn't count") else "filed_by_title")
         add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
     return list(found.values())
+
+
+def governing_text(result: dict | None) -> str | None:
+    """What the alert says of a town whose governing body matches no board its meetings are listed under (its run
+    record's "governing_body", pipeline/governing_check.py), with the boards closest to one; None when it matches
+    or wasn't checked."""
+    if not isinstance(result, dict) or result.get("matched", True):
+        return None
+    where = "[meetings] governing_body" if result.get("configured") else "the default; [meetings] governing_body unset"
+    near = ", ".join(f"{c['board']} ({c['meetings']})" for c in result.get("closest") or [])
+    return (f"{result['governing_body']} ({where}) matches no board listed since {result['since']}"
+            + (f"; closest: {near}" if near else ""))
 
 
 def since_map(problems: list[dict], previous: dict | None, at: str, last_good: str | None) -> dict[str, str]:
