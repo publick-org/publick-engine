@@ -28,6 +28,7 @@ only.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -107,9 +108,10 @@ def feed_path(street: str, number: str | None = None) -> str:
     return f"/streets/feeds/{slug(street)}" + (f"/{number.lower()}.xml" if number else ".xml")
 
 
-def find(meetings: list[dict], town: dict, text_of) -> list[dict]:
+def find(meetings: list[dict], town: dict, text_of, addresses: dict | None = None) -> list[dict]:
     """Every address on the meetings' agendas and minutes, oldest first, without the headers and
-    letterheads above. text_of gives a summary record's document text (build_site.doc_text). Each
+    letterheads above. text_of gives a summary record's document text (build_site.doc_text). addresses, if
+    given, keeps each text's lines and addresses for another call with the same texts (a site's other languages). Each
     mention: the meeting's url, date and board (body, as shown, and body_en), the document's kind and
     when it was posted, the address as written, its street keys and house numbers, and its line."""
 
@@ -136,7 +138,13 @@ def find(meetings: list[dict], town: dict, text_of) -> list[dict]:
         for kind, record, doc in (("agenda", m.get("preview"), m.get("agenda")), ("minutes", m.get("minutes_summary"), m.get("minutes_doc"))):
             text = text_of(record)
             if text:
-                docs.append((m, kind, doc or {}, lines_of(text), streets_mod.addresses_in(text)))
+                key = hashlib.sha256(text.encode()).hexdigest()
+                read = addresses.get(key) if addresses is not None else None
+                if read is None:
+                    read = (lines_of(text), streets_mod.addresses_in(text))
+                    if addresses is not None:
+                        addresses[key] = read
+                docs.append((m, kind, doc or {}, *read))
 
     # Meeting places (City Hall, the high school library) head every agenda; they aren't news.
     venues = {(num, key) for m in meetings for num, keys in [place(m.get("address") or "")] for key in keys}

@@ -28,6 +28,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from functools import lru_cache
 
 from markupsafe import Markup, escape
 
@@ -89,9 +90,16 @@ def core(text: str) -> str:
 
 def _english_pattern(entry: dict) -> re.Pattern:
     column = entry.get("languages", {}).get("en", {})
-    if column.get("pattern"):
-        return re.compile(column["pattern"], re.I)
-    words = [english(entry), *column.get("also", [])]
+    return _english_regex(english(entry), column.get("pattern"), tuple(column.get("also", [])))
+
+
+# The patterns are compiled once for each term's wording: a town's pages test every term against every meeting,
+# in each language, and the translation check against every summary.
+@lru_cache(maxsize=4096)
+def _english_regex(term: str, own: str | None, also: tuple[str, ...]) -> re.Pattern:
+    if own:
+        return re.compile(own, re.I)
+    words = [term, *also]
     acronyms = [w for w in words if is_acronym(w)]
     others = [w for w in words if not is_acronym(w)]
     parts = []
@@ -114,12 +122,17 @@ def _other_pattern(entry: dict, lang: str) -> re.Pattern | None:
     column = entry.get("languages", {}).get(lang)
     if not column:
         return None
-    if column.get("pattern"):
-        return re.compile(column["pattern"], re.I)
-    forms = [core(column["term"]), *column.get("also", [])]
+    return _other_regex(english(entry), column.get("pattern"), column.get("term"), tuple(column.get("also", [])))
+
+
+@lru_cache(maxsize=4096)
+def _other_regex(term_en: str, own: str | None, term: str | None, also: tuple[str, ...]) -> re.Pattern:
+    if own:
+        return re.compile(own, re.I)
+    forms = [core(term), *also]
     # An acronym kept as written counts as the term ("ZBA" in a Spanish sentence names the board too).
-    if is_acronym(english(entry)):
-        forms.append(english(entry))
+    if is_acronym(term_en):
+        forms.append(term_en)
     alternatives = "|".join(_plural_words(f) for f in sorted(forms, key=len, reverse=True) if f)
     return re.compile(rf"(?<![\w.])(?:{alternatives})(?!\w)", re.I)
 
@@ -131,8 +144,35 @@ def pattern(entry: dict, lang: str = "en") -> re.Pattern | None:
     return _english_pattern(entry) if lang == "en" else _other_pattern(entry, lang)
 
 
+# The letters other than ASCII's that a pattern ignoring case matches to an ASCII letter (re.I: "ı" is "i").
+_TO_ASCII = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
+
+
+@lru_cache(maxsize=16)
+def _folded(text: str) -> str:
+    """A text as a pattern ignoring case matches it to ASCII words: in lowercase, with _TO_ASCII's letters as
+    theirs. Kept for the few texts last asked about: each is tested against every term in turn."""
+    return text.translate(_TO_ASCII).lower()
+
+
+@lru_cache(maxsize=4096)
+def _english_words(term: str, own: str | None, also: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """The words an English pattern of _english_regex()'s own is made of, as (acronyms, others in lowercase): one
+    of them is in any text it matches. None for a term with a pattern of its own, or words other than ASCII."""
+    words = [term, *also]
+    if own or not all(w.isascii() for w in words):
+        return None
+    return tuple(w for w in words if is_acronym(w)), tuple(w.lower() for w in words if not is_acronym(w))
+
+
 def found(entry: dict, text: str, lang: str = "en") -> re.Match | None:
     """Where the term is first used in a text in the language, if it is."""
+    if lang == "en":
+        # Without its pattern, where the text hasn't any of the term's words: most texts haven't most terms.
+        column = entry.get("languages", {}).get("en", {})
+        words = _english_words(english(entry), column.get("pattern"), tuple(column.get("also", [])))
+        if words is not None and not (any(w in text for w in words[0]) or any(w in _folded(text) for w in words[1])):
+            return None
     p = pattern(entry, lang)
     if p is None:
         return None
