@@ -4,13 +4,14 @@
    the town's config names where the board posts its video ([participation."<board>"] video_url), it links there.
    On a meeting's page it goes under "About this page", with where the summary came from: nothing comes between a
    held meeting's date and its decisions. #}
-{# board_en: the board's English name; meeting: on a meeting's page, the meeting, which shows it only once held. #}
-{% macro recording_line(board_en, meeting=none) -%}
-{% if no_recording_found(board_en, meeting.date if meeting else "") and (not meeting or (meeting.date < today and meeting.status not in ("cancelled", "postponed", "rescheduled"))) %}
+{# slug: the board's (its page's address); board_en: its English name, as [participation] names it; meeting: on a
+   meeting's page, the meeting (which shows it only when held, recent, and without a recording of its own). #}
+{% macro recording_line(slug, board_en, meeting=none) -%}
+{% if no_recording_found(slug, meeting) %}
 {% set video = config.get("participation", {}).get(board_en, {}).get("video_url") %}
 <p class="source-note recording-line">
 {#- Translators: %(site)s is this website's name. -#}
-{% trans site=site.name %}{{ site }} hasn't found a recording of this board's recent meetings that it can read, so summaries of its meetings come from their agendas and minutes.{% endtrans %}
+{% trans site=site.name %}{{ site }} hasn't found a recording of this board's recent meetings that it can read, so what this site says about its meetings comes from their agendas and minutes.{% endtrans %}
 {%- if video %} {% trans url=video %}See <a href="{{ url }}">where the board posts its video</a>.{% endtrans %}{% endif %}</p>
 {% endif %}
 {%- endmacro %}

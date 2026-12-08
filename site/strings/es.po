@@ -608,11 +608,11 @@ msgstr ""
 #: site/templates/recording_line.html
 #, python-format
 msgid ""
-"%(site)s hasn't found a recording of this board's recent meetings that it can read, so summaries "
-"of its meetings come from their agendas and minutes."
+"%(site)s hasn't found a recording of this board's recent meetings that it can read, so what this "
+"site says about its meetings comes from their agendas and minutes."
 msgstr ""
-"%(site)s no ha encontrado una grabación de las reuniones recientes de esta junta que pueda leer, "
-"así que los resúmenes de sus reuniones se basan en sus órdenes del día y actas."
+"%(site)s no ha encontrado una grabación de las reuniones recientes de esta junta que el sitio "
+"pueda leer, así que lo que dice sobre sus reuniones viene de sus agendas y actas."
 
 #: site/pages/about/index.html
 #, python-format

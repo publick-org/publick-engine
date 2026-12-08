@@ -88,7 +88,7 @@
 {% endif %}
 {% if held %}
 <h2 id="past">{{ _("Past meetings") }}</h2>
-{{ recording_line(b.name_en) }}
+{{ recording_line(b.slug, b.name_en) }}
 {% set shown = 10 if held | length > 12 else held | length %}
 <ul class="decision-list">
   {% for m in held[:shown] %}{{ held_meeting(m, show_body=false) }}{% endfor %}
