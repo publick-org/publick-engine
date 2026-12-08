@@ -58,6 +58,9 @@ class MeetingSource:
     # school district's website").
     note: str | None = None
     note_names: tuple[str, ...] = ("source_name",)
+    # Whether it's named among who posts the town's meetings (posted_by): not a meeting made from its recording,
+    # which its own page credits.
+    posted: bool = True
 
     @property
     def table(self) -> str:
@@ -92,6 +95,9 @@ SOURCES = (
     # Read by pipeline/fetch_meetings.py, with the city's listings: they only date a meeting.
     MeetingSource("ical", N_("school district's website"), checker="pipeline.ical", documents=False),
     MeetingSource("schedule", N_("published schedule"), checker="pipeline.schedule", documents=False, page_key="url"),
+    # A Town Meeting the town's calendars don't list, made from its recording (pipeline/recording_meetings.py).
+    MeetingSource("recording", N_("video channel"), checker="pipeline.recording_meetings", documents=False,
+                  posted=False),
 )
 
 BY_SOURCE = {s.source: s for s in SOURCES}
@@ -132,7 +138,7 @@ def posted_by(config: dict, leave_out: tuple[str, ...] = ()) -> list[dict]:
     """Who posts the town's meetings from each of these sources it has but those left out, as its table names
     them (source_name, and the page to link), in the order they rank."""
     return [{"name": config[s.table]["source_name"], "url": config[s.table][s.page_key]}
-            for s in SOURCES if s.table in config and s.source not in leave_out]
+            for s in SOURCES if s.table in config and s.posted and s.source not in leave_out]
 
 
 @dataclass(frozen=True)

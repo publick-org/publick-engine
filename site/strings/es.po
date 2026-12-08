@@ -9456,6 +9456,16 @@ msgstr ""
 msgid "This meeting didn't take place as listed, so no agenda is recorded here."
 msgstr "Esta reunión no se celebró como estaba anunciada, así que no hay una agenda registrada aquí."
 
+#. %(name)s is who posted the recording, such as a local TV station ("1623 Studios").
+#: site/templates/recording_meeting.html
+#, python-format
+msgid ""
+"This meeting is known from <a href=\"%(url)s\">its recording</a>, posted by %(name)s. It isn't "
+"listed on the city's calendars."
+msgstr ""
+"Esta reunión se conoce por <a href=\"%(url)s\">su grabación</a>, publicada por %(name)s. No "
+"aparece en los calendarios de la ciudad."
+
 #: site/templates/meeting.html
 #, python-format
 msgid ""
@@ -10885,6 +10895,10 @@ msgstr "tasa de impuestos"
 #: site/templates/meeting.html
 msgid "the city website"
 msgstr "el sitio web de la ciudad"
+
+#: pipeline/meeting_sources.py
+msgid "video channel"
+msgstr "canal de video"
 
 #: site/pages/officials/index.html
 #, python-brace-format

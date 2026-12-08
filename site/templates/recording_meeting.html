@@ -1,0 +1,6 @@
+{# A meeting the town's calendars don't list, made from its recording ([recording_meetings], pipeline/recording_meetings.py):
+   where the meeting page says it's known from. #}
+{% macro known_from_recording(m, recorded) -%}
+{# Translators: %(name)s is who posted the recording, such as a local TV station ("1623 Studios"). #}
+<p>{% trans url=m.source_url, name=m.source_name %}This meeting is known from <a href="{{ url }}">its recording</a>, posted by {{ name }}. It isn't listed on the city's calendars.{% endtrans %} {{ recorded }}</p>
+{%- endmacro %}

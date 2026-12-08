@@ -50,6 +50,16 @@ is transcribed from every part on the same platform, and its transcript is
 their transcripts in order, once each is made; a part found later makes it a
 new document, summarized again. A meeting whose minutes came first isn't
 transcribed at all.
+
+A town whose calendars don't list its Town Meeting can have its sessions made
+from their recordings, with a [recording_meetings] table: a recording, from a
+source whose boards are LISTED, whose title names the town's Town Meeting and
+nothing else but its date and session ("Essex Fall Town Meeting | November 16,
+2026", not "Town Meeting Public Forum", nor another town's), is kept as Town
+Meeting's ("makes_meeting"), and the daily run lists that day's meeting from
+it (pipeline/fetch_meetings.py), which the recording is
+then matched to by its id. Its live stream and its edited recording are one
+meeting, transcribed once. See pipeline/recording_meetings.py.
 """
 
 from __future__ import annotations
@@ -185,7 +195,7 @@ def words(text: str) -> list[str]:
 # Planning Commission" on a station that carries several towns' meetings): its date and time, and what
 # kind of meeting it is. Besides these, only the town's own name, whole, or its initials ("SK").
 LEAD = frozenset(("city town village of the and a am pm regular special live meeting reg rescheduled emergency "
-                  "annual public hearing monday tuesday wednesday thursday friday saturday sunday january february "
+                  "annual fall autumn spring summer winter public hearing monday tuesday wednesday thursday friday saturday sunday january february "
                   "march april may june july august september october november december jan feb mar apr jun jul "
                   "aug sep sept oct nov dec").split())
 NUMBER = re.compile(r"\d+(st|nd|rd|th|am|pm)?")
@@ -203,14 +213,51 @@ def own_lead(lead: list[str], town: list[str]) -> bool:
     return not rest or rest == kept(town) or rest == [initials]
 
 
-def name_score(name: str, title: list[str], town: list[str] = ()) -> int | None:
+def stem(word: str) -> str:
+    """A word without a plural's "s", so a title's "Ordinances and Administrations" names the
+    "Ordinances & Administration Committee" (and "Assessors" "Assessor")."""
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+STEMMED_KINDS = frozenset(stem(k) for k in KINDS)
+# The kinds of body a board's name can end with that a title can leave out, where it names no kind of body
+# at all: 1623 Studios titles the City Council's Budget & Finance Committee "Gloucester Budget & Finance
+# Meeting".
+BARE_KINDS = frozenset("committee commission board".split())
+
+
+def said(title: list[str], wanted: set[str], town: set[str]) -> set[str]:
+    """What a title says besides its date, its kind of meeting (LEAD), FILLER and the town's name: the
+    words of a name, stemmed. A word of the name's own that's in LEAD ("Town Meeting") counts."""
+    return {stem(w) for w in title if stem(w) in wanted
+            or not (w in LEAD or w in FILLER or NUMBER.fullmatch(w) or stem(w) in town)}
+
+
+def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = False,
+               bare: bool = False) -> int | None:
     """How many of the board's name's words the title has, if it has them all (the town's own name
-    aside), names no other kind of body, and names no other place before them; else None."""
-    wanted = {w for w in words(name) if w not in FILLER and w not in town}
-    have = set(title)
-    if not wanted or not wanted <= have or (have & KINDS) - wanted:
+    aside, and a plural's "s"), names no other kind of body, and names no other place before them; else
+    None. exact: the title says nothing else (said()). bare: the name's last word, a kind of body
+    (BARE_KINDS), left out, where the title names no kind of body, and the title says nothing else
+    ("Budget & Finance Meeting" for the "Budget & Finance Committee", not "Planning Meeting" for the
+    "Planning & Development Committee")."""
+    own = [w for w in words(name) if w not in FILLER]
+    if bare:
+        if len(own) < 2 or own[-1] not in BARE_KINDS:
+            return None
+        own = own[:-1]
+    town_stems = {stem(w) for w in town}
+    wanted = {stem(w) for w in own if w not in town}
+    have = {stem(w) for w in title}
+    if not wanted or not wanted <= have or (have & STEMMED_KINDS) - wanted:
         return None
-    if not own_lead(title[:next(i for i, w in enumerate(title) if w in wanted)], list(town)):
+    # A name left without its kind must keep a word of its own, not only words any title has ("Town Board"
+    # isn't "Town Meeting").
+    if bare and (have & STEMMED_KINDS or wanted <= {stem(w) for w in LEAD}):
+        return None
+    if (exact or bare) and said(title, wanted, town_stems) != wanted:
+        return None
+    if not own_lead(title[:next(i for i, w in enumerate(title) if stem(w) in wanted)], list(town)):
         return None
     return len(wanted)
 
@@ -228,7 +275,9 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     follows another listed body's name it starts with), the fullest name first ("School Committee of the
     Whole" before "School Committee"); None if no meeting that day is named, or two boards' are equally.
     town is the town's name, which a board's name can have and its recordings' titles leave out ("Derry
-    School Board", "School Board Meeting")."""
+    School Board", "School Board Meeting"). A title that names no kind of body can name a board without
+    its last word, if it names nothing else (name_score(), bare): "Gloucester Budget & Finance Meeting"
+    for the "City Council Budget & Finance Committee"."""
     title_words, town_words = words(title), words(town)
     bodies = [words(b) for b in {n for m in meetings.values() for n in [m["body"], *m.get("body_names", [])]}]
     scored = []
@@ -238,6 +287,9 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
         names = [short for n in [m["body"], *m.get("body_names", [])] for short in short_names(n, bodies)]
         best = max((s for s in (name_score(n, title_words, town_words) for n in names) if s is not None),
                    default=None)
+        if best is None:
+            best = max((s for s in (name_score(n, title_words, town_words, bare=True) for n in names)
+                        if s is not None), default=None)
         if best is not None:
             scored.append((best, m["body"]))
     if not scored:
@@ -246,6 +298,35 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     boards = {body for score, body in scored if score == top}
     first = next(iter(boards))
     return first if all(same_board(first, b) for b in boards) else None
+
+
+# A town's Town Meeting, whose sessions a [recording_meetings] table makes from their recordings
+# (pipeline/recording_meetings.py).
+TOWN_MEETING = "Town Meeting"
+
+
+# Words that say which sitting of a Town Meeting a recording is ("Night 2", "Session 1", "Part 2", "Continued",
+# "Adjourned"), or that it's the live stream, besides LEAD's.
+SITTING = frozenset("session night day part continued adjourned reconvened stream livestream one two three four "
+                    "five first second third".split())
+
+
+def town_meeting_title(title: str, town: str) -> bool:
+    """Whether a title names the town's Town Meeting and nothing else but its date and its session ("Essex
+    Fall Town Meeting | November 16, 2026", "LIVE - Essex Fall Town Meeting (Monday, Nov 16, 2026)", "Essex
+    Annual Town Meeting Night 2"): not another town's ("Rockport Fall Town Meeting"), nor an event about it
+    ("Town Meeting Public Forum", a public hearing on its articles)."""
+    title_words = words(title)
+    if "hearing" in title_words:
+        return False
+    return name_score(TOWN_MEETING, [w for w in title_words if w not in SITTING], words(town), exact=True) is not None
+
+
+def mentions_town_meeting(title: str, town: str) -> bool:
+    """Whether a title names the town and has "Town Meeting" in it, for the status's list of recordings not
+    matched: not another town's, on a station that carries several."""
+    said_ = " ".join(words(title))
+    return "town meeting" in said_ and f" {' '.join(words(town))} " in f" {said_} "
 
 
 def names_a_body(title: str) -> bool:
