@@ -45,11 +45,13 @@ are checked on a sample (publick.org's network.yml), so the run's time grows
 with the kinds of town, not their number.
 
 budget splits what's left of the month's summary budget among the towns in a
-run, from each town's ledger (pipeline/cost_log.py), keeping back every other
-town's floor for the rest of the month. With the private store's keys
-(PRIVATE_*), the ledgers are read from it, and a town it has none for yet has
-its data/summary-costs.json imported first, once, so the month's total carries
-on; without them, from each town's data/summary-costs.json. The month's budget
+run, keeping back every other town's floor for the rest of the month. With the
+private store's keys (PRIVATE_*), what's spent is one read: the network's total
+for the month, which each town's run keeps up to date (pipeline/cost_log.py,
+"The network's total"; network_spent fills it from the ledgers when it isn't
+complete), and a town new to the store has its data/summary-costs.json imported
+first, once, so the month's total carries on; without the keys, from each
+town's data/summary-costs.json. The month's budget
 comes from SUMMARY_BUDGET and SUMMARY_BUDGET_MONTH (secrets, so the run's log
 never shows them), or --monthly. It prints each town's share for the run as a
 fraction of the month's budget, and how much of the budget is used, as a
@@ -1321,6 +1323,53 @@ def town_ledger(root: Path, name: str, client=None) -> dict:
     return store.import_ledger()
 
 
+def network_spent(root: Path, towns: list[str], today: date, client) -> float:
+    """What the network's towns spent this month, from the private store's running total (cost_log's
+    NetworkTotal): one read, however many towns.
+
+    The month's total is complete once every town is in it. When it isn't yet, a new month whose previous
+    month's total was complete starts from it as it is (every run since has written its town's entry, and a
+    town without one has spent nothing); otherwise (the first month with a total) each town missing from it
+    is filled from its ledger, once. Either way, a town missing from it whose data/summary-costs.json is still
+    in git (new to the private store) has that ledger imported first and its month added."""
+    month = today.strftime("%Y-%m")
+    store = cost_log.NetworkTotal(client, os.environ.get("PRIVATE_BUCKET", ""))
+    prefixes = {name: cost_log.town_prefix(town_config(root, name), slug(root, name)) for name in towns}
+    try:
+        total, _ = store.read(month)
+    except cost_log.StoreError as e:
+        # The total can't be read: every town's ledger, as before there was one.
+        print(f"::warning::budget: {e}; read from each town's ledger", file=sys.stderr)
+        return sum(cost_log.month_cost(town_ledger(root, name, client).get(month, {})) for name in towns)
+    found = (total or {}).get("towns", {})
+    fill = [name for name, prefix in prefixes.items() if prefix not in found
+            and (root / TOWNS / name / "data" / SUMMARY_LEDGER).exists()]
+    if not (total or {}).get("complete"):
+        previous, _ = store.read((today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m"))
+        if not (previous or {}).get("complete"):
+            fill = [name for name, prefix in prefixes.items() if prefix not in found]
+    costs = {prefixes[name]: round(cost_log.month_cost(town_ledger(root, name, client).get(month, {})), 6)
+             for name in fill}
+
+    def change(total):
+        total = total or {"towns": {}}
+        added = {prefix: cost for prefix, cost in costs.items() if prefix not in total["towns"]}
+        if not added and total.get("complete"):
+            return None
+        total["towns"].update(added)
+        total["complete"] = True
+        return total
+
+    if costs or not (total or {}).get("complete"):
+        try:
+            total = store.update(month, change) or {"towns": {}}
+        except cost_log.StoreError as e:
+            # Towns' runs still writing it: what was read, with the ledgers read here, and complete next time.
+            print(f"::warning::budget: {e}; counted without writing it", file=sys.stderr)
+            total = {"towns": {**costs, **(total or {}).get("towns", {})}}
+    return sum(total["towns"].get(prefix, 0.0) for prefix in prefixes.values())
+
+
 def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | None = None, client=None) -> dict:
     """Each town's share, for one run, of what's left of the month's summary budget.
 
@@ -1338,13 +1387,14 @@ def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | 
     today = today or datetime.now(NETWORK_TZ).date()
     month = today.strftime("%Y-%m")
     towns = town_dirs(root)
-    spent = 0.0
     if client is None and cost_log.private_configured():
         client = cost_log.private_client()
-    for name in towns:
+    if client is not None:
+        spent = network_spent(root, towns, today, client)
+    else:
         # A summary (and one made again since), a cut-off request, a transcription, or a translation:
         # all paid for this month (cost_log.COSTS).
-        spent += cost_log.month_cost(town_ledger(root, name, client).get(month, {}))
+        spent = sum(cost_log.month_cost(town_ledger(root, name).get(month, {})) for name in towns)
     left = max(monthly - spent, 0.0)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
     days_left = days_in_month - today.day + 1

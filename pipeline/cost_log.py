@@ -49,6 +49,25 @@ whatever the repository's own .gitignore says.
 A line cut short by a stop is skipped when the lines are read, and the next one starts on a line of
 its own.
 
+The network's total
+-------------------
+
+With the private store, the network's budget step reads one object for the month rather than every town's
+ledger: costs/_network/<YYYY-MM>.json, each town's cost for the month so far by its prefix, as its ledger's
+month row counts it (month_cost), with "complete" once every town is in it:
+
+    {"towns": {"gloucester-ma": 12.3456, ...}, "complete": true}
+
+A town's run writes its own entry when its log opens, when it closes, and between at most every
+TOTAL_EVERY seconds, as its month's cost, not an amount added, so a write tried again changes nothing.
+So a run stopped before it closes leaves at most that much of its spending out of the total until the
+town's next run opens its log.
+Runs of many towns write it at once, so each write is conditional (If-Match on the ETag read, or
+If-None-Match for the month's first): one that another run's write beat reads the object again and
+tries again (NetworkTotal.update). A write that still fails is reported and left to the run's next one;
+the town's ledger stays the record, and the budget step fills a town's entry from it when the month's
+object isn't complete (network.py's summary_budget).
+
 The ledger
 ----------
 
@@ -87,6 +106,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +139,13 @@ PRIVATE_KEYS = ("PRIVATE_ENDPOINT", "PRIVATE_BUCKET", "PRIVATE_ACCESS_KEY_ID", "
 # The private store's region, optional: R2 takes "auto", the default; Amazon S3 needs the bucket's own
 # (us-east-2, say), with PRIVATE_ENDPOINT its regional address (https://s3.us-east-2.amazonaws.com).
 PRIVATE_REGION = "PRIVATE_REGION"
+
+# The network's running total for each month (the module docstring): costs/_network/<YYYY-MM>.json.
+NETWORK = "_network"
+# How often a run writes its town's entry in the total while it runs, in seconds; and at its log's open and close.
+TOTAL_EVERY = 60
+# Tries at a conditional write of the total before giving up for now, waiting a little longer after each.
+TOTAL_TRIES = 8
 # The network's monthly budget for summaries and translations, and a month with its own
 # (YYYY-MM=amount, several separated by commas). Secrets, so the run logs never show them.
 BUDGET_KEYS = ("SUMMARY_BUDGET", "SUMMARY_BUDGET_MONTH")
@@ -149,9 +177,12 @@ def private_client():
 
 def town_prefix(config: dict, slug: str | None = None) -> str:
     """The town's name in the private store: its [storage] prefix (<town>-<state> in a network), or its
-    config's name."""
+    config's name. Never one starting with "_", which the network's own objects use (NETWORK)."""
     prefix = (config.get("storage") or {}).get("prefix") or slug or config["slug"]
-    return prefix.strip("/")
+    prefix = prefix.strip("/")
+    if prefix.startswith("_"):
+        raise ValueError(f"a town's storage prefix can't start with '_': {prefix}")
+    return prefix
 
 
 def monthly_budget(month: str, env=None) -> float | None:
@@ -278,7 +309,7 @@ class BucketStore:
     private = True
 
     def __init__(self, client, bucket: str, prefix: str, data_dir: Path):
-        self.client, self.bucket, self.data_dir = client, bucket, data_dir
+        self.client, self.bucket, self.data_dir, self.prefix = client, bucket, data_dir, prefix
         self.root = f"{FOLDER}/{prefix}"
 
     def key(self, name: str) -> str:
@@ -365,6 +396,73 @@ class BucketStore:
             if ledger:
                 self.save_ledger(ledger)
         return ledger
+
+
+def conflict(error: Exception) -> bool:
+    """Whether a write is worth trying again: its condition no longer held (another write came first, 412,
+    or at the same moment, 409; or the object went, 404), or the store asked it to slow down (429, 503
+    SlowDown: R2 and S3 limit how often one key is written)."""
+    response = getattr(error, "response", None) or {}
+    status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    code = (response.get("Error") or {}).get("Code")
+    return status in (404, 409, 412, 429, 503) or code in (
+        "PreconditionFailed", "ConditionalRequestConflict", "NoSuchKey", "SlowDown", "TooManyRequests")
+
+
+class NetworkTotal:
+    """The network's running total for each month, in the private store (the module docstring). client is
+    boto3's S3 client, or a stand-in with the same calls."""
+
+    def __init__(self, client, bucket: str, sleep=time.sleep):
+        self.client, self.bucket, self.sleep = client, bucket, sleep
+
+    def key(self, month: str) -> str:
+        return f"{FOLDER}/{NETWORK}/{month}.json"
+
+    def read(self, month: str) -> tuple[dict | None, str | None]:
+        """The month's total and its ETag; (None, None) if it has none yet."""
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=self.key(month))
+            total = json.loads(response["Body"].read())
+        except self.client.exceptions.NoSuchKey:
+            return None, None
+        except Exception as e:  # botocore errors, or a body that isn't JSON
+            raise StoreError(f"the network's total couldn't be read ({type(e).__name__})") from e
+        if not isinstance(total, dict) or not isinstance(total.get("towns"), dict):
+            raise StoreError("the network's total couldn't be read (not a total)")
+        return total, response.get("ETag")
+
+    def update(self, month: str, change) -> dict | None:
+        """The month's total changed by change(total or None), which gives the new total, or None to leave
+        it as it is; written only if no other run wrote it since it was read, else read and changed again."""
+        for attempt in range(TOTAL_TRIES):
+            total, etag = self.read(month)
+            new = change(json.loads(json.dumps(total)) if total else None)
+            if new is None:
+                return total
+            condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+            try:
+                self.client.put_object(Bucket=self.bucket, Key=self.key(month), ContentType="application/json",
+                                       Body=(json.dumps(new, sort_keys=True) + "\n").encode("utf-8"), **condition)
+                return new
+            except Exception as e:  # botocore errors
+                if not conflict(e):
+                    raise StoreError(f"the network's total couldn't be written ({type(e).__name__})") from e
+            self.sleep(random.uniform(0, 0.1 * 2 ** attempt))
+        raise StoreError("the network's total kept changing under this run")
+
+    def record(self, month: str, prefix: str, cost: float) -> None:
+        """A town's cost for the month so far, in place of the one the total had."""
+        cost = round(cost, 6)
+
+        def change(total):
+            total = total or {"towns": {}}
+            if total["towns"].get(prefix) == cost:
+                return None
+            total["towns"][prefix] = cost
+            return total
+
+        self.update(month, change)
 
 
 def is_month(name: str) -> bool:
@@ -512,6 +610,24 @@ class Log:
         if store.private and (self.ledger or self.entries):
             # The store has the town's ledger: the copy from before, in git, goes with the run's data commit.
             (store.data_dir / LEDGER).unlink(missing_ok=True)
+        self.recorded, self.total_failed = None, False
+        self.record_total()
+
+    def record_total(self) -> None:
+        """The town's cost for the month in the network's total (the module docstring). A failure is reported
+        (without amounts) and left to the next write: the ledger stays the record."""
+        if not self.store.private:
+            return
+        try:
+            NetworkTotal(self.store.client, self.store.bucket).record(self.month, self.store.prefix,
+                                                                      month_cost(self.row))
+        except StoreError as e:
+            # Tried again at the run's next line or its close, and at the town's next run; reported once.
+            if not self.total_failed:
+                self.warn(f"::warning::cost log: {e}; the town's ledger has its cost")
+            self.total_failed = True
+            return
+        self.recorded = time.monotonic()
 
     def add(self, kind: str, key: str, cost: float, **fields) -> bool:
         """Log one request paid for, and save the month's row; False (and nothing written) when the
@@ -536,6 +652,8 @@ class Log:
             self.store.upload(self.month, self.name, self.copy)
             # Only this run writes the town's ledger while it runs (the network runs a town's steps one at a time).
             self.ledger = save_ledger(self.store, {self.month: self.row}, self.ledger)
+            if self.recorded is None or time.monotonic() - self.recorded >= TOTAL_EVERY:
+                self.record_total()
         except StoreError as e:
             if self.uploaded:
                 self.warn(f"::warning::cost log: {e}; kept on this machine and uploaded later")
@@ -547,10 +665,11 @@ class Log:
     def close(self) -> None:
         """At the end of a run: its copy uploaded (again, if the last try failed) and, once in the private
         store, deleted."""
-        if not self.store.private or not self.copy.exists():
+        if not self.store.private:
             return
-        if self.save():
+        if self.copy.exists() and self.save():
             self.copy.unlink()
+        self.record_total()
 
     def request(self, response, kind: str, cost: float, **fields) -> bool:
         """Log a request answered on its own, by its response's id."""
