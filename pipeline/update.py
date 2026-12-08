@@ -48,9 +48,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pipeline import cost_log, meeting_sources, rhythms, source_311
+from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
-from pipeline.http import BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV, PLATFORMS_ENV
+from pipeline.http import (
+    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DRY_RUN_ENV, FETCH_ERRORS_ENV, HELD, PLATFORMS_ENV,
+)
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
 
@@ -178,34 +180,48 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict]) -> tuple
     return "reader_error", None
 
 
-def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None) -> dict:
+def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None,
+             held: dict | None = None) -> dict:
     """Run one step. A browser check it met (pipeline/http.py notes each) is its error, whether or not the
-    reader stopped at it: the site is asked to let the project in, never worked around. In a dry run, dry_run
-    is what the step's environment adds (dry_run_env())."""
+    reader stopped at it: the site is asked to let the project in, never worked around. The hosts in held
+    (browser_checks.hold()) aren't asked: a request to one is noted as held, and is the step's error too. In a
+    dry run, dry_run is what the step's environment adds (dry_run_env())."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as folder:
         noted = Path(folder) / "browser-checks"
         failures = Path(folder) / "fetch-errors"
         seen = Path(folder) / "platforms"
+        answered_file = Path(folder) / "answered"
         env = {**step_env(source, dry_run is not None), **(dry_run or {}), "TOWN": town, STEP_ENV: source.name,
-               BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures), PLATFORMS_ENV: str(seen)}
+               BROWSER_CHECKS_ENV: str(noted), FETCH_ERRORS_ENV: str(failures), PLATFORMS_ENV: str(seen),
+               ANSWERED_ENV: str(answered_file),
+               **({BROWSER_CHECK_HOLD_ENV: json.dumps(held)} if held else {})}
         timed_out = False
         try:
             code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
             error = None if code == 0 else f"exited with status {code}"
         except subprocess.TimeoutExpired:
             error, timed_out = f"stopped after {timeout:g} seconds", True
-        checked = sorted(set(noted.read_text(encoding="utf-8").splitlines()) - {""}) if noted.exists() else []
+        lines = set(noted.read_text(encoding="utf-8").splitlines()) - {""} if noted.exists() else set()
+        answered = sorted(set(answered_file.read_text(encoding="utf-8").splitlines()) - {""}
+                          if answered_file.exists() else set())
         failed = fetch_errors(failures)
         # The platform each host's pages showed (pipeline/platforms.py), the last noted for each.
         platforms = dict(line.split("\t", 1) for line in seen.read_text(encoding="utf-8").splitlines()
                          if "\t" in line) if seen.exists() else {}
+    # A request to a host held back since an earlier run's browser check (pipeline/browser_checks.py) is noted
+    # as held: one of the step's browser checks all the same.
+    held_back = sorted({line.removeprefix(HELD) for line in lines if line.startswith(HELD)})
+    checked = sorted({line.removeprefix(HELD) for line in lines})
     if checked:
         shown = ", ".join(checked[:SHOWN_CHECKS]) + (f" and {len(checked) - SHOWN_CHECKS} more"
                                                      if len(checked) > SHOWN_CHECKS else "")
         error = f"answered with a browser check: {shown}" + (f"; {error}" if error else "")
     result = {"name": source.name, "ok": error is None, "required": source.required, "error": error,
               "seconds": round(time.monotonic() - started, 1), **({"browser_check": checked} if checked else {}),
+              **({"browser_check_held": held_back} if held_back else {}),
+              # The hosts that answered normally, which a browser check met elsewhere on them doesn't hold back.
+              **({"answered": answered} if checked and answered else {}),
               **({"platforms": platforms} if platforms else {})}
     if error:
         kind, status = error_kind(timed_out, checked, failed)
@@ -247,6 +263,10 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     now = now or datetime.now(timezone.utc)
     by_step = {r.step: r for r in rhythms.for_town(config)} if config is not None else {}
+    # Hosts that answered a recent run with a browser check aren't asked again until their weekly check
+    # (pipeline/browser_checks.py); a dry run asks them all the same.
+    checks = rhythms.load_checks(data_dir) if data_dir is not None else {}
+    held = browser_checks.hold(checks, now, town) if dry_run is None else {}
     steps = []
     for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)):
         rhythm = by_step.get(source.name)
@@ -254,7 +274,8 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
         if config is not None and source.tables() and not any(t in config for t in source.tables()):
             # The town doesn't have this source (most towns have no 311, permits file, or Drive folders).
             steps.append({"name": source.name, "ok": True, "required": source.required, "error": None, "seconds": 0,
-                          "cadence": cadence, "skipped": f"no {' or '.join(f'[{t}]' for t in source.tables())} in the config"})
+                          "cadence": cadence, "unconfigured": True,
+                          "skipped": f"no {' or '.join(f'[{t}]' for t in source.tables())} in the config"})
             continue
         if rhythm and data_dir is not None and not force:
             due, why = rhythms.due(rhythm, data_dir, now)
@@ -264,14 +285,14 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
                               "seconds": 0, "cadence": cadence, "skipped": why})
                 continue
         print(f"::group::{source.name}", flush=True)
-        step = {**run_step(source, town, timeout, dry_run), "cadence": cadence}
+        step = {**run_step(source, town, timeout, dry_run, held), "cadence": cadence}
         print("::endgroup::", flush=True)
         if not step["ok"]:
             level = "error" if source.required else "warning"
             print(f"::{level}::{town}: {source.name} {step['error']}", flush=True)
         steps.append(step)
     if data_dir is not None:
-        rhythms.record_checks(data_dir, steps, started)
+        rhythms.record_checks(data_dir, steps, started, held, {s.name for s in SOURCES})
     # A dry run is for seeing what each source answers, and none of its steps is required: it fails if any did.
     ok = all(s["ok"] for s in steps if s["required"] or dry_run is not None)
     return {"town": town, "sources": sources, "started_at": started, "ok": ok, "steps": steps,

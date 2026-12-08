@@ -112,6 +112,9 @@ def check(config: dict) -> None:
     settings = config.get("recordings")
     if settings is None:
         return
+    recent = settings.get("recent_meetings", 1)
+    if not isinstance(recent, int) or isinstance(recent, bool) or recent < 1:
+        raise SystemExit(f"[recordings] recent_meetings must be a whole number of meetings, 1 or more, not {recent!r}.")
     sources = settings.get("sources")
     if not sources:
         raise SystemExit("[recordings] needs at least one [[recordings.sources]].")
