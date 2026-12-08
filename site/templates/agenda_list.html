@@ -4,19 +4,18 @@
 
    In the group up for a vote, the items the agenda lists on its consent agenda are one row (pipeline/consent.py),
    where they sit in the agenda's order, that opens in place to them: "Consent agenda: 12 items, voted on
-   together". "Consent agenda" links to the glossary's definition where the town's glossary has the term, and the
-   opened row says what one is where it doesn't. #}
+   together". The opened row says what one is: the town's glossary's definition where it has the term, its own
+   wording, else the engine's. The summary holds no link: a link inside the control that opens
+   the row is a nested interactive control (axe's nested-interactive), which screen readers can't reach. #}
 {% macro agenda_list(m, group, entries, folded) -%}
 {% set english = m.preview.get("english") %}
 {% set rows = consent_rows(m.preview, group, entries) %}
-{% set term = (m.get("glossary") or []) | selectattr("slug", "equalto", "consent-agenda") | list | length > 0 %}
+{% set term = ((m.get("glossary") or []) | selectattr("slug", "equalto", "consent-agenda") | list or [none])[0] %}
 {% macro row(r) -%}
 {% if r.get("consent") %}<li class="consent-items"><details>
-  {#- The term is linked here: the page's linker doesn't link it again. #}
-  {% if term %}{% set __ = gloss.linked.add("consent-agenda") %}{% endif %}
-  <summary>{% if term %}{% trans count=r.consent | length, url="/meetings/glossary/#consent-agenda" %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} item, voted on together{% pluralize %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} items, voted on together{% endtrans %}
-  {%- else %}{% trans count=r.consent | length %}Consent agenda: {{ count }} item, voted on together{% pluralize %}Consent agenda: {{ count }} items, voted on together{% endtrans %}{% endif %}</summary>
-  {% if not term %}<p>{{ _("The board votes on a consent agenda's items together, in one motion. Any member can ask to take one up on its own.") }}</p>{% endif %}
+  <summary>{% trans count=r.consent | length %}Consent agenda: {{ count }} item, voted on together{% pluralize %}Consent agenda: {{ count }} items, voted on together{% endtrans %}</summary>
+  {% if term %}<p{% if term.definition_english %} lang="en"{% endif %}>{{ term.definition }}</p>
+  {%- else %}<p>{{ _("The board votes on a consent agenda's items together, in one motion. Any member can ask to take one up on its own.") }}</p>{% endif %}
   <ul{{ english_attr(m.preview) }}>
     {% for item in r.consent %}<li>{{ gloss(continued_from(item, m), english) }}</li>{% endfor %}
   </ul>
