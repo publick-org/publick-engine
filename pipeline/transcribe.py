@@ -53,7 +53,8 @@ class TranscribeError(RuntimeError):
 def audio_command(media: dict, out: Path, user_agent: str) -> list[str]:
     """The ffmpeg command that saves a recording's audio (media: its "url", and any "headers" the
     platform needs) as Opus at out."""
-    headers = "".join(f"{k}: {v}\r\n" for k, v in (media.get("headers") or {}).items())
+    # A header's value on one line: ffmpeg would take a line break as another header.
+    headers = "".join(f"{k}: {' '.join(str(v).splitlines())}\r\n" for k, v in (media.get("headers") or {}).items())
     return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-user_agent", user_agent, *(["-headers", headers] if headers else []),
             "-i", media["url"], "-vn", "-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE),
@@ -66,7 +67,12 @@ def save_audio(media: dict, out: Path, user_agent: str, timeout: float = DOWNLOA
     except subprocess.TimeoutExpired as e:
         raise TranscribeError(f"the audio took more than {timeout // 60:.0f} minutes to read") from e
     if done.returncode != 0 or not out.exists() or out.stat().st_size == 0:
-        raise TranscribeError(f"ffmpeg couldn't read the audio: {done.stderr.strip()[-500:] or done.returncode}")
+        said = done.stderr.strip()
+        if media.get("keep", True) is False:
+            # A signed address of a recording that isn't published (a Zoom stream): not in the error, which the
+            # run's status and log show.
+            said = said.replace(media["url"], "<the stream>").replace(media["url"].split("?")[0], "<the stream>")
+        raise TranscribeError(f"ffmpeg couldn't read the audio: {said[-500:] or done.returncode}")
 
 
 def duration(path: Path) -> float:

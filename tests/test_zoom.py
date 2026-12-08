@@ -4,6 +4,8 @@ import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from types import SimpleNamespace
+
 import pytest
 from fakes import FIXTURES, FakeResponse
 
@@ -17,6 +19,8 @@ SOURCE = {"platform": "zoom", "page": PAGE,
 SELECT_BOARD = ("https://rockportma-gov.zoom.us/rec/share/quEfNdgG6hufNse73QYdvbhf6QaWXu8-4Q3R2JZBeSn-NStdsm8zqyiCHg73S29J"
                 ".u8akUGyJnF-a9p3k")
 HOST = "https://rockportma-gov.zoom.us"
+# The source with audio off: a share with neither text track is a failed try, as before audio was read.
+TEXT_ONLY = {**SOURCE, "audio": False}
 
 
 class FakeZoom:
@@ -137,9 +141,9 @@ def test_a_recording_with_no_caption_track_is_a_failed_try():
     recording = {"url": SELECT_BOARD, "date": "2026-12-03"}
     # On its meeting's day it waits, without a failed try; from the next day, each run is a failed try.
     assert zoom.CAPTION_WAIT_DAYS == 1
-    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 3)) is None
+    assert zoom.transcript(client, TEXT_ONLY, recording, today=date(2026, 12, 3)) is None
     with pytest.raises(FetchError, match="no caption track"):
-        zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 4))
+        zoom.transcript(client, TEXT_ONLY, recording, today=date(2026, 12, 4))
     assert not any("vtt" in u for u in client.urls)
 
 
@@ -246,6 +250,12 @@ def config():
             "recordings": {"since": "2026-10-01", "max_age_days": 60, "sources": [SOURCE]}}
 
 
+def text_only():
+    settings = config()
+    settings["recordings"]["sources"] = [TEXT_ONLY]
+    return settings
+
+
 def test_the_run_transcribes_from_captions_and_reports_the_undated_line(tmp_path, monkeypatch):
     meetings_dir = tmp_path / "meetings"
     meetings_dir.mkdir()
@@ -276,10 +286,10 @@ def test_a_recording_without_captions_stops_after_its_tries(tmp_path, monkeypatc
     now = datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("America/New_York"))
     # Past CAPTION_WAIT_DAYS after the meeting (2026-10-20), each run is a failed try.
     for _ in range(recordings.MAX_TRIES):
-        status = fetch_recordings.run(config(), FakeZoom("zoom_play_info_no_captions.json"), tmp_path, now=now)
+        status = fetch_recordings.run(text_only(), FakeZoom("zoom_play_info_no_captions.json"), tmp_path, now=now)
         assert any("no caption track" in e for e in status["errors"])
     client = FakeZoom("zoom_play_info_no_captions.json")
-    status = fetch_recordings.run(config(), client, tmp_path, now=now)
+    status = fetch_recordings.run(text_only(), client, tmp_path, now=now)
     assert status["errors"] == [] and client.urls == [PAGE]
     assert recordings.load(tmp_path)[zoom.recording_id(SELECT_BOARD)]["error"] == "Zoom: no caption track"
 
@@ -373,8 +383,9 @@ def test_absolute_addresses_zoom_answers_with():
     assert zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
     # Another host's address isn't followed.
     info["result"]["ccUrl"] = "https://example.org/rec/play/vtt"
-    with pytest.raises(FetchError, match="no caption track"):
-        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
+    # Nor is the audio transcribed for it: a text track it can't read is an error.
+    with pytest.raises(FetchError, match="text track's address isn't on its own Zoom host"):
+        zoom.transcript(client, TEXT_ONLY, {"url": SELECT_BOARD})
 
 
 def test_an_answer_that_isnt_a_json_object_is_a_failed_try():
@@ -679,7 +690,7 @@ def test_a_meetings_youtube_recording_is_transcribed_once_its_zoom_one_has_no_ca
     youtube = FakeYouTube()
     monkeypatch.setattr(recordings, "platform", lambda name: youtube if name == "youtube" else zoom)
     settings = {**config(), "recordings": {"since": "2026-10-01", "max_age_days": 60,
-                                           "sources": [SOURCE, {"platform": "youtube", "boards": "listed"}]}}
+                                           "sources": [TEXT_ONLY, {"platform": "youtube", "boards": "listed"}]}}
 
     def run(day, hour):
         return fetch_recordings.run(settings, FakeZoom("zoom_play_info_no_captions.json"), tmp_path,
@@ -862,3 +873,136 @@ def test_a_link_that_cant_be_read_is_skipped():
 def test_committees_named_alone_the_board_thats_not_one_first():
     finance, council = {"id": "a", "body": "Finance Committee"}, {"id": "b", "body": "Town Council"}
     assert zoom.parent_first([finance, council])[0] is council
+
+
+# ---- The order: captions, Zoom's transcript, then the audio ----------------------------------------------
+
+class Session:
+    """A client's session holding the cookies Zoom set on the player's pages."""
+
+    def prepare_request(self, request):
+        from types import SimpleNamespace
+        assert request.url.startswith("https://ssrweb.zoom.us/")
+        return SimpleNamespace(headers={"Cookie": "_zm_ssid=abc"})
+
+
+def test_first_the_captions():
+    text, how = zoom.transcript(FakeZoom(), SOURCE, {"url": SELECT_BOARD, "date": "2026-10-20"}, today=date(2026, 12, 8))
+    assert how == {"model": "Zoom captions"} and text.startswith("[0:00:05] ")
+
+
+def test_without_captions_zooms_transcript_before_the_audio():
+    client = FakeZoom(play_info="zoom_play_info_transcript.json")
+    _, how = zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "date": "2026-10-20"}, today=date(2026, 12, 8))
+    assert how == {"model": "Zoom transcript"}
+    assert not any("ssrweb" in u for u in client.urls)
+
+
+def test_with_neither_text_track_the_audio_the_player_streams():
+    client = FakeZoom(play_info="zoom_play_info_no_captions.json")
+    client.session = Session()
+    # On its meeting's day, it waits for a text track.
+    assert zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "date": "2026-12-03"}, today=date(2026, 12, 3)) is None
+    with pytest.raises(recordings.AudioOnly) as raised:
+        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "date": "2026-12-03"}, today=date(2026, 12, 4))
+    assert raised.value.media == {"url": "https://ssrweb.zoom.us/REDACTED.mp4?REDACTED", "keep": False,
+                                  "headers": {"Referer": HOST + "/", "Cookie": "_zm_ssid=abc"}}
+    assert raised.value.seconds == 2863
+    # The stream isn't asked for here: ffmpeg reads it, in the transcription step.
+    assert not any("ssrweb" in u for u in client.urls)
+    # A town that turns it off: a failed try, as before.
+    with pytest.raises(FetchError, match="no caption track"):
+        zoom.transcript(client, TEXT_ONLY, {"url": SELECT_BOARD, "date": "2026-12-03"}, today=date(2026, 12, 4))
+    zoom.check(TEXT_ONLY, "source 1")
+    with pytest.raises(SystemExit, match="audio is true or false"):
+        zoom.check({**SOURCE, "audio": "no"}, "source 1")
+
+
+def test_a_stream_on_another_host_isnt_read():
+    client = FakeZoom(play_info="zoom_play_info_no_captions.json")
+    client.play_info["result"]["viewMp4Url"] = "https://example.org/x.mp4"
+    with pytest.raises(FetchError, match="no caption track"):
+        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "date": "2026-12-03"}, today=date(2026, 12, 4))
+
+
+def audio_run(tmp_path, monkeypatch, play_info, transcribed, hours=None, elapsed=0.0):
+    """A run over the Select Board's share, Whisper replaced by one that records what it's given."""
+    (tmp_path / "meetings").mkdir(exist_ok=True)
+    sb = {"id": "sb-1020", "date": "2026-10-20", "body": "Select Board", "status": "held"}
+    monkeypatch.setattr(fetch_recordings.listings, "read", lambda data_dir: ({"sb-1020": sb}, {}))
+    storage = Storage()
+    monkeypatch.setattr(fetch_recordings, "open_documents", lambda config, data_dir: storage)
+
+    def whisper(model, media, folder, name, user_agent):
+        transcribed.append(media)
+        (folder / f"{name}.txt").write_text("[0:00:01] Call to order.\n")
+        (folder / f"{name}.ogg").write_bytes(b"audio")
+        return {"seconds": 2863, "download_seconds": 1, "transcribe_seconds": 1}
+
+    client = FakeZoom(play_info)
+    client.session = Session()
+    ticks = iter([0.0])
+    status = fetch_recordings.run(config(), client, tmp_path, now=datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("America/New_York")),
+                                  hours=hours, load_model=lambda: "model", transcriber=whisper,
+                                  clock=lambda: next(ticks, elapsed))
+    return status, storage
+
+
+def test_the_audio_is_transcribed_and_not_kept(tmp_path, monkeypatch):
+    transcribed = []
+    status, storage = audio_run(tmp_path, monkeypatch, "zoom_play_info_no_captions.json", transcribed)
+    name = zoom.recording_id(SELECT_BOARD)
+    assert status["transcribed"] == [name] and status["errors"] == []
+    assert [m["url"] for m in transcribed] == ["https://ssrweb.zoom.us/REDACTED.mp4?REDACTED"]
+    saved = recordings.load(tmp_path)[name]
+    assert saved["transcript"]["model"] == fetch_recordings.transcribe.MODEL and saved["audio_only"]
+    assert "audio" not in saved and not any(k.startswith("recordings/") for k in storage.files)
+    assert storage.files[f"transcripts/{name}.txt"] == b"[0:00:01] Call to order.\n"
+
+
+def test_a_text_track_that_comes_after_its_queued_for_audio_is_read_instead(tmp_path, monkeypatch):
+    transcribed = []
+    # Longer than what's left of the run (50 of its 60 minutes gone), though not than a run: it waits.
+    status, _ = audio_run(tmp_path, monkeypatch, "zoom_play_info_no_captions.json", transcribed, hours=1, elapsed=3000)
+    name = zoom.recording_id(SELECT_BOARD)
+    assert status["waiting"] == [name] and transcribed == [] and status["errors"] == []
+    saved = recordings.load(tmp_path)[name]
+    assert saved["audio_only"] and "tries" not in saved
+    # The run's own check counts it at a few requests, so the next run looks for a text track first.
+    assert fetch_recordings.likely_seconds(saved) == zoom.LIKELY_SECONDS
+    # By the next run Zoom has made its transcript: that's read, and the audio never is.
+    status, _ = audio_run(tmp_path, monkeypatch, "zoom_play_info_transcript.json", transcribed, hours=1)
+    assert status["transcribed"] == [name] and transcribed == []
+    saved = recordings.load(tmp_path)[name]
+    assert saved["transcript"]["model"] == "Zoom transcript" and "audio_only" not in saved
+
+
+def test_audio_longer_than_a_whole_run_is_a_failed_try(tmp_path, monkeypatch):
+    """It would never fit: each run is a failed try, so once it's out of tries the meeting's next recording is
+    transcribed, rather than waiting for good."""
+    transcribed = []
+    status, _ = audio_run(tmp_path, monkeypatch, "zoom_play_info_no_captions.json", transcribed, hours=0.05)
+    name = zoom.recording_id(SELECT_BOARD)
+    assert status["waiting"] == [] and transcribed == []
+    assert any("longer to transcribe than a run's 0.05 hours" in e for e in status["errors"])
+    assert recordings.load(tmp_path)[name]["tries"] == 1
+
+
+def test_the_streams_address_isnt_in_an_error(tmp_path, monkeypatch):
+    from pipeline import transcribe
+    url = "https://ssrweb.zoom.us/replay/x.mp4?Signature=secret"
+    failed = SimpleNamespace(returncode=1, stderr=f"{url}: Server returned 403 Forbidden (access denied)")
+    monkeypatch.setattr(transcribe.subprocess, "run", lambda *a, **k: failed)
+    with pytest.raises(transcribe.TranscribeError) as raised:
+        transcribe.save_audio({"url": url, "headers": {}, "keep": False}, tmp_path / "a.ogg", "test")
+    assert "secret" not in str(raised.value) and "ssrweb" not in str(raised.value)
+    assert "<the stream>: Server returned 403" in str(raised.value)
+    # A header's value is kept on its line.
+    command = transcribe.audio_command({"url": url, "headers": {"Cookie": "a=1\r\nX-Evil: 1"}}, tmp_path / "a.ogg", "t")
+    assert command[command.index("-headers") + 1] == "Cookie: a=1 X-Evil: 1\r\n"
+
+
+def test_a_share_queued_for_audio_counts_as_one_to_be_read():
+    from pipeline import recording_line
+    queued = {"id": "zoom-1", "platform": "zoom", "audio_only": True}
+    assert recording_line.readable(queued) and not recording_line.readable({"id": "zoom-1", "platform": "zoom"})
