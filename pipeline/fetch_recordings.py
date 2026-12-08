@@ -70,7 +70,8 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
         try:
             # A platform that reads the town's own listings (YouTube's links) is given the meetings.
             found = module.find(client, source, since, config["site"]["timezone"],
-                                **({"meetings": meetings} if getattr(module, "READS_MEETINGS", False) else {}))
+                                **({"meetings": meetings} if getattr(module, "READS_MEETINGS", False) else {}),
+                                **({"today": date.fromisoformat(today)} if getattr(module, "READS_TODAY", False) else {}))
         except FetchError as e:
             counts["errors"].append(f"{source['platform']} (source {i + 1}): {e}")
             continue
@@ -277,8 +278,8 @@ def hours_by_platform(store: dict, done: list[str]) -> dict[str, float]:
     for name in done:
         recording = store[name]
         seconds = (recording.get("transcript") or {}).get("seconds") or recording.get("seconds") or 0
-        out[recording["platform"]] = round(out.get(recording["platform"], 0) + seconds / 3600, 2)
-    return out
+        out[recording["platform"]] = out.get(recording["platform"], 0) + seconds
+    return {platform: round(seconds / 3600, 2) for platform, seconds in out.items()}
 
 
 def main() -> int:

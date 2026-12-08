@@ -1,7 +1,7 @@
 """Zoom cloud recordings, read from their captions (pipeline/zoom.py), from saved pages and answers."""
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -56,7 +56,7 @@ def test_reads_each_line_of_the_towns_page():
     # The Historical Commission, a board the source doesn't name, isn't read.
     assert found[2]["url"] == SELECT_BOARD
     assert found[2]["id"] == zoom.recording_id(SELECT_BOARD) and found[2]["id"].startswith("zoom-")
-    assert "passcode" not in found[2] and not found[2].get("undated")
+    assert "passcode_printed" not in found[2] and not found[2].get("undated")
 
 
 def test_a_line_whose_date_doesnt_read_is_undated():
@@ -70,7 +70,7 @@ def test_the_passcode_printed_after_the_link():
     after the link: the link is read without the label, and the passcode kept."""
     found = zoom.parse((FIXTURES / "zoom_listing.html").read_text(), SOURCE)
     old = next(f for f in found if f["date"] == "2020-09-03")
-    assert old["passcode"] == "sWKA!.H1"
+    assert old["passcode_printed"] and "sWKA" not in json.dumps(old)
     assert old["url"] == ("https://rockportma-gov.zoom.us/rec/share/8SWXoShm86Low0KEYuIcwnvrSRCroqB5qfz-vGrRsO_sKG1rLjIf"
                           "gZpsVYc7Y6iD.UEacQhoWcGtRIFcE")
 
@@ -80,8 +80,8 @@ def test_a_passcode_written_beside_the_link():
             'https://us02web.zoom.us/rec/share/abc.def</a> Passcode: 7h&amp;Kq2</p>'
             '<p>November 9, 2026 - Select Board, Part 1 - <a href="https://us02web.zoom.us/rec/play/ghi">Watch</a></p>')
     found = zoom.parse(page, SOURCE)
-    assert [(f["title"], f.get("passcode"), f["part"]) for f in found] == [
-        ("November 2, 2026 - Select Board", "7h&Kq2", None), ("November 9, 2026 - Select Board, Part 1", None, 1)]
+    assert [(f["title"], f.get("passcode_printed"), f["part"]) for f in found] == [
+        ("November 2, 2026 - Select Board", True, None), ("November 9, 2026 - Select Board, Part 1", None, 1)]
 
 
 def test_listed_boards_are_found_from_the_towns_meetings():
@@ -121,15 +121,18 @@ def test_the_transcript_is_the_recordings_captions():
 
 def test_a_recording_with_no_caption_track_is_a_failed_try():
     client = FakeZoom(play_info="zoom_play_info_no_captions.json")
+    recording = {"url": SELECT_BOARD, "date": "2026-12-03"}
+    # Its host can add captions after it's posted: it waits, without a failed try, a few days.
+    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 3 + zoom.CAPTION_WAIT_DAYS)) is None
     with pytest.raises(FetchError, match="no caption track"):
-        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
+        zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 4 + zoom.CAPTION_WAIT_DAYS))
     assert not any("vtt" in u for u in client.urls)
 
 
 def test_a_share_that_asks_for_a_passcode_names_the_printed_one():
     client = FakeZoom(share_info={"status": True, "result": {"canPlayFromShare": False, "componentName": "need-password"}})
-    with pytest.raises(FetchError, match=r"passcode or a sign-in \(need-password\); the town prints the passcode 'x1'"):
-        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "passcode": "x1"})
+    with pytest.raises(FetchError, match=r"passcode or a sign-in \(need-password\); the town's page prints a passcode"):
+        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD, "passcode_printed": True})
 
 
 def test_a_refused_share_gives_zooms_words():
@@ -178,7 +181,7 @@ An hour in.
 
 def test_captions_become_paragraphs_with_their_time():
     assert zoom.transcript_text(VTT) == (
-        "[0:00:01] Jane Doe: I call the meeting to order . Roll call.\n"
+        "[0:00:01] Jane Doe: I call the meeting to order. Roll call.\n"
         "[0:00:06] John Roe: Here & ready.\n"
         "[0:00:20] John Roe: After a pause.\n"
         "[0:01:00] No speaker named.\n"
@@ -246,6 +249,7 @@ def test_a_recording_without_captions_stops_after_its_tries(tmp_path, monkeypatc
     monkeypatch.setattr(fetch_recordings.listings, "read", lambda data_dir: ({"sb-1020": sb}, {}))
     monkeypatch.setattr(fetch_recordings, "open_documents", lambda config, data_dir: Storage())
     now = datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("America/New_York"))
+    # Past CAPTION_WAIT_DAYS after the meeting (2026-10-20), each run is a failed try.
     for _ in range(recordings.MAX_TRIES):
         status = fetch_recordings.run(config(), FakeZoom("zoom_play_info_no_captions.json"), tmp_path, now=now)
         assert any("no caption track" in e for e in status["errors"])
@@ -257,3 +261,105 @@ def test_a_recording_without_captions_stops_after_its_tries(tmp_path, monkeypatc
 
 def test_reading_captions_is_counted_as_a_minute():
     assert fetch_recordings.likely_seconds({"platform": "zoom", "seconds": 4 * 3600}) == zoom.LIKELY_SECONDS
+
+
+# ---- What the review of other pages' layouts found -----------------------------------------------------
+
+def test_two_meetings_on_one_line_of_the_page_are_each_their_own():
+    page = ('<p>October 1, 2026 - Select Board - <a href="https://us02web.zoom.us/rec/share/a1">link</a>'
+            ' October 2, 2026 - Planning Board - <a href="https://us02web.zoom.us/rec/share/b2">link</a>'
+            ' Part 2 <a href="https://us02web.zoom.us/rec/share/b3">link</a></p>')
+    found = zoom.parse(page, SOURCE)
+    assert [(f["board"], f["date"], f["part"]) for f in found] == [
+        ("Select Board", "2026-10-01", None), ("Planning Board", "2026-10-02", None), ("Planning Board", "2026-10-02", 2)]
+
+
+def test_a_link_written_out_as_its_address_isnt_its_title():
+    page = ('<p>October 1, 2026 - Select Board <a href="http://us02web.zoom.us/rec/share/a1">https://us02web.zoom.'
+            '<wbr>us/rec/share/a1</a>, Part 2 <a href="https://x.zoomgov.com/rec/play/a2">x.zoomgov.com/rec/play/a2</a></p>'
+            '<p>October 2, 2026 - Select Board <a href="https://us02web.zoom.us/rec/share/c3?startTime=1">c</a>'
+            ' <a href="https://us02web.zoom.us/rec/share/c3?startTime=2">c</a></p>')
+    found = zoom.parse(page, SOURCE)
+    assert [(f["title"], f["url"]) for f in found] == [
+        ("October 1, 2026 - Select Board", "https://us02web.zoom.us/rec/share/a1"),
+        ("October 1, 2026 - Select Board Part 2", "https://x.zoomgov.com/rec/play/a2"),
+        # The same recording, linked twice, is read once.
+        ("October 2, 2026 - Select Board", "https://us02web.zoom.us/rec/share/c3?startTime=1")]
+
+
+def test_a_date_without_its_year_is_read_near_the_runs_day():
+    page = '<h3>2026</h3><p>October 1 - Select Board <a href="https://us02web.zoom.us/rec/share/a1">a</a></p>'
+    assert zoom.parse(page, SOURCE, near=date(2026, 12, 8))[0]["date"] == "2026-10-01"
+    # A year mistyped isn't read past, near or not.
+    typo = '<p>November 4, 20206 - Select Board <a href="https://us02web.zoom.us/rec/share/a1">a</a></p>'
+    assert zoom.parse(typo, SOURCE, near=date(2026, 12, 8))[0]["date"] is None
+
+
+def test_with_every_board_listed_a_line_naming_no_body_isnt_read():
+    page = ('<p>Instructions for joining - how-to video <a href="https://us02web.zoom.us/rec/share/h1">h</a></p>'
+            '<p><a href="https://us02web.zoom.us/rec/share/h2">https://us02web.zoom.us/rec/share/h2</a></p>'
+            '<p>October 1, 2026 - Select Board <a href="https://us02web.zoom.us/rec/share/a1">a</a></p>')
+    assert [f["title"] for f in zoom.parse(page, {**SOURCE, "boards": recordings.LISTED})] == [
+        "October 1, 2026 - Select Board"]
+
+
+def test_a_passcode_label_with_nothing_after_it():
+    page = '<p>October 1, 2026 - Select Board <a href="https://us02web.zoom.us/rec/share/a1%C2%A0Passcode:">a</a></p>'
+    found = zoom.parse(page, SOURCE)
+    assert found[0]["url"] == "https://us02web.zoom.us/rec/share/a1" and "passcode_printed" not in found[0]
+
+
+def test_an_undated_line_is_reported_only_among_the_meetings_read():
+    found = zoom.find(FakeZoom(), SOURCE, "2026-10-09", "America/New_York", today=date(2026, 12, 8))
+    assert [f["date"] for f in found] == ["2026-12-03", None, "2026-10-20"]
+    # Once the lines around it are older than the run reads, it's no longer given.
+    later = zoom.find(FakeZoom(), SOURCE, "2026-10-21", "America/New_York", today=date(2026, 12, 8))
+    assert [f["date"] for f in later] == ["2026-12-03"]
+
+
+def test_check_takes_several_pages():
+    zoom.check({"platform": "zoom", "pages": ["https://town.gov", "https://town.gov/2025"], "boards": {}}, "s")
+    with pytest.raises(SystemExit):
+        zoom.check({"platform": "zoom", "pages": [""], "boards": {}}, "s")
+
+
+class Latin1Captions(FakeZoom):
+    """Answers the captions as requests would decode text/vtt sent without a charset: as Latin-1."""
+
+    def get(self, url):
+        response = super().get(url)
+        if "vtt" in url:
+            response.text = response.content.decode("latin-1")
+        return response
+
+
+def test_captions_are_read_as_utf8():
+    text, _ = zoom.transcript(Latin1Captions(), SOURCE, {"url": SELECT_BOARD})
+    assert "Don, I\u2026 good night" in text and "\u00e2" not in text
+
+
+def test_absolute_addresses_zoom_answers_with():
+    info = json.loads((FIXTURES / "zoom_play_info.json").read_text())
+    info["result"]["ccUrl"] = HOST + info["result"]["ccUrl"]
+    share = json.loads((FIXTURES / "zoom_share_info.json").read_text())
+    share["result"]["redirectUrl"] = HOST + share["result"]["redirectUrl"]
+    client = FakeZoom(share_info=share)
+    client.play_info = info
+    assert zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
+    # Another host's address isn't followed.
+    info["result"]["ccUrl"] = "https://example.org/rec/play/vtt"
+    with pytest.raises(FetchError, match="no caption track"):
+        zoom.transcript(client, SOURCE, {"url": SELECT_BOARD})
+
+
+def test_an_answer_that_isnt_a_json_object_is_a_failed_try():
+    with pytest.raises(FetchError, match="not a JSON object"):
+        zoom.transcript(FakeZoom(share_info=["not an object"]), SOURCE, {"url": SELECT_BOARD})
+
+
+def test_speakers_named_at_the_start_of_cues():
+    vtt = ("WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\nJane Doe: First.\n\n"
+           "2\n00:00:03.000 --> 00:00:05.000\nJohn Roe: Second.\n\n"
+           "3\n00:00:05.000 --> 00:00:07.000\nRoll call vote: Laura?\n")
+    assert zoom.transcript_text(vtt) == ("[0:00:01] Jane Doe: First.\n[0:00:03] John Roe: Second.\n"
+                                         "[0:00:05] Roll call vote: Laura?\n")
