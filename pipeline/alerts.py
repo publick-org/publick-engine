@@ -69,6 +69,7 @@ KINDS = {
     "timeout": "timed out",
     "connection": "couldn't connect",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
+    "documents_missing": "lists meetings but none of their documents (has the page changed?)",
     "no_new_items": "nothing new within its allowed age",
     "summaries_waiting": "new documents waiting for a summary",
     "checks_failing": "figure checks keep failing",
@@ -86,9 +87,9 @@ KINDS = {
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }
 # Kinds that are a source failing: they can be a platform's failure.
-FAILURES = {"browser_check", "http", "timeout", "connection", "reader_error", "no_new_items"}
+FAILURES = {"browser_check", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
-PLATFORM_KINDS = {"browser_check", "http", "timeout", "connection", "reader_error"}
+PLATFORM_KINDS = {"browser_check", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
 # record doesn't say (since_map()); the rest (checks to make) at the run that found them.
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}

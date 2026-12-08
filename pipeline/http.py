@@ -57,6 +57,10 @@ ANSWERED_ENV = "PUBLICK_ANSWERED_HOSTS"
 # noted_sources()).
 FAILED_SOURCES_ENV = "PUBLICK_FAILED_SOURCES"
 
+# A source's kind of error when it still lists meetings but its documents can no longer be read: links it can't
+# read, or none at all where its own history says there would be (pipeline/meetingdocs.py documents_missing()).
+DOCUMENTS_MISSING = "documents_missing"
+
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
 # copy, so what it writes there is thrown away.
@@ -253,14 +257,14 @@ def note_platform(host: str, response) -> None:
         pass
 
 
-def note_failed_source(table: str, name: str, error: Exception | None = None) -> None:
+def note_failed_source(table: str, name: str, error: Exception | None = None, kind: str | None = None) -> None:
     """Note a source the step couldn't read (FAILED_SOURCES_ENV), when the environment names a file: its kind of
-    error is a failed request's (FetchError.kind), else reader_error (a page it couldn't parse, or one that lists
-    nothing after listing meetings)."""
+    error is kind if given (DOCUMENTS_MISSING), else a failed request's (FetchError.kind), else reader_error (a page
+    it couldn't parse, or one that lists nothing after listing meetings)."""
     path = os.environ.get(FAILED_SOURCES_ENV)
     if not path or not table:
         return
-    kind = (error.kind if isinstance(error, FetchError) else None) or "reader_error"
+    kind = kind or (error.kind if isinstance(error, FetchError) else None) or "reader_error"
     status = error.status if isinstance(error, FetchError) else None
     try:
         with open(path, "a", encoding="utf-8") as f:

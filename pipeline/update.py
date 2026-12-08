@@ -51,7 +51,7 @@ from pathlib import Path
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
 from pipeline.http import (
-    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV, HELD,
+    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV, HELD,
     PLATFORMS_ENV,
 )
 from pipeline.network import STATE_DIR_ENV, STATES
@@ -179,10 +179,12 @@ def noted_sources(path: Path) -> list[dict]:
     return list(found.values())
 
 
-def error_kind(timed_out: bool, checked: list[str], failed: list[dict]) -> tuple[str, int | None]:
+def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
+               sources: list[dict] = ()) -> tuple[str, int | None]:
     """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
-    status if any: a browser check it met, else its timeout, else the last request that failed, else
-    reader_error (it stopped without a failed request: most often a page it couldn't parse)."""
+    status if any: a browser check it met, else its timeout, else the last request that failed, else the kind a
+    source it couldn't read noted (sources: documents_missing), else reader_error (it stopped without a failed
+    request: most often a page it couldn't parse)."""
     checks = [e for e in failed if e["kind"] == "browser_check"]
     if checked or checks:
         return "browser_check", (checks[-1]["status"] if checks else None)
@@ -190,6 +192,10 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict]) -> tuple
         return "timeout", None
     if failed:
         return failed[-1]["kind"], failed[-1]["status"]
+    # A source whose documents went missing (it still lists meetings) has that kind of its own; any other noted
+    # source's kind is its failed request's, said above.
+    if any(n.get("kind") == DOCUMENTS_MISSING for n in sources):
+        return DOCUMENTS_MISSING, None
     return "reader_error", None
 
 
@@ -239,7 +245,7 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
               **({"answered": answered} if checked and answered else {}),
               **({"platforms": platforms} if platforms else {})}
     if error:
-        kind, status = error_kind(timed_out, checked, failed)
+        kind, status = error_kind(timed_out, checked, failed, failed_sources)
         result.update(error_kind=kind, error_status=status)
         if failed:
             result["fetch_errors"] = failed[-KEPT_FETCH_ERRORS:]

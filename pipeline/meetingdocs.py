@@ -39,6 +39,7 @@ pipeline/fetch_meetingdocs_meetings.py.
 from __future__ import annotations
 
 import html
+import math
 import re
 from datetime import date
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
@@ -55,16 +56,18 @@ WHEN = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s*-\s*(\d{1,2}):(\d{2})\s*([a
 DOCUMENT = re.compile(r'<div\s+class="paragraph paragraph--type--event-document.*?(?=<div\s+class="paragraph paragraph--type--event-document|$)', re.S)
 # A field of a document: its machine name, and the HTML of its value.
 FIELD = re.compile(r'field--name-field-([\w-]+).*?<div\s+class="field__item">(.*?)</div>', re.S)
-LINK = re.compile(r'<a\s+href="([^"]+)"')
+LINK = re.compile(r'<a\b[^>]*?\bhref="([^"]+)"')
 POSTED = re.compile(r'field--name-field-event-document-time-posted.*?<time[^>]*>([^<]+)</time>', re.S)
 URL_FIELD = re.compile(r'field--name-field-url.*?<a\s+href="([^"]+)"', re.S)
 # The list layout: each document a link (its label after a marker) and the time it was posted.
-LIST_ITEM = re.compile(r'<li[^>]*>\s*<a\s+href="([^"]+)"[^>]*>(.*?)</a>(.*?)</li>', re.S)
+LIST_ITEM = re.compile(r'<li\b[^>]*>\s*<a\b[^>]*?\bhref="([^"]+)"[^>]*>(.*?)</a>(.*?)</li>', re.S)
 LIST_POSTED = re.compile(r'class="doc-posted-time"[^>]*>([^<]+)<')
-# A document's type, from its label, where the page gives none: the first that matches.
-TYPES = (("Minutes", re.compile(r"\bminutes\b", re.I)),
-         ("Video Recording", re.compile(r"\bvideo\b|\brecor?d?ing\b", re.I)),
-         ("Agenda", re.compile(r"\bagenda\b", re.I)),
+# A document's type, from its label, where the page gives none: the first that matches. One that matches none is
+# counted in the run's status (untyped_documents), so labels it doesn't know are seen.
+# An agenda before minutes: "Agenda - Approval of Minutes" is an agenda.
+TYPES = (("Agenda", re.compile(r"\bagendas?\b", re.I)),
+         ("Minutes", re.compile(r"\bminutes\b", re.I)),
+         ("Video Recording", re.compile(r"\bvideos?\b|\brecord(?:ed|ings?)\b|\brecoding\b", re.I)),
          ("Meeting Notice", re.compile(r"\bnotice\b", re.I)),
          ("Presentation", re.compile(r"\bpresentation\b", re.I)))
 
@@ -181,6 +184,40 @@ def parse_listing(page: str, page_url: str) -> list[dict]:
             if doc["url"] not in {d["url"] for d in event["documents"]}:
                 event["documents"].append(doc)
     return list(events.values())
+
+
+# The share of a page's events with document links this reader can't read above which the step fails (a changed
+# layout); fewer are listed as a warning (pipeline/fetch_meetingdocs_meetings.py).
+UNREAD_SHARE = 0.25
+# A run whose listed past events have no document at all is taken for a page this reader no longer reads, not a
+# quiet stretch, once the town's own history makes that less likely than this by chance (documents_missing()).
+MISSING_CHANCE = 0.01
+# Never on fewer listed past events than this, however regular the history.
+MISSING_MIN_EVENTS = 3
+
+
+def documents_missing(events: list[dict], history: list[dict], today: str) -> dict | None:
+    """Whether the listing's documents have gone missing: its past, held events (events, parse_listing()) have no
+    document at all, though by the source's own history (history: its recorded past meetings, from before the
+    documents stopped) that many would have had some. The history's share of meetings with an agenda or minutes is
+    the chance an event has one; with rate r, n events with none happen by chance (1 - r)^n of the time, so it's
+    reported from the n where that falls below MISSING_CHANCE (at least MISSING_MIN_EVENTS). A board that posts
+    little (r low) needs a long quiet stretch; one that posts for every meeting, a few. None while any event has a
+    document, or with no history to judge by. Else {"events": n listed, "needed": the n it takes, "rate": r}."""
+    past = [e for e in events if e["date"] < today and not re.search(r"cancel", e.get("title", ""), re.I)]
+    if not past or any(e["documents"] for e in events):
+        return None
+    held = [m for m in history if m.get("status", "scheduled") != "cancelled"]
+    if not held:
+        return None
+    rate = sum(1 for m in held if m.get("agendas") or m.get("minutes")) / len(held)
+    if rate <= 0:
+        return None
+    needed = MISSING_MIN_EVENTS if rate >= 1 else max(MISSING_MIN_EVENTS,
+                                                      math.ceil(math.log(MISSING_CHANCE) / math.log(1 - rate)))
+    if len(past) < needed:
+        return None
+    return {"events": len(past), "needed": needed, "rate": round(rate, 2)}
 
 
 def newest(docs: list[dict]) -> dict | None:

@@ -177,11 +177,16 @@ def record_checks(data_dir: Path, steps: list[dict], at: str, held: dict | None 
         if step["ok"]:
             entry.update(failures=0, last_ok=at)
             entry.pop("error", None)
+            entry.pop("error_kind", None)
         elif step.get(browser_checks.FIELD):
             # A browser check is its own kind of failure (pipeline/browser_checks.py), not counted as a failed check.
             entry.update(error=step.get("error"), last_failed=at)
         else:
             entry.update(failures=entry.get("failures", 0) + 1, error=step.get("error"), last_failed=at)
+            if step.get("error_kind"):
+                # Its kind (pipeline/update.py error_kind()), kept so a source whose documents went missing reads as
+                # that, not a bare exit status.
+                entry["error_kind"] = step["error_kind"]
     if known is not None:
         browser_checks.prune(checks, known)
     write_atomic(data_dir / CHECKS_FILE, json.dumps(checks, indent=2, sort_keys=True) + "\n")
