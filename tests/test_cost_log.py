@@ -711,3 +711,52 @@ def test_a_total_that_failed_is_tried_again_at_the_next_line(tmp_path, bucket, c
     total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
     assert total["towns"][cost_log.town_prefix(config)] == round(summarize.month_cost(stored_ledger(bucket, config), MONTH), 6)
     assert capsys.readouterr().out.count("the network's total couldn't be written") == 1
+
+
+@pytest.mark.parametrize("private_store", [False, True])
+def test_a_months_runs_are_merged_once_there_are_many(tmp_path, monkeypatch, private_store):
+    """MERGE_AT runs' objects become one at the next run's open, and the month's lines and row don't change."""
+    bucket = private(monkeypatch) if private_store else None
+    monkeypatch.setattr(cost_log, "MERGE_AT", 3)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    for i in range(3):
+        log = cost_log.Log(store, MONTH)
+        log.add("summary", f"req-{i}", 0.25, doc=f"doc-{i % 2}")
+        log.close()
+    before = cost_log.read_month(store, MONTH)
+    row = cost_log.totals(before)
+    log = cost_log.Log(store, MONTH)
+    names = [name for name, _ in store.named_logs(MONTH)]
+    assert len(names) == 1 and names[0].endswith(cost_log.MERGED)
+    assert log.entries == before and cost_log.totals(cost_log.read_month(store, MONTH)) == row
+    if bucket:
+        assert len(bucket.deletes) == 3
+    # Later runs sort after the merged object, and the next merge takes it in.
+    for i in range(3, 5):
+        later = cost_log.Log(store, MONTH)
+        later.add("summary", f"req-{i}", 0.25, doc="doc-0")
+        later.close()
+    cost_log.Log(store, MONTH)
+    assert [e["key"] for e in cost_log.read_month(store, MONTH)] == [f"req-{i}" for i in range(5)]
+    assert len(store.named_logs(MONTH)) == 1
+
+
+def test_a_merge_stopped_partway_keeps_the_months_order(tmp_path, monkeypatch, capsys):
+    """A document summarized again in a later run: its latest summary stays the later one, and the row the
+    same, when a delete fails partway through a merge."""
+    bucket = private(monkeypatch)
+    monkeypatch.setattr(cost_log, "MERGE_AT", 3)
+    config = with_minutes(tmp_path)
+    store = cost_log.open_store(config, tmp_path)
+    for key, doc, cost in (("a", "D", 1.0), ("b", "X", 5.0), ("c", "D", 2.0)):
+        log = cost_log.Log(store, MONTH)
+        log.add("summary", key, cost, doc=doc)
+        log.close()
+    row = cost_log.totals(cost_log.read_month(store, MONTH))
+    names = [name for name, _ in store.named_logs(MONTH)]
+    bucket.failing_deletes = {store.key(f"{MONTH}/{names[1]}.jsonl")}
+    cost_log.Log(store, MONTH)
+    assert "weren't merged" in capsys.readouterr().out
+    assert cost_log.totals(cost_log.read_month(store, MONTH)) == row == {
+        "cost": 7.0, "documents": 2, "replaced_cost": 1.0}

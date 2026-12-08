@@ -46,6 +46,10 @@ written in place, and the ledger in data/summary-costs.json, where the engine ha
 data/costs/ has a .gitignore that leaves all of it out of git, so its lines are never committed
 whatever the repository's own .gitignore says.
 
+Each run adds an object to its month, so a month's reads would grow with its runs: once a month has
+MERGE_AT runs' objects, the next run to open the log merges them into one (merge_month), named after
+the last run it holds with "-merged" at the end, so it sorts where that run did; the seed stays apart.
+
 A line cut short by a stop is skipped when the lines are read, and the next one starts on a line of
 its own.
 
@@ -146,6 +150,10 @@ NETWORK = "_network"
 TOTAL_EVERY = 60
 # Tries at a conditional write of the total before giving up for now, waiting a little longer after each.
 TOTAL_TRIES = 8
+# A month's run objects are merged into one at a run's open once there are this many (merge_month).
+MERGE_AT = 20
+# The end of a merged object's name: after the name of the last run it holds.
+MERGED = "-merged"
 # The network's monthly budget for summaries and translations, and a month with its own
 # (YYYY-MM=amount, several separated by commas). Secrets, so the run logs never show them.
 BUDGET_KEYS = ("SUMMARY_BUDGET", "SUMMARY_BUDGET_MONTH")
@@ -278,9 +286,15 @@ class LocalStore:
         write_atomic(self.copy(month, name), text)
 
     def logs(self, month: str) -> list[str]:
+        return [text for _, text in self.named_logs(month)]
+
+    def named_logs(self, month: str) -> list[tuple[str, str]]:
         folder = self.folder / month
         names = [f.stem for f in folder.glob("*.jsonl")] if folder.is_dir() else []
-        return [(folder / f"{name}.jsonl").read_text(encoding="utf-8") for name in ordered(names)]
+        return [(name, (folder / f"{name}.jsonl").read_text(encoding="utf-8")) for name in ordered(names)]
+
+    def delete(self, month: str, name: str) -> None:
+        self.copy(month, name).unlink(missing_ok=True)
 
     def months(self) -> list[str]:
         return sorted(d.name for d in self.folder.iterdir() if d.is_dir() and d.name != PENDING
@@ -355,14 +369,23 @@ class BucketStore:
         self._put(f"{month}/{name}.jsonl", text.encode("utf-8"), "application/x-ndjson")
 
     def logs(self, month: str) -> list[str]:
+        return [text for _, text in self.named_logs(month)]
+
+    def named_logs(self, month: str) -> list[tuple[str, str]]:
         keys, _ = self._list(self.key(f"{month}/"))
         names = {k.rsplit("/", 1)[1].removesuffix(".jsonl"): k for k in keys if k.endswith(".jsonl")}
         out = []
         for name in ordered(list(names)):
             body = self._get(f"{month}/{name}.jsonl")
             if body is not None:
-                out.append(body.decode("utf-8", errors="replace"))
+                out.append((name, body.decode("utf-8", errors="replace")))
         return out
+
+    def delete(self, month: str, name: str) -> None:
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=self.key(f"{month}/{name}.jsonl"))
+        except Exception as e:  # botocore errors
+            raise StoreError(f"the private store couldn't be deleted from ({type(e).__name__})") from e
 
     def months(self) -> list[str]:
         _, folders = self._list(self.key(""), "/")
@@ -482,6 +505,34 @@ def read_month(store, month: str) -> list[dict]:
     return unique([e for text in store.logs(month) for e in parse(text)])
 
 
+def lines_text(entries: list[dict]) -> str:
+    return "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in entries)
+
+
+def merge_month(store, month: str, warn=print) -> list[dict]:
+    """A month's lines, as read_month, with its runs' objects merged into one once there are MERGE_AT of
+    them, so a month's reads stop growing with its runs: the merged object is written first, named after
+    the last run it holds (so it sorts where that run did, before any later run), then the runs it holds
+    are deleted, the newest first, so the runs a stop or a failed delete leaves are the oldest, still
+    read before the merged object: lines in two objects count once (each key once), in their order. The
+    seed stays an object of its own. It assumes no other run of the town has its log open (the network
+    runs a town's steps one at a time): a merge would take in and delete that run's object."""
+    named = store.named_logs(month)
+    entries = unique([e for _, text in named for e in parse(text)])
+    runs = [name for name, _ in named if name != SEED]
+    if len(runs) < MERGE_AT:
+        return entries
+    merged = unique([e for name, text in named if name != SEED for e in parse(text)])
+    try:
+        store.put(month, f"{runs[-1]}{MERGED}", lines_text(merged))
+        for name in reversed(runs):
+            store.delete(month, name)
+    except StoreError as e:
+        # Nothing is lost; merged again at a later run's open.
+        warn(f"::warning::cost log: {e}; the month's runs weren't merged")
+    return entries
+
+
 def totals(entries: list[dict]) -> dict:
     """A month's row of the ledger, from its lines (see the module docstring)."""
     paid = dict.fromkeys(COSTS, 0.0)
@@ -581,7 +632,7 @@ class Log:
             copy.unlink()
         self.name = run_name()
         self.copy = store.copy(month, self.name)
-        self.entries = read_month(store, month)
+        self.entries = merge_month(store, month, warn)
         started = store.started()
         ledger = load_ledger(store)
         if not started and store.private and not ledger:
@@ -593,8 +644,7 @@ class Log:
                 keys = {e["key"] for e in self.entries}
                 lines = [e for e in (seed(ledger.get(month, {})) if seed else []) if e["key"] not in keys]
                 if lines:
-                    store.put(month, SEED, "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n"
-                                                   for e in lines))
+                    store.put(month, SEED, lines_text(lines))
                     self.entries = read_month(store, month)
         self.keys = {e["key"] for e in self.entries}
         self.row = totals(self.entries)
