@@ -1,0 +1,39 @@
+{# One group of an upcoming or past meeting's agenda items (build_site.agenda_groups()), as a list. A group of more than
+   ten rows: its first eight, and the rest a tap away; all of them as they are where the whole agenda is folded
+   (folded: a meeting whose decisions are shown above).
+
+   In the group up for a vote, the items the agenda lists on its consent agenda are one row (pipeline/consent.py),
+   where they sit in the agenda's order, that opens in place to them: "Consent agenda: 12 items, voted on
+   together". "Consent agenda" links to the glossary's definition where the town's glossary has the term, and the
+   opened row says what one is where it doesn't. #}
+{% macro agenda_list(m, group, entries, folded) -%}
+{% set english = m.preview.get("english") %}
+{% set rows = consent_rows(m.preview, group, entries) %}
+{% set term = (m.get("glossary") or []) | selectattr("slug", "equalto", "consent-agenda") | list | length > 0 %}
+{% macro row(r) -%}
+{% if r.get("consent") %}<li class="consent-items"><details>
+  {#- The term is linked here: the page's linker doesn't link it again. #}
+  {% if term %}{% set __ = gloss.linked.add("consent-agenda") %}{% endif %}
+  <summary>{% if term %}{% trans count=r.consent | length, url="/meetings/glossary/#consent-agenda" %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} item, voted on together{% pluralize %}<a class="term" href="{{ url }}">Consent agenda</a>: {{ count }} items, voted on together{% endtrans %}
+  {%- else %}{% trans count=r.consent | length %}Consent agenda: {{ count }} item, voted on together{% pluralize %}Consent agenda: {{ count }} items, voted on together{% endtrans %}{% endif %}</summary>
+  {% if not term %}<p>{{ _("The board votes on a consent agenda's items together, in one motion. Any member can ask to take one up on its own.") }}</p>{% endif %}
+  <ul{{ english_attr(m.preview) }}>
+    {% for item in r.consent %}<li>{{ gloss(item, english) }}</li>{% endfor %}
+  </ul>
+</details></li>
+{%- else %}<li>{{ gloss(r.item, english) }}</li>{% endif %}
+{%- endmacro %}
+{% set in_view = rows | length if folded or rows | length <= 10 else 8 %}
+<ul{{ english_attr(m.preview) }}>
+  {% for r in rows[:in_view] %}{{ row(r) }}{% endfor %}
+</ul>
+{% if rows | length > in_view %}
+{% set more = namespace(items=0) %}{% for r in rows[in_view:] %}{% set more.items = more.items + (r.consent | length if r.get("consent") else 1) %}{% endfor %}
+<details class="expand more-items">
+  <summary>{% trans count=more.items %}Show {{ count }} more item{% pluralize %}Show {{ count }} more items{% endtrans %}</summary>
+  <ul{{ english_attr(m.preview) }}>
+    {% for r in rows[in_view:] %}{{ row(r) }}{% endfor %}
+  </ul>
+</details>
+{% endif %}
+{%- endmacro %}
