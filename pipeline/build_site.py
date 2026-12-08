@@ -2211,7 +2211,6 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["decision_topics"] = summarize.TOPICS
     env.globals["agenda_groups"] = agenda_groups
     env.globals["latest_change"] = changes.latest
-    env.globals["agenda_revised"] = changes.agenda_revised
     # A recommendation's text without its standard opening, which names the governing body in English.
     env.globals["tidy_recommendation"] = lambda text: tidy_recommendation(text, governing_body)
     env.globals["how_checked"] = factcheck.how_checked

@@ -196,7 +196,7 @@
   <h1>{{ meeting_name(named(m.board_name | english if m.board_name == m.body_en else m.board_name), m.date | date("mon_day_year")) }}</h1>
   <p class="lede"><time datetime="{{ m.date }}{% if m.start_time %}T{{ m.start_time }}{% endif %}">{{ m.date | date }}{% if m.start_time %} · {{ m.start_time | time }}{% endif %}</time>{% if m.special and m.kind != "special" %} · {{ _("Special meeting") }}{% endif %}</p>
   {# An upcoming meeting's newest change, in a few words, under its date: "Agenda revised Dec 5". #}
-  {% if m.date >= built_at.date().isoformat() %}{{ change_line(m) }}{% endif %}
+  {% if m.date >= today %}{{ change_line(m) }}{% endif %}
   {# Translators: %(title)s is the meeting's name as the city lists it, where it says more than the page's own: "Special Meeting of the Board of Mayor and Aldermen: Public Hearing on the FY27 Budget". #}
   {% if m.title_says_more %}<p class="small">{% trans title=m.title | english %}Listed as “{{ title }}”.{% endtrans %}</p>{% endif %}
   {% if m.status != "scheduled" or not m.listed or (m.get("correction") or {}).get("doubtful") %}<p>{{ meeting_flags(m) }}</p>{% endif %}

@@ -1,6 +1,5 @@
 """A meeting's changes since it was first posted (its "history", pipeline/fetch_meetings.py), as the pages say them in
-a few words: the newest under an upcoming meeting's date, and a revised agenda on its row in a list of meetings
-(site/templates/latest_change.html)."""
+a few words under an upcoming meeting's date (site/templates/latest_change.html)."""
 
 # The changes said in a few words under the date. A change of status or listing isn't: the page's flag already says
 # it ("Cancelled", "Removed from the city calendar"), in the same place and color. A change of title isn't news.
@@ -8,8 +7,11 @@ SHORT = ("agenda", "minutes", "date", "start_time", "location_name", "address")
 
 
 def newest_first(history: list[dict] | None) -> list[dict]:
-    """A meeting's changes, the newest first. Each "at" is an ISO time in the town's time zone, as it was recorded."""
-    return sorted(history or [], key=lambda h: h.get("at") or "", reverse=True)
+    """A meeting's changes, the newest first. Each "at" is an ISO time in the town's time zone, as it was recorded;
+    the changes one fetch found share it, and the one recorded last of them is the newest (a meeting moved and then
+    marked postponed, in that order, is newest postponed)."""
+    order = sorted(enumerate(history or []), key=lambda ih: (ih[1].get("at") or "", ih[0]), reverse=True)
+    return [h for _, h in order]
 
 
 def latest(history: list[dict] | None) -> dict | None:
@@ -22,8 +24,3 @@ def latest(history: list[dict] | None) -> dict | None:
     if h.get("field") not in SHORT or (h["field"] in ("date", "start_time") and not h.get("new")):
         return None
     return {**h, "day": (h.get("at") or "")[:10]}
-
-
-def agenda_revised(history: list[dict] | None) -> str | None:
-    """The day (YYYY-MM-DD) its newest revised agenda was found, if it has one."""
-    return next(((h.get("at") or "")[:10] or None for h in newest_first(history) if h.get("field") == "agenda"), None)

@@ -19,11 +19,14 @@
 {# Under the date of an upcoming meeting, where its newest change is one of these. #}
 {% macro change_line(m) -%}
 {% set c = latest_change(m.history) %}
-{% if c %}<p class="change-line">{{ change_words(c) }}</p>{% endif %}
+{#- A move says the date the page gives, or nothing: history merged from another listing could say another. #}
+{% if c and not (c.field == "date" and c.new != m.date) %}<p class="change-line">{{ change_words(c) }}</p>{% endif %}
 {%- endmacro %}
 
-{# A meeting's row in a list: "Agenda revised Dec 5" for "Agenda posted", where it has a revised agenda. #}
+{# A meeting's row in a list: "Agenda revised Dec 5" for "Agenda posted", where it has a revised agenda: the day the
+   newest was found. In the template alone, as macros.html's meeting_item is rendered by more than the site's pages. #}
 {% macro agenda_status(m) -%}
-{% set day = agenda_revised(m.history) %}
+{% set found = (m.history or []) | selectattr("field", "equalto", "agenda") | map(attribute="at") | list %}
+{% set day = (found | max)[:10] if found else none %}
 {%- if day %}<span class="change-note">{{ change_words({"field": "agenda", "day": day}) }}</span>{% else %}{{ _("Agenda posted") }}{% endif %}
 {%- endmacro %}
