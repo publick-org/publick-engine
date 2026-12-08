@@ -45,7 +45,7 @@ from pipeline.fetch_meetings import fetch_agenda, normalize_body
 from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.waiting import Waiting
 
 
@@ -354,7 +354,7 @@ def main() -> int:
         # Nothing to collect, and nothing waiting: written all the same, so every run leaves its own status.
         write_status(args.data, [])
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["meetings"], delay=3.0)
     summaries, failed = [], False
     if "archive" in config:
         try:

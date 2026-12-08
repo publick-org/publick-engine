@@ -43,7 +43,7 @@ from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import DOCUMENTS_MISSING, FetchError, PoliteClient, note_failed_source
+from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source, vendor_client
 from pipeline.waiting import Waiting
 
 STATUS_FILE = "meetingdocs_status.json"
@@ -206,7 +206,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "meetingdocs_meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetingdocs_meetings"].get("request_delay", 2.0))
+    client = vendor_client("meetingdocs", config["site"]["user_agent"], settings=config["meetingdocs_meetings"], delay=2.0)
     try:
         status = run(config, client, args.data)
     except FetchError as e:

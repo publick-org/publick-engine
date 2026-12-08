@@ -383,7 +383,7 @@ def test_a_run_with_documents_missing_fails_with_its_own_kind(config, tmp_path, 
     noted = tmp_path / "failed"
     monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
     monkeypatch.setattr(fetch_meetingdocs_meetings, "load_config", lambda town: config)
-    monkeypatch.setattr(fetch_meetingdocs_meetings, "PoliteClient", lambda *a, **k: FakeCity(blank))
+    monkeypatch.setattr(fetch_meetingdocs_meetings, "vendor_client", lambda *a, **k: FakeCity(blank))
     monkeypatch.setattr(sys, "argv", ["x", "--data", str(tmp_path)])
     assert fetch_meetingdocs_meetings.main() == 1
     assert noted.read_text().split("\t")[2] == "documents_missing"

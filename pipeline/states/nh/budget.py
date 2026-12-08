@@ -26,7 +26,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.states.nh import figures
 from pipeline.rhythms import Part, Rhythm, latest_year, on
@@ -48,7 +48,7 @@ RHYTHM = Rhythm(N_("City budget"), "finance/budget.json", "Fetch budget figures"
 
 
 def client(config: dict) -> PoliteClient:
-    return PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=60)
+    return vendor_client(None, config["site"]["user_agent"], delay=1.0, timeout=60)
 
 
 # ---- The city's budget table ----

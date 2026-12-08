@@ -379,10 +379,12 @@ class Lane:
 
 class PoliteClient:
     def __init__(self, user_agent: str, delay: float = 3.0, retries: int = 3, timeout: float = 30.0,
-                 limiter: HostLimiter | None = None, lanes: tuple[Lane, ...] = ()):
+                 limiter: HostLimiter | None = None, lanes: tuple[Lane, ...] = (), vendor: str | None = None):
         """With a limiter, the delay is kept between any two requests to a host from any process
         on the machine using one, not only this client's own, and so are the lanes' intervals and
-        refusals. Without one, they're kept by this client alone."""
+        refusals. Without one, they're kept by this client alone. `vendor` names the one service the
+        client reads, if it reads one (vendor_client(), vendor_of())."""
+        self.vendor = vendor
         self.session = requests.Session()
         self.session.headers["User-Agent"] = user_agent
         mount_extra_certificates(self.session)
@@ -422,6 +424,11 @@ class PoliteClient:
             time.sleep(wait)
         if lane:
             self._lane_last[lane.path] = time.monotonic()
+
+    def vendor_of(self, url: str) -> str:
+        """The service a request to `url` is made to: the client's vendor, for a client of one service, else the
+        URL's host (a client that reads several services, such as a town's several calendars)."""
+        return self.vendor or (urlsplit(url).hostname or "").lower()
 
     def get(self, url: str) -> requests.Response:
         return self._request(url)
@@ -518,3 +525,16 @@ class PoliteClient:
         status = getattr(last_error, "status", None)
         kind = "http" if status else "timeout" if isinstance(last_error, requests.Timeout) else "connection"
         raise FetchError(f"{url}: {last_error}", status, kind)
+
+
+def vendor_client(vendor: str | None, user_agent: str, *, settings: dict | None = None, delay: float = 3.0,
+                  **options) -> PoliteClient:
+    """The client every reader makes its requests with: a PoliteClient for `vendor`, the one service it reads (a
+    meetings platform such as "boardbook", a data source such as "census" or "socrata"), named after the
+    service so that clients of it in every town and source share the name. A reader of several services (a
+    town's calendars, on several platforms) passes None: each of its requests is known by its host
+    (PoliteClient.vendor_of()). The delay between requests to a host is the config table's request_delay
+    (`settings`) where it sets one, else `delay`; `options` are PoliteClient's (timeout, retries, limiter, lanes)."""
+    if settings is not None:
+        delay = settings.get("request_delay", delay)
+    return PoliteClient(user_agent, delay=delay, vendor=vendor, **options)

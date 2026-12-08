@@ -42,7 +42,7 @@ from pipeline import bucket_data, socrata
 from pipeline.compute_311 import chart_start
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.fetch_311 import iso, load_state, load_store, refuse_empty, save, save_json, store_dir
-from pipeline.http import FetchError, HostLimiter, PoliteClient
+from pipeline.http import FetchError, HostLimiter, vendor_client
 
 # Rows a page. Socrata serves up to 50,000; smaller pages keep each request quick, and a stop cheap.
 PAGE_SIZE = 1000
@@ -224,7 +224,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "socrata_311"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["socrata_311"].get("request_delay", 1.0),
+    client = vendor_client("socrata", config["site"]["user_agent"], settings=config["socrata_311"], delay=1.0,
                           limiter=HostLimiter())
     try:
         summary = run(config, client, args.data, max_pages=args.max_pages)

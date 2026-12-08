@@ -166,8 +166,8 @@ def choose(found: list[dict]) -> list[dict]:
 
 @functools.lru_cache(maxsize=1)
 def client():
-    from pipeline.http import PoliteClient
-    return PoliteClient(user_agent="publick-engine (+https://github.com/publick-org/publick-engine)", delay=1.0)
+    from pipeline.http import vendor_client
+    return vendor_client(None, "publick-engine (+https://github.com/publick-org/publick-engine)", delay=1.0)
 
 
 def download(url: str) -> bytes:
