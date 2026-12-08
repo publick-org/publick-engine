@@ -32,8 +32,11 @@ platform gives none of its own: a recording is often posted days later.
 A recording is matched to its meeting by board and date: the board's one
 meeting that day, not cancelled (or, where the platform is the town's meeting
 portal too, to the meeting it's posted with). Two that day (a special meeting before a
-regular one), or none, and it isn't matched; it's looked for again each run,
-since a meeting can be listed after its recording is up.
+regular one), and it's the one of the kind its title gives ("Special Board of
+Education Meeting"), if one is (by_kind()); otherwise, or with none that day, it
+isn't matched; it's looked for again each run, since a meeting can be listed
+after its recording is up. One whose title, renamed, gives another meeting than
+the one it was matched to is matched again, however old (fits(), rematched()).
 
 Every recording found is kept in data/meetings/recordings.json, by its id
 ("<platform>-<the platform's id>"), with its meeting's id once matched and
@@ -453,12 +456,51 @@ def sitting(same: list[dict]) -> dict | None:
     return max(timed, key=lambda m: (hhmm_minutes(m["end_time"]) - hhmm_minutes(m["start_time"]), m["start_time"]))
 
 
+# A meeting's kind, where a title gives it: "Special Meeting", "Regular Session", "Reg. Mtg", or the word just
+# before the board's name ("Special Board of Education Meeting"). Not "special" alone, which titles use for
+# other things ("Special Permit Hearings", "Special Presentation") and boards for their names ("Special
+# Education Advisory Council").
+KIND_AFTER = r"\s+(?:(?:meeting|session|mtg)\b|<board>)"
+BOTH_KINDS = re.compile(r"\b(?:regular|reg\.?|special)\s*(?:&|and|/|\+)\s*(?:regular|reg\.?|special)\b", re.I)
+MEETING_KINDS = {"special": re.compile(r"\bspecial" + KIND_AFTER, re.I),
+         "regular": re.compile(r"\breg(?:ular|\.)?" + KIND_AFTER, re.I)}
+
+
+def kind_said(title: str, names: list[str]) -> str | None:
+    """The kind of meeting a title gives ("special" or "regular", MEETING_KINDS), with each of names (the
+    board's) read as the board; None where it gives neither, or both ("Regular & Special City Council Meeting")."""
+    text = " ".join((title or "").split())
+    for name in sorted({" ".join(n.split()) for n in names if n and n.strip()}, key=len, reverse=True):
+        text = re.sub(re.escape(name), "<board>", text, flags=re.I)
+    if BOTH_KINDS.search(text):
+        return None
+    said = [kind for kind, pattern in MEETING_KINDS.items() if pattern.search(text)]
+    return said[0] if len(said) == 1 else None
+
+
+def by_kind(recording: dict, same: list[dict]) -> dict | None:
+    """Of a board's meetings one day, the one of the kind the recording's title gives (kind_said()): the one
+    special meeting (its listing's "special", or its title's kind) where the title says it's special, the
+    one meeting not special where it says it's regular. Bristol's Board of Education of 2026-12-02, a special
+    meeting and a regular one, a video of each: "12/02/2026 - Special Board of Education Meeting" and
+    "12/02/2026 - Regular Board of Education Meeting". None where the title gives no kind, or where no
+    meeting, or several, are of it."""
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    kind = kind_said(recording.get("title") or "", names)
+    if not kind:
+        return None
+    agree = [m for m in same
+             if bool(m["special"] if "special" in m else kind_said(m.get("title") or "", names) == "special")
+             == (kind == "special")]
+    return agree[0] if len(agree) == 1 else None
+
+
 def match(recording: dict, meetings: dict, moved: dict | None = None, alone: bool = False) -> tuple[str | None, str]:
     """The id of the recording's meeting, or None, and why: the meeting whose listing the platform names
     ("listing", a CivicClerk event's record), else the board's one meeting that day that wasn't cancelled.
     Where the board has several that day, the main one of their sitting (sitting()), if alone: the recording
     is its source's only one of the board that day (its parts counted as one), so it isn't one of a recording
-    each."""
+    each; else the one of the kind its title gives, special or regular (by_kind())."""
     listing = recording.get("listing")
     if listing:
         found = meetings.get((moved or {}).get(listing, listing))
@@ -471,7 +513,8 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
             and m.get("status") != "cancelled"]
     if len(same) == 1:
         return same[0]["id"], "matched"
-    main = sitting(same) if alone and len(same) > 1 else None
+    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its kind.
+    main = (alone and sitting(same) or by_kind(recording, same)) if len(same) > 1 else None
     if main:
         return main["id"], "matched"
     return None, "no meeting listed" if not same else f"{len(same)} meetings that day"
@@ -539,6 +582,46 @@ def chosen(group: list[dict]) -> list[dict]:
     return sorted(parts, key=lambda r: (r["part"], r["id"]))
 
 
+def fits(recording: dict, meeting: dict | None) -> bool:
+    """Whether a matched recording still names its meeting: one matched through its listing (the platform's,
+    or a session made from it) always does; one matched by its board and date, while its title still gives
+    them. A meeting no longer listed is left to the matching that follows; a recording that gives no day or
+    board (every one the find step keeps gives both) has nothing to say otherwise."""
+    if meeting is None or recording.get("listing") or not (recording.get("date") and recording.get("board")):
+        return True
+    return recording.get("date") == meeting["date"] and any(
+        same_board(name, recording.get("board", "")) for name in [meeting["body"], *meeting.get("body_names", [])])
+
+
+def rematched(recording: dict, meeting: dict, meetings: dict, moved: dict | None = None,
+              alone: bool = False) -> dict | None:
+    """The meeting a recording that no longer fits the one it was matched to (fits()) goes to: another, where
+    matching it again by what its title gives now finds one; none, where its title gives another day; else
+    the same (a board's name that no longer reads as the meeting's, an alias dropped, keeps the match)."""
+    again, _ = match({k: v for k, v in recording.items() if k != "meeting"}, meetings, moved, alone=alone)
+    if again and again != meeting["id"]:
+        return meetings[again]
+    if recording.get("date") != meeting["date"]:
+        return None
+    return meeting
+
+
+def rematch(recording: dict, meeting_id: str | None, stamp: str) -> None:
+    """Match a recording to another meeting (or none), matched again (rematched()). A transcript it has goes
+    with it, as a new document of the meeting it goes to (rematched_to, transcript_doc()), so the meeting it
+    leaves loses the summary made from it and the one it goes to has one made for it."""
+    recording["meeting"] = meeting_id
+    if meeting_id:
+        recording["matched_at"] = stamp
+    else:
+        recording.pop("matched_at", None)
+    if recording.get("transcript"):
+        if meeting_id:
+            recording["rematched_to"] = meeting_id
+        else:
+            recording.pop("rematched_to", None)
+
+
 def by_meeting(store: dict, meetings: dict, moved: dict | None = None) -> dict[str, list[dict]]:
     """The store's recordings matched to each meeting, by its id."""
     out = {}
@@ -554,6 +637,11 @@ def transcript_doc(parts: list[dict]) -> dict:
     listed: a recording whose part comes later makes it a new document."""
     first, ts = parts[0], [r["transcript"] for r in parts]
     sha = ts[0]["sha256"] if len(ts) == 1 else hashlib.sha256(" ".join(t["sha256"] for t in ts).encode()).hexdigest()
+    moved_to = sorted({r["rematched_to"] for r in parts if r.get("rematched_to")})
+    if moved_to:
+        # Transcribed while matched to another meeting (rematch()): its summary was made with that meeting's
+        # title, date, and members, so for this one it's a new document, summarized again, not that summary.
+        sha = hashlib.sha256(" ".join([sha, *moved_to]).encode()).hexdigest()
     return {"id": first["id"], "title": first.get("title"), "source_url": first.get("url"),
             "file": ts[0]["file"], "sha256": sha, "bytes": sum(t["bytes"] for t in ts),
             "fetched_at": max(t["transcribed_at"] for t in ts), "seconds": sum(t.get("seconds") or 0 for t in ts),
