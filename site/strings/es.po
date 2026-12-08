@@ -10967,10 +10967,6 @@ msgstr "%(docs)s publicados por %(by)s"
 msgid "the city's %(docs)s"
 msgstr "%(docs)s de la ciudad"
 
-#: pipeline/meeting_sources.py
-msgid "video channel"
-msgstr "canal de video"
-
 #. what screen readers say for a decision's time in part of its meeting's recording ("at 45:00, part
 #. 2").
 #: site/templates/moment.html
@@ -10983,6 +10979,10 @@ msgstr "la votación en el minuto %(time)s de la parte %(part)s de la grabación
 #, python-format
 msgid "the vote at %(time)s in the recording"
 msgstr "la votación en el minuto %(time)s de la grabación"
+
+#: pipeline/meeting_sources.py
+msgid "video channel"
+msgstr "canal de video"
 
 #: site/pages/officials/index.html
 #, python-brace-format

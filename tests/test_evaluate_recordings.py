@@ -159,6 +159,16 @@ def test_times_are_reported_once_asked_for_and_never_fail(monkeypatch):
     assert [w["near"] for w in r["times"]["written"]] == [False, False] and not evaluate_recordings.report([r])[1]
 
 
+def test_the_times_are_checked_by_pipeline_moments():
+    # With the prompt asking for times and pipeline/moments.py checking them: the fire vote's 0:42:10, where its motion
+    # starts, is kept and within a minute of the 0:43:02 written down; the parking vote's 0:52:00 isn't in the
+    # transcript, and is dropped.
+    assert evaluate_recordings.times_asked() and evaluate_recordings.moments() is not None
+    r = judged(summary(FIRE, PARKING, approved="0:42:10", denied="0:52:00"))
+    assert r["times"]["given"] == 2 and r["times"]["kept"] == 1
+    assert [(w["kept"], w["near"]) for w in r["times"]["written"]] == [([[2530, 1]], True), ([], False)]
+
+
 def test_without_moments_the_import_is_none(monkeypatch):
     monkeypatch.setitem(sys.modules, "pipeline.moments", None)
     assert evaluate_recordings.moments() is None
