@@ -258,11 +258,12 @@ def next_recordings(store: dict, meetings: dict, recording: dict) -> list[dict]:
     return [r for r in recordings.chosen(group) if not r.get("transcript")]
 
 
-def likely_seconds(recording: dict) -> float:
+def likely_seconds(recording: dict, audio: bool = False) -> float:
     """How long the recording is likely to take to read and transcribe: by Whisper here, or by Gemini (a
-    fraction of that, YOUTUBE_SPEED)."""
+    fraction of that, YOUTUBE_SPEED). One whose transcript is read (Zoom's) is a few requests, unless audio:
+    its audio transcribed, where it has no transcript to read (transcribe_one() decides, once it's looked)."""
     fixed = getattr(recordings.platform(recording["platform"]), "LIKELY_SECONDS", None)
-    if fixed is not None:
+    if fixed is not None and not audio:
         # A platform whose transcript is read, not made (Zoom's captions): a few requests.
         return fixed
     length = max((recording.get("seconds") or UNKNOWN_SECONDS) - (recording.get("video_start") or 0), 0)
@@ -271,17 +272,47 @@ def likely_seconds(recording: dict) -> float:
     return length / transcribe.SPEED + length * DOWNLOAD_SHARE
 
 
+class WouldNotFit(Exception):
+    """A recording whose transcript turned out to be made from its audio, longer than the run has left."""
+
+
+class NeverFits(FetchError):
+    """A recording whose transcript is to be made from its audio, longer than a whole run's hours: a failed
+    try, so once it's out of tries its meeting's next recording is transcribed (YouTube's, read faster)."""
+
+
 def transcribe_one(config: dict, client, recording: dict, storage, model, user_agent: str, stamp: str,
-                   transcriber=transcribe.run) -> bool:
+                   transcriber=transcribe.run, left: float | None = None, budget: float | None = None) -> bool:
     """Read and transcribe one recording, keep its audio and transcript, and record the transcript. False,
     and nothing done, when its platform has no audio for it yet (still being processed). model is Whisper's,
-    or a function that loads it, called only for a recording Whisper transcribes."""
+    or a function that loads it, called only for a recording Whisper transcribes. A platform that reads its
+    recordings' transcripts can give the audio instead, where it has no transcript to read
+    (recordings.AudioOnly: a Zoom share with neither captions nor Zoom's transcript): it's transcribed as
+    other platforms' are, and its audio isn't kept where the platform says so ("keep": False). WouldNotFit,
+    and nothing done, where that would take longer than left seconds; NeverFits, a failed try, where longer
+    than the run's whole budget of seconds."""
     source = config["recordings"]["sources"][recording["source"]]
     module = recordings.platform(source["platform"])
     name = recording["id"]
+    media = None
     if hasattr(module, "transcript"):
-        # A platform that makes its own (YouTube's, by Gemini).
-        made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]))
+        # A platform that makes its own (YouTube's, by Gemini), or reads it (Zoom's captions).
+        try:
+            made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]))
+        except FetchError:
+            recording.pop("audio_only", None)
+            raise
+        except recordings.AudioOnly as audio:
+            # Looked for first, each try: a text track that comes later is read, not the audio.
+            made, media = None, audio.media
+            recording["audio_only"] = True
+            if audio.seconds:
+                recording["seconds"] = audio.seconds
+            if budget is not None and likely_seconds(recording, audio=True) > budget:
+                raise NeverFits(f"its audio would take longer to transcribe than a run's {budget / 3600:g} hours") from None
+            if left is not None and likely_seconds(recording, audio=True) > left:
+                raise WouldNotFit(recording["id"]) from None
+    if hasattr(module, "transcript") and media is None:
         if not made:
             return False
         words = made[0].encode("utf-8")
@@ -293,8 +324,9 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         recording.pop("error", None)
         recording.pop("refused_at", None)
         recording.pop("not_ready_since", None)
+        recording.pop("audio_only", None)
         return True
-    media = module.media(client, source, recording)
+    media = media or module.media(client, source, recording)
     if not media:
         return False
     model = model() if callable(model) else model
@@ -303,7 +335,7 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         took = transcriber(model, media, folder, name, user_agent)
         words = (folder / f"{name}.txt").read_bytes()
         audio = folder / f"{name}.ogg"
-        if audio.exists():
+        if audio.exists() and media.get("keep", True):
             storage.put(recordings.AUDIO_FOLDER, audio.name, audio.read_bytes())
             recording["audio"] = {"file": audio.name, "bytes": audio.stat().st_size}
         storage.put(recordings.TRANSCRIPT_FOLDER, f"{name}.txt", words)
@@ -350,7 +382,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
 
         try:
             if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
-                              transcriber):
+                              transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
+                              budget=None if hours is None else hours * 3600):
                 done.append(recording["id"])
             elif recording.get("refused_at") == today:
                 refused.append(recording["id"])
@@ -361,6 +394,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                     # it did), not a transcriber unavailable for now: another recording of its meeting that
                     # its platform has is chosen before it (recordings.chosen()), until it has.
                     recording.setdefault("not_ready_since", stamp)
+        except WouldNotFit:
+            # Its audio to transcribe, longer than the run has left: the next run, counted at its length then.
+            waiting.append(recording["id"])
         except (FetchError, transcribe.TranscribeError) as e:
             recording["tries"] = recording.get("tries", 0) + 1
             recording["error"] = str(e)

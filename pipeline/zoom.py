@@ -53,7 +53,19 @@ day. The recording is posted with the Agenda Center's listing of its meeting
 (agendacenter-<number>), so where the town's meetings are read from the
 Agenda Center too it's matched to that listing.
 
-No video or audio is read. Where the host recorded the meeting's captions,
+A recording's transcript comes from the first of these it has, in this order,
+looked for again on every try:
+
+1. Zoom's captions, the ones its host saved (ccUrl);
+2. without them, Zoom's own transcript of its audio (transcriptUrl);
+3. only where it has neither, its audio, the stream its player plays,
+   transcribed by Whisper as other platforms' recordings are.
+
+Audio is never transcribed while a text track exists, even for a recording
+already waiting to be transcribed from its audio: a track that comes later
+is read instead.
+
+For the text tracks, no video or audio is read. Where the host recorded the meeting's captions,
 the recording's player shows them, and they're the transcript; where it
 didn't, the transcript Zoom made of the recording's audio (play/info's
 transcriptUrl, the player's "Audio transcript"), a WebVTT file read the same
@@ -75,13 +87,23 @@ or once one runs long (pipeline/transcribe.py). The addresses Zoom answers
 with are signed and expire within hours: they're read in the same run, one
 recording at a time, and none is kept.
 
-A recording with neither track (its host saved no captions, and Zoom made no transcript) waits,
-without a failed try, on its meeting's day (CAPTION_WAIT_DAYS, a day): Zoom
-makes the recording that evening, and its captions come with it or not at
-all. From the next day it's a failed try, "no caption track", each run, and
-once it's had recordings.MAX_TRIES the run transcribes the meeting's next
-recording (another platform's, YouTube's) in the same run
-(fetch_recordings.run()). A broken link or a refused share is a failed try
+A recording with neither text track (its host saved no captions, and Zoom
+made no transcript) waits, without a failed try, on its meeting's day
+(CAPTION_WAIT_DAYS, a day): Zoom makes the recording that evening, and its
+tracks come with it or not at all. From the next day its audio is transcribed
+(recordings.AudioOnly, fetch_recordings.transcribe_one()): play/info's
+viewMp4Url, on a Zoom host, asked for as the player asks for it, with the
+cookies Zoom set on the player's session and its page as the referrer, so
+nothing a viewer couldn't play; it's signed and good for hours, so it's read
+in the same try. It counts against the run's hours at its length, like any
+recording Whisper transcribes, and waits for the next run where it wouldn't
+fit. Its audio isn't kept or published, only the transcript, recorded as
+Whisper's. A source with audio = false doesn't: there, from the next day it's
+a failed try, "no caption track", each run, and once it's had
+recordings.MAX_TRIES the run transcribes the meeting's next recording
+(another platform's, YouTube's) in the same run (fetch_recordings.run()).
+A newer-player share (/nws/recording/2.0/) gives no stream address here, so
+it is a failed try the same way. A broken link or a refused share is a failed try
 the same way. Zoom's answers give no sign that captions won't come: their
 hasTranscript and showCcDropDown are false whether or not a track is there.
 
@@ -111,6 +133,7 @@ contain, the council's, else the first listed.
   [[recordings.sources]]
   platform = "zoom"
   boards = "listed"     # the shares these boards' meetings link; or a list of boards
+  audio = false         # optional: no audio transcribed where a share has neither text track
 
 Shapes of page known and not read: an Apptegy site's (its pages' content is
 in JSON embedded in the page, and most of the Zoom shares it links no longer
@@ -124,6 +147,8 @@ import hashlib
 import html
 import re
 from datetime import date, timedelta
+
+import requests
 from urllib.parse import quote, urljoin, urlsplit
 
 from pipeline import agendacenter, dates, recordings, transcribe
@@ -181,7 +206,7 @@ def agenda_center(source: dict) -> str | None:
 
 # A source's keys: those of one reading a page or an Agenda Center, and of one reading the listings' links.
 PAGE_KEYS = ("page", "pages", "agenda_center")
-KEYS = {"platform", "boards", "aliases", *PAGE_KEYS}
+KEYS = {"platform", "boards", "aliases", "audio", *PAGE_KEYS}
 
 
 def from_meetings(source: dict) -> bool:
@@ -216,6 +241,9 @@ def check(source: dict, where: str) -> None:
     if unknown:
         raise SystemExit(f"{where} (zoom): unknown key {', '.join(unknown)}; page (or pages) reads the town's page of "
                          "share links, agenda_center its Agenda Center, and neither the shares its meeting listings link.")
+    if not isinstance(source.get("audio", True), bool):
+        raise SystemExit(f"{where} (zoom): audio is true or false: whether a share with neither captions nor Zoom's "
+                         "transcript has its audio transcribed.")
     if from_meetings(source):
         return
     found = pages(source)
@@ -454,7 +482,29 @@ CAPTIONS, TRANSCRIPT = "Zoom captions", "Zoom transcript"
 
 
 class NoCaptions(FetchError):
-    """The recording's player has no caption track."""
+    """The recording's player has neither text track: no captions, and no transcript Zoom made. media: the
+    stream its player plays ({"url", "headers"}), where its answer gives one; seconds, its length."""
+
+    def __init__(self, message: str, media: dict | None = None, seconds: int | None = None):
+        super().__init__(message)
+        self.media, self.seconds = media, seconds
+
+
+def stream(client, origin: str, info: dict) -> dict | None:
+    """The stream the recording's player plays (play/info's viewMp4Url, on a Zoom host), as the player asks for
+    it: from the share's page, with the cookies Zoom set on the player's session (signed, and good for hours,
+    so read in the same run). Its audio isn't kept ("keep": False)."""
+    url = info.get("viewMp4Url")
+    parts = urlsplit(url) if isinstance(url, str) else None
+    if not parts or parts.scheme != "https" or not HOST.fullmatch(parts.hostname or ""):
+        return None
+    headers = {"Referer": origin + "/"}
+    session = getattr(client, "session", None)
+    if session is not None:
+        cookie = session.prepare_request(requests.Request("GET", url)).headers.get("Cookie")
+        if cookie:
+            headers["Cookie"] = cookie
+    return {"url": url, "headers": headers, "keep": False}
 
 
 def answer(response, what: str) -> dict:
@@ -514,8 +564,11 @@ def caption_track(client, recording: dict) -> tuple[str, int | None, str]:
     seconds = info.get("duration") if isinstance(info.get("duration"), int) else None
     cc = same_host(origin, info.get("ccUrl"), "/rec/play/")
     audio = same_host(origin, info.get("transcriptUrl"), "/rec/play/")
+    if (info.get("ccUrl") and not cc) or (info.get("transcriptUrl") and not audio and not cc):
+        # A text track at an address not read from here: an error, never a reason to transcribe the audio.
+        raise FetchError("Zoom: its text track's address isn't on its own Zoom host")
     if not cc and not audio:
-        raise NoCaptions("Zoom: no caption track")
+        raise NoCaptions("Zoom: no caption track", stream(client, origin, info), seconds)
     # WebVTT is UTF-8, whatever charset the answer gives or leaves out.
     return client.get(cc or audio).content.decode("utf-8", "replace"), seconds, CAPTIONS if cc else TRANSCRIPT
 
@@ -634,11 +687,14 @@ def transcript(client, source: dict, recording: dict, storage=None, today: date 
     or share can't be read: a failed try (fetch_recordings)."""
     try:
         vtt, seconds, kind = caption_track(client, recording)
-    except NoCaptions:
+    except NoCaptions as none:
         today = today or date.today()
         meeting = recording.get("date")
         if meeting and today - date.fromisoformat(meeting) < timedelta(days=CAPTION_WAIT_DAYS):
             return None
+        if none.media and source.get("audio", True):
+            # Neither text track: the audio, transcribed as other platforms' is (fetch_recordings.transcribe_one()).
+            raise recordings.AudioOnly(none.media, none.seconds) from None
         raise
     if seconds:
         recording["seconds"] = seconds

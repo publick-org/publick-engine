@@ -90,6 +90,8 @@ STATUS_FILE = "recordings_status.json"
 #   transcript made some other way, and how, or None while it can't be made yet (pipeline/youtube.py), or
 #   read (pipeline/zoom.py, from captions); such a module may set LIKELY_SECONDS, the time one takes, and
 #   READS_TRANSCRIPT = True where its transcript is read rather than made (chosen() prefers it).
+#   Such a transcript() can raise AudioOnly instead, where the recording has no transcript to read but its audio
+#   can be transcribed (a Zoom share with neither text track).
 PLATFORMS = {
     "telvue": "pipeline.telvue",
     "cablecast": "pipeline.cablecast",
@@ -105,6 +107,17 @@ BACKUP = ("youtube",)
 MAX_AGE_DAYS = 14
 # The folders of the documents bucket a recording's files are kept in (pipeline/documents.py).
 AUDIO_FOLDER, TRANSCRIPT_FOLDER = "recordings", "transcripts"
+
+
+class AudioOnly(Exception):
+    """A platform that reads its recordings' transcripts (READS_TRANSCRIPT) has none for this one, but its audio
+    can be read and transcribed as other platforms' are (fetch_recordings.transcribe_one()): media as media()
+    gives it ({"url", "headers"}, and "keep": False where the audio isn't kept), and the recording's length in
+    seconds where known."""
+
+    def __init__(self, media: dict, seconds: int | None = None):
+        super().__init__("no transcript to read; its audio is transcribed")
+        self.media, self.seconds = media, seconds
 
 
 def platform(name: str):

@@ -68,8 +68,9 @@ def readable(recording: dict) -> bool:
     recording's captions, recordings.reads_transcript()) counts once it is: its host may have saved none."""
     if recording.get("transcript"):
         return True
+    # One waiting to be transcribed from its audio (a Zoom share with no text track) counts as one to be.
     return (recordings.usable(recording) and "not_ready_since" not in recording
-            and not recordings.reads_transcript(recording.get("platform", "")))
+            and (not recordings.reads_transcript(recording.get("platform", "")) or bool(recording.get("audio_only"))))
 
 
 def lag_days(store: dict, max_age: int) -> int:
