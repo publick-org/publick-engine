@@ -572,13 +572,40 @@ def test_a_pair_added_to_the_list_changes_the_colors_picked(tmp_path):
     text on --soft is a pair."""
     counts = Counter({"#362b80": 99, "#dc780d": 13})
     before, _ = new_town.pick_colors(counts)
-    pairs = tmp_path / "color-pairs.toml"
-    pairs.write_text(contrast.PAIRS_FILE.read_text(encoding="utf-8")
-                     + '\n[[pair]]\ntext = "--accent"\non = "--soft"\nkind = "text"\nwhere = [".toc"]\n')
-    after, how = new_town.pick_colors(counts, contrast.load_pairs(pairs))
-    assert contrast.ratio(before["accent"], "#f3f5f8") < 4.5 <= contrast.ratio(after["accent"], "#f3f5f8")
+    after, how = new_town.pick_colors(counts, with_pair(tmp_path, "--accent", "--soft"))
+    soft = contrast.stylesheet_colors()["--soft"]
+    assert contrast.ratio(before["accent"], soft) < 4.5 <= contrast.ratio(after["accent"], soft)
     assert after["accent"] != before["accent"] and after["primary"] == before["primary"]
     assert any(h.startswith("accent darkened from #dc780d (--accent on") for h in how)
+
+
+def with_pair(tmp_path, text: str, on: str, kind: str = "text") -> list:
+    """The pair list with one pair added, as a change to site/color-pairs.toml would add it."""
+    pairs = tmp_path / "color-pairs.toml"
+    pairs.write_text(contrast.PAIRS_FILE.read_text(encoding="utf-8")
+                     + f'\n[[pair]]\ntext = "{text}"\non = "{on}"\nkind = "{kind}"\nwhere = [".toc"]\n')
+    return contrast.load_pairs(pairs)
+
+
+@pytest.mark.parametrize("text, on", [("--accent", "--primary-soft"), ("--accent-text", "--primary-soft"),
+                                      ("--primary-dark", "--primary-soft")])
+def test_a_pair_between_two_town_colors_is_met_with_the_towns_own(tmp_path, text, on):
+    """A pair between two of the town's colors, or a shade made from one, is checked once both are picked,
+    against the town's own, not a default the town won't use: none is darkened to black for it."""
+    pairs = with_pair(tmp_path, text, on)
+    picked, how = new_town.pick_colors(Counter({"#197cb7": 96, "#25347a": 13, "#96c13d": 19}), pairs)
+    assert "#000000" not in picked.values() and not any("choose by hand" in h for h in how)
+    assert contrast.check("t", contrast.palette({"site": {"colors": picked}}, contrast.stylesheet_colors()), pairs) == []
+
+
+def test_a_pair_no_shade_passes_is_left_for_a_person(tmp_path):
+    """Dark text on primary can't be met by darkening primary: the color is kept, and the note says so rather
+    than that it passes."""
+    pairs = with_pair(tmp_path, "--ink", "--primary")
+    picked, how = new_town.pick_colors(Counter({"#362b80": 99, "#dc780d": 13}), pairs)
+    assert picked["primary"] == "#362b80"
+    assert any(h.startswith("--ink on --primary is still 1.") and h.endswith("choose by hand") for h in how)
+    assert not any(h.startswith("primary darkened") for h in how)
 
 
 def test_a_dark_muted_brand_color_is_a_candidate():
@@ -600,7 +627,8 @@ def test_primary_passes_on_every_background_its_links_are_on():
     darkened as far as it must be for all three."""
     picked, how = new_town.pick_colors(Counter({"#197cb7": 96, "#25347a": 13, "#96c13d": 19}))
     assert picked["primary"] == "#1773aa" and picked["primary_dark"] == "#25347a"
-    assert 4.5 <= min(contrast.ratio(picked["primary"], bg) for bg in ("#ffffff", "#f3f5f8", picked["primary_soft"])) < 4.6
+    soft = contrast.stylesheet_colors()["--soft"]
+    assert 4.5 <= min(contrast.ratio(picked["primary"], bg) for bg in ("#ffffff", soft, picked["primary_soft"])) < 4.6
     assert any(h.startswith("primary darkened from #197cb7 (--primary on --primary-soft was 4.0") for h in how)
 
 

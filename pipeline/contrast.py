@@ -124,6 +124,10 @@ def readable(color: str, background: str, minimum: float = MINIMUM["text"]) -> s
     return "#000000"
 
 
+# Each shade shades() makes, and the town color it's made from.
+SHADE_SOURCES = {"accent_text": "accent"}
+
+
 def shades(config: dict) -> dict[str, str]:
     """Colors made from the town's own where a page needs one darker than the town's: accent_text, the accent
     for text on the email's gray panel (some towns' accents pass on white and not on light gray)."""

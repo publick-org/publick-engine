@@ -712,26 +712,36 @@ def on_white(color: str) -> float:
     return color_pairs.ratio(color, "#ffffff")
 
 
-def short(name: str, picked: dict, pairs: list) -> list:
-    """The pairs in site/color-pairs.toml (pipeline/contrast.py) that the colors picked so far fall short on
-    and that name's color takes part in (primary's, its tint primary_soft's too), as the check would list them."""
+# The colors pick_colors chooses, in turn. Until one is chosen, the pairs it (or a color made from it) takes part
+# in aren't checked: they'd be checked against the default in its place, which the town won't use.
+PICKED = ("primary", "primary_dark", "accent")
+
+
+def falls_short(picked: dict, pairs: list, base: dict, chosen: bool = False) -> list:
+    """The pairs in site/color-pairs.toml (pipeline/contrast.py) the colors picked so far fall short on, with
+    primary_soft made from primary as it's written, as the check would list them; those with a color not picked
+    yet are left out, unless chosen (every color is: one not picked keeps the default). base: the stylesheet's
+    colors (contrast.stylesheet_colors())."""
     colors = {**picked, **({"primary_soft": tint(picked["primary"])} if "primary" in picked else {})}
-    involved = {f"--{n.replace('_', '-')}" for n in ([name, "primary_soft"] if name == "primary" else [name])}
-    town = color_pairs.palette({"site": {"colors": colors}}, color_pairs.stylesheet_colors())
-    return [p for p in color_pairs.check("new town", town, pairs) if {p.pair.text, p.pair.on} & involved]
+    waiting = [] if chosen else [n for n in PICKED if n not in picked] + ([] if "primary" in picked else ["primary_soft"])
+    waiting += [shade for shade, source in color_pairs.SHADE_SOURCES.items() if source in waiting]
+    skip = {f"--{n.replace('_', '-')}" for n in waiting}
+    town = color_pairs.palette({"site": {"colors": colors}}, base)
+    return [p for p in color_pairs.check("new town", town, pairs) if not {p.pair.text, p.pair.on} & skip]
 
 
-def passing(name: str, color: str, picked: dict, pairs: list) -> tuple[str, object]:
-    """The color, darker by as little as it takes (its channels scaled down together) to pass every pair it
-    takes part in, and the pair it fell furthest short of as it was (None if it passed)."""
+def passing(name: str, color: str, picked: dict, pairs: list, base: dict) -> tuple[str, object]:
+    """The color, darker by as little as it takes (its channels scaled down together) for the colors picked so far
+    to pass every pair, and the pair it fell furthest short of as it was (None if it passed). A color no shade
+    of passes with is kept as it was, for pick_colors to say so."""
     first = None
     for step in range(100, -1, -1):
         shade = scaled(color, step / 100)
-        problems = short(name, {**picked, name: shade}, pairs)
+        problems = falls_short({**picked, name: shade}, pairs, base)
         if not problems:
             return shade, first
         first = first or min(problems, key=lambda p: p.ratio / p.pair.minimum)
-    return "#000000", first
+    return color, None
 
 
 def scaled(color: str, factor: float) -> str:
@@ -741,10 +751,10 @@ def scaled(color: str, factor: float) -> str:
 def darkened(color: str, target: float, measure=on_white) -> str:
     """The color, darker by as little as it takes to reach the target contrast (with white, or by
     measure)."""
-    factor = 1.0
-    while measure(scaled(color, factor)) < target and factor > 0:
-        factor -= 0.01
-    return scaled(color, factor)
+    for step in range(100, -1, -1):
+        if measure(scaled(color, step / 100)) >= target:
+            break
+    return scaled(color, step / 100)
 
 
 def tint(color: str, amount: float = 0.1) -> str:
@@ -783,8 +793,10 @@ def pick_colors(counts: Counter, pairs: list | None = None) -> tuple[dict, list[
     most used colorful ones (not CivicPlus's own). The most used and the next most used of a close hue
     are primary (the lighter) and primary_dark (the darker); accent is the most used of another hue,
     neither too light nor near black. Each is darkened as far as it must be to pass every pair it takes part
-    in, in site/color-pairs.toml (pairs: those, unless given), so the colors pass python -m pipeline.contrast."""
+    in, in site/color-pairs.toml (pairs: those, unless given), so the colors pass python -m pipeline.contrast. A
+    pair no shade passes (darkening a background under light text, say) is noted, for a person to choose."""
     pairs = color_pairs.load_pairs() if pairs is None else pairs
+    base = color_pairs.stylesheet_colors()
     colors = candidates(counts)
     if not colors:
         return None
@@ -807,7 +819,7 @@ def pick_colors(counts: Counter, pairs: list | None = None) -> tuple[dict, list[
     for name, color in (("primary", primary), ("primary_dark", dark), ("accent", accent)):
         if not color:
             continue
-        shade, problem = passing(name, color, picked, pairs)
+        shade, problem = passing(name, color, picked, pairs, base)
         if problem:
             p = problem.pair
             how.append(f"{name} darkened from {color} ({p.text} on {p.on} was {int(problem.ratio * 100) / 100:.2f} to 1, "
@@ -816,6 +828,10 @@ def pick_colors(counts: Counter, pairs: list | None = None) -> tuple[dict, list[
     picked = {"primary": picked["primary"], "primary_dark": picked["primary_dark"],
               "primary_soft": tint(picked["primary"]), **({"accent": picked["accent"]} if "accent" in picked else {})}
     how.append("primary_soft a light tint of primary")
+    for problem in falls_short(picked, pairs, base, chosen=True):
+        p = problem.pair
+        how.append(f"{p.text} on {p.on} is still {int(problem.ratio * 100) / 100:.2f} to 1 ({p.kind} needs {p.minimum:g}) "
+                   "and no darker shade passes: choose by hand")
     return picked, how
 
 
@@ -1133,8 +1149,9 @@ def config_text(town: NewTown, short: bool = False) -> Config:
         ratios = ", ".join(f"{on_white(v):.1f}" for v in colors.values() if v != colors["primary_soft"])
         c.blank()
         c.comment(f"From the {place} website's stylesheets ({urlsplit(site['base_url']).netloc}): "
-                  + "; ".join(site["colors_how"]) + f". Each passes every pair in the engine's site/color-pairs.toml "
-                  f"(python -m pipeline.contrast; on white, {ratios} to 1).")
+                  + "; ".join(site["colors_how"]) + (". " if any("choose by hand" in h for h in site["colors_how"])
+                  else ". Each passes every pair in the engine's site/color-pairs.toml ")
+                  + f"(python -m pipeline.contrast; on white, {ratios} to 1).")
         c.fill_in(5, f"check the colors against the {place}'s website.")
         c.header("[site.colors]")
         c.set(**colors)
