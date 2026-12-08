@@ -199,17 +199,18 @@ def listing_kind(m: dict, board_words: set[str] | None = None) -> frozenset[str]
     return frozenset(found | ({"special"} if m.get("special") else set()))
 
 
-def agenda_times(store: dict, data_dir: Path) -> dict[str, str]:
+def agenda_times(store: dict, data_dir: Path, records=None) -> dict[str, str]:
     """The start time each listing without one of its own has from its agenda, by listing id: the time
     the summary of its latest agenda gives (summaries/<sha256>.json), as the meeting's page shows it.
-    A listing whose agenda has no summary, or one that gives no time, has none."""
+    A listing whose agenda has no summary, or one that gives no time, has none. records: a summary run's
+    summarize.Records, which reads each summary once; without it, they're read from their files."""
     # Imported here: pipeline.summarize reads the meetings through pipeline.listings, which uses this module.
     from pipeline import summarize
     times = {}
     for i, m in store.items():
         if m.get("start_time") or not m.get("agendas"):
             continue
-        summary = summarize.cached(data_dir, m["agendas"][-1]["sha256"], "agenda", current=False) or {}
+        summary = summarize.cached(data_dir, m["agendas"][-1]["sha256"], "agenda", current=False, records=records) or {}
         if HHMM.fullmatch(summary.get("start_time") or ""):
             times[i] = summary["start_time"]
     return times

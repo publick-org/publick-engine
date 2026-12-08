@@ -192,12 +192,15 @@ def dated_elsewhere(doc: dict, held: date) -> bool:
     return not ((named.month, named.day) == (held.month, held.day) and abs(named.year - held.year) == 1)
 
 
-def read(data_dir: Path, listing_of=lambda m: m.get("source", "calendar"), town: str = "") -> tuple[dict, dict]:
+def read(data_dir: Path, listing_of=lambda m: m.get("source", "calendar"), town: str = "",
+         records=None) -> tuple[dict, dict]:
     """combined() of the town's meetings as saved, with their kept identities, and their recordings and
-    transcripts (pipeline/recordings.py)."""
+    transcripts (pipeline/recordings.py). records: a summary run's summarize.Records, for the start times
+    agendas give (identity.agenda_times())."""
     path = data_dir / "meetings" / "meetings.json"
     store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    meetings, moved = combined(store, listing_of, identity.load(data_dir), town, identity.agenda_times(store, data_dir))
+    meetings, moved = combined(store, listing_of, identity.load(data_dir), town,
+                               identity.agenda_times(store, data_dir, records))
     recordings.attach(meetings, data_dir, moved)
     return meetings, moved
 

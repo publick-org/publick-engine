@@ -22,6 +22,11 @@ TRANSCRIPT = """[0:00:05] Good evening. The council will come to order. Clerk, c
 
 @pytest.fixture
 def config():
+    return recording_config()
+
+
+def recording_config():
+    """The fixture town's config, its council's members listed, for summaries since October."""
     config = copy.deepcopy(load_config("gloucester"))
     config["summaries"] = {**config["summaries"], "since": "2026-10-01"}
     config.setdefault("officials", {})["bodies"] = [{"name": "City Council", "members": [
@@ -31,6 +36,11 @@ def config():
 
 @pytest.fixture
 def data_dir(tmp_path):
+    return recording_town(tmp_path)
+
+
+def recording_town(tmp_path):
+    """A town with one meeting, recorded and transcribed, with no agenda or minutes."""
     meeting = {"id": "ac-1", "slug": "ac-1", "source": "agendacenter", "date": "2026-10-27", "body": "City Council",
                "title": "City Council", "status": "scheduled", "listed": True, "history": [], "agendas": [], "minutes": []}
     (tmp_path / "meetings" / "transcripts").mkdir(parents=True)

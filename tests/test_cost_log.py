@@ -129,11 +129,11 @@ def test_a_batch_collected_twice_is_counted_once(tmp_path, monkeypatch):
     # The collecting run is stopped after saving three of the batch's summaries: its file stays, for the next run.
     save, saved = summarize.save_record, []
 
-    def stopped_at_the_fourth(data_dir, sha, record):
+    def stopped_at_the_fourth(data_dir, sha, record, records=None):
         if len(saved) == 3:
             raise Killed()
         saved.append(sha)
-        save(data_dir, sha, record)
+        save(data_dir, sha, record, records)
     monkeypatch.setattr(summarize, "save_record", stopped_at_the_fourth)
     with pytest.raises(Killed):
         collect(config, client, tmp_path)
@@ -483,11 +483,11 @@ def test_a_batch_collected_twice_with_the_private_store_is_counted_once(tmp_path
     first(config, client, tmp_path)
     save, saved = summarize.save_record, []
 
-    def stopped_at_the_fourth(data_dir, sha, record):
+    def stopped_at_the_fourth(data_dir, sha, record, records=None):
         if len(saved) == 3:
             raise Killed()
         saved.append(sha)
-        save(data_dir, sha, record)
+        save(data_dir, sha, record, records)
     monkeypatch.setattr(summarize, "save_record", stopped_at_the_fourth)
     with pytest.raises(Killed):
         collect(config, client, tmp_path)
