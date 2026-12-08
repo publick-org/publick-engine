@@ -31,7 +31,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline.meeting_names import KIND_SUFFIX, SPECIAL_MEETING_OF, words
+from pipeline.meeting_names import GOVERNING_TERMS, KIND_SUFFIX, SPECIAL_MEETING_OF, words
 
 # The engine's governing body where [meetings] governing_body isn't set (build_site.main_boards()).
 DEFAULT = "City Council"
@@ -41,19 +41,6 @@ WINDOW_DAYS = 90
 YEAR_DAYS = 400
 CLOSEST = 3
 
-# Names a governing body goes by, in general terms, as meeting_names.words() writes them, after a town's name
-# and "City of" are taken off the front and the kind of meeting off the end; most sure first. A council or
-# select board; then names that are as often another board's (a library's trustees, a water district's
-# commissioners); then a town meeting, as a town's select board leads where it has both.
-GOVERNING_TERMS = (frozenset({
-    "city council", "town council", "common council", "legislative council", "borough council",
-    "board of aldermen", "board of mayor and aldermen", "mayor and board of aldermen", "board of alderpersons",
-    "mayor and city council", "select board", "selectboard", "board of selectmen", "selectmen",
-    "board of selectpersons", "city commission", "town commission", "village board", "town board",
-    "township committee", "board of mayor and commissioners", "board of burgesses",
-}), frozenset({
-    "council", "board of commissioners", "board of supervisors", "board of trustees", "village board of trustees",
-}), frozenset({"town meeting", "representative town meeting", "annual town meeting", "special town meeting"}))
 # The words taken off a name's front before it's compared ("Special Meeting of the", "City of").
 FRONT = ("the ", "special ", "regular ", "annual ", "emergency ", "city of ", "town of ", "village of ", "the ")
 # The words taken off its end, after its kind of meeting ("City Council Special Meeting", "Select Board Executive

@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
-from pipeline import alerts, governing_check, network, new_town
+from pipeline import alerts, governing_check, meeting_names, network, new_town
 
 TODAY = date(2026, 12, 7)
 AT = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
@@ -151,3 +151,15 @@ def test_the_helper_asks_when_its_not_clear_and_keeps_the_default_without_an_ans
     assert new_town.governing_body(quiet) is None
     assert any("No one board in the listings is clearly the governing body, so [meetings] governing_body is the "
                "default, City Council" in text for _, text in quiet.notes)
+
+
+def test_one_list_of_governing_bodies_names():
+    """meeting_names.GOVERNING_BODIES is the one list: recording_share and the helper's calendars read its first tier
+    (GOVERNING), the check its terms, and every name is in the tier it's listed in."""
+    assert meeting_names.GOVERNING == meeting_names.GOVERNING_BODIES[0]
+    assert governing_check.GOVERNING_TERMS is meeting_names.GOVERNING_TERMS
+    for t, names in enumerate(meeting_names.GOVERNING_BODIES):
+        assert all(governing_check.tier(n) == t for n in names), names
+    # The order recording_share.governing_body() tries them in, as before the list was one.
+    assert meeting_names.GOVERNING[:7] == ("City Council", "Town Council", "Board of Mayor and Aldermen",
+                                           "Board of Aldermen", "Select Board", "Board of Selectmen", "Selectboard")

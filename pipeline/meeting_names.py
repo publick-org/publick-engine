@@ -16,10 +16,22 @@ import re
 
 from pipeline.civicplus import board_part, clean_text, status_of, town_meeting, without_status
 
-# Names a city's governing body goes by; the engine assumes "City Council" unless told otherwise
-# ([meetings] governing_body). Its order is the order recording_share.governing_body() tries them in.
-GOVERNING = ("City Council", "Town Council", "Board of Mayor and Aldermen", "Board of Aldermen", "Select Board",
-             "Board of Selectmen", "Selectboard")
+# Names a governing body goes by, in general terms: the one list the engine reads them from. By tier, most sure
+# first: a council or select board; names as often another board's (a library's trustees, a water district's
+# commissioners); a town meeting, as a town's select board leads where it has both. The engine assumes "City
+# Council" unless told otherwise ([meetings] governing_body).
+GOVERNING_BODIES = (
+    ("City Council", "Town Council", "Board of Mayor and Aldermen", "Board of Aldermen", "Select Board",
+     "Board of Selectmen", "Selectboard", "Common Council", "Legislative Council", "Borough Council",
+     "Mayor and Board of Aldermen", "Board of Alderpersons", "Mayor and City Council", "Selectmen",
+     "Board of Selectpersons", "City Commission", "Town Commission", "Village Board", "Town Board",
+     "Township Committee", "Board of Mayor and Commissioners", "Board of Burgesses"),
+    ("Council", "Board of Commissioners", "Board of Supervisors", "Board of Trustees", "Village Board of Trustees"),
+    ("Town Meeting", "Representative Town Meeting", "Annual Town Meeting", "Special Town Meeting"),
+)
+# The first tier, in its order: the names recording_share.governing_body() tries, and those the new-town helper
+# looks for in a calendar's titles (new_town.choose_calendars()).
+GOVERNING = GOVERNING_BODIES[0]
 # What a meeting is, as opposed to who is meeting: "Planning Board Public Hearings".
 KIND_SUFFIX = re.compile(r"\s+(?:(?:regular|business|organizational)\s+)?"
                          r"(?:meeting|public hearings?|hearing|work session|workshop)$", re.I)
@@ -29,6 +41,10 @@ SPECIAL_MEETING_OF = re.compile(r"^(?:special\s+)?meeting\s+of\s+(?:the\s+)?", r
 def words(text: str) -> str:
     """'Committee on Lands & Buildings' -> ' committee on lands and buildings ', for matching."""
     return " " + re.sub(r"[^a-z0-9]+", " ", text.lower().replace("&", " and ")).strip() + " "
+
+
+# GOVERNING_BODIES' tiers as words() writes them, for governing_check.tier().
+GOVERNING_TERMS = tuple(frozenset(words(n).strip() for n in names) for names in GOVERNING_BODIES)
 
 
 # Words that say what kind of body a board is, or join a name's words. Two names that share none of

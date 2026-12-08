@@ -19,9 +19,9 @@ recording is matched to where there is one (as pipeline/coverage.py counts
 them: a public hearing and the regular meeting after it are recorded as one).
 
 The governing body is [meetings] governing_body. A town without it set takes
-the first of GOVERNING (meeting_names.py: City Council, the engine's default
-everywhere else, then Town Council, Board of Aldermen, Select Board and the
-rest) whose meetings its listings have, at any date, so the report names it even
+the first of GOVERNING (meeting_names.py, the first tier of its one list of
+governing bodies' names: City Council, the engine's default everywhere else,
+then Town Council, Board of Aldermen, Select Board and the rest) whose meetings its listings have, at any date, so the report names it even
 when it didn't meet in the window. A town with none of them has no
 governing-body figure and is never flagged for it. No board is named per town.
 
