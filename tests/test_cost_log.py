@@ -657,3 +657,18 @@ def test_the_digest_subjects_cost_counts_apart():
     assert row == {"cost": 0.5, "documents": 1, "digest_cost": 0.002}
     assert cost_log.month_cost(row) == pytest.approx(0.502)
     assert cost_log.parse(json.dumps(entries[1]) + "\n") == [entries[1]]
+
+
+def test_private_client_region_from_the_environment(monkeypatch):
+    """R2's "auto" unless PRIVATE_REGION names the bucket's (Amazon S3 needs it)."""
+    import boto3
+
+    seen = []
+    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: seen.append(kwargs["region_name"]))
+    for key in cost_log.PRIVATE_KEYS:
+        monkeypatch.setenv(key, "x")
+    monkeypatch.delenv("PRIVATE_REGION", raising=False)
+    cost_log.private_client()
+    monkeypatch.setenv("PRIVATE_REGION", "us-east-2")
+    cost_log.private_client()
+    assert seen == ["auto", "us-east-2"]

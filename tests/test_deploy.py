@@ -386,3 +386,18 @@ def test_prune_reports_failed_deletions(bucket, tmp_path):
     bucket.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Message": "denied"}]}
     with pytest.raises(SystemExit, match="1 deletions failed.*denied"):
         deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10))
+
+
+def test_make_client_region_from_the_environment(monkeypatch):
+    """R2's "auto" unless SITES_REGION names the bucket's (Amazon S3 needs it)."""
+    import boto3
+
+    seen = []
+    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: seen.append(kwargs["region_name"]))
+    for key in ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.delenv("SITES_REGION", raising=False)
+    deploy.make_client()
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    deploy.make_client()
+    assert seen == ["auto", "us-east-2"]
