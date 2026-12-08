@@ -42,8 +42,10 @@ from pipeline import home_happened
 from pipeline import freshness
 from pipeline import changes
 from pipeline import consent
+from pipeline import continued
 from pipeline import glossary
 from pipeline import hearings
+from pipeline import threads
 from pipeline import common_strings
 from pipeline import contrast
 from pipeline import digest
@@ -1351,6 +1353,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         pv_en = english["preview"]
         # The agenda's English, as the fact check leaves it, which the For reporters page picks items from.
         m["preview_en"] = pv_en
+        # The minutes' English, as the fact check leaves it, that items are matched across meetings in (pipeline/threads.py).
+        m["minutes_en"] = ms_en
         m["public_hearing"] = has_public_hearing(pv_en)
         # The hearings held, named on the line under an upcoming meeting's date (site/templates/speak_line.html).
         m["hearing_names"] = hearings.names(pv_en, m["preview"]) if m["public_hearing"] else []
@@ -2037,6 +2041,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
         copy_static(config, out_dir, town_static)
     env = page_environment(config, lang, state, out_static, data_dir, built_at,
                            english_config.get("meetings", {}).get("governing_body", "City Council"))
+    # An agenda item's "continued from" date, linked to the board's meeting that day (pipeline/continued.py).
+    env.globals["continued_from"] = continued.linker(meetings["all"])
 
     sections = config["sections"]
     permits_path = data_dir / "permits" / "permits.json"
@@ -2087,6 +2093,9 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     if "meetings" in config:
         meeting_pages(pages, search_records)
         board_pages(pages)
+        # Each item number's page: the meetings that took it up (pipeline/threads.py).
+        if documents:
+            threads.render(pages, pages.meetings["threads"])
         if documents and reporters.shown(config):
             reporters.page(pages)
     issues = digest_pages(pages) if english and "meetings" in config else []
@@ -2153,6 +2162,10 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     for b in meetings["boards"]:
         b["board_name"] = board_name(b["name"])
         b["name"] = tr.board(b["name"])
+    # Each decision's item at other meetings, and each item number's page (pipeline/threads.py).
+    meetings["threads"] = threads.attach(meetings["all"], config["town"]["name"],
+                                         english_config.get("meetings", {}).get("item_number"),
+                                         pages_built=bool(meeting_links(config)["documents"]))
     meetings["home"] = home_meetings(meetings["this_week"], main)
     # Why a meeting's minutes, agenda or summary isn't here, and whether the calendar is behind.
     absences.annotate(meetings, config, built_at.date())
@@ -2658,7 +2671,7 @@ def meeting_pages(pages: LanguagePages, search_records: list[dict] | None = None
     there. search_records, if given, gets each of its decisions, each a result of the site's search, linking
     them on its page."""
     for m in pages.meetings["all"]:
-        pages.render("meeting.html", m["url"], lastmod=pages.changed[id(m)], meeting=m, share_card=m.get("share_card"))
+        pages.render("meeting.html", m["url"], lastmod=threads.lastmod(m, pages.changed), meeting=m, share_card=m.get("share_card"))
         if search_records is not None:
             taken: set[str] = set()
             decisions = [d for kind in ("decided", "recommended") for d in m.get("decisions", {}).get(kind, [])]

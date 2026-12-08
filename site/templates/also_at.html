@@ -1,0 +1,14 @@
+{# Where a decision's item was taken up at other meetings too (pipeline/threads.py): one quiet line under it, "↳ Also
+   at Budget & Finance Committee, Nov 19", each meeting linked, the nearest two, and "and 3 more" linking the item
+   number's page where it has one; another year's meeting with its year. It's left out of the site's search, which
+   would find every meeting with a line under a board's name. also: the decision's "also" (threads.attach()). #}
+{% macro also_at(also) -%}
+{% set parts = [] %}
+{% for o in also.meetings %}
+{#- Translators: another meeting that took up the same item; %(board)s is its board, such as "Planning Board", and %(date)s its date, such as "Nov 19". -#}
+{% set link %}<a href="{{ o.url }}">{% trans board=o.body, date=o.date | date("mon_day_year" if o.year else "mon_day") %}{{ board }}, {{ date }}{% endtrans %}</a>{% endset %}{% set __ = parts.append(link) %}
+{% endfor %}
+{% if also.more %}{% set more %}{% if also.thread %}<a href="{{ also.thread }}">{{ ngettext("%(num)s more", "%(num)s more", also.more) }}</a>{% else %}{{ ngettext("%(num)s more", "%(num)s more", also.more) }}{% endif %}{% endset %}{% set __ = parts.append(more) %}{% endif %}
+{#- Translators: under a decision, the other meetings that took up the same item; %(meetings)s is a list of them, such as "Planning Board, Nov 18 and Budget & Finance Committee, Nov 19". -#}
+<span class="also-at" data-pagefind-ignore><span aria-hidden="true">↳ </span>{% trans meetings=list_text(parts) %}Also at {{ meetings }}{% endtrans %}</span>
+{%- endmacro %}

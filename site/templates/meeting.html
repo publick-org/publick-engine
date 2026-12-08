@@ -362,7 +362,7 @@
 {% endif %}
 {% if ms.get("is_minutes") == false %}
 {% elif ms.decisions %}
-{{ decision_groups(m.minutes_doc, ms.decisions, ms.get("english"), gloss, "minutes-votes") }}
+{{ decision_groups(m.minutes_doc, ms.decisions, ms.get("english"), gloss, "minutes-votes", also=true) }}
 {% elif not ms.get("not_shown") and not m.roll_calls %}
 <p>{{ _("The minutes do not record any votes or decisions.") }}</p>
 {% endif %}
@@ -494,7 +494,7 @@
 {% if shown_items %}<h3 id="agenda-items">{{ _("Agenda items") }}</h3>{% endif %}
 {% if shown_items %}
 <ul{{ english_attr(m.preview) }}>
-  {% for item in m.preview["items"][:shown_items] %}<li>{{ gloss(item, m.preview.get("english")) }}</li>{% endfor %}
+  {% for item in m.preview["items"][:shown_items] %}<li>{{ gloss(continued_from(item, m), m.preview.get("english")) }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if m.preview["items"] | length > shown_items %}
@@ -502,7 +502,7 @@
   <summary>{% if shown_items %}{% trans count=m.preview["items"] | length - shown_items %}Show {{ count }} more item{% pluralize %}Show {{ count }} more items{% endtrans %}
   {%- else %}{% trans count=m.preview["items"] | length %}Show the agenda's {{ count }} item{% pluralize %}Show the agenda's {{ count }} items{% endtrans %}{% endif %}</summary>
   <ul{{ english_attr(m.preview) }}>
-    {% for item in m.preview["items"][shown_items:] %}<li>{{ gloss(item, m.preview.get("english")) }}</li>{% endfor %}
+    {% for item in m.preview["items"][shown_items:] %}<li>{{ gloss(continued_from(item, m), m.preview.get("english")) }}</li>{% endfor %}
   </ul>
 </details>
 {% endif %}

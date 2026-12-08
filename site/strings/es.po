@@ -109,6 +109,13 @@ msgstr "%(board)s, sesión de trabajo"
 msgid "%(board)s workshop"
 msgstr "%(board)s, taller"
 
+#. another meeting that took up the same item; %(board)s is its board, such as "Planning Board", and
+#. %(date)s its date, such as "Nov 19".
+#: site/templates/also_at.html
+#, python-format
+msgid "%(board)s, %(date)s"
+msgstr "%(board)s, %(date)s"
+
 #. the Officials page's heading: %(bodies)s is the town's elected bodies, such as "Mayor, City Council,
 #. and School Committee".
 #: site/pages/officials/index.html
@@ -475,7 +482,7 @@ msgid_plural "%(num)s meetings"
 msgstr[0] "%(num)s reunión"
 msgstr[1] "%(num)s reuniones"
 
-#: site/templates/home_happened.html
+#: site/templates/also_at.html site/templates/home_happened.html
 #, python-format
 msgid "%(num)s more"
 msgid_plural "%(num)s more"
@@ -927,6 +934,13 @@ msgstr "Glosario de términos del gobierno local de %(town)s, %(state)s"
 #, python-format
 msgid "%(town)s, %(state)s housing: permits, home values, and rents"
 msgstr "%(town)s, %(state)s: vivienda, permisos, precios y alquileres"
+
+#. the page's title in search results: %(number)s is an item's number, such as "PH2026-015", %(town)s
+#. the town and %(state)s its state's abbreviation, such as "MA".
+#: site/templates/item_thread.html
+#, python-format
+msgid "%(town)s, %(state)s item %(number)s at each meeting"
+msgstr "%(town)s, %(state)s: el asunto %(number)s en cada reunión"
 
 #. the title in search results of one week's digest: %(town)s is the town, %(state)s its state's
 #. abbreviation, such as "MA", and %(when)s its Monday, such as "Oct 12, 2026".
@@ -2353,6 +2367,13 @@ msgstr "Todos los términos del glosario"
 msgid "All topics"
 msgstr "Todos los temas"
 
+#. under a decision, the other meetings that took up the same item; %(meetings)s is a list of them,
+#. such as "Planning Board, Nov 18 and Budget & Finance Committee, Nov 19".
+#: site/templates/also_at.html
+#, python-format
+msgid "Also at %(meetings)s"
+msgstr "También en %(meetings)s"
+
 #: site/templates/home_happened.html
 #, python-format
 msgid "Also met since %(since)s, with no minutes yet: %(meetings)s."
@@ -2724,7 +2745,8 @@ msgstr "Calificaciones crediticias"
 #: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
 #: site/pages/meetings/past/index.html site/templates/alerts.html site/templates/board.html
 #: site/templates/category.html site/templates/digest.html site/templates/digest_answer.html
-#: site/templates/meeting.html site/templates/reporters.html site/templates/ward.html
+#: site/templates/item_thread.html site/templates/meeting.html site/templates/reporters.html
+#: site/templates/ward.html
 msgid "Breadcrumb"
 msgstr "Ruta de navegación"
 
@@ -3623,6 +3645,16 @@ msgstr ""
 "según la División de Finanzas Municipales, dividida entre su población estimada por el Censo al 1"
 " de julio de %(start)s, cuando empezó el año fiscal. La mediana es de %(communities)s ciudades y "
 "pueblos de Rhode Island."
+
+#. %(number)s is an item's number, such as "PH2026-015", and %(count)s how many meetings took it up.
+#: site/templates/item_thread.html
+#, python-format
+msgid ""
+"Each of the %(count)s meetings whose agenda or minutes give item %(number)s, oldest first, and "
+"what each did."
+msgstr ""
+"Cada una de las %(count)s reuniones cuya agenda o acta da el asunto %(number)s, de la más antigua"
+" a la más reciente, y lo que hizo cada una."
 
 #: site/states/ri/budget.html
 msgid ""
@@ -4978,6 +5010,13 @@ msgstr "Ahora está en <a href=\"%(url)s\">%(page)s</a>."
 msgid "Item %(item)s"
 msgstr "Asunto %(item)s"
 
+#. the title of a page following one item across meetings; %(number)s is the item's number as the city
+#. writes it, such as "PH2026-015".
+#: site/templates/item_thread.html
+#, python-format
+msgid "Item %(number)s"
+msgstr "Asunto %(number)s"
+
 #: site/pages/data/index.html
 msgid "Its AI summary, or null when there isn't one yet:"
 msgstr "Su resumen hecho con IA, o null si todavía no hay uno:"
@@ -5537,7 +5576,7 @@ msgstr ""
 #: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
 #: site/pages/meetings/index.html site/pages/meetings/past/index.html site/pages/search/index.html
 #: site/templates/board.html site/templates/digest.html site/templates/digest_email.html
-#: site/templates/meeting.html site/templates/reporters.html
+#: site/templates/item_thread.html site/templates/meeting.html site/templates/reporters.html
 msgid "Meetings"
 msgstr "Reuniones"
 
@@ -6334,7 +6373,7 @@ msgstr "Funcionarios"
 msgid "On agendas and minutes"
 msgstr "En agendas y actas"
 
-#: site/templates/held.html
+#: site/templates/held.html site/templates/item_thread.html
 msgid "On the agenda:"
 msgstr "En la agenda:"
 
@@ -9276,6 +9315,10 @@ msgid "The mayor, City Council, and School Committee, by office and by ward, and
 msgstr ""
 "El alcalde, el Concejo Municipal y el Comité Escolar, por cargo y por distrito, y cómo "
 "comunicarse con ellos."
+
+#: site/templates/item_thread.html
+msgid "The meetings whose agenda or minutes give this number, oldest first."
+msgstr "Las reuniones cuya agenda o acta da este número, de la más antigua a la más reciente."
 
 #: site/pages/about/index.html
 #, python-format
