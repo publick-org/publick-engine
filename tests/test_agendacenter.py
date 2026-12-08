@@ -64,7 +64,8 @@ def test_listing_rows():
     finance = next(r for r in found if r["number"] == "4453")
     assert finance == {"category": "City Council", "category_id": "37", "number": "4453", "date": "2026-09-29",
                        "posted_at": "2026-09-24T12:17", "title": "Finance Committee Agenda",
-                       "agenda_url": f"{BASE}/AgendaCenter/ViewFile/Agenda/_09292026-4453", "minutes_url": None}
+                       "agenda_url": f"{BASE}/AgendaCenter/ViewFile/Agenda/_09292026-4453", "minutes_url": None,
+                       "media": []}
     with_minutes = [r for r in found if r["minutes_url"]]
     assert [r["number"] for r in with_minutes] == ["4400", "4378", "4410"]
     assert with_minutes[0]["minutes_url"] == f"{BASE}/AgendaCenter/ViewFile/Minutes/_09162026-4400"

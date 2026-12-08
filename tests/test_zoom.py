@@ -363,3 +363,225 @@ def test_speakers_named_at_the_start_of_cues():
            "3\n00:00:05.000 --> 00:00:07.000\nRoll call vote: Laura?\n")
     assert zoom.transcript_text(vtt) == ("[0:00:01] Jane Doe: First.\n[0:00:03] John Roe: Second.\n"
                                          "[0:00:05] Roll call vote: Laura?\n")
+
+
+# ---- Other shapes of page: a table's rows, a CivicPlus Agenda Center's media cells ----------------------
+
+HAMDEN = {"platform": "zoom", "page": "https://www.hamden.org/boe-meeting-agendas-minutes", "boards": recordings.LISTED}
+HAMDEN_BOARDS = ["Board of Education", "Board of Education Curriculum Committee", "Board of Education Finance Committee",
+                 "Board of Education Operations Committee", "Board of Education Personnel Committee",
+                 "Board of Education Policy Committee", "Finance Commission", "Legislative Council"]
+
+
+def every_board_listed(boards, day):
+    return {b: {"id": b, "date": day, "body": b} for b in boards}
+
+
+def test_a_link_in_its_own_line_of_a_tables_cell_has_its_rows_words():
+    """Hamden's rows: "11/30/26 | Personnel Committee Meeting | Agenda | Minutes<br>Recording". The link's own
+    line ("Recording") names no meeting; its row's date and board do."""
+    found = zoom.parse((FIXTURES / "zoom_hamden_table.html").read_text(), HAMDEN, near=date(2026, 12, 8))
+    assert [(f["date"], f["title"]) for f in found] == [
+        ("2026-11-30", "11/30/26 | Personnel Committee Meeting"), ("2026-11-18", "11/18/26 | Curriculum Committee Meeting"),
+        ("2026-11-17", "11/17/26 | Policy Committee Meeting"), ("2026-11-10", "11/10/26 | Board of Education Meeting"),
+        ("2026-11-10", "11/10/26 | Finance Committee Meeting")]
+    assert all(f["board"] == recordings.LISTED and f["part"] is None for f in found)
+    # Each is of the board the town lists that day, its committees listed under the Board of Education's name.
+    boards = [recordings.board_from_listings(f["title"], f["date"], every_board_listed(HAMDEN_BOARDS, f["date"]),
+                                             "Hamden") for f in found]
+    assert boards == ["Board of Education Personnel Committee", "Board of Education Curriculum Committee",
+                      "Board of Education Policy Committee", "Board of Education", "Board of Education Finance Committee"]
+
+
+def test_a_rows_parts_and_a_table_laying_out_the_page():
+    page = ('<table><tr><td>11/10/26</td><td>Board of Education Meeting</td><td>'
+            '<a href="https://hamden.zoom.us/rec/share/p1">Recording Part 1</a><br>'
+            '<a href="https://hamden.zoom.us/rec/share/p2">Recording Part 2</a></td></tr></table>'
+            # A table of one cell, its lines in it, is no row of a meeting's: each line is its own.
+            '<table><tr><td><p>October 1, 2026 - Select Board <a href="https://us02web.zoom.us/rec/share/a1">a</a></p>'
+            '<p><a href="https://us02web.zoom.us/rec/share/a2">How to join</a></p></td></tr></table>')
+    found = zoom.parse(page, {**HAMDEN, "boards": {"Board of Education": "Board of Education", "Select Board": "Select Board"}},
+                       near=date(2026, 12, 8))
+    assert [(f["title"], f["part"]) for f in found] == [
+        # The first link's line has the row's words before it; the second's is its row's.
+        ("11/10/26 Board of Education Meeting Recording Part 1", 1),
+        ("11/10/26 | Board of Education Meeting Recording Part 2", 2), ("October 1, 2026 - Select Board", None)]
+
+
+# Lines of Rockport's page (rockportma.gov/598) naming no kind of body, and the boards Rockport lists.
+ROCKPORT_BOARDS = ["Ad Hoc Water Committee", "Affordable Housing Trust", "DPW Commissioners", "Finance Committee",
+                   "Government and By-Law Committee", "Planning Board", "Select Board"]
+ROCKPORT_LINES = {
+    "November 12, 2026 - Rockport Affordable Housing Trust": "Affordable Housing Trust",
+    "October 22, 2026 - Rockport Affordable Housing Trust Meeting": "Affordable Housing Trust",
+    "September 10, 2026 - Affordable Housing Trust Fund Meeting": "Affordable Housing Trust",
+    "December 8, 2026 - DPW Commissioners Meeting": "DPW Commissioners",
+    "March 3, 2026 - DPW Commissioners Workshop Meeting": "DPW Commissioners",
+    "August 18, 2026 - Ad Hoc Water Meeting": "Ad Hoc Water Committee",
+    "June 2, 2026 - Town Government And By-Law Meeting": "Government and By-Law Committee",
+    # Still not: a misspelled kind of body, a group the town doesn't list, a line of a date alone.
+    "May 13, 2026 - Finance Comittee Meeting": None,
+    "April 7, 2026 - Green Community Task Force Meeting": None,
+    "December 6, 2022": None,
+}
+
+
+def test_with_every_board_listed_a_dated_line_is_matched_by_the_towns_board_names():
+    page = "".join(f'<p>{line} - <a href="https://rockportma-gov.zoom.us/rec/share/r{i}">link</a></p>'
+                   for i, line in enumerate(ROCKPORT_LINES))
+    page += '<p>Long Beach Listening Session <a href="https://rockportma-gov.zoom.us/rec/share/u1">link</a></p>'
+    found = zoom.parse(page, {**SOURCE, "boards": recordings.LISTED}, near=date(2026, 12, 8))
+    # Every dated line is given, whatever it names; an undated one naming no kind of body isn't.
+    assert [f["title"] for f in found] == list(ROCKPORT_LINES)
+    boards = {f["title"]: recordings.board_from_listings(f["title"], f["date"],
+                                                         every_board_listed(ROCKPORT_BOARDS, f["date"]), "Rockport")
+              for f in found}
+    assert boards == ROCKPORT_LINES
+
+
+def test_a_line_naming_no_listed_board_isnt_kept_nor_reported(tmp_path, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    page = ('<p>December 1, 2026 - DPW Commissioners Meeting <a href="https://rockportma-gov.zoom.us/rec/share/d1">a</a></p>'
+            '<p>December 2, 2026 - Green Community Task Force Meeting <a href="https://rockportma-gov.zoom.us/rec/share/g1">'
+            'a</a></p>')
+
+    class Page:
+        def get(self, url):
+            return FakeResponse(page.encode())
+
+    dpw = {"id": "dpw-1201", "date": "2026-12-01", "body": "DPW Commissioners", "status": "held"}
+    source = {"platform": "zoom", "page": PAGE, "boards": recordings.LISTED}
+    store = {}
+    counts = fetch_recordings.find({**config(), "recordings": {"sources": [source]}}, Page(), store, {"dpw-1201": dpw},
+                                   {}, "2026-11-01", "2026-12-08", "stamp")
+    assert [(r["board"], r["meeting"]) for r in store.values()] == [("DPW Commissioners", "dpw-1201")]
+    assert counts["unmatched"] == []
+
+
+BANGOR = "https://www.bangormaine.gov"
+AGENDA_CENTER = {"platform": "zoom", "agenda_center": BANGOR, "boards": recordings.LISTED}
+
+
+def test_an_agenda_centers_media_cells():
+    """Bangor's: a row's Zoom recording is its meeting's, by its date and category; a YouTube video, or no
+    media, isn't read."""
+    found = zoom.parse_agenda_center((FIXTURES / "agendacenter_media.html").read_text(), AGENDA_CENTER, BANGOR)
+    assert [(f["date"], f["title"], f["listing"]) for f in found] == [
+        ("2026-11-17", "Advisory Committee on Racial Equity, Inclusion and Human Rights Regular Meeting Agenda (PDF)",
+         "agendacenter-980"),
+        ("2026-11-10", "Board of Assessment Review Regular Meeting Agenda (PDF)", "agendacenter-972")]
+    assert found[0]["url"] == ("https://us02web.zoom.us/rec/share/ve5E3nsspaKFw-AxSSzd3pa1L7Mf3sIlwWuZy-Hqgfk8y43WhVLwt"
+                               "NXZuqB7kDgv.UDSiXXAVGH2xLWsb?from=hub")
+    assert all(f["board"] == recordings.LISTED and f["platform"] == "zoom" and f["part"] is None for f in found)
+    # With boards named, each is its category's board's, by the board's pattern.
+    named = zoom.parse_agenda_center((FIXTURES / "agendacenter_media.html").read_text(),
+                                     {**AGENDA_CENTER, "boards": {"Board of Assessment Review": "Assessment Review"}}, BANGOR)
+    assert [(f["board"], f["date"]) for f in named] == [("Board of Assessment Review", "2026-11-10")]
+
+
+def test_an_agenda_center_recording_is_matched_to_the_listing_its_posted_with():
+    found = zoom.parse_agenda_center((FIXTURES / "agendacenter_media.html").read_text(), AGENDA_CENTER, BANGOR)
+    meetings = {"agendacenter-972": {"id": "agendacenter-972", "date": "2026-11-10", "body": "Board of Assessment Review"}}
+    assert fetch_recordings.listed_board(found[1], meetings, {}) == "Board of Assessment Review"
+    assert recordings.match({**found[1], "board": "Board of Assessment Review"}, meetings) == ("agendacenter-972", "matched")
+
+
+def test_an_agenda_center_title_names_its_categorys_board_and_a_rows_parts():
+    page = ('<h2 tabindex="0" role="button" class="active" aria-controls="category-panel-37">City Council</h2>'
+            '<tr id="row1" class="catAgendaRow"><td><a id="11092026-2001" href="/AgendaCenter/ViewFile/Agenda/_11092026-2001">'
+            'Finance Committee Agenda</a></td><td class="media">'
+            '<a href="https://us02web.zoom.us/rec/share/f1">Part 1</a> <a href="https://us02web.zoom.us/rec/share/f2">Part 2'
+            '</a> <a href="https://www.youtube.com/watch?v=x">YouTube</a></td></tr>')
+    found = zoom.parse_agenda_center(page, AGENDA_CENTER, BANGOR)
+    assert [(f["title"], f["part"]) for f in found] == [("City Council - Finance Committee Agenda", 1),
+                                                        ("City Council - Finance Committee Agenda", 2)]
+    meetings = every_board_listed(["City Council", "City Council Finance Committee"], "2026-11-09")
+    assert recordings.board_from_listings(found[0]["title"], "2026-11-09", meetings, "Bangor") == "City Council Finance Committee"
+    assert zoom.agenda_center_title({"category": "Health, Board of", "title": "Agenda"}) == "Board of Health - Agenda"
+
+
+def test_an_agenda_center_is_read_with_one_search():
+    class Search:
+        urls = []
+
+        def get(self, url):
+            self.urls.append(url)
+            return FakeResponse((FIXTURES / "agendacenter_media.html").read_bytes())
+
+    client = Search()
+    found = zoom.find(client, {**AGENDA_CENTER, "agenda_center": f"{BANGOR}/AgendaCenter/"}, "2026-11-15",
+                      "America/New_York", today=date(2026, 12, 8))
+    assert client.urls == [f"{BANGOR}/AgendaCenter/Search/?term=&CIDs=all&startDate=11/15/2026&endDate=12/08/2026"
+                           "&dateRange=&dateSelector="]
+    assert [f["date"] for f in found] == ["2026-11-17"]
+
+
+def test_check_an_agenda_center_source():
+    zoom.check(AGENDA_CENTER, "s")
+    recordings.check({"recordings": {"sources": [AGENDA_CENTER]}})
+    for wrong in ({**AGENDA_CENTER, "agenda_center": "bangormaine.gov"}, {**AGENDA_CENTER, "page": PAGE},
+                  {**AGENDA_CENTER, "agenda_center": f"{BANGOR}/AgendaCenter/Search"}):
+        with pytest.raises(SystemExit, match="agenda_center"):
+            zoom.check(wrong, "s")
+
+
+# ---- Zoom's newer player --------------------------------------------------------------------------------
+
+UNIFIED_SHARE = "https://zoom.us/rec/share/U7FY4s-P5nhls9uTq3akCd2eUC2tjaRZ80T-oGcFti5JbGbD6lvZ9AMgyuWZGoE.ZJ_LcEPGO6TNZ6AB"
+
+
+class FakeUnified:
+    """Serves a share page in Zoom's newer player, and its answers: the recording's, its features', and its
+    caption track."""
+
+    def __init__(self, play_info="zoom_unified_play_info.json", features="zoom_unified_features.json"):
+        self.play_info, self.features = play_info, features
+        self.urls = []
+
+    def get(self, url):
+        self.urls.append(url)
+        routes = [("https://zoom.us/rec/share/", "zoom_unified_share.html"),
+                  ("https://zoom.us/nws/recording/2.0/share/UNIFIED-RECORDING-ID/feature-config?pageType=web", self.features),
+                  ("https://zoom.us/nws/recording/2.0/share/UNIFIED-RECORDING-ID?pageType=web", self.play_info),
+                  ("https://zoom.us/nws/recording/2.0/share/UNIFIED-FILE-ID/play/vtt?type=cc&action=play&pageType=web",
+                   "zoom_unified_captions.vtt")]
+        for start, name in routes:
+            if url == start or (start.endswith("/") and url.startswith(start)):
+                response = FakeResponse((FIXTURES / name).read_bytes())
+                response.json = lambda text=response.text: json.loads(text)
+                return response
+        raise AssertionError(f"unexpected URL {url}")
+
+
+def test_the_newer_players_captions():
+    client = FakeUnified()
+    recording = {"url": UNIFIED_SHARE, "date": "2026-11-03"}
+    text, how = zoom.transcript(client, SOURCE, recording)
+    assert how == {"model": "Zoom captions"} and recording["seconds"] == 6312
+    assert text.startswith("[0:00:05] Okay, welcome. Today is the November 3rd, 2026 meeting of the South Burlington "
+                           "Development Review Board.")
+    # The share's page, the recording's answer, its features', the caption track; no video or audio.
+    assert [u.replace("https://zoom.us", "").split("?")[0] for u in client.urls] == [
+        UNIFIED_SHARE.replace("https://zoom.us", ""), "/nws/recording/2.0/share/UNIFIED-RECORDING-ID",
+        "/nws/recording/2.0/share/UNIFIED-RECORDING-ID/feature-config", "/nws/recording/2.0/share/UNIFIED-FILE-ID/play/vtt"]
+    assert not any("ssrweb" in u or ".mp4" in u for u in client.urls)
+
+
+def test_the_newer_player_refusing_a_share_gives_its_words():
+    with pytest.raises(FetchError, match="doesn't play: You don't have permission to view this video"):
+        zoom.transcript(FakeUnified(play_info="zoom_unified_restricted.json"), SOURCE, {"url": UNIFIED_SHARE})
+    with pytest.raises(FetchError, match=r"passcode or a sign-in \(verifyPasscode\); the town's page prints a passcode"):
+        zoom.transcript(FakeUnified(play_info="zoom_unified_passcode.json"), SOURCE,
+                        {"url": UNIFIED_SHARE, "passcode_printed": True})
+
+
+def test_the_newer_player_with_no_caption_track(tmp_path):
+    features = json.loads((FIXTURES / "zoom_unified_features.json").read_text())
+    del features["result"]["captions"]
+    (tmp_path / "features.json").write_text(json.dumps(features))
+    client = FakeUnified(features=str(tmp_path / "features.json"))
+    recording = {"url": UNIFIED_SHARE, "date": "2026-11-03"}
+    assert zoom.transcript(client, SOURCE, recording, today=date(2026, 11, 4)) is None
+    with pytest.raises(FetchError, match="no caption track"):
+        zoom.transcript(client, SOURCE, recording, today=date(2026, 12, 8))
+    assert not any("vtt" in u for u in client.urls)

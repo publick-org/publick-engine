@@ -1,0 +1,22 @@
+{
+ "status": true,
+ "errorCode": 0,
+ "errorMessage": null,
+ "result": {
+  "middlePageInfo": {
+   "pageType": "common",
+   "title": "You don't have permission to view this video",
+   "desc": "This content is restricted. Please reach out to the owner for help.",
+   "descRenderHtml": false,
+   "needCaptcha": false,
+   "imageUrl": "https://file-paa.zoom.us/REDACTED.png",
+   "needLoadFeatureConfig": false,
+   "operation": {
+    "back": {
+     "defBackUrl": "/recording"
+    },
+    "refresh": {}
+   }
+  }
+ }
+}

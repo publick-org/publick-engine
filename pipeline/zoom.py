@@ -9,7 +9,16 @@ Zoom Meetings" (rockportma.gov/598), a line a meeting, newest first:
 Each link's line is the text since the link before it; its date and words
 name the meeting, matched by board and date as other platforms' are. A link
 whose line has no date and no kind of body ("Part 2", or nothing) is a part
-of the meeting before it on the same line. A date without its year is read
+of the meeting before it on the same line. In a table, a link's line is often
+its cell's alone ("Minutes<br>Recording"), and the meeting's date and board
+are in the row's other cells: Hamden's Board of Education's page,
+
+  11/30/26 | Personnel Committee Meeting | Agenda | Minutes<br>Recording |
+
+so a link whose line names no meeting, the first on its line, is read with
+the words of its row. With boards = "listed", a dated line is read whether or
+not it names a kind of body ("DPW Commissioners Meeting"), and kept where it
+names a board the town lists that day. A date without its year is read
 in the year that puts it nearest the run's day. A line naming a meeting whose
 date doesn't read (a typo such as "20206") is reported while the lines around
 it are of meetings the run reads (fetch_recordings), not every run after.
@@ -20,12 +29,27 @@ after the link). Zoom asks for it on its own page, which isn't submitted from
 here: such a share is an error saying the town's page prints a passcode for
 it, so the run's log says which. The passcode itself isn't kept.
 
+A CivicPlus site's Agenda Center can link each meeting's recording in its
+row's media cell (Bangor's, Winooski's, South Burlington's): the row's date,
+its category (the board) and its agenda's title name the meeting, read as the
+engine reads the Agenda Center's agendas (pipeline/agendacenter.py), with one
+request a run, the search for every board's meetings since the run's first
+day. The recording is posted with the Agenda Center's listing of its meeting
+(agendacenter-<number>), so where the town's meetings are read from the
+Agenda Center too it's matched to that listing.
+
 No video or audio is read. Where the host recorded the meeting's captions,
 the recording's player shows them, and they're the transcript: the share's
 page gives the recording's id; Zoom's share-info answer gives its player's
 page (/rec/play/...), which gives the file's id; the file's play/info answer
 gives its length and its caption track (ccUrl), a WebVTT file read as it's
-shown. Its cues become the engine's transcript, a paragraph a line starting
+shown. Zoom's newer player (its page, a share's or a player's, names no
+recording but the addresses of its answers, /nws/recording/2.0/...) is read
+the same way: the recording's answer (playInfoApi) says whether it plays and
+gives its length, or the page shown instead ("You don't have permission to
+view this video", a passcode's), which is the error; the answer of its
+features (featureConfigApi) names its caption track (closedCaptionApi). Its
+cues become the engine's transcript, a paragraph a line starting
 with its time ("[0:01:05] ..."), a new one at a change of speaker (a WebVTT
 voice, or a cue starting with a name and a colon, "Jane Doe: ..."), a pause,
 or once one runs long (pipeline/transcribe.py). The addresses Zoom answers
@@ -42,6 +66,15 @@ refused share is a failed try the same way.
   platform = "zoom"
   page = "https://www.rockportma.gov/598/Recorded-Zoom-Meetings"   # or pages = [...]
   boards = "listed"     # or { "Select Board" = '\\bSelect Board\\b' }
+
+  [[recordings.sources]]
+  platform = "zoom"
+  agenda_center = "https://www.bangormaine.gov"   # the CivicPlus site, instead of page
+  boards = "listed"
+
+Shapes of page known and not read: an Apptegy site's (its pages' content is
+in JSON embedded in the page, and its Zoom shares ask for a sign-in), and
+BoardBook's (pipeline/boardbook.py), whose meetings' recordings are deleted.
 """
 
 from __future__ import annotations
@@ -52,7 +85,7 @@ import re
 from datetime import date, timedelta
 from urllib.parse import quote, urljoin, urlsplit
 
-from pipeline import dates, recordings, transcribe
+from pipeline import agendacenter, dates, recordings, transcribe
 from pipeline.http import FetchError
 
 PLATFORM = "zoom"
@@ -64,12 +97,14 @@ CAPTION_WAIT_DAYS = 3
 READS_TODAY = True
 # A share or player link to a recording in Zoom's cloud (a town's own Zoom address, rockportma-gov.zoom.us, or
 # Zoom's, us02web.zoom.us; zoomgov.com for a government account).
-LINK = re.compile(r"""href\s*=\s*["'](https?://(?:[\w-]+\.)?zoom(?:gov)?\.(?:us|com)/rec/(?:share|play)/[^"'\s<>]+)["']""",
-                  re.I)
+RECORDING = r"""https?://(?:[\w-]+\.)?zoom(?:gov)?\.(?:us|com)/rec/(?:share|play)/[^"'\s<>]+"""
+LINK = re.compile(rf"""href\s*=\s*["']({RECORDING})["']""", re.I)
 HOST = re.compile(r"(?:[\w-]+\.)?zoom(?:gov)?\.(?:us|com)", re.I)
 ANCHOR = re.compile(r"<a\b[^>]*>.*?</a>", re.I | re.S)
 # Where a line of the page ends: a paragraph, a list item, a table row, a heading, a line break.
 BLOCK_END = re.compile(r"</(?:p|li|tr|h[1-6]|div|blockquote)>|<br\s*/?>", re.I)
+TABLE_ROW = re.compile(r"(<tr\b.*?</tr>)", re.I | re.S)
+CELL_END = re.compile(r"</t[dh]>", re.I)
 PASSCODE = re.compile(r"\bpass(?:code|word)\s*:\s*(\S+)", re.I)
 # A link's address can carry what was pasted after it: a no-break space, its "Passcode:" label.
 PASTED = re.compile(r"(?:%C2%A0|%20|\u00a0).*$", re.I)
@@ -77,17 +112,32 @@ ADDRESS = re.compile(r"^(?:https?:|[\w-]+\.zoom)", re.I)
 MEETING_ID = re.compile(r"""\bmeetingId\s*:\s*['"]([^'"]+)['"]""")
 FILE_ID = re.compile(r"""\bfileId\s*:\s*['"]([^'"]*)['"]""")
 NWS = "/nws/recording/1.0/play"
+# Zoom's newer player, whose page names no recording but the addresses of its answers.
+UNIFIED = "/nws/recording/2.0/"
+PLAY_INFO_API = re.compile(r"""\bplayInfoApi\s*:\s*["']([^"']+)["']""")
+FEATURE_CONFIG_API = re.compile(r"""\bfeatureConfigApi\s*:\s*["']([^"']+)["']""")
 
 
 def pages(source: dict) -> list[str]:
     return [source["page"]] if source.get("page") else list(source.get("pages") or [])
 
 
+def agenda_center(source: dict) -> str | None:
+    """The CivicPlus site whose Agenda Center the source reads ("https://www.bangormaine.gov"), or None."""
+    base = source.get("agenda_center")
+    return re.sub(r"/AgendaCenter/?$", "", base.rstrip("/"), flags=re.I) if isinstance(base, str) and base else None
+
+
 def check(source: dict, where: str) -> None:
     found = pages(source)
+    if "agenda_center" in source:
+        if found or not re.match(r"https://[^/\s]+$", agenda_center(source) or ""):
+            raise SystemExit(f"{where} (zoom): agenda_center is the address of the CivicPlus site whose Agenda Center "
+                             "links the recordings (\"https://www.example.gov\"), without page or pages.")
+        return
     if not found or not all(isinstance(p, str) and re.match(r"https?://[^/\s]+", p) for p in found):
         raise SystemExit(f"{where} (zoom): needs page (or pages), the address of the town's page linking its Zoom "
-                         "recordings.")
+                         "recordings, or agenda_center, the CivicPlus site whose Agenda Center links them.")
 
 
 def text_of(fragment: str) -> str:
@@ -115,14 +165,34 @@ def names_a_meeting(words: str, near: date | None) -> bool:
     return bool(date_of(words, near)) or recordings.names_a_body(words)
 
 
+def link_of(raw: str) -> str:
+    """A recording's link as the page gives it, without what was pasted into it, over https."""
+    return "https://" + PASTED.sub("", html.unescape(raw)).split("://", 1)[1]
+
+
+def lines(page: str):
+    """The page's lines, each with the words of the table row it's in (None outside a table): a link in a
+    table's cell is in a line of its own ("Minutes<br>Recording"), while its meeting's date and board are
+    in the row's other cells."""
+    for i, piece in enumerate(TABLE_ROW.split(page)):
+        cells = [text_of(c) for c in CELL_END.split(ANCHOR.sub(" ", piece))] if i % 2 else []
+        cells = [c for c in cells if c]
+        # A table that lays out a page, its lines in one cell, has no row of a meeting's.
+        row = " | ".join(cells) if len(cells) > 1 else None
+        for block in BLOCK_END.split(piece):
+            yield block, row
+
+
 def rows(page: str, near: date | None = None) -> list[dict]:
     """Each Zoom recording the page links: its line's words (the title), the link, and whether a passcode
     is printed with it. A link's line is the text since the link before it on the same line of the page; one
     whose text names no meeting (no date, no kind of body: "Part 2", or nothing) is a part of the meeting
-    before it, its own words added."""
+    before it, its own words added. The first such link of a line in a table's row has the row's words
+    instead, where they name a meeting: Hamden's "11/30/26 | Personnel Committee Meeting | Agenda |
+    Minutes<br>Recording"."""
     page = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I)
     out = []
-    for block in BLOCK_END.split(page):
+    for block, row in lines(page):
         pieces = ANCHOR.split(block)
         anchors = ANCHOR.findall(block)
         meeting = None
@@ -132,7 +202,7 @@ def rows(page: str, near: date | None = None) -> list[dict]:
             if not found:
                 continue
             raw = html.unescape(found.group(1))
-            link = "https://" + PASTED.sub("", raw).split("://", 1)[1]
+            link = link_of(found.group(1))
             after = text_of(pieces[i + 1])
             # The link's own words count only where they say which part it is ("Part 2"), not "Watch".
             own = text_of(anchor)
@@ -140,6 +210,8 @@ def rows(page: str, near: date | None = None) -> list[dict]:
             printed = bool(PASSCODE.search(before + " " + after)) or (
                 bool(re.search(r"pass(?:code|word)", raw, re.I)) and bool(after))
             words = tidy(PASSCODE.sub(" ", before))
+            if meeting is None and row and not names_a_meeting(words, near) and names_a_meeting(row, near):
+                words = tidy(PASSCODE.sub(" ", f"{row} {words}"))
             if meeting is not None and not names_a_meeting(words, near):
                 title = tidy(f"{meeting} {words} {own}")
             else:
@@ -151,17 +223,21 @@ def rows(page: str, near: date | None = None) -> list[dict]:
 
 def parse(page: str, source: dict, near: date | None = None) -> list[dict]:
     """The page's recordings of the source's boards, in the page's order. A line naming a board but whose
-    date doesn't read is given with no date, and undated, for the run to report."""
+    date doesn't read is given with no date, and undated, for the run to report. With every board listed,
+    a dated line is given whether or not it names a kind of body ("DPW Commissioners Meeting", "Affordable
+    Housing Trust"): the run keeps it only where it names a board the town lists that day
+    (recordings.board_from_listings()), so a line naming none (a how-to video) isn't kept, nor reported;
+    an undated one is given only where it names a kind of body."""
     out, seen = [], set()
     for row in rows(page, near):
         board = recordings.board_for_title(row["title"], source["boards"])
-        if board == recordings.LISTED and not recordings.names_a_body(row["title"]):
-            board = None  # with every board listed, a line naming no body isn't a meeting's (a how-to video)
+        day = date_of(row["title"], near)
+        if board == recordings.LISTED and not day and not recordings.names_a_body(row["title"]):
+            board = None
         name = recording_id(row["link"])
         if not board or name in seen:
             continue
         seen.add(name)
-        day = date_of(row["title"], near)
         out.append({"id": name, "platform": PLATFORM, "board": board, "date": day.isoformat() if day else None,
                     "title": row["title"], "url": row["link"], "part": recordings.title_part(row["title"]),
                     **({"passcode_printed": True} if row.get("passcode") else {}),
@@ -169,11 +245,44 @@ def parse(page: str, source: dict, near: date | None = None) -> list[dict]:
     return out
 
 
+def agenda_center_title(row: dict) -> str:
+    """An Agenda Center row's title, with its category's board before it where the title doesn't name it
+    ("City Council - Finance Committee Agenda"), so the title names the meeting as the town lists it."""
+    board = agendacenter.board_of(row, {})
+    return row["title"] if set(recordings.words(board)) <= set(recordings.words(row["title"])) else f"{board} - {row['title']}"
+
+
+def parse_agenda_center(page: str, source: dict, base_url: str) -> list[dict]:
+    """The Zoom recordings an Agenda Center page's rows link in their media cells, each of the row's meeting:
+    its date the row's, its board the category's (and the title's, agenda_center_title()). Each is posted
+    with the Agenda Center's listing of its meeting ("listing", agendacenter-<number>), which a town whose
+    meetings are read from the Agenda Center ([meetings.agenda_center]) lists, so it's matched to that one.
+    Several in one row are the meeting's parts, in the row's order."""
+    out, seen = [], set()
+    for row in agendacenter.parse_listing(page, base_url):
+        links = list(dict.fromkeys(link_of(m) for m in row["media"] if re.fullmatch(RECORDING, m, re.I)))
+        title = agenda_center_title(row)
+        board = recordings.board_for_title(title, source["boards"])
+        for i, link in enumerate(links):
+            name = recording_id(link)
+            if not board or name in seen:
+                continue
+            seen.add(name)
+            out.append({"id": name, "platform": PLATFORM, "board": board, "date": row["date"], "title": title,
+                        "url": link, "part": i + 1 if len(links) > 1 else None,
+                        "listing": f"agendacenter-{row['number']}"})
+    return out
+
+
 def find(client, source: dict, since: str, timezone: str, today: date | None = None) -> list[dict]:
     """The pages' recordings of meetings on or after since. A line whose date doesn't read is given only
     where the dated lines either side of it on the page are of meetings on or after since: on a page listed
-    newest first, it's reported while it's among the meetings the run reads, not on every run after."""
+    newest first, it's reported while it's among the meetings the run reads, not on every run after. An
+    Agenda Center is read with one request, its search for every board's meetings from since to today."""
     today = today or date.today()
+    if base := agenda_center(source):
+        page = client.get(agendacenter.search_url(base, date.fromisoformat(since), today)).text
+        return [item for item in parse_agenda_center(page, source, base) if item["date"] >= since]
     out = []
     for page in pages(source):
         found = parse(client.get(page).text, source, near=today)
@@ -231,6 +340,8 @@ def caption_track(client, recording: dict) -> tuple[str, int | None]:
         raise FetchError(f"Zoom: {host} isn't a Zoom address")
     origin = f"https://{host}"
     page = client.get(link).text
+    if PLAY_INFO_API.search(page):
+        return unified_caption_track(client, origin, page, recording)
     if "/rec/share/" in urlsplit(link).path:
         found = MEETING_ID.search(page)
         if not found:
@@ -252,6 +363,39 @@ def caption_track(client, recording: dict) -> tuple[str, int | None]:
     if not cc:
         raise NoCaptions("Zoom: no caption track")
     # WebVTT is UTF-8, whatever charset the answer gives or leaves out.
+    return client.get(cc).content.decode("utf-8", "replace"), seconds
+
+
+def unescaped(value: str) -> str:
+    """An address as a script on the page writes it ("\\/nws/recording/...")."""
+    return value.replace("\\/", "/")
+
+
+def unified_caption_track(client, origin: str, page: str, recording: dict) -> tuple[str, int | None]:
+    """The caption track and length of a recording in Zoom's newer player, whose page (a share's or a
+    player's) gives the addresses of its two answers: the recording's (playInfoApi), whether it plays and its
+    length, or the page shown instead (a passcode's, "You don't have permission to view this video"); and
+    its features' (featureConfigApi), whose captions name the caption track (closedCaptionApi)."""
+    play_api = same_host(origin, unescaped(PLAY_INFO_API.search(page).group(1)), UNIFIED)
+    found = FEATURE_CONFIG_API.search(page)
+    features_api = same_host(origin, unescaped(found.group(1)), UNIFIED) if found else None
+    if not play_api or not features_api:
+        raise FetchError("Zoom: the player's page gives no address on its host for the recording's answers")
+    info = answer(client.get(play_api), "play info")
+    media = info.get("mediaInfo") if isinstance(info.get("mediaInfo"), dict) else None
+    if not media:
+        shown = info.get("middlePageInfo") if isinstance(info.get("middlePageInfo"), dict) else {}
+        kind = shown.get("pageType") or "no player"
+        if kind == "verifyPasscode" or not shown.get("title"):
+            printed = "; the town's page prints a passcode for it" if recording.get("passcode_printed") else ""
+            raise FetchError(f"Zoom: the share doesn't play without a passcode or a sign-in ({kind}){printed}")
+        raise FetchError(f"Zoom: the share doesn't play: {shown['title']}")
+    seconds = media.get("mediaDuration") if isinstance(media.get("mediaDuration"), int) else None
+    features = answer(client.get(features_api), "feature-config")
+    captions = features.get("captions") if isinstance(features.get("captions"), dict) else {}
+    cc = same_host(origin, captions.get("closedCaptionApi"), UNIFIED)
+    if not cc:
+        raise NoCaptions("Zoom: no caption track")
     return client.get(cc).content.decode("utf-8", "replace"), seconds
 
 
