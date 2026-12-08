@@ -882,6 +882,13 @@ msgstr "%(town)s, %(state)s: reuniones de la semana del %(when)s"
 
 #. the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation,
 #. such as "MA".
+#: site/templates/reporters.html
+#, python-format
+msgid "%(town)s, %(state)s meetings: for reporters"
+msgstr "Reuniones de %(town)s, %(state)s: para periodistas"
+
+#. the page's title in search results: %(town)s is the town and %(state)s its state's abbreviation,
+#. such as "MA".
 #: site/pages/data/index.html
 #, python-format
 msgid "%(town)s, %(state)s open data: meetings, minutes, and decisions"
@@ -1514,6 +1521,14 @@ msgstr ""
 msgid "<strong>Checked against the city's PDF</strong>: against the document's own text."
 msgstr "<strong>Verificado con el PDF de la ciudad</strong>: con el texto del propio documento."
 
+#: site/templates/reporters.html
+msgid ""
+"<strong>Continued from an earlier meeting:</strong> an item the agenda says was carried over to "
+"this meeting."
+msgstr ""
+"<strong>Viene de una reunión anterior:</strong> un punto que, según la agenda, se pasó a esta "
+"reunión."
+
 #: site/pages/about/index.html
 #, python-format
 msgid "<strong>District maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
@@ -1550,6 +1565,26 @@ msgstr ""
 "<strong>Vivienda:</strong> la <a href=\"%(bps)s\">Encuesta de Permisos de Construcción</a> y la "
 "<a href=\"%(acs)s\">Encuesta sobre la Comunidad Estadounidense</a> de la Oficina del Censo de EE."
 " UU. (a través de <a href=\"%(reporter)s\">Census Reporter</a>)%(state_sources)s."
+
+#. %(amount)s is a dollar amount, such as "$250,000"; %(num)s a number of amounts; %(town)s the town.
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"<strong>Large amount:</strong> %(amount)s or more, the largest tenth of the %(num)s dollar "
+"amounts on %(town)s's agendas in the past year."
+msgstr ""
+"<strong>Cantidad grande:</strong> %(amount)s o más, la décima parte más alta de las %(num)s "
+"cantidades en dólares de las agendas de %(town)s del último año."
+
+#. %(town)s is the town's name.
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"<strong>Large amount:</strong> not used yet. It needs a year of %(town)s's agendas with enough "
+"dollar amounts to tell what's large for the town."
+msgstr ""
+"<strong>Cantidad grande:</strong> todavía no se usa. Hace falta un año de agendas de %(town)s con"
+" suficientes cantidades en dólares para saber qué es grande allí."
 
 #. %(archive)s is the name of the city's archive of documents, such as "Document Center". %(since)s is
 #. a month, such as "January 2024".
@@ -1738,6 +1773,10 @@ msgstr ""
 "Revisión de la Propiedad</a> del Departamento de Impuestos de Vermont: tasas de impuesto, lo "
 "recaudado y listas de propiedades gravables (grand lists)."
 
+#: site/templates/reporters.html
+msgid "<strong>Public hearing:</strong> a public hearing held at the meeting."
+msgstr "<strong>Audiencia pública:</strong> una audiencia pública que se celebra en la reunión."
+
 #. %(source)s is who publishes the schedule, such as "Malden Public Schools".
 #: site/pages/about/index.html
 #, python-format
@@ -1887,6 +1926,12 @@ msgstr ""
 msgid "<strong>Ward maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
 msgstr "<strong>Mapas de distritos:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites de %(year)s."
 
+#: site/templates/reporters.html
+msgid "<strong>Zoning or permit:</strong> zoning, a special permit, a variance, or a site plan."
+msgstr ""
+"<strong>Zonificación o permiso:</strong> zonificación, un permiso especial, una variación o un "
+"plano del sitio."
+
 #: site/pages/311/methodology/index.html
 msgid ""
 "A closed request isn't always a fixed problem. Duplicates and requests outside the city's "
@@ -1916,6 +1961,14 @@ msgstr ""
 #, python-format
 msgid "A correction from %(site)s"
 msgstr "Una corrección de %(site)s"
+
+#: site/templates/reporters.html
+msgid ""
+"A decision on a meeting's page links the page of the minutes it was found on, where that's known:"
+" cite the minutes, the official record."
+msgstr ""
+"Cada decisión en la página de una reunión enlaza la página de las actas donde aparece, cuando se "
+"sabe: cite las actas, que son el registro oficial."
 
 #: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid ""
@@ -1964,6 +2017,16 @@ msgid ""
 msgstr ""
 "Un lugar con solicitudes repetidas no siempre tiene el mismo problema. Puede ser un problema que "
 "volvió, un arreglo que no duró o un problema distinto cerca."
+
+#. %(when)s is the date and time a revised agenda was saved, such as "Dec 5, 2026, 9:14 AM".
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"A revised agenda was posted <time datetime=\"%(iso)s\">%(when)s</time>: <a href=\"%(url)s\">what "
+"changed</a>."
+msgstr ""
+"Se publicó una agenda revisada el <time datetime=\"%(iso)s\">%(when)s</time>: <a "
+"href=\"%(url)s\">qué cambió</a>."
 
 #: site/templates/macros.html
 msgid "A revised agenda was posted."
@@ -2119,7 +2182,7 @@ msgstr "Después de un cierre"
 msgid "Agenda"
 msgstr "Agenda"
 
-#: site/templates/meeting.html
+#: site/templates/meeting.html site/templates/reporters.html
 msgid "Agenda (PDF)"
 msgstr "Agenda (PDF, en inglés)"
 
@@ -2130,6 +2193,16 @@ msgstr "Agenda y actas"
 #: site/templates/meeting.html
 msgid "Agenda items"
 msgstr "Puntos de la agenda"
+
+#. %(start)s and %(end)s are dates, such as "December 8, 2026".
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"Agenda items for meetings from %(start)s to %(end)s, picked by the rules below from each agenda's"
+" summary. Each links its meeting's page and the city's agenda."
+msgstr ""
+"Puntos de las agendas de las reuniones del %(start)s al %(end)s, escogidos del resumen de cada "
+"agenda con las reglas de abajo. Cada uno enlaza la página de su reunión y la agenda de la ciudad."
 
 #. %(name)s is where the city keeps older documents, such as "city's Archive Center".
 #: site/templates/meeting.html
@@ -2330,6 +2403,16 @@ msgstr ""
 #, python-format
 msgid "An independent site, not affiliated with or endorsed by the City of %(town)s."
 msgstr "Un sitio independiente, sin afiliación con la Ciudad de %(town)s ni su respaldo."
+
+#: site/templates/reporters.html
+msgid ""
+"An item the agenda puts off to a later meeting isn't picked. A meeting whose agenda was revised "
+"after it was posted says so. The items are the agenda summaries' own words, written by AI, and "
+"can be wrong: the city's agenda is the official record."
+msgstr ""
+"No se escoge un punto que la agenda pasa a una reunión posterior. Si la agenda de una reunión se "
+"revisó después de publicarse, se indica. Los puntos son las palabras de los resúmenes de las "
+"agendas, escritos con IA, y pueden tener errores: la agenda de la ciudad es el registro oficial."
 
 #: site/pages/311/methodology/index.html
 msgid ""
@@ -2609,7 +2692,7 @@ msgstr "Calificaciones crediticias"
 #: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
 #: site/pages/meetings/past/index.html site/templates/alerts.html site/templates/board.html
 #: site/templates/category.html site/templates/digest.html site/templates/digest_answer.html
-#: site/templates/meeting.html site/templates/ward.html
+#: site/templates/meeting.html site/templates/reporters.html site/templates/ward.html
 msgid "Breadcrumb"
 msgstr "Ruta de navegación"
 
@@ -3076,6 +3159,10 @@ msgctxt "decision outcome"
 msgid "Continued"
 msgstr "Aplazado"
 
+#: site/templates/reporters.html
+msgid "Continued from an earlier meeting"
+msgstr "Viene de una reunión anterior"
+
 #: site/templates/meeting.html
 msgid "Continued to a later meeting"
 msgstr "Aplazados para una reunión posterior"
@@ -3423,6 +3510,15 @@ msgstr ""
 #: site/pages/data/index.html
 msgid "Each meeting"
 msgstr "Cada reunión"
+
+#: site/templates/reporters.html
+msgid ""
+"Each meeting has a page of its own, at an address that doesn't change, to link. It links the "
+"city's agenda and minutes, and the copies saved here in case the city replaces them."
+msgstr ""
+"Cada reunión tiene su propia página, con una dirección que no cambia, para enlazarla. Esa página "
+"enlaza la agenda y las actas de la ciudad, y las copias guardadas aquí por si la ciudad las "
+"reemplaza."
 
 #: site/templates/digest_email.html
 msgid "Each meeting's page has its agenda, its minutes, and any correction."
@@ -3780,6 +3876,15 @@ msgstr[1] ""
 msgid "Every meeting, oldest first."
 msgstr "Todas las reuniones, de la más antigua a la más reciente."
 
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"Every meeting, with its agenda, minutes, summaries, and decisions, is one file to download on the"
+" <a href=\"%(url)s\">Data page</a>."
+msgstr ""
+"Todas las reuniones, con sus agendas, actas, resúmenes y decisiones, están en un solo archivo "
+"para descargar en la <a href=\"%(url)s\">página de datos</a>."
+
 #: site/pages/about/index.html
 msgid "Every number links to where it came from."
 msgstr "Cada número enlaza a su fuente."
@@ -4038,6 +4143,10 @@ msgid ""
 msgstr ""
 "Para recibir avisos oficiales por correo electrónico o mensaje de texto cuando esta junta "
 "publique una reunión, inscríbase en el servicio <a href=\"%(url)s\">Notify Me</a> de la ciudad."
+
+#: site/pages/meetings/index.html site/templates/reporters.html
+msgid "For reporters"
+msgstr "Para periodistas"
 
 #: site/states/ma/budget.html
 msgid "Free cash"
@@ -4392,6 +4501,10 @@ msgstr "Qué tan rápido responde la ciudad a las solicitudes de servicio, por c
 msgid "How it works"
 msgstr "Cómo funciona"
 
+#: site/templates/reporters.html
+msgid "How items are picked"
+msgstr "Cómo se escogen los puntos"
+
 #: site/pages/311/index.html
 #, python-format
 msgid ""
@@ -4488,6 +4601,10 @@ msgstr "Cómo se calculan estas cifras"
 msgid "How to attend, and the agenda."
 msgstr "Cómo asistir y la agenda."
 
+#: site/templates/reporters.html
+msgid "How to cite and reuse"
+msgstr "Cómo citar y reutilizar"
+
 #: site/templates/board.html
 msgid "How to follow this board"
 msgstr "Cómo seguir a esta junta"
@@ -4535,6 +4652,12 @@ msgid ""
 msgstr ""
 "Si algo es difícil de usar, %(contact)s, e incluya la dirección de la página. Si necesita la "
 "información en otro formato, pídanosla."
+
+#. %(town)s is the town's name.
+#: site/templates/reporters.html
+#, python-format
+msgid "If you cover %(town)s's meetings"
+msgstr "Si usted cubre las reuniones de %(town)s"
 
 #: site/pages/about/index.html
 msgid ""
@@ -4883,6 +5006,10 @@ msgstr "Tenga en cuenta"
 #: site/pages/about/accessibility/index.html
 msgid "Known issue"
 msgstr "Problema conocido"
+
+#: site/templates/reporters.html
+msgid "Large amount"
+msgstr "Cantidad grande"
 
 #: site/pages/about/index.html
 msgid "Last checked"
@@ -5369,7 +5496,7 @@ msgstr ""
 #: site/pages/meetings/decisions/index.html site/pages/meetings/glossary/index.html
 #: site/pages/meetings/index.html site/pages/meetings/past/index.html site/pages/search/index.html
 #: site/templates/board.html site/templates/digest.html site/templates/digest_email.html
-#: site/templates/meeting.html
+#: site/templates/meeting.html site/templates/reporters.html
 msgid "Meetings"
 msgstr "Reuniones"
 
@@ -5830,6 +5957,10 @@ msgstr "Todavía no hay agenda"
 msgid "No agenda posted yet."
 msgstr "Todavía no se ha publicado la agenda."
 
+#: site/templates/reporters.html
+msgid "No agendas have been posted for this week's meetings yet."
+msgstr "Todavía no se han publicado agendas para las reuniones de esta semana."
+
 #. {since} is a time, such as "last week" or "August 2025".
 #: pipeline/build_site.py
 #, python-brace-format
@@ -5982,6 +6113,10 @@ msgstr "Sin voto"
 #: site/pages/streets/index.html
 msgid "None found."
 msgstr "No se encontró nada."
+
+#: site/templates/reporters.html
+msgid "None of this week's agenda items meet these rules."
+msgstr "Ningún punto de las agendas de esta semana cumple estas reglas."
 
 #: site/states/vt/budget.html
 msgid "Nonhomestead education"
@@ -6618,6 +6753,10 @@ msgstr "Tasas del impuesto a la propiedad"
 #: site/states/ma/budget.html
 msgid "Property tax share"
 msgstr "Parte del impuesto a la propiedad"
+
+#: site/templates/reporters.html
+msgid "Public hearing"
+msgstr "Audiencia pública"
 
 #. "This week" in the weekly digest, before the meetings with a public hearing that day; %(day)s is a
 #. weekday.
@@ -8154,12 +8293,12 @@ msgstr "Resumen"
 
 #. the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its
 #. website, such as "publick.org".
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/index.html site/pages/data/index.html site/templates/reporters.html
 #, python-format
 msgid "Summary by %(network)s (%(domain)s), AI-generated from the city's agenda."
 msgstr "Resumen de %(network)s (%(domain)s), hecho con IA a partir de la agenda de la ciudad."
 
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/index.html site/pages/data/index.html site/templates/reporters.html
 #, python-format
 msgid "Summary by %(network)s, AI-generated from the city's agenda."
 msgstr "Resumen de %(network)s, hecho con IA a partir de la agenda de la ciudad."
@@ -8442,6 +8581,16 @@ msgstr ""
 #, python-format
 msgid "The agenda is on the <a href=\"%(url)s\">city's meeting portal</a>."
 msgstr "La agenda está en el <a href=\"%(url)s\">portal de reuniones de la ciudad</a>."
+
+#. %(town)s is the town's name.
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"The agenda items worth a look at %(town)s's public meetings this week, and how to cite and reuse "
+"what this site publishes."
+msgstr ""
+"Los puntos de las agendas que vale la pena mirar en las reuniones públicas de %(town)s esta "
+"semana, y cómo citar y reutilizar lo que publica este sitio."
 
 #: site/templates/meeting.html
 msgid "The agenda puts these off to a later meeting. They aren't taken up at this one."
@@ -9171,7 +9320,7 @@ msgstr ""
 "revisa antes de publicarlos."
 
 #. %(network)s is the network's name, such as "Publick".
-#: site/pages/about/index.html site/pages/data/index.html
+#: site/pages/about/index.html site/pages/data/index.html site/templates/reporters.html
 #, python-format
 msgid ""
 "The summaries, headlines, decision lists, and data that %(network)s compiles are free to reuse, "
@@ -9430,6 +9579,14 @@ msgstr "Esta semana"
 msgid "This week in %(town)s"
 msgstr "Esta semana en %(town)s"
 
+#: site/templates/reporters.html
+msgid "This week's agendas haven't been summarized yet, so nothing is picked from them."
+msgstr "Las agendas de esta semana todavía no se han resumido, así que no se ha escogido nada de ellas."
+
+#: site/templates/reporters.html
+msgid "This week's meetings"
+msgstr "Las reuniones de esta semana"
+
 #: pipeline/states/ma/housing.py
 msgid "Three-family homes"
 msgstr "Casas de tres familias"
@@ -9481,6 +9638,15 @@ msgstr ""
 #, python-format
 msgid "Title changed from \"%(old)s\" to \"%(new)s\"."
 msgstr "El título cambió de “%(old)s” a “%(new)s”."
+
+#: site/templates/reporters.html
+#, python-format
+msgid ""
+"To ask that your outlet's stories be listed with the meetings they cover, email <a "
+"href=\"mailto:%(email)s\">%(email)s</a> with your outlet's name and website."
+msgstr ""
+"Para pedir que las noticias de su medio aparezcan junto a las reuniones que cubren, escriba a <a "
+"href=\"mailto:%(email)s\">%(email)s</a> con el nombre y el sitio web de su medio."
 
 #: site/templates/alerts.html
 #, python-format
@@ -10033,6 +10199,12 @@ msgstr ""
 msgid "What's on the agenda"
 msgstr "Qué incluye la agenda"
 
+#: site/templates/reporters.html
+msgid "What's on this week's agendas that may be worth a story, and how to use what this site publishes."
+msgstr ""
+"Lo que hay en las agendas de esta semana que puede dar para una noticia, y cómo usar lo que "
+"publica este sitio."
+
 #: pipeline/build_site.py
 msgid "What's wrong:"
 msgstr "Qué está mal:"
@@ -10168,6 +10340,10 @@ msgstr "Palabras que aparecen en las agendas, las actas y sus resúmenes, y qué
 #, python-format
 msgid "Works with screen readers, keyboards, and zoom up to 200%%."
 msgstr "Funciona con lectores de pantalla, teclados y zoom de hasta 200%%."
+
+#: site/templates/reporters.html
+msgid "Worth a look this week"
+msgstr "Vale la pena mirar esta semana"
 
 #: site/templates/digest.html
 msgid ""
@@ -10344,6 +10520,10 @@ msgstr "Junta de Ajustes de Zonificación"
 #: pipeline/common_strings.py
 msgid "Zoning Board of Appeals"
 msgstr "Junta de Apelaciones de Zonificación"
+
+#: site/templates/reporters.html
+msgid "Zoning or permit"
+msgstr "Zonificación o permiso"
 
 #. the check the list of elected officials is due, such as "a check after the election of November 2,
 #. 2027".

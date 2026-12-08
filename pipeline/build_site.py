@@ -49,6 +49,7 @@ from pipeline import dnn
 from pipeline import legistar
 from pipeline import meeting_sources
 from pipeline import primegov
+from pipeline import reporters
 from pipeline import search_index as site_search
 from pipeline import search_answers
 from pipeline import factcheck
@@ -1327,6 +1328,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         source = ms if m["decisions_from"] == "minutes" else m["recording_summary"] if m["decisions_from"] else None
         m["decisions_english"] = bool(source and source.get("english"))
         pv_en = english["preview"]
+        # The agenda's English, as the fact check leaves it, which the For reporters page picks items from.
+        m["preview_en"] = pv_en
         m["public_hearing"] = has_public_hearing(pv_en)
         # The hearings held, named on the line under an upcoming meeting's date (site/templates/speak_line.html).
         m["hearing_names"] = hearings.names(pv_en, m["preview"]) if m["public_hearing"] else []
@@ -2060,6 +2063,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
     if "meetings" in config:
         meeting_pages(pages, search_records)
         board_pages(pages)
+        if documents:
+            reporters.page(pages)
     issues = digest_pages(pages) if english and "meetings" in config else []
     if "meetings" in config and common["digest_signup"]:
         digest_answer_pages(pages)
