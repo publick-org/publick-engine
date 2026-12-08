@@ -71,6 +71,9 @@ pipeline/                   Python package
                             The page each decision's quote is on, which the site cites after it ("p. 3", linking the PDF at that page).
                             Each decision's title is held to the document too: one it doesn't support is left off, not its decision.
                             A recording's vote counts are read as a chair says them ("seven in the affirmative, none in the negative")
+  moments.py                A recording's decision's time in the recording, which its summary gives, kept where the transcript has a
+                            paragraph at that time with the decision's quote in it or in the minute after; the site shows it where a
+                            minutes decision shows its page ("at 1:12:30"), linking the recording at that time where the platform can
   evaluate.py               The minutes prompt run against the real model on minutes checked by hand (evals/minutes.json), with the
                             checks, before a prompt change ships: `ANTHROPIC_API_KEY=... python -m pipeline.evaluate`
   evaluate_recordings.py    The recording prompt run the same way on recorded meetings from towns in six states, their

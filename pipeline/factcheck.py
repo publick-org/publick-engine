@@ -1739,7 +1739,9 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     - a recording's misheard street name ("spelling") is shown as the town spells it, in a
       translation too (respelled());
     - each decision shown has its page and the quote found there under "decision_pages" ([page,
-      quote], or [None, None] where the page isn't known), where the check gave them.
+      quote], or [None, None] where the page isn't known), where the check gave them;
+    - a recording's decision shown has its time in the recording under "decision_times" ([seconds, part],
+      or None where it wasn't kept), where the check gave them (pipeline/moments.py).
     Weaker checks (scanned pages, a transcription) hide nothing else: what they can't find may be
     on a page they can't read."""
     if not display or not record or not record.get("fact_check"):
@@ -1814,6 +1816,11 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
         quotes = [(e or {}).get("quote") for e in record.get("decision_evidence") or []]
         out["decision_pages"] = [[page, quotes[j] if page and j < len(quotes) else None]
                                  for j, page in enumerate(on_page) if j + 1 not in gone]
+    # A recording's decision's time in it, [seconds, part] or None where it wasn't kept (pipeline/moments.py), for the
+    # site to link its moment, kept beside the decisions shown.
+    times = fc.get("times")
+    if times and len(times) == len(record.get("decisions") or []) == len(out.get("decisions") or []):
+        out["decision_times"] = [t for j, t in enumerate(times) if j + 1 not in gone]
     for field, entries in hidden.items():
         if isinstance(out[field], list):
             out[field] = [t for j, t in enumerate(out[field]) if j + 1 not in entries]

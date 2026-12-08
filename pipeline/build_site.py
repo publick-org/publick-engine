@@ -59,6 +59,7 @@ from pipeline import listings
 from pipeline import meeting_calendar
 from pipeline import meeting_names
 from pipeline import mentions as mentions_mod
+from pipeline import moments
 from pipeline.meeting_names import words
 from pipeline import i18n
 from pipeline import fetch_addresses
@@ -420,8 +421,10 @@ class Decision(str):
 
     def __new__(cls, text: str, page: int | None = None, quote: str | None = None, outcome: str | None = None,
                 title: str | None = None, main: bool | None = None, topic: str | None = None,
-                corrected: str | None = None):
+                corrected: str | None = None, moment: dict | None = None):
         decision = super().__new__(cls, text)
+        # A recording's decision's moment in it (pipeline/moments.py moment()), or None.
+        decision.moment = moment
         # Where the correction that changed or added it is said (its meeting page's #corrections), or None.
         decision.corrected = corrected
         decision.page, decision.quote, decision.outcome = page, quote, outcome
@@ -586,15 +589,18 @@ def place_taken(items: list, decision) -> int:
     raise ValueError(f"not one of the meeting's decisions: {decision!r}")
 
 
-def decisions_shown(shown: dict, english: dict | None, raw: dict | None) -> list[Decision]:
+def decisions_shown(shown: dict, english: dict | None, raw: dict | None, recording: dict | None = None) -> list[Decision]:
     """A summary's decisions as shown (shown: factcheck.shown()'s), each a Decision with its page and quote;
     its outcome: the summary's own (decision_evidence), as the fact check leaves it, or read from the
     English decision where the summary doesn't give one; and its title, whether it's main, and its topic,
-    where the summary gives them. A title with a number or name its decision doesn't have isn't used."""
+    where the summary gives them. A title with a number or name its decision doesn't have isn't used. A recording's
+    decision has its moment in the recording (recording: the meeting's transcript_doc), where its time was kept."""
     texts = shown["decisions"]
     in_english = i18n.language() == "en" or bool(shown.get("english"))
     labels = decision_labels(shown, raw, len(texts), in_english)
     cited = shown.get("decision_pages") or [[None, None]] * len(texts)
+    times = shown.get("decision_times") if recording and len(shown.get("decision_times") or []) == len(texts) else None
+    at = [moments.moment(recording, t) for t in times] if times else [None] * len(texts)
     outcomes = shown.get("decision_outcomes")
     evidence = (raw or {}).get("decision_evidence") or []
     if outcomes is None and raw and not raw.get("fact_check") and len(evidence) == len(texts):
@@ -611,8 +617,9 @@ def decisions_shown(shown: dict, english: dict | None, raw: dict | None) -> list
     checked_titles = ((raw or {}).get("fact_check") or {}).get("version", 0) >= 9
     return [Decision(text, page, quote, outcome if outcome in factcheck.OUTCOMES else None,
                      title if title and (checked_titles or title_supported(title, text)) else None,
-                     main if isinstance(main, bool) else None, topic if topic in summarize.TOPICS else None)
-            for text, (page, quote), outcome, (title, main, topic) in zip(texts, cited, outcomes, labels)]
+                     main if isinstance(main, bool) else None, topic if topic in summarize.TOPICS else None,
+                     moment=moment)
+            for text, (page, quote), outcome, (title, main, topic), moment in zip(texts, cited, outcomes, labels, at)]
 
 
 # Hosts whose links open a viewer, not the PDF itself, so a link to a page (#page=3) does nothing there.
@@ -895,7 +902,8 @@ LISTING_FIXES = ("doubtful", "start_time")
 SUMMARY_TEXTS = ("headline", "summary")
 SUMMARY_LISTS = ("decisions", "items", "discussion", "decision_titles")
 # Lists kept beside a summary's decisions, one entry each, which follow them when one is taken off or added.
-BESIDE_DECISIONS = ("decision_titles", "decision_main", "decision_topics", "decision_pages", "decision_outcomes")
+BESIDE_DECISIONS = ("decision_titles", "decision_main", "decision_topics", "decision_pages", "decision_outcomes",
+                    "decision_times")
 
 
 def summary_correction(c: dict) -> bool:
@@ -949,7 +957,7 @@ def corrected_decision(d, text: str, corrected: str, title: str | None = None):
     if not isinstance(d, Decision):
         return text
     return Decision(text, d.page, d.quote, d.outcome, d.title if title is None else title, d.main, d.topic,
-                    corrected=corrected)
+                    corrected=corrected, moment=d.moment)
 
 
 def replace_words(record: dict | None, old: str, new: str, corrected: str) -> tuple[dict | None, int]:
@@ -987,7 +995,7 @@ def shown_in_english(shown: dict, english: dict) -> dict:
     titles = titles if isinstance(titles, list) and len(titles) == len(texts) else [None] * len(texts)
     if len(decisions) == len(texts):
         out["decisions"] = [Decision(text, d.page, d.quote, d.outcome, title if isinstance(title, str) else None, d.main,
-                                     d.topic, d.corrected) if isinstance(d, Decision) else text
+                                     d.topic, d.corrected, d.moment) if isinstance(d, Decision) else text
                             for text, d, title in zip(texts, decisions, titles)]
     return out
 
@@ -1305,9 +1313,10 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         ms_en, ms = english["minutes_summary"], m["minutes_summary"]
         # Each decision with the page of the minutes it was found on, where it's known, for the pages to cite,
         # and its outcome, for them to say beside it.
-        for shown, en, raw in ((ms, ms_en, ms_raw), (m["recording_summary"], english["recording_summary"], rs_raw)):
+        for shown, en, raw, doc in ((ms, ms_en, ms_raw, None),
+                                    (m["recording_summary"], english["recording_summary"], rs_raw, m["transcript_doc"])):
             if shown and shown.get("decisions"):
-                shown["decisions"] = decisions_shown(shown, en, raw)
+                shown["decisions"] = decisions_shown(shown, en, raw, doc)
         # Publick's corrections of its summaries, said on its page ([[meetings.corrections]]), before anything is
         # read from them.
         problems += correct_summaries(m, fixes.get(m["id"], []), {"agenda": pv_raw, "minutes": ms_raw, "recording": rs_raw},

@@ -216,7 +216,8 @@ class FakeAnthropic:
         "summary": "The council approved a supplemental appropriation for the Fire Department.",
         "decisions": [{"decision": "Approved a $1.5 million supplemental appropriation for the Fire Department, 10-0",
                        "outcome": "approved",
-                       "quote": "the supplemental appropriation of $1.5 million for the fire department. The motion passes 10 to 0"}],
+                       "quote": "the supplemental appropriation of $1.5 million for the fire department. The motion passes 10 to 0",
+                       "time": "0:42:10"}],
         "discussion": ["Residents asked the council to keep the Flock camera pause in place."],
     }
 
