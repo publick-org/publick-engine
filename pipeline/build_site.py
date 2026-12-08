@@ -39,6 +39,7 @@ from pipeline.documents import open_documents
 from pipeline import absences
 from pipeline import bucket_data
 from pipeline import freshness
+from pipeline import changes
 from pipeline import glossary
 from pipeline import hearings
 from pipeline import common_strings
@@ -2214,6 +2215,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["discussion_parts"] = discussion_parts
     env.globals["decision_topics"] = summarize.TOPICS
     env.globals["agenda_groups"] = agenda_groups
+    env.globals["latest_change"] = changes.latest
     # A recommendation's text without its standard opening, which names the governing body in English.
     env.globals["tidy_recommendation"] = lambda text: tidy_recommendation(text, governing_body)
     env.globals["how_checked"] = factcheck.how_checked

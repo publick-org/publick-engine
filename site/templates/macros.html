@@ -138,6 +138,7 @@
 {# show_day: the day above the time, for a list not grouped by day (the home page's). #}
 {# posted: the home page's "Recently decided", where the decision matters, not when: no weekday or time, and a
    committee's recommendation marked. #}
+{% from "latest_change.html" import agenda_status %}
 {# hearing: the meeting is in the home page's public hearings box, which has its summary line, so here it has none, and
    a flag says it's a hearing. #}
 {% macro meeting_item(m, show_date=false, show_body=true, preview=true, show_day=false, posted=false, hearing=false) -%}
@@ -156,7 +157,7 @@
     {% if show_date and not posted %}{% set __ = meta.append(m.date | date("weekday") ~ ((", " ~ (m.start_time | time)) if m.start_time else "")) %}{% endif %}
     {# The line above is written by AI, which the footer says once for the page; a line not checked says so here. #}
     {% if preview and m.preview_line and unchecked_note(m.preview_checked) %}{% set __ = meta.append(unchecked_note(m.preview_checked)) %}{% endif %}
-    {% if m.minutes_doc %}{% set __ = meta.append(_("Minutes posted")) %}{% elif m.get("decisions_from") == "recording" %}{% set __ = meta.append(_("From the recording")) %}{% elif m.date < today and (m.minutes_gap or {}).get("reason") == "not_posted" %}{% set __ = meta.append(_("Minutes not posted yet")) %}{% elif m.agenda or m.get("documents_url") %}{% set __ = meta.append(_("Agenda posted")) %}{% elif m.date >= today and m.status == "scheduled" %}{% set __ = meta.append(_("No agenda posted yet")) %}{% endif %}
+    {% if m.minutes_doc %}{% set __ = meta.append(_("Minutes posted")) %}{% elif m.get("decisions_from") == "recording" %}{% set __ = meta.append(_("From the recording")) %}{% elif m.date < today and (m.minutes_gap or {}).get("reason") == "not_posted" %}{% set __ = meta.append(_("Minutes not posted yet")) %}{% elif m.agenda or m.get("documents_url") %}{% set __ = meta.append(agenda_status(m)) %}{% elif m.date >= today and m.status == "scheduled" %}{% set __ = meta.append(_("No agenda posted yet")) %}{% endif %}
     {# On the home page's "Recently decided", a committee's recommendations aren't final until the governing body votes. #}
     {% if posted and m.get("decisions") and m.decisions.recommended and not m.decisions.decided %}{% set __ = meta.append(_("Committee recommendation")) %}{% endif %}
     {% if m.remote_url and m.date >= today %}{% set __ = meta.append(_("Online option")) %}{% endif %}
