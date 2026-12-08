@@ -1,15 +1,17 @@
 """Every town's colors on every background the pages use (pipeline/contrast.py, site/color-pairs.toml)."""
 
+import re
 from pathlib import Path
 
 import pytest
 
 from pipeline import contrast
+from pipeline.config import DEFAULT_COLORS
 from pipeline.contrast import Pair, check, check_folders, load_pairs, palette, ratio, stylesheet_colors
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ENGINE = Path(__file__).resolve().parent.parent
-# Falls short on --soft (4.19:1) and passes on white (4.57:1), like the darker reds and oranges towns pick.
+# Falls short on --soft (4.18:1) and passes on white (4.57:1), like the darker reds and oranges towns pick.
 NEAR_ACCENT = "#cc4a32"
 
 
@@ -57,7 +59,17 @@ def test_every_pair_names_known_colors_and_rules_still_in_the_stylesheet():
             assert contrast.HEX.fullmatch(color) or color in base, f"{color} isn't in site.css's :root"
         assert pair.where, f"{pair.text} on {pair.on} names no rule"
         for rule in pair.where:
-            assert rule in selectors, f"{pair.text} on {pair.on}: no rule {rule!r} in site.css"
+            if rule.startswith("site/"):
+                assert (ENGINE / rule).is_file(), f"{pair.text} on {pair.on}: no {rule}"
+            else:
+                assert rule in selectors, f"{pair.text} on {pair.on}: no rule {rule!r} in site.css"
+
+
+def test_stylesheet_defaults_match_the_engine_defaults():
+    """A town without [site.colors] gets site.css's :root; the check reads the engine's defaults for it."""
+    base = stylesheet_colors()
+    for name, value in DEFAULT_COLORS.items():
+        assert base[f"--{name.replace('_', '-')}"] == value
 
 
 def test_every_rule_with_a_town_color_is_in_the_pair_list():
@@ -67,6 +79,26 @@ def test_every_rule_with_a_town_color_is_in_the_pair_list():
     assert ("a", "--primary") in uses and (".notice h3", "--accent") in uses
     missing = sorted(f"{selector} ({color})" for selector, color in uses - listed)
     assert not missing, f"Add a pair for these rules to site/color-pairs.toml: {missing}"
+
+
+def test_a_town_color_with_a_fallback_or_in_a_media_rule_is_seen(tmp_path):
+    css = tmp_path / "site.css"
+    css.write_text(":root { --accent: #581824; }\n/* .old { color: var(--accent); } */\n"
+                   ".a { color: var(--primary, #000); }\n@media (min-width: 40rem) {\n  .b,\n  .c { border: 1px solid var( --accent); }\n}\n")
+    assert contrast.town_color_uses(css) == {(".a", "--primary"), (".b, .c", "--accent")}
+
+
+def test_every_template_with_a_town_color_is_in_the_pair_list():
+    """A template that sets a town's color in its own markup (palette.accent) is listed under a pair with that
+    color, as a rule in site.css is."""
+    listed = {(rule, color) for p in load_pairs() for rule in p.where for color in (p.text, p.on)}
+    missing = []
+    for path in sorted((ENGINE / "site").rglob("*.html")):
+        rel = path.relative_to(ENGINE).as_posix()
+        for name in sorted(set(re.findall(r"palette\.(\w+)", path.read_text(encoding="utf-8")))):
+            if (rel, f"--{name.replace('_', '-')}") not in listed:
+                missing.append(f"{rel} ({name})")
+    assert not missing, f"Add a pair for these to site/color-pairs.toml: {missing}"
 
 
 def test_engine_towns_pass():
@@ -91,7 +123,7 @@ def test_a_light_accent_fails_with_the_pair_and_ratio_named(tmp_path, capsys):
     assert "text needs 4.5:1" in line
     assert ".nav-list a[aria-current]" in line
     assert "gloucester" not in out.split("\n2 towns")[0]
-    assert "2 towns" in out and "in 1 towns" in out
+    assert out.splitlines()[-1].startswith("2 towns,") and "short of contrast in 1 towns." in out
 
 
 def test_accent_on_soft_fails_where_white_passes():
@@ -103,7 +135,7 @@ def test_accent_on_soft_fails_where_white_passes():
     assert check("neartown", colors, [on_white]) == []
     [problem] = check("neartown", colors, [on_soft])
     assert problem.ratio == pytest.approx(4.19, abs=0.01)
-    assert str(problem).startswith("neartown: --accent #cc4a32 on --soft #f3f5f8 is 4.19:1, text needs 4.5:1")
+    assert str(problem).startswith("neartown: --accent #cc4a32 on --soft #f3f5f8 is 4.18:1, text needs 4.5:1")
     # Large text and graphics need only 3:1.
     assert check("neartown", colors, [Pair("--accent", "--soft", "large", ("x",))]) == []
 
@@ -116,6 +148,11 @@ def test_a_bad_config_is_listed_and_the_rest_still_checked(tmp_path, capsys):
     assert count == 2
     assert [p.town for p in problems] and {p.town for p in problems} == {"lighttown-ma"}
     assert len(unread) == 1 and unread[0].startswith("gloucester-ma:")
+
+
+def test_a_folder_without_configs_fails(tmp_path, capsys):
+    assert contrast.main([str(FIXTURES / "town"), str(tmp_path / "nowhere")]) == 1
+    assert "nowhere: no town configs (not checked)" in capsys.readouterr().out
 
 
 def test_unknown_kind_is_refused(tmp_path):
