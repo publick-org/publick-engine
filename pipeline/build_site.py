@@ -1240,17 +1240,31 @@ LISTED_AHEAD_DAYS = 30
 
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
-                  vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None) -> dict:
+                  vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None,
+                  records=None) -> dict:
     """The town's meetings, for its pages. vote_members, for a town that shows roll call votes ([votes] show):
     the members of the body whose meetings these are, by its English name (votes.members_for), the roll calls
     read from its minutes are checked against. glossary_matches, if given, keeps the glossary terms found in
-    each meeting for the town's other languages (glossary_for())."""
+    each meeting for the town's other languages (glossary_for()). records: the summarize.Records the build's
+    languages (Shared) or a summary run share, which reads each summary once; without it, each is read once for this
+    call. Each meeting is given a summary of its own (saved_summary()), since the pages change what they're given."""
+    records = records or summarize.Records(data_dir)
+
+    def saved_summary(doc: dict, kind: str) -> dict | None:
+        """The document's latest saved summary, even one from an older prompt (the next summarize run replaces
+        those) or another model: a copy, as read from its file."""
+        record = summarize.cached(data_dir, doc["sha256"], kind, current=False, records=records)
+        return json.loads(json.dumps(record, ensure_ascii=False)) if record else record
+
+    # What's too long and what's been given up on, read once for every meeting.
+    long_pages, stopped = summarize.too_long_pages(data_dir), summarize.stopped_early(data_dir)
     status_path = data_dir / "meetings" / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else None
 
     # A meeting the city lists in more than one place is shown as one (pipeline/listings.py), at its
     # own address (pipeline/identity.py).
-    store, _moved = listings.read(data_dir, lambda m: _(LISTINGS.get(m.get("source", "calendar"), CALENDAR)), town)
+    store, _moved = listings.read(data_dir, lambda m: _(LISTINGS.get(m.get("source", "calendar"), CALENDAR)), town,
+                                  records)
     meetings = sorted(store.values(), key=lambda m: (m["date"], m.get("start_time") or "", m["body"], m["id"]))
     # A meeting recorded with another that day (recordings.recorded_with()) links that one's page
     # (site/templates/recorded_with.html).
@@ -1281,22 +1295,20 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m["agenda"] = m["agendas"][-1] if m.get("agendas") else None
         # The latest saved summary is shown, even one from an older prompt (the next
         # summarize run replaces those) or another model.
-        m["preview"] = summarize.cached(data_dir, m["agenda"]["sha256"], "agenda", current=False) if m["agenda"] and summary_model else None
+        m["preview"] = saved_summary(m["agenda"], "agenda") if m["agenda"] and summary_model else None
         check_listing(m)
         from_agenda(m)
         place_kind(m, town)
         m.setdefault("minutes", [])
         m["minutes_doc"] = m["minutes"][-1] if m["minutes"] else None
         m["minutes_summary"] = (
-            summarize.cached(data_dir, m["minutes_doc"]["sha256"], "minutes", current=False)
-            if m["minutes_doc"] and summary_model else None
+            saved_summary(m["minutes_doc"], "minutes") if m["minutes_doc"] and summary_model else None
         )
         # The summary of the meeting's recording (pipeline/recordings.py), shown until the minutes' is.
         m.setdefault("recordings", [])
         m["transcript_doc"] = (m.get("transcripts") or [None])[-1]
         m["recording_summary"] = (
-            summarize.cached(data_dir, m["transcript_doc"]["sha256"], "recording", current=False)
-            if m["transcript_doc"] and summary_model else None
+            saved_summary(m["transcript_doc"], "recording") if m["transcript_doc"] and summary_model else None
         )
         # A summary taken down by hand isn't shown anywhere: not on its page, in lists, the feed,
         # the digest, search, or the decisions; the page says it was taken down.
@@ -1318,14 +1330,14 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             if found:
                 m["roll_calls"], m["roll_calls_held"] = found
         m["minutes_too_large"] = bool(m["minutes_doc"]) and (summarize.too_large(m["minutes_doc"])
-                                                             or summarize.too_long(data_dir, m["minutes_doc"]))
+                                                             or summarize.too_long(data_dir, m["minutes_doc"], long_pages))
         m["agenda_too_large"] = bool(m["agenda"]) and (summarize.too_large(m["agenda"])
-                                                       or summarize.too_long(data_dir, m["agenda"]))
+                                                       or summarize.too_long(data_dir, m["agenda"], long_pages))
         # A document whose summary stopped early too many times waits for none (summarize.MAX_TRIES).
         m["minutes_gave_up"] = bool(m["minutes_doc"] and summary_model) and summarize.summary_gave_up(
-            data_dir, m["minutes_doc"], "minutes", summary_model)
+            data_dir, m["minutes_doc"], "minutes", summary_model, stopped)
         m["agenda_gave_up"] = bool(m["agenda"] and summary_model) and summarize.summary_gave_up(
-            data_dir, m["agenda"], "agenda", summary_model)
+            data_dir, m["agenda"], "agenda", summary_model, stopped)
         # Decisions are sorted, hearings found, and glossary terms matched in the English;
         # another language's pages show its translation where there is one. Both as the fact check
         # leaves them (pipeline/factcheck.py): without what isn't in the document, nor vote counts
@@ -1333,7 +1345,7 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         # A scan whose transcription stopped early too many times waits for none either.
         for record, doc in ((m["preview"], m["agenda"]), (m["minutes_summary"], m["minutes_doc"])):
             if record and record.get("needs_transcript") and summarize.gave_up(
-                    data_dir, doc["sha256"], "transcript", summary_model, summarize.TRANSCRIBE["version"]):
+                    data_dir, doc["sha256"], "transcript", summary_model, summarize.TRANSCRIBE["version"], stopped):
                 record["transcript_gave_up"] = True
         # What a correction fixes isn't kept off the site by the fact check: it's shown corrected (correct_summaries()).
         docs = summary_docs(m)
@@ -1855,10 +1867,11 @@ def town_kind(config: dict, data_dir: Path) -> str:
     return json.loads(path.read_text(encoding="utf-8")).get("kind", "city") if path.exists() else "city"
 
 
-def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime) -> dict:
+def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime, records=None) -> dict:
     """A town's texts that a build in this language would show in English, found without building:
     {"config": the config's own text, "data": names from the city's data}. The same steps as
-    build_language() (a test keeps them so), for the run to draft them before the build."""
+    build_language() (a test keeps them so), for the run to draft them before the build. records: the summary run's
+    summarize.Records (load_meetings())."""
     bucket_data.pull(config, data_dir)
     tr = TownStrings(config, lang, translate.drafts(data_dir, lang))
     with i18n.use(lang, town_kind(config, data_dir)):
@@ -1866,7 +1879,7 @@ def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime) ->
         meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"),
                                  glossary.shown(config, lang, tr), config.get("meetings", {}).get("corrections", []),
                                  config.get("summaries", {}).get("withheld", []), config["town"]["name"],
-                                 translation_how=translate.asked_how(config))
+                                 translation_how=translate.asked_how(config), records=records)
         for m in meetings["all"]:
             tr.board(m["body"])
         for b in meetings["boards"]:
@@ -2008,11 +2021,13 @@ class MemoryBytecodeCache(BytecodeCache):
 @dataclasses.dataclass
 class Shared:
     """What a town's languages share in one build, worked out from the English once rather than for each language:
-    the glossary terms found in each meeting (glossary_for()), the templates compiled (page_environment()), and the
-    addresses in each document's text (mentions.find())."""
+    the glossary terms found in each meeting (glossary_for()), the templates compiled (page_environment()), the
+    addresses in each document's text (mentions.find()), and the summaries, each read once (summarize.Records; None:
+    each language's meetings read their own)."""
     glossary_matches: dict = dataclasses.field(default_factory=dict)
     templates: MemoryBytecodeCache = dataclasses.field(default_factory=MemoryBytecodeCache)
     addresses: dict = dataclasses.field(default_factory=dict)
+    records: summarize.Records | None = None
 
 
 def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | None = None,
@@ -2040,7 +2055,7 @@ def build(town: str, out_dir: Path, data_dir: Path = DATA_DIR, now: datetime | N
     built_at = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     langs = languages(config)
     urls, redirects, search_records = {}, {}, []
-    shared = Shared()
+    shared = Shared(records=summarize.Records(data_dir))
     for lang in langs:
         tr = TownStrings(config, lang, translate.drafts(data_dir, lang))
         with i18n.use(lang, town_kind(config, data_dir)):
@@ -2129,7 +2144,7 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   meeting_links=links, officials=officials.officials, wards_url=officials.wards_url,
                   # The address box's file, its ranges' year, and its page, which the street lookup links.
                   addresses=officials.addresses and {"year": officials.addresses["year"], "url": officials.addresses_url, "page": f"{prefix}/officials/"},
-                  streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at),
+                  streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at, shared.records),
                   not_covered=absences.not_covered(config, state), digest_signup=digest.signup(config),
                   # The For reporters page, which the footer links where the town has it.
                   reporters_url=reporters.URL if "meetings" in config and documents and reporters.shown(config) else None,
@@ -2206,7 +2221,8 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
     meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"), terms,
                              config.get("meetings", {}).get("corrections", []),
                              config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members,
-                             translate.asked_how(english_config), (shared or Shared()).glossary_matches)
+                             translate.asked_how(english_config), (shared or Shared()).glossary_matches,
+                             (shared or Shared()).records)
     # A board's name alone in this language, for its pages' titles (the pages show its English name too),
     # unless another board's is the same: then with its English name after it, as elsewhere.
     alone = defaultdict(set)

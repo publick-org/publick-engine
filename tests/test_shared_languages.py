@@ -110,7 +110,9 @@ def differing(a: Path, b: Path) -> list[str]:
 def test_a_site_in_two_languages_is_the_same_whether_they_share_their_work_or_not(data_dir):
     shared = build(data_dir, build_site.Shared)
     real = build_site.Shared
-    unshared = build(data_dir, lambda: real(glossary_matches=Unkept(), templates=UnkeptTemplates(), addresses=Unkept()))
+    # Without the summaries the build would share (records): each language reads its own.
+    unshared = build(data_dir, lambda records=None: real(glossary_matches=Unkept(), templates=UnkeptTemplates(),
+                                                         addresses=Unkept()))
     assert (shared / "es" / "meetings" / "index.html").exists()
     assert differing(shared, unshared) == []
     # A filter given a constant runs in each language (not folded into the template the languages share).
