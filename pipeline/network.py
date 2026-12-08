@@ -358,12 +358,52 @@ COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_AC
 def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None,
              step_timeout: float = STEP_TIMEOUT, sample_checks: bool = False, sources: str = "all",
              collect: bool = False, ready_only: bool = False, force: bool = False) -> dict:
+    """One town's run (the module docstring). Its result, with its seconds from start to end ("seconds"), is the
+    run record (data/run.json) for a run that fetches. What its requests to the models cost is kept with the town's
+    costs, not here (run_costs): the run record is committed, and public."""
+    began, clock = datetime.now(timezone.utc), time.monotonic()
+    # The run's name, from when it started, which each line its steps write to the cost log has (cost_log.RUN_ENV),
+    # and its run record, to find its costs by.
+    run = cost_log.run_name(began)
+    result = None
+    try:
+        result = town_run(root, name, fetch, deploy, reports, step_timeout, sample_checks, sources, collect,
+                          ready_only, force, run, clock)
+    finally:
+        # Kept even when the run stops on an error; not for a collecting run that found no batch to collect.
+        if fetch or (collect and (result is None or result.get("collected", True))):
+            run_costs(root, name, run, began, datetime.now(timezone.utc))
+    return result
+
+
+def run_costs(root: Path, name: str, run: str, began: datetime, ended: datetime, client=None) -> dict | None:
+    """Keep what a town's run cost with its costs (cost_log.save_run): in the private store with its keys (or a
+    stand-in client), else in the town's data/costs/, out of git. A store that can't be read or written is reported,
+    without amounts, and the run goes on."""
+    data = root / TOWNS / name / "data"
+    if not data.is_dir():
+        return None
+    try:
+        if client is None and not cost_log.private_configured():
+            store = cost_log.LocalStore(data)
+        else:
+            store = cost_log.BucketStore(client or cost_log.private_client(quick=True), os.environ.get("PRIVATE_BUCKET", ""),
+                                         cost_log.town_prefix(town_config(root, name), slug(root, name)), data)
+        return cost_log.save_run(store, run, began, ended)
+    except Exception as e:  # the store's, or its client's (a key that names no endpoint): never the run's end
+        print(f"::warning::{name}: the run's costs weren't kept ({e if isinstance(e, cost_log.StoreError) else type(e).__name__}).")
+        return None
+
+
+def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
+             sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
+             clock: float) -> dict:
     town_dir = root / TOWNS / name
-    env = town_env(root, name)
+    env = {**town_env(root, name), cost_log.RUN_ENV: run}
     town = env["TOWN"]
     python = sys.executable
     site = town_dir / "_site"
-    result = {"town": town, "folder": name, "started_at": now(), "finished_at": None,
+    result = {"town": town, "folder": name, "run": run, "started_at": now(), "finished_at": None,
               "engine": engine_version(root), "fetched": fetch, "steps": [], "update": None, "stale": False,
               "sources": None, "failing": [], "deployed": False}
     steps = result["steps"]
@@ -372,7 +412,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         batch_file = town_dir / "data" / SUMMARY_BATCH
         if not batch_file.exists():
             # No batch waiting: the town's site is as its run left it.
-            result.update(ok=True, finished_at=now(), collected=False)
+            result.update(ok=True, finished_at=now(), collected=False, seconds=round(time.monotonic() - clock, 1))
             return result
         sent = batch_id(batch_file)
         steps.append(step("Collect summaries", [python, "-m", "pipeline.summarize", "--town", town],
@@ -382,7 +422,8 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # of those it made): the town is built again all the same.
         if ready_only and batch_file.exists() and batch_id(batch_file) == sent:
             # Still running: collected later, and the site stays as its run published it.
-            result.update(ok=steps[-1]["ok"], finished_at=now(), collected=False)
+            result.update(ok=steps[-1]["ok"], finished_at=now(), collected=False,
+                          seconds=round(time.monotonic() - clock, 1))
             return result
         result["collected"] = True
         # The summaries collected can change what the week's digest leads with: its subject is asked about again
@@ -439,6 +480,8 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()
+    # The run's seconds from start to end: its steps' and the time between them.
+    result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
         record = town_dir / "data" / RUN_RECORD
         previous = json.loads(record.read_text()) if record.exists() else {}
@@ -490,6 +533,8 @@ def republished(path: Path, result: dict) -> None:
     record["deployed"] = True
     record["ok"] = all(s["ok"] for s in record["steps"])
     record["published_at"] = result["finished_at"]
+    # The fetching run's seconds stay its own; the publishing run's are its own record's.
+    record["published_seconds"] = result.get("seconds")
     record["published_engine"] = result["engine"]
     # A correction fixed and published since is no longer listed.
     if "corrections" in result:

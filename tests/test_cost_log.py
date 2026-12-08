@@ -395,7 +395,7 @@ def private(monkeypatch):
     bucket = FakePrivateBucket()
     for key in cost_log.PRIVATE_KEYS:
         monkeypatch.setenv(key, "private-test")
-    monkeypatch.setattr(cost_log, "private_client", lambda: bucket)
+    monkeypatch.setattr(cost_log, "private_client", lambda **kw: bucket)
     return bucket
 
 
