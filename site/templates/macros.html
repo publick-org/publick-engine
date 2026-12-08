@@ -139,7 +139,10 @@
 {# posted: the home page's "Recently decided", where the decision matters, not when: no weekday or time, and a
    committee's recommendation marked. #}
 {% from "latest_change.html" import agenda_status %}
-{% macro meeting_item(m, show_date=false, show_body=true, preview=true, show_day=false, posted=false) -%}
+{# hearing: the meeting is in the home page's public hearings box, which has its summary line, so here it has none, and
+   a flag says it's a hearing. #}
+{% macro meeting_item(m, show_date=false, show_body=true, preview=true, show_day=false, posted=false, hearing=false) -%}
+{%- set preview = preview and not hearing -%}
 <li class="meeting-item">
   <span class="meeting-when">
     {%- if show_day %}<span class="meeting-day"><time datetime="{{ m.date }}">{{ m.date | date("short") }}</time></span>{% endif -%}
@@ -160,6 +163,7 @@
     {% if m.remote_url and m.date >= today %}{% set __ = meta.append(_("Online option")) %}{% endif %}
     {% if m.special %}{% set __ = meta.append(_("Special meeting")) %}{% endif %}
     {% set flags = meeting_flags(m) %}
+    {% if hearing %}{% set flags %}<span class="flag">{{ pgettext("meeting", "Public hearing") }}</span>{% if flags %} · {{ flags }}{% endif %}{% endset %}{% endif %}
     {% if meta or flags %}<span class="meeting-meta">{% if flags %}{{ flags }}{% if meta %} · {% endif %}{% endif %}{{ meta | join(" · ") }}</span>{% endif %}
   </div>
 </li>
@@ -212,18 +216,20 @@
 {#- The site's search (site/pages/search/) as one line, like the digest's signup: on the home page under what was
     decided, and on the meetings page. form_id tells their fields apart; documents, whether the town's agendas and
     minutes are collected, for the note to say what it searches. -#}
-{% macro search_form(form_id, site_name, documents) -%}
+{# label, for a form under another search (the home page's street lookup): its own words; note=false leaves out the
+   line under it that says what it searches. #}
+{% macro search_form(form_id, site_name, documents, label=none, note=true) -%}
 {# Named by its label, so a page with another search (the home page's street lookup) tells the two apart. #}
 <form class="line-form site-search" role="search" action="/search/" method="get" aria-labelledby="{{ form_id }}-label">
   <div class="line-row">
     {# Translators: %(site)s is the site's name, such as "Gloucester Publick". #}
-    <label id="{{ form_id }}-label" for="{{ form_id }}">{{ _("Search %(site)s", site=site_name) }}</label>
+    <label id="{{ form_id }}-label" for="{{ form_id }}">{{ label or _("Search %(site)s", site=site_name) }}</label>
     <div class="search-row">
-      <input id="{{ form_id }}" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="{{ _('A street, project, topic, or official') }}" aria-describedby="{{ form_id }}-note">
+      <input id="{{ form_id }}" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="{{ _('A street, project, topic, or official') }}"{% if note %} aria-describedby="{{ form_id }}-note"{% endif %}>
       <button class="button" type="submit">{{ _("Search") }}</button>
     </div>
   </div>
-  <p class="small" id="{{ form_id }}-note">{% if documents %}{{ _("Searches the whole site: what was decided at meetings, their agendas and minutes, and every other page.") }}{% else %}{{ _("Searches the whole site: its meetings and every other page.") }}{% endif %}</p>
+  {% if note %}<p class="small" id="{{ form_id }}-note">{% if documents %}{{ _("Searches the whole site: what was decided at meetings, their agendas and minutes, and every other page.") }}{% else %}{{ _("Searches the whole site: its meetings and every other page.") }}{% endif %}</p>{% endif %}
 </form>
 {%- endmacro %}
 

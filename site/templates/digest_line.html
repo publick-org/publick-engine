@@ -1,7 +1,7 @@
 {# The weekly digest's signup where readers are, as one line: a label, the email field, and the button, with a short
-   note under them. On the home page twice (under the lede, and in "Stay up to date"), at the end of each meeting's
-   page, and in the footer of the other pages (base.html's footer_signup block, which a page with its own form
-   empties); form_id ("home-signup", "home-signup-end", "meeting-signup", "footer-signup") tells their fields apart.
+   note under them. On the home page under the lede, at the end of each meeting's page, and in the footer of the
+   other pages (base.html's footer_signup block, which a page with its own form empties); form_id ("home-signup",
+   "meeting-signup", "footer-signup") tells their fields apart.
    It posts where digest_form.html does, with the same field for bots, and needs no JavaScript. Nothing for a town
    without a signup ([digest] signup, pipeline/digest.py). The digest is in English for now, so another language's
    pages say so, and link its issues in English (hreflang, which keeps localize_links from pointing them at pages

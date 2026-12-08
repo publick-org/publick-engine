@@ -3797,11 +3797,11 @@ msgstr ""
 msgid "Email me about"
 msgstr ""
 
-#: site/pages/index.html
+#: site/templates/home_follow.html
 msgid "Email me when my street is on an agenda"
 msgstr ""
 
-#: site/pages/index.html
+#: site/templates/home_follow.html
 msgid "Email or text alerts from the city"
 msgstr "Avisos de la ciudad por correo electrónico o mensaje de texto"
 
@@ -4014,6 +4014,10 @@ msgstr "Buscar mi precinto con mi ubicación"
 msgid "Find my ward using my location"
 msgstr "Buscar mi distrito con mi ubicación"
 
+#: site/templates/home_find.html
+msgid "Find what affects you"
+msgstr "Encuentre lo que le afecta"
+
 #: site/pages/officials/index.html
 msgid "Find your district"
 msgstr "Busque su distrito"
@@ -4106,7 +4110,7 @@ msgstr ""
 "Los costos fijos incluyen el seguro médico de empleados y jubilados, las pensiones y otros "
 "seguros. Los beneficios de los empleados escolares se cuentan ahí, no en educación."
 
-#: site/pages/index.html
+#: site/templates/home_follow.html
 msgid "Follow City Hall updates by RSS"
 msgstr "Siga las novedades de la Alcaldía por RSS"
 
@@ -5184,7 +5188,7 @@ msgstr "Solicitudes abiertas desde hace más tiempo en el Precinto %(ward)s"
 msgid "Longest-open requests in Ward %(ward)s"
 msgstr "Solicitudes abiertas desde hace más tiempo en el Distrito %(ward)s"
 
-#: site/pages/index.html site/pages/officials/index.html site/pages/streets/index.html
+#: site/pages/officials/index.html site/pages/streets/index.html site/templates/home_find.html
 msgid "Look up"
 msgstr "Buscar"
 
@@ -5531,7 +5535,7 @@ msgstr ""
 "Las reuniones de antes de que este sitio empezara a registrarlas están en el <a "
 "href=\"%(url)s\">%(name)s</a>."
 
-#: site/pages/index.html
+#: site/templates/home_follow.html
 msgid "Meetings calendar for your calendar app"
 msgstr "Calendario de reuniones para su aplicación de calendario"
 
@@ -6378,6 +6382,10 @@ msgstr "Abierta desde el <time datetime=\"%(iso)s\">%(when)s</time>"
 msgid "Opened in the past %(days)s days"
 msgstr "Abiertas en los últimos %(days)s días"
 
+#: site/templates/home_find.html
+msgid "Or search the whole site"
+msgstr "O busque en todo el sitio"
+
 #. the name, for screen readers, of the choice between two orders of a meeting's decisions.
 #: site/templates/macros.html
 msgid "Order of the votes"
@@ -6399,6 +6407,10 @@ msgstr "Otros puntos"
 #: pipeline/states/ma/housing.py
 msgid "Other residential"
 msgstr "Otras residenciales"
+
+#: site/templates/home_follow.html
+msgid "Other ways to follow"
+msgstr "Otras formas de seguir las novedades"
 
 #: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 msgid "Other years"
@@ -6790,6 +6802,11 @@ msgstr "Parte del impuesto a la propiedad"
 msgid "Public hearing"
 msgstr "Audiencia pública"
 
+#: site/templates/macros.html
+msgctxt "meeting"
+msgid "Public hearing"
+msgstr "Audiencia pública"
+
 #. "This week" in the weekly digest, before the meetings with a public hearing that day; %(day)s is a
 #. weekday.
 #: site/templates/digest_email.html
@@ -6799,11 +6816,11 @@ msgid_plural "Public hearings %(day)s:"
 msgstr[0] ""
 msgstr[1] ""
 
-#: site/pages/index.html
-msgid "Public hearing: residents can speak"
-msgid_plural "Public hearings: residents can speak"
-msgstr[0] "Audiencia pública: los residentes pueden hablar"
-msgstr[1] "Audiencias públicas: los residentes pueden hablar"
+#: site/templates/home_hearings.html
+msgid "Public hearing: you can speak"
+msgid_plural "Public hearings: you can speak"
+msgstr[0] "Audiencia pública: usted puede hablar"
+msgstr[1] "Audiencias públicas: usted puede hablar"
 
 #: site/templates/meeting.html
 msgid "Public hearings"
@@ -7337,6 +7354,16 @@ msgstr "Ver como lista"
 msgid "See as a table"
 msgstr "Ver como tabla"
 
+#: site/templates/home_find.html
+msgid "See every agenda your street has been on, and get an email when it comes up again."
+msgstr ""
+"Vea cada agenda en la que ha aparecido su calle y reciba un correo electrónico cuando vuelva a "
+"aparecer."
+
+#: site/templates/home_find.html
+msgid "See every agenda your street has been on."
+msgstr "Vea cada agenda en la que ha aparecido su calle."
+
 #: site/pages/officials/index.html
 msgid "See it on the map"
 msgstr "Véalo en el mapa"
@@ -7344,6 +7371,12 @@ msgstr "Véalo en el mapa"
 #: site/templates/held.html
 msgid "See its decision"
 msgstr "Ver su decisión"
+
+#. %(sources)s is what the street lookup has, such as "building permits and 311 requests".
+#: site/templates/home_find.html
+#, python-format
+msgid "See the %(sources)s on your street."
+msgstr "Vea lo que hay en su calle: %(sources)s."
 
 #: pipeline/common_strings.py
 msgid "Select Board"
@@ -8216,10 +8249,6 @@ msgstr "Estado"
 msgid "Statuses"
 msgstr "Estados"
 
-#: site/pages/index.html
-msgid "Stay up to date"
-msgstr "Manténgase al día"
-
 #: site/pages/311/index.html
 msgid "Still being collected"
 msgstr "Aún se están recopilando los datos"
@@ -8246,7 +8275,7 @@ msgstr "Calle"
 msgid "Street Light"
 msgstr "Luz de la calle"
 
-#: site/pages/index.html site/pages/streets/index.html
+#: site/pages/streets/index.html site/templates/home_find.html
 msgid "Street or address"
 msgstr ""
 
@@ -10000,6 +10029,10 @@ msgstr "Vea o participe en línea: <a href=\"%(url)s\">únase por Zoom</a>."
 msgid "Watch the recording"
 msgstr "Ver la grabación"
 
+#: site/templates/home_follow.html
+msgid "Ways to follow"
+msgstr "Formas de seguir las novedades"
+
 #: site/pages/about/index.html
 msgid "We count visits so we know which pages are useful. That's all."
 msgstr "Contamos las visitas para saber qué páginas son útiles. Nada más."
@@ -10039,8 +10072,8 @@ msgstr ""
 msgid "Week of {when}"
 msgstr ""
 
-#: pipeline/build_site.py site/pages/index.html site/templates/digest.html
-#: site/templates/digest_answer.html site/templates/digest_index.html
+#: pipeline/build_site.py site/templates/digest.html site/templates/digest_answer.html
+#: site/templates/digest_index.html site/templates/home_follow.html
 msgid "Weekly digest"
 msgstr "Resumen semanal"
 
@@ -10209,10 +10242,6 @@ msgstr "Lo que viene en la Alcaldía, lo que se decidió y cómo le va a la ciud
 #: site/pages/streets/index.html
 msgid "What's happening on your street"
 msgstr "Qué pasa en su calle"
-
-#: site/pages/index.html
-msgid "What's happening on your street?"
-msgstr "¿Qué pasa en su calle?"
 
 #: site/templates/alerts.html
 msgid "What's kept, and for how long"
@@ -10528,7 +10557,7 @@ msgstr ""
 "Su ubicación no está en ninguno de los distritos de {town}. Puede buscar su distrito en el mapa o"
 " en la lista de abajo."
 
-#: site/pages/streets/index.html site/templates/alerts.html
+#: site/pages/streets/index.html site/templates/alerts.html site/templates/home_find.html
 msgid "Your street"
 msgstr "Su calle"
 

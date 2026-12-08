@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import calendar_behind_note, day_group, meeting_item, search_form, unchecked_note %}
+{% from "macros.html" import calendar_behind_note, meeting_item %}
 {# The title search results show: what the site has, and where, which the page's heading ("This week in ...") doesn't say.
    It names the town's governing body, as searches for its agendas do ("south kingstown town council agenda"). #}
 {% block title %}{% if config.meetings is defined %}
@@ -24,7 +24,7 @@
 <p class="lede">{{ _("How the city is doing, from public data.") }} {{ _("Updated every morning.") }}</p>
 {% endif %}
 
-{# ---- The weekly digest's signup, as one line under the lede, and again in "Stay up to date" (digest_line.html) ---- #}
+{# ---- The weekly digest's signup, as one line under the lede (digest_line.html) ---- #}
 {% with form_id="home-signup" %}{% include "digest_line.html" %}{% endwith %}
 
 {% if config.meetings is defined %}
@@ -33,18 +33,10 @@
   <h2 id="coming-up">{{ _("Coming up") }}</h2>
   <a href="/meetings/">{{ _("All meetings") }}</a>
 </div>
-{# Only a hearing that's still on: a cancelled or postponed one has no "How to take part" for residents to use. #}
-{% set hearings = meetings.upcoming | selectattr("public_hearing") | selectattr("status", "equalto", "scheduled") | list %}
-{% if hearings %}
-<div class="notice">
-  <h3>{% trans count=hearings | length %}Public hearing: residents can speak{% pluralize %}Public hearings: residents can speak{% endtrans %}</h3>
-  <ul class="plain-list">
-    {% for m in hearings[:5] %}
-    <li><a href="{{ m.url }}">{{ m.body }}</a><span class="item-detail"><time datetime="{{ m.date }}">{{ m.date | date }}</time>{% if m.start_time %}, {{ m.start_time | time }}{% endif %}</span>{% if m.preview_line %}<span class="item-detail">{{ m.preview_line }}</span>{% if unchecked_note(m.preview_checked) %}<span class="meeting-meta">{{ unchecked_note(m.preview_checked) }}</span>{% endif %}{% endif %}</li>
-    {% endfor %}
-  </ul>
-</div>
-{% endif %}
+{# The public hearings box; its meetings' rows below have a flag in place of their summary line. #}
+{% set hearings = (meetings.upcoming | selectattr("public_hearing") | selectattr("status", "equalto", "scheduled") | list)[:5] %}
+{% set in_box = hearings | map(attribute="url") | list %}
+{% include "home_hearings.html" %}
 {% if meetings.calendar_behind %}{{ calendar_behind_note(meetings.calendar_behind, meeting_links) }}{% endif %}
 {% set home = meetings.home %}
 {% if home.count %}
@@ -52,14 +44,14 @@
 {# In full: the main boards' meetings and those with something to read now; the rest one line each, a tap away. #}
 {% if home.full %}
 <ul class="meeting-list">
-  {% for m in home.full %}{{ meeting_item(m, show_day=true) }}{% endfor %}
+  {% for m in home.full %}{{ meeting_item(m, show_day=true, hearing=m.url in in_box) }}{% endfor %}
 </ul>
 {% endif %}
 {% if home.more %}
 {% if home.hidden %}<details class="expand more-meetings">
 <summary>{% trans count=home.more | length %}Show {{ count }} more meeting this week{% pluralize %}Show {{ count }} more meetings this week{% endtrans %}</summary>{% endif %}
 <ul class="meeting-list compact">
-  {% for m in home.more %}{{ meeting_item(m, preview=false, show_day=true) }}{% endfor %}
+  {% for m in home.more %}{{ meeting_item(m, preview=false, show_day=true, hearing=m.url in in_box) }}{% endfor %}
 </ul>
 {% if home.hidden %}</details>{% endif %}
 {% endif %}
@@ -83,23 +75,10 @@
   {% for m in meetings.decided[:3] %}{{ meeting_item(m, show_date=true, posted=true) }}{% endfor %}
 </ul>
 {% endif %}
-{# The site's search, where a reader looking back at what was decided is. #}
-{{ search_form("home-search", site.name, meeting_links.documents) }}
 {% endif %}
 
-{# ---- The street lookup, after the week's news: one line, like the signup ---- #}
-{% if street_sources %}
-<div class="section-head">
-  <h2 id="your-street">{{ _("What's happening on your street?") }}</h2>
-</div>
-{# The section's heading names the field, and the search, apart from the site's search above. #}
-<form class="line-form" role="search" action="/streets/" method="get" aria-labelledby="your-street">
-  <div class="search-row">
-    <input id="home-street" name="q" type="search" autocomplete="off" spellcheck="false" aria-labelledby="your-street" placeholder="{{ _('Street or address') }}">
-    <button class="button button-primary" type="submit">{{ _("Look up") }}</button>
-  </div>
-</form>
-{% endif %}
+{# ---- The street lookup and the site's search, after the week's news ---- #}
+{% include "home_find.html" %}
 
 {# ---- Numbers ---- #}
 {% if headline %}
@@ -122,19 +101,6 @@
 </ul>
 {% endif %}
 
-{# ---- Ways to keep up: the weekly digest (in English for now, pipeline/digest.py), the feed, the city's own alerts ---- #}
-{% if config.meetings is defined %}
-{% set keep_up %}
-  {% if lang == "en" and not digest_signup %}<li><a href="/digest/">{{ _("Weekly digest") }}</a></li>{% endif %}
-  {% if alerts and lang == "en" %}<li><a href="/streets/">{{ _("Email me when my street is on an agenda") }}</a></li>{% endif %}
-  {% if meeting_links.documents %}<li><a href="{{ feed_url }}">{{ _("Follow City Hall updates by RSS") }}</a></li>{% endif %}
-  <li><a href="{{ calendar_url }}">{{ _("Meetings calendar for your calendar app") }}</a></li>
-  {% if meeting_links.notify %}<li><a href="{{ meeting_links.notify }}">{{ _("Email or text alerts from the city") }}</a></li>{% endif %}
-{% endset %}
-{% if keep_up | trim or digest_signup %}
-<h2 id="keep-up">{{ _("Stay up to date") }}</h2>
-{% with form_id="home-signup-end" %}{% include "digest_line.html" %}{% endwith %}
-{% if keep_up | trim %}<ul class="link-row">{{ keep_up }}</ul>{% endif %}
-{% endif %}
-{% endif %}
+{# ---- Ways to keep up, besides the signup at the top ---- #}
+{% include "home_follow.html" %}
 {% endblock %}

@@ -1619,3 +1619,110 @@ def test_about_page_for_a_calendar_without_an_archive_center(tmp_path, monkeypat
     about = (tmp_path / "site" / "about" / "index.html").read_text()
     assert "<strong>Meetings:</strong> the city's" in about
     assert "Archive Center" not in about
+
+
+def test_a_public_hearing_is_said_once_on_the_home_page(tmp_path):
+    """The hearings box has each hearing's short date and summary line; the hearing's row under "Coming up" has a
+    "Public hearing" flag in place of that line, so no meeting's text is on the home page twice (Worcester's and
+    Gloucester's, 2026-12-07)."""
+    import shutil
+    from conftest import BUILT_AT, DATA_DIR
+    data = tmp_path / "data"
+    shutil.copytree(DATA_DIR, data)
+    for path in (data / "summaries").glob("*.json"):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") == "agenda":
+            rec["items"] = [*rec.get("items", []), "Public hearing on the Harbor Plan"]
+            path.write_text(json.dumps(rec))
+    build_site.build("gloucester", tmp_path / "site", data_dir=data, now=BUILT_AT)
+    home = (tmp_path / "site" / "index.html").read_text()
+    box = home[home.index('class="notice"'):]
+    box = box[:box.index("</div>")]
+    assert re.search(r"<h3>Public hearings?: you can speak</h3>", box)
+    hearings = re.findall(r'<li><a href="([^"]+)">.*?</li>', box, re.S)
+    assert hearings
+    times = re.findall(r'<span class="item-detail">(<time[^>]*>[^<]*</time>[^<]*)</span>', box)
+    assert len(times) == len(hearings)
+    for when in times:
+        assert re.fullmatch(r'<time datetime="[\d-]+">[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}</time>( · \d{1,2}:\d\d [AP]M)?', when)
+    # (The fixture's meetings share their summaries, so each hearing's row is found by its link.)
+    week = home[home.index('id="coming-up"'):home.index('id="find"')]
+    rows = re.findall(r'<li class="meeting-item">.*?</li>', week, re.S)
+    flagged = [r for r in rows if '<span class="flag">Public hearing</span>' in r]
+    assert flagged
+    lines = dict(re.findall(r'<li><a href="([^"]+)">.*?</time>[^<]*</span><span class="item-detail">([^<]+)</span>', box, re.S))
+    assert lines
+    for row in flagged:
+        url = re.search(r'href="([^"]+)"', row).group(1)
+        assert url in hearings
+        assert 'class="meeting-preview"' not in row
+        # The box's line for this hearing isn't in its row: the row's summary line is the only place it could be.
+        assert url not in lines or lines[url] not in row
+    for row in rows:
+        if re.search(r'href="([^"]+)"', row).group(1) not in hearings:
+            assert "Public hearing</span>" not in row
+
+
+def test_the_street_lookup_and_the_search_are_one_section(site_dir):
+    """"Find what affects you", after the week's news: the street lookup, saying that it emails where its alerts are on,
+    then the site's search under "Or search the whole site", without its note. "Other ways to follow" has links, not a
+    second signup."""
+    home = (site_dir / "index.html").read_text()
+    section = home[home.index('<h2 id="find">Find what affects you</h2>'):home.index('id="numbers"')]
+    assert section.index('id="home-street"') < section.index('id="home-search"')
+    assert ("See every agenda your street has been on, and get an email when it comes up again."
+            in section)
+    assert '<label id="home-search-label" for="home-search">Or search the whole site</label>' in section
+    assert 'id="home-search-note"' not in section and 'aria-describedby="home-search-note"' not in section
+    assert home.count('class="line-form site-search"') == 1 and home.count('id="home-street"') == 1
+    follow = home[home.index('<h2 id="keep-up">Other ways to follow</h2>'):home.index("<footer")]
+    assert "<form" not in follow and 'class="link-row"' in follow
+
+
+@pytest.mark.parametrize("lang, alerts, documents, sources, line", [
+    ("en", True, True, "agenda items and 311 requests",
+     "See every agenda your street has been on, and get an email when it comes up again."),
+    # The alerts' follow form is on the English pages only.
+    ("es", True, True, "puntos de la agenda y solicitudes al 311", "Vea cada agenda en la que ha aparecido su calle."),
+    ("en", False, True, "agenda items", "See every agenda your street has been on."),
+    # Without agendas, the lookup says what it has.
+    ("en", False, False, "building permits and 311 requests", "See the building permits and 311 requests on your street."),
+    ("es", False, False, "solicitudes al 311", "Vea lo que hay en su calle: solicitudes al 311."),
+])
+def test_the_street_lookup_says_what_it_does_for_the_town(lang, alerts, documents, sources, line):
+    """The street lookup's line promises an email only where its alerts work for the town and the page's language,
+    and agendas only where they're searched."""
+    html_text = render_home_find(lang, street_sources=sources, alerts={"provider": "x"} if alerts else None,
+                                 meeting_links={"documents": documents})
+    assert f'<p class="small" id="home-street-note">{html.escape(line, quote=False)}</p>' in html_text
+    assert ("email" in html_text or "correo" in html_text) == (alerts and lang == "en" and documents)
+
+
+@pytest.mark.parametrize("lang, heading, label", [("en", "Find what affects you", "Search Gloucester Publick"),
+                                                  ("es", "Encuentre lo que le afecta", "Buscar en Gloucester Publick")])
+def test_a_town_without_a_street_lookup_has_the_search_alone(lang, heading, label):
+    """A town with no street lookup (no street_sources) has the site's search alone under the same heading, with its
+    own label and the note on what it searches."""
+    html_text = render_home_find(lang, street_sources="", alerts=None, meeting_links={"documents": True})
+    assert f'<h2 id="find">{heading}</h2>' in html_text
+    assert 'id="home-street"' not in html_text
+    assert f'<label id="home-search-label" for="home-search">{label}</label>' in html_text
+    assert 'id="home-search-note"' in html_text
+    # Nor anything for a town without meetings or a street lookup.
+    assert render_home_find(lang, street_sources="", alerts=None, meeting_links={"documents": False},
+                            config={}).strip() == ""
+
+
+def render_home_find(lang: str, config: dict | None = None, **context) -> str:
+    """The home page's "Find what affects you" (site/templates/home_find.html) on its own."""
+    from jinja2 import Environment, FileSystemLoader
+
+    from pipeline import i18n
+    env = Environment(loader=FileSystemLoader(str(build_site.SITE_DIR / "templates")), autoescape=True,
+                      trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.i18n"])
+    env.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True, pgettext=i18n.pgettext)
+    env.policies["ext.i18n.trimmed"] = True
+    with i18n.use(lang):
+        return env.get_template("home_find.html").render(
+            config={"meetings": {}} if config is None else config, site={"name": "Gloucester Publick"}, lang=lang,
+            **context)
