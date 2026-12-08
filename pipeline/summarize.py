@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import base64
 import functools
+import hashlib
 import io
 import json
 import math
@@ -429,6 +430,16 @@ TOO_LONG = "summary-too-long.json"
 # run with more room, while one that overshoots is paid for anyway.
 ESTIMATE = {"input_fixed": 1500, "input_per_page": 3000,
             "output": {"agenda": (2500, 0), "minutes": (2000, 1200), "recording": (3000, 300)}}
+# A PDF sent as its pages' text (text_and_images()): the prompt, and a token for this many characters of the text, with
+# its pages sent as images at ESTIMATE's page. From the eval sets' documents sent so (December 2026): a fixed 3,300
+# tokens or so (an agenda's prompt more), and 3.0 characters a token in minutes, 2.4 in agendas. Erring high, as
+# ESTIMATE does: a document with more figures than these takes more tokens, and one estimated under the long-prompt
+# price's threshold (long_prompt_tokens) that's over it costs several times its estimate. A page sent as an image is
+# estimated at the most a page took (3,700 tokens): those pages are a scan's, a drawing's, a redline's. A kind with no
+# figures here is estimated as a whole PDF. The cost log keeps the characters each request sent (sent_as()), to fit
+# these again from real runs.
+TEXT_ESTIMATE = {"input_fixed": {"agenda": 4000, "minutes": 3500}, "chars_per_token": {"agenda": 2.2, "minutes": 2.6},
+                 "image_page": 3700}
 # A transcript is counted in pages of this many characters (about 3,000 tokens of English, ESTIMATE's page).
 TEXT_PAGE_CHARS = 12000
 # The API takes requests up to 32 MB, and base64 makes a PDF a third larger.
@@ -950,12 +961,34 @@ def document_blocks(kind: str, content: bytes) -> list[dict]:
             *([{"type": "document", "source": pdf_source(images)}] if images else [])]
 
 
+# What text_and_images() gives each PDF, by its hash: its text's length, its pages, and how many as text (None for one
+# sent whole). Kept for the PDFs a run estimates and sends (a batch's are many), so a PDF read for its estimate isn't
+# read again for its cost log entry. Emptied when full.
+SENT_SIZES: dict[str, tuple[int, int, int] | None] = {}
+SENT_SIZES_MAX = 4096
+
+
+def sent_sizes(content: bytes) -> tuple[int, int, int] | None:
+    """A PDF's (text's length, pages, pages as text) as its request sends it (text_and_images()); None if sent whole."""
+    key = hashlib.sha256(content).hexdigest()
+    if key not in SENT_SIZES:
+        if len(SENT_SIZES) >= SENT_SIZES_MAX:
+            SENT_SIZES.clear()
+        found = text_and_images(bytes(content))
+        SENT_SIZES[key] = (len(found[0]), found[2], found[3]) if found else None
+    return SENT_SIZES[key]
+
+
 def sent_as(kind: str, content: bytes) -> dict | None:
-    """How a PDF's summary request sends it, for the cost log: its pages, and how many as text. None for a transcript."""
+    """How a PDF's summary request sends it, for the cost log: its pages, how many as text, and the text's characters.
+    None for a transcript."""
     if KINDS[kind].get("text"):
         return None
-    found = text_and_images(bytes(content))
-    return {"pages": found[2], "text_pages": found[3]} if found else {"pages": page_count(content), "text_pages": 0}
+    sizes = sent_sizes(content)
+    if not sizes:
+        return {"pages": page_count(content), "text_pages": 0}
+    chars, count, as_text = sizes
+    return {"pages": count, "text_pages": as_text, "text_chars": chars}
 
 
 def pages_of(pdf: pdftext.Pdf, numbers: list[int]) -> bytes:
@@ -1126,13 +1159,21 @@ def summarized_documents(data_dir: Path, records: Records | None = None) -> list
     return sorted(out, key=lambda t: t[1]["date"], reverse=True)
 
 
-def estimated_cost(kind: str, pages: int, settings: dict) -> float:
+def estimated_cost(kind: str, pages: int, settings: dict, content: bytes | None = None) -> float:
     """What summarizing a document of this kind and length is likely to cost (ESTIMATE), at most what
-    its max_tokens allow."""
+    its max_tokens allow. Given its content, a PDF sent as its pages' text is estimated from what's sent
+    (TEXT_ESTIMATE): its text, and its pages sent as images."""
     fixed, per_page = ESTIMATE["output"][kind]
     output = min(fixed + per_page * pages, KINDS[kind]["max_tokens"])
-    return cost({"input_tokens": ESTIMATE["input_fixed"] + ESTIMATE["input_per_page"] * pages,
-                 "output_tokens": output}, settings)
+    sizes = (sent_sizes(content) if content is not None and kind in TEXT_ESTIMATE["chars_per_token"]
+             and not KINDS[kind].get("text") else None)
+    if sizes:
+        chars, count, as_text = sizes
+        input_tokens = (TEXT_ESTIMATE["input_fixed"][kind] + math.ceil(chars / TEXT_ESTIMATE["chars_per_token"][kind])
+                        + TEXT_ESTIMATE["image_page"] * (count - as_text))
+    else:
+        input_tokens = ESTIMATE["input_fixed"] + ESTIMATE["input_per_page"] * pages
+    return cost({"input_tokens": input_tokens, "output_tokens": output}, settings)
 
 
 # What cached input costs, as a share of the input price: written to the cache (5 minutes), and read from it.
@@ -1800,7 +1841,7 @@ class SummaryRun:
         # Sent only if what it's likely to cost fits what's left of this run's limits; otherwise it waits
         # for a run with more room, and smaller documents after it may still go.
         in_batch = self.batching and self.queued_bytes + len(pdf) <= BATCH_MAX_BYTES
-        estimate = estimated_cost(kind, pages or 1, self.settings) * (BATCH_PRICE if in_batch else 1)
+        estimate = estimated_cost(kind, pages or 1, self.settings, pdf) * (BATCH_PRICE if in_batch else 1)
         if estimate > self.room(older):
             self.too_costly.append(f"{kind} {doc['id']}")
             return True

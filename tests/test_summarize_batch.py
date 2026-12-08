@@ -70,7 +70,7 @@ def test_a_daily_run_sends_its_summaries_as_one_batch_and_saves_them_when_collec
 
 
 def test_the_batch_is_counted_against_the_runs_budget_at_half_the_estimate(tmp_path, monkeypatch):
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST)
     config = with_minutes(tmp_path)
     # Room for five at half price, where two would fit one at a time.
     client = FakeAnthropic()
@@ -271,11 +271,11 @@ def test_how_a_batch_sent_each_document_is_logged_as_it_was_sent(tmp_path, monke
     client = FakeAnthropic()
     first(config, client, tmp_path)
     (entry,) = json.loads((tmp_path / summarize.BATCH_FILE).read_text())["documents"]
-    assert entry["sent"] == {"pages": 3, "text_pages": 3}
+    assert entry["sent"]["pages"] == 3 and entry["sent"]["text_pages"] == 3
     monkeypatch.setattr(summarize, "sent_as", lambda kind, content: {"pages": 3, "text_pages": 0})
     collect(config, client, tmp_path)
     (logged_entry,) = [e for e in logged(tmp_path) if e["kind"] == "summary"]
-    assert logged_entry["sent"] == {"pages": 3, "text_pages": 3}
+    assert logged_entry["sent"] == entry["sent"]
 
 
 def test_a_long_document_is_estimated_at_half_price_in_the_batch(tmp_path):
@@ -312,7 +312,7 @@ def test_a_summary_the_batch_returns_that_cant_be_read_is_paid_for_and_sent_agai
 def test_collecting_sends_alone_only_what_the_batch_didnt_make(tmp_path, monkeypatch):
     """The documents that didn't fit in the first part's budget wait for the next run's batch, even when the
     batch cost less than its estimate and left room: sent now, they'd cost twice as much."""
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST * 2)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
     config = with_minutes(tmp_path)
     client = FakeAnthropic(batch_results={1: "errored"})
     # Room for five at the (high) estimate's half price.

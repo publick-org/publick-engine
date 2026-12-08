@@ -168,3 +168,13 @@ def serve(site_dir):
 def server_url(site_dir):
     with serve(site_dir) as url:
         yield url
+
+
+@pytest.fixture(autouse=True)
+def pdfs_read_anew():
+    """Each test reads its PDFs anew: what a run keeps of the PDFs it sends (pipeline/summarize.py's text_and_images()
+    and SENT_SIZES) isn't carried from one test into the next, which may change how they're read."""
+    yield
+    from pipeline import summarize
+    summarize.text_and_images.cache_clear()
+    summarize.SENT_SIZES.clear()

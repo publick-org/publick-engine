@@ -154,7 +154,13 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
     where its main text starts (after a label in another font), and where each word starts. A line with two pieces far
     apart (a letterhead's left and right columns) is two lines. Each call gives lines of its own, which the caller
     may change; a Pdf's are read from the file once (raising, each time, what reading them raised)."""
-    pdf = read(pdf)
+    pdf = plumbed(read(pdf))
+    return [dict(row) for row in pdf._lines]
+
+
+def plumbed(pdf: Pdf) -> Pdf:
+    """The Pdf with pdfplumber's reading of it (its lines and each page's marks) made, once; raises, each time, what
+    making it raised."""
     if pdf._lines is None:
         try:
             pdf._lines, pdf._marks = _lines(pdf.data)
@@ -162,7 +168,7 @@ def lines(pdf: bytes | Pdf) -> list[dict]:
             pdf._lines = e
     if isinstance(pdf._lines, Exception):
         raise pdf._lines
-    return [dict(row) for row in pdf._lines]
+    return pdf
 
 
 def page_marks(pdf: bytes | Pdf) -> list[dict]:
@@ -170,8 +176,7 @@ def page_marks(pdf: bytes | Pdf) -> list[dict]:
     of the page images cover; "pictures", the share images that aren't decoration cover (page_images()); "drawn",
     whether it's a drawing of many vector shapes (DRAWN_SHAPES); "struck", how many of its characters a line crosses
     through the middle (struck_through(); not counted on a drawing, which goes as its image anyway)."""
-    pdf = read(pdf)
-    lines(pdf)
+    pdf = plumbed(read(pdf))
     return [dict(m) for m in pdf._marks]
 
 
