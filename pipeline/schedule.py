@@ -34,13 +34,22 @@ def parse_dates(page: str) -> list[tuple[str, str]]:
     return out
 
 
-def meetings(page: str, settings: dict, today: str, ahead: str) -> list[dict]:
-    """The page's upcoming meetings, from today to `ahead`, as records for pipeline.fetch_meetings.
-    Each is the one board in `body`, or the board `names` finds in the words after its date."""
-    found = {}
+def board_dates(page: str, settings: dict) -> list[tuple[str, str]]:
+    """(date, board) for every date on the page that is a board's meeting, past and upcoming: the one board in
+    `body`, or the board `names` finds in the words after the date."""
+    found = []
     for day, words in parse_dates(page):
         body = settings.get("body") or find_board(words, [], settings.get("names", {}))
-        if body and max(today, settings.get("since", today)) <= day <= ahead:
+        if body:
+            found.append((day, body))
+    return found
+
+
+def meetings(page: str, settings: dict, today: str, ahead: str) -> list[dict]:
+    """The page's upcoming meetings, from today to `ahead`, as records for pipeline.fetch_meetings."""
+    found = {}
+    for day, body in board_dates(page, settings):
+        if max(today, settings.get("since", today)) <= day <= ahead:
             key = f"{SOURCE}-{re.sub(r'[^a-z0-9]+', '-', body.lower()).strip('-')}-{day}"
             found[key] = {
                 "id": key, "source": SOURCE, "source_url": settings["url"], "source_name": settings["source_name"],

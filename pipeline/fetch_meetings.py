@@ -480,7 +480,10 @@ class Calendar:
     files them under (an Agenda Center's category: agendacenter.body_for), kept in the run's status
     (FILED_BY_TITLE) so a wrong filing is seen in the status, not only on the site. videos(client, today), if
     given, reads only the recordings its listings of the last VIDEO_DAYS days link, in one request, by listing
-    id (video_links()), for the recordings run, which comes between the daily runs."""
+    id (video_links()), for the recordings run, which comes between the daily runs. on_page, if set by
+    events(), is how many entries the source lists, past ones too, where events() keeps only those in a window
+    ahead (a year's schedule of dates): a calendar is taken as broken when that count drops to none, not when
+    the window ahead is empty because the source's last listed date has passed."""
     name: str
     events: Callable[..., list[dict]]
     owns: Callable[[dict], bool]
@@ -492,6 +495,7 @@ class Calendar:
     filed_by_title: list[str] | None = None
     past_wants: Callable[..., bool] | None = None
     videos: Callable[..., dict[str, dict]] | None = None
+    on_page: int | None = None
 
 
 # How many listings of each kind the run's status names, after the count of them all: a calendar's filed under
@@ -974,14 +978,24 @@ def ical_calendar(config: dict) -> Calendar:
 
 def schedule_calendar(config: dict) -> Calendar:
     """A page listing a board's meeting dates for the year ([schedule_meetings]): its upcoming
-    dates, to days_ahead (default 60) days out, one request."""
+    dates, to days_ahead (default 60) days out, one request. Every date the page lists for a board, past ones
+    too, is its on_page: a schedule whose last date has passed, the next one not yet posted, lists none ahead
+    without having broken. A page whose newest date is more than days_ahead past has gone a whole window
+    without listing a meeting in it, so it's taken as no longer kept up: an error, every run until it lists
+    newer dates."""
     settings = config["schedule_meetings"]
 
     def events(client, today, store):
-        ahead = (today + timedelta(days=settings.get("days_ahead", 60))).isoformat()
-        return schedule.meetings(client.get(settings["url"]).text, settings, today.isoformat(), ahead)
+        page = client.get(settings["url"]).text
+        window = settings.get("days_ahead", 60)
+        dates = {day for day, _ in schedule.board_dates(page, settings)}
+        calendar.on_page = len(dates)
+        if dates and max(dates) < (today - timedelta(days=window)).isoformat():
+            raise ValueError(f"the page's newest date, {max(dates)}, is more than {window} days past")
+        return schedule.meetings(page, settings, today.isoformat(), (today + timedelta(days=window)).isoformat())
 
-    return Calendar(f"{settings['source_name']} schedule", events, lambda m: m.get("source") == schedule.SOURCE)
+    calendar = Calendar(f"{settings['source_name']} schedule", events, lambda m: m.get("source") == schedule.SOURCE)
+    return calendar
 
 
 def recording_calendar(config: dict, data_dir: Path) -> Calendar:
@@ -1082,13 +1096,17 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             failed.append(calendar.name)
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a
-        # changed layout), not emptied: it counts as failed, every run until it lists meetings again.
-        before = (checked.get(calendar.name) or {}).get("listed", 0)
-        if not events and before:
+        # changed layout), not emptied: it counts as failed, every run until it lists meetings again. One that
+        # keeps only the entries ahead of today counts what its page lists (Calendar.on_page).
+        last = checked.get(calendar.name) or {}
+        before = last.get("on_page", last.get("listed", 0))
+        if not (len(events) if calendar.on_page is None else calendar.on_page) and before:
             errors.append(f"{calendar.name}: lists no meetings, after {before} last time")
             failed.append(calendar.name)
             continue
         checked[calendar.name] = {"updated_at": stamp, "listed": len(events)}
+        if calendar.on_page is not None:
+            checked[calendar.name]["on_page"] = calendar.on_page
         if calendar.unmatched:
             checked[calendar.name]["unmatched"] = sorted(set(calendar.unmatched))
         if calendar.filed_by_title is not None:
