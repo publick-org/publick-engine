@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{# One item number across the town's meetings (pipeline/threads.py): every meeting whose agenda or minutes give the
+   number, oldest first, each with its decisions on the item, or else the agenda's line for it. A decision or item is
+   shown as its meeting page shows it, in English where it isn't translated. thread: threads.threads()'s. #}
+{% set t = thread %}
+{# Translators: the title of a page following one item across meetings; %(number)s is the item's number as the city writes it, such as "PH2026-015". #}
+{% block title %}{% trans number=t.number %}Item {{ number }}{% endtrans %}{% endblock %}
+{# Translators: the page's title in search results: %(number)s is an item's number, such as "PH2026-015", %(town)s the town and %(state)s its state's abbreviation, such as "MA". #}
+{% block head_title %}{% trans number=t.number, town=town.name, state=town.state_abbr %}{{ town }}, {{ state }} item {{ number }} at each meeting{% endtrans %}{% endblock %}
+{# Translators: %(number)s is an item's number, such as "PH2026-015", and %(count)s how many meetings took it up. #}
+{% block description %}{% trans number=t.number, count=t.rows | length %}Each of the {{ count }} meetings whose agenda or minutes give item {{ number }}, oldest first, and what each did.{% endtrans %}{% endblock %}
+{% block content %}
+<nav aria-label="{{ _("Breadcrumb") }}" class="breadcrumb">
+  <ol><li><a href="/meetings/">{{ _("Meetings") }}</a></li></ol>
+</nav>
+<h1>{% trans number=t.number %}Item {{ number }}{% endtrans %}</h1>
+<p class="lede">{{ _("The meetings whose agenda or minutes give this number, oldest first.") }}</p>
+<ul class="meeting-list">
+  {% for r in t.rows %}
+  {% set m = r.meeting %}
+  <li class="meeting-item">
+    <span class="meeting-when"><time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span>
+    <div class="meeting-main">
+      <a class="meeting-link" href="{{ m.url }}">{{ m.body }}</a>
+      {% for e in r.lines %}
+      <p class="meeting-preview meeting-preview-full"{% if e.english %} lang="en"{% endif %}>{% if e.kind == "item" %}{{ _("On the agenda:") }} {% endif %}{{ e.text }}</p>
+      {% endfor %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}
