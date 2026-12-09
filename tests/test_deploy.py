@@ -665,7 +665,8 @@ def test_prune_of_a_bucket_of_both_layouts_keeps_each_build_s_files(bucket, tmp_
 
 
 class FakeClient:
-    def __init__(self, endpoint_url=None, region_name=None, config=None, **keys):
+    def __init__(self, service="s3", endpoint_url=None, region_name=None, config=None, **keys):
+        self.service = service
         self.kwargs = {"endpoint_url": endpoint_url, "region_name": region_name, **keys}
         self.config = config
         self.meta = type("Meta", (), {"endpoint_url": endpoint_url or f"https://s3.{region_name}.amazonaws.com"})()
@@ -676,7 +677,8 @@ def clients(monkeypatch):
     import boto3
 
     made = []
-    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: made.append(FakeClient(**kwargs)) or made[-1])
+    monkeypatch.setattr(boto3, "client",
+                        lambda service, **kwargs: made.append(FakeClient(service=service, **kwargs)) or made[-1])
     for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN", "SITES_REGION",
                 "SITES_CREDENTIALS"):
         monkeypatch.delenv(key, raising=False)
@@ -846,3 +848,115 @@ def test_a_site_s_prune_with_no_more_builds_than_it_keeps_reads_no_manifest(buck
     result = deploy.prune_site(bucket, "b", "t.publick.org", keep=3, now=NOW + timedelta(days=10))
     assert result["builds_deleted"] == 0 and reads == []
     assert deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=NOW + timedelta(days=10))["builds_deleted"] == 1
+
+
+class FakeQueue:
+    """SQS's send_message_batch: turns down the messages whose site is in refuse, that many times each."""
+
+    def __init__(self, refuse=None):
+        self.sent, self.requests, self.refuse = [], [], dict(refuse or {})
+
+    def send_message_batch(self, QueueUrl, Entries):
+        assert QueueUrl == "https://sqs.us-east-2.amazonaws.com/1/sites-current" and len(Entries) <= 10
+        self.requests.append(len(Entries))
+        failed = []
+        for entry in Entries:
+            key = json.loads(entry["MessageBody"])["Records"][0]["s3"]["object"]["key"]
+            if self.refuse.get(key, 0) > 0:
+                self.refuse[key] -= 1
+                failed.append({"Id": entry["Id"], "SenderFault": False, "Code": "InternalError"})
+            else:
+                self.sent.append(key)
+        return {"Successful": [], "Failed": failed}
+
+
+QUEUE_URL = "https://sqs.us-east-2.amazonaws.com/1/sites-current"
+
+
+def test_a_site_s_notice_is_the_bucket_s_own_for_its_current_json():
+    # The shape worker/edge/edge.test.js gives changedSites() ("the engine's queue command's notice").
+    assert json.loads(deploy.store_notice("b", "t.publick.org")) == {"Records": [{
+        "eventSource": "aws:s3", "s3": {"bucket": {"name": "b"}, "object": {"key": "sites/t.publick.org/current.json"}}}]}
+
+
+def test_queue_sends_every_site_in_the_bucket_ten_a_request(bucket, tmp_path):
+    domains = [f"t{i:02}.publick.org" for i in range(23)]
+    for domain in domains:
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue()
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert queue.sent == [f"sites/{d}/current.json" for d in domains]
+    assert queue.requests == [10, 10, 3]
+    assert result == {"queue": QUEUE_URL, "sites": 23, "queued": 23, "failed": []}
+    puts = len(bucket.puts)
+    assert deploy.queue_sites(bucket, "b", FakeQueue(), QUEUE_URL, dry_run=True)["domains"] == domains
+    assert len(bucket.puts) == puts
+
+
+def test_queue_sends_a_turned_down_site_once_more_and_names_those_still_turned_down(bucket, tmp_path):
+    for domain in ("a.publick.org", "b.publick.org", "c.publick.org"):
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue({"sites/a.publick.org/current.json": 1, "sites/c.publick.org/current.json": 2})
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert sorted(queue.sent) == ["sites/a.publick.org/current.json", "sites/b.publick.org/current.json"]
+    assert queue.requests == [3, 2]
+    assert (result["queued"], result["failed"]) == (2, ["c.publick.org"])
+    # Named sites alone, and none named is none.
+    assert deploy.queue_sites(bucket, "b", FakeQueue(), QUEUE_URL, [])["sites"] == 0
+
+
+def test_queue_stops_at_a_request_that_fails_and_names_every_site_not_sent(bucket, tmp_path):
+    domains = [f"t{i:02}.publick.org" for i in range(25)]
+    for domain in domains:
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue()
+    send = queue.send_message_batch
+
+    def denied_after_one(**kwargs):
+        if queue.requests:
+            raise OSError("AccessDenied")
+        return send(**kwargs)
+
+    queue.send_message_batch = denied_after_one
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert (result["queued"], result["failed"], result["error"]) == (10, domains[10:], "AccessDenied")
+
+
+def test_main_queues_a_named_town_s_site_alone_and_every_site_otherwise(bucket, tmp_path, monkeypatch, capsys):
+    domain = deploy.load_config("gloucester")["site"]["domain"]
+    for d in (domain, "o.publick.org"):
+        deploy.publish(bucket, "b", make_site(tmp_path / d, {}), d, now=NOW)
+    queue = FakeQueue()
+    monkeypatch.setattr(deploy, "make_client", lambda service="s3": bucket if service == "s3" else queue)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.delenv("SITES_QUEUE_URL", raising=False)
+    monkeypatch.setattr("sys.argv", ["deploy", "queue", "--town", "gloucester"])
+    with pytest.raises(SystemExit, match="SITES_QUEUE_URL"):
+        deploy.main()
+    monkeypatch.setenv("SITES_QUEUE_URL", QUEUE_URL)
+    assert deploy.main() == 0
+    assert queue.sent == [f"sites/{domain}/current.json"]
+    # TOWN alone, as a network's jobs set it, doesn't narrow it.
+    monkeypatch.setattr(deploy, "DEFAULT_TOWN", "gloucester")
+    monkeypatch.setattr("sys.argv", ["deploy", "queue"])
+    assert deploy.main() == 0
+    assert sorted(queue.sent[1:]) == sorted([f"sites/{domain}/current.json", "sites/o.publick.org/current.json"])
+    queue.refuse = {"sites/o.publick.org/current.json": 2}
+    assert deploy.main() == 1
+    assert "::error::1 sites weren't queued, e.g. o.publick.org" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["deploy", "queue", "--domain", "O.publick.org"])
+    with pytest.raises(SystemExit, match="lowercase"):
+        deploy.main()
+
+
+def test_the_queue_s_client_is_amazon_s_in_the_bucket_s_region(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    deploy.make_client("sqs")
+    assert clients[-1].service == "sqs"
+    assert clients[-1].kwargs == {"endpoint_url": None, "region_name": "us-east-2"}
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.delenv("SITES_CREDENTIALS")
+    with pytest.raises(SystemExit, match="sqs is Amazon's"):
+        deploy.make_client("sqs")

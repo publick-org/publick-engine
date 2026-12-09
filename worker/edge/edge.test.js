@@ -384,6 +384,13 @@ test("the notices name the sites whose current.json changed, and nothing else", 
   assert.deepEqual([...sites].map(([host, ids]) => [host, [...ids]]), [["a.publick.org", ["1"]]]);
 });
 
+test("the engine's queue command's notice names its site (pipeline/deploy.py, store_notice)", () => {
+  const body = JSON.stringify({ Records: [{ eventSource: "aws:s3",
+    s3: { bucket: { name: "b" }, object: { key: "sites/t.publick.org/current.json" } } }] });
+  const sites = changedSites([{ messageId: "1", body }]);
+  assert.deepEqual([...sites].map(([host, ids]) => [host, [...ids]]), [["t.publick.org", ["1"]]]);
+});
+
 test("the updater writes each site as the bucket has it now, in as few writes as hold them", async () => {
   const objects = {};
   for (let i = 0; i < MAX_KEYS + 3; i++) {

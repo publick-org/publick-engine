@@ -36,6 +36,7 @@ manifest's prefix, so a site can change layout with any publish.
     python -m pipeline.deploy rollback [--town gloucester] [--build BUILD] [--domain ...]
     python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ... | --town ... [--slack 5]]
     python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
+    python -m pipeline.deploy queue    [--dry-run] [--domain ... | --town ...]
 
 check fetches the live homepage through the Worker until it is the index.html of
 the built site, byte for byte, for up to --wait seconds (CHECK_SECONDS): a Worker
@@ -54,6 +55,16 @@ site alone, reading only its own keys: its old manifests and its own unused
 blobs. The shared blobs are left to a prune of the whole bucket, since another
 site may use them; it prunes each site in turn, and the shared blobs only if
 it could read every site.
+
+queue sends each site in the bucket (or the one named) to the queue of the edge's
+store (SITES_QUEUE_URL, Amazon SQS), as the bucket's own notice of its
+current.json being written: the store's updater (worker/edge/updater.mjs) then
+reads that current.json and writes the site's live build to the store, as after a
+publish. It fills the store for sites published before the bucket's notices went
+to the queue, and puts right one the updater gave up on. It writes nothing to the
+bucket, and the updater reads each site as it is when its turn comes, so it is
+safe beside publishes. It takes the bucket's settings below, and Amazon's
+credentials (not an S3-compatible store's endpoint).
 
 The bucket comes from the SITES_BUCKET environment variable. An S3-compatible
 store (R2) is named by its endpoint, SITES_ENDPOINT, and takes its own keys,
@@ -78,7 +89,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from pathlib import Path
 
 from pipeline.config import DEFAULT_TOWN, TOWN_DIR, load_config
@@ -476,10 +487,51 @@ def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool =
     return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc), history)[0]
 
 
-def make_client():
+# SQS's most messages in one request.
+QUEUE_BATCH = 10
+
+
+def store_notice(bucket: str, domain: str) -> str:
+    """A site's turn at the edge store's updater: the bucket's notice of its current.json written, which the
+    updater reads only for the site it names (worker/edge/updater.mjs, changedSites())."""
+    key = quote(site_key(domain, "current.json"), safe="/")
+    return json.dumps({"Records": [{"eventSource": "aws:s3", "s3": {"bucket": {"name": bucket}, "object": {"key": key}}}]})
+
+
+def queue_sites(client, bucket: str, queue, queue_url: str, domains: list[str] | None = None,
+                dry_run: bool = False) -> dict:
+    """Sends each site (every one in the bucket, unless domains are named) to the edge store's queue, a message
+    a site, QUEUE_BATCH a request; a message SQS turns down is sent once more. The sites it couldn't send are
+    in "failed"; a request that fails outright (credentials, the network) stops it, with the rest failed and the
+    error in "error"."""
+    domains = sorted(set(domains)) if domains is not None else site_domains(client, bucket)
+    result = {"queue": queue_url, "sites": len(domains), "queued": 0, "failed": []}
+    if dry_run:
+        return {**result, "domains": domains}
+    for i in range(0, len(domains), QUEUE_BATCH):
+        entries = {str(n): domain for n, domain in enumerate(domains[i:i + QUEUE_BATCH])}
+        for _ in range(2):
+            try:
+                response = queue.send_message_batch(QueueUrl=queue_url, Entries=[
+                    {"Id": n, "MessageBody": store_notice(bucket, domain)} for n, domain in entries.items()])
+            except Exception as e:
+                result["error"] = str(e)
+                result["failed"] += sorted(entries.values()) + domains[i + QUEUE_BATCH:]
+                return result
+            failed = {f["Id"] for f in response.get("Failed", [])}
+            result["queued"] += len(entries) - len(failed)
+            entries = {n: domain for n, domain in entries.items() if n in failed}
+            if not entries:
+                break
+        result["failed"] += sorted(entries.values())
+    return result
+
+
+def make_client(service: str = "s3"):
     """The sites bucket's client: an S3-compatible store's (SITES_ENDPOINT) with its keys, or Amazon S3's in
     SITES_REGION, with the keys or, with SITES_CREDENTIALS=default, the job's own AWS credentials (boto3's). Says
-    on stderr which bucket, endpoint and credentials it uses."""
+    on stderr which bucket, endpoint and credentials it uses. With service="sqs", the edge store's queue's
+    client in the same region, with the same credentials."""
     bucket = os.environ.get("SITES_BUCKET")
     if not bucket:
         raise SystemExit("Set SITES_BUCKET to deploy.")
@@ -493,6 +545,8 @@ def make_client():
         raise SystemExit(f"SITES_CREDENTIALS is {credentials!r}: it may only be \"default\".")
     if keys and credentials:
         raise SystemExit("Set the SITES_* keys or SITES_CREDENTIALS=default, not both.")
+    if endpoint and service != "s3":
+        raise SystemExit(f"SITES_ENDPOINT names an S3-compatible store: {service} is Amazon's, named by SITES_REGION.")
     if endpoint and not keys:
         raise SystemExit("SITES_ENDPOINT names an S3-compatible store: set SITES_ACCESS_KEY_ID and "
                          "SITES_SECRET_ACCESS_KEY for it.")
@@ -513,7 +567,9 @@ def make_client():
     # A bucket that doesn't answer fails a request within minutes, not after boto3's five tries of a minute each
     # to connect and a minute to read.
     config = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3, "mode": "standard"})
-    client = boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", config=config, **options)
+    client = boto3.client(service, endpoint_url=endpoint, region_name=region or "auto", config=config, **options)
+    if service != "s3":
+        return client
     print(f"Sites bucket {bucket} at {client.meta.endpoint_url}, with "
           f"{'its keys' if keys else 'the job’s own AWS credentials'}", file=sys.stderr)
     return client
@@ -527,23 +583,23 @@ def layout_from_env() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["publish", "rollback", "prune", "check"])
-    parser.add_argument("--town", help="the town (default: TOWN, except for prune, which prunes the town's site "
-                                       "alone only when it's named)")
+    parser.add_argument("command", choices=["publish", "rollback", "prune", "check", "queue"])
+    parser.add_argument("--town", help="the town (default: TOWN, except for prune and queue, which take the town's "
+                                       "site alone only when it's named)")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
     parser.add_argument("--site", type=Path, default=TOWN_DIR / "_site", help="the built site (publish)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
     parser.add_argument("--keep", type=int, default=10, help="builds kept per site (prune)")
     parser.add_argument("--slack", type=int, default=0,
                         help="builds beyond --keep a site may have before it's pruned (prune of one site)")
-    parser.add_argument("--dry-run", action="store_true", help="report what prune would delete")
+    parser.add_argument("--dry-run", action="store_true", help="report what prune would delete, or the sites queue would send")
     parser.add_argument("--wait", type=float, default=CHECK_SECONDS,
                         help="seconds check waits for the new build to be served")
     args = parser.parse_args()
     for name in ("domain", "town"):
         if getattr(args, name) is not None and not getattr(args, name).strip():
             raise SystemExit(f"--{name} is empty.")
-    # prune's town is the one named, never TOWN's: a prune of the whole bucket stays one where TOWN is set.
+    # prune's and queue's town is the one named, never TOWN's: one of the whole bucket stays so where TOWN is set.
     named_town = args.town
     if args.town is None:
         args.town = DEFAULT_TOWN
@@ -557,7 +613,24 @@ def main() -> int:
                   f"{result.get('served') or 'nothing'}, status {result.get('status')})")
         return 0 if result["ok"] else 1
     layout = layout_from_env() if args.command == "publish" else None
+    queue_url = os.environ.get("SITES_QUEUE_URL") if args.command == "queue" else None
+    if args.command == "queue" and not queue_url:
+        raise SystemExit("Set SITES_QUEUE_URL to the edge store's queue (the sites module's current_queue_url).")
     client, bucket = make_client(), os.environ["SITES_BUCKET"]
+    if args.command == "queue":
+        # A town's site alone when it's named, as for prune; else every site in the bucket.
+        domain = args.domain or (load_config(named_town)["site"]["domain"] if named_town else None)
+        if domain and domain != domain.lower():
+            # The store's keys are lowercase hostnames, as the viewer reads them; the updater passes over another.
+            raise SystemExit(f"--domain {domain!r}: a site's address is lowercase.")
+        result = queue_sites(client, bucket, make_client("sqs"), queue_url, [domain] if domain else None,
+                             args.dry_run)
+        print(json.dumps(result, indent=2))
+        if result["failed"]:
+            print(f"::error::{len(result['failed'])} sites weren't queued, e.g. {', '.join(result['failed'][:5])}"
+                  + (f": {result['error']}" if result.get("error") else ""))
+            return 1
+        return 0
     if args.command == "prune":
         if args.keep < 1:
             raise SystemExit("--keep must be at least 1.")
