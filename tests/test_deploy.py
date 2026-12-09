@@ -807,7 +807,7 @@ def test_a_failed_upload_stops_the_uploads_not_yet_started(bucket, tmp_path, mon
     bucket.put_object = put_object
     with pytest.raises(OSError):
         deploy.publish(bucket, "b", site, "t.publick.org", now=NOW, layout="site")
-    assert len(tried) < 5 and not any(k.endswith("current.json") for k in bucket.objects)
+    assert len(tried) == 1 and not any(k.endswith("current.json") for k in bucket.objects)
 
 
 def test_a_site_s_prune_with_slack_waits_for_that_many_more_builds(bucket, tmp_path):

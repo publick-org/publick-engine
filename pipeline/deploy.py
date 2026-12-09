@@ -74,6 +74,7 @@ import mimetypes
 import os
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -271,17 +272,26 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
         if entry["blob"] not in known:
             paths.setdefault(entry["blob"], files[rel])
 
+    # After a failed upload, the uploads not yet started never start: the error is raised once those under way end,
+    # not after every other file has been tried against a bucket that's failing. A thread can pick up the next upload
+    # before the error reaches this thread, so each one checks first.
+    failed = threading.Event()
+
     def upload(item) -> None:
+        if failed.is_set():
+            return
         blob, path = item
-        client.put_object(Bucket=bucket, Key=f"{prefix}{blob}", Body=path.read_bytes(),
-                          ContentType="application/octet-stream")
+        try:
+            client.put_object(Bucket=bucket, Key=f"{prefix}{blob}", Body=path.read_bytes(),
+                              ContentType="application/octet-stream")
+        except BaseException:
+            failed.set()
+            raise
 
     pool = ThreadPoolExecutor(UPLOAD_THREADS)
     try:
         list(pool.map(upload, paths.items()))
     finally:
-        # After a failed upload, the uploads not yet started never start: the error is raised once those under way
-        # end, not after every other file has been tried against a bucket that's failing.
         pool.shutdown(wait=True, cancel_futures=True)
     uploaded = len(paths)
 
