@@ -665,8 +665,9 @@ def test_prune_of_a_bucket_of_both_layouts_keeps_each_build_s_files(bucket, tmp_
 
 
 class FakeClient:
-    def __init__(self, endpoint_url=None, region_name=None, **keys):
+    def __init__(self, endpoint_url=None, region_name=None, config=None, **keys):
         self.kwargs = {"endpoint_url": endpoint_url, "region_name": region_name, **keys}
+        self.config = config
         self.meta = type("Meta", (), {"endpoint_url": endpoint_url or f"https://s3.{region_name}.amazonaws.com"})()
 
 
@@ -676,7 +677,8 @@ def clients(monkeypatch):
 
     made = []
     monkeypatch.setattr(boto3, "client", lambda service, **kwargs: made.append(FakeClient(**kwargs)) or made[-1])
-    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_REGION", "SITES_CREDENTIALS"):
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN", "SITES_REGION",
+                "SITES_CREDENTIALS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SITES_BUCKET", "sites")
     return made
@@ -752,11 +754,73 @@ def test_make_client_names_the_endpoint_boto3_chose(clients, monkeypatch, capsys
 def test_main_refuses_a_prune_that_would_be_the_whole_bucket_s_by_mistake(bucket, monkeypatch):
     monkeypatch.setattr(deploy, "make_client", lambda: pytest.fail("reached the bucket"))
     monkeypatch.setenv("SITES_BUCKET", "b")
-    for argv, message in ((["prune", "--domain", ""], "--domain is empty"),
-                          (["prune", "--town", "gloucester"], "prune takes --domain, not --town")):
-        monkeypatch.setattr("sys.argv", ["deploy", *argv])
-        with pytest.raises(SystemExit, match=message):
+    for name in ("domain", "town"):
+        monkeypatch.setattr("sys.argv", ["deploy", "prune", f"--{name}", ""])
+        with pytest.raises(SystemExit, match=f"--{name} is empty"):
             deploy.main()
+
+
+def test_main_prunes_a_named_town_s_site_alone_and_the_whole_bucket_otherwise(bucket, tmp_path, monkeypatch):
+    """--town prunes that town's site; TOWN alone, as a network's jobs set it, doesn't narrow a whole prune."""
+    seen = []
+    monkeypatch.setattr(deploy, "make_client", lambda: bucket)
+    monkeypatch.setattr(deploy, "prune_site", lambda client, b, domain, *a, slack=0: seen.append((domain, slack)) or {})
+    monkeypatch.setattr(deploy, "prune", lambda *a: seen.append("all") or {"failed": []})
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--town", "gloucester", "--slack", "5"])
+    deploy.main()
+    monkeypatch.setattr(deploy, "DEFAULT_TOWN", "gloucester")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune"])
+    deploy.main()
+    assert seen == [(deploy.load_config("gloucester")["site"]["domain"], 5), "all"]
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--town", "gloucester", "--slack", "-1"])
+    with pytest.raises(SystemExit, match="negative"):
+        deploy.main()
+
+
+def test_make_client_takes_a_role_s_session_token(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("SITES_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("SITES_SESSION_TOKEN", "token")
+    deploy.make_client()
+    assert clients[-1].kwargs["aws_session_token"] == "token"
+
+
+def test_make_client_gives_up_on_a_bucket_that_doesn_t_answer_within_minutes(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    config = deploy.make_client().config
+    assert (config.connect_timeout, config.read_timeout) == (10, 60)
+    assert config.retries == {"max_attempts": 3, "mode": "standard"}
+
+
+def test_a_failed_upload_stops_the_uploads_not_yet_started(bucket, tmp_path, monkeypatch):
+    site = make_site(tmp_path, {f"page{i}.html": f"<p>{i}</p>" for i in range(50)})
+    monkeypatch.setattr(deploy, "UPLOAD_THREADS", 1)
+    tried = []
+
+    def put_object(**kwargs):
+        tried.append(kwargs["Key"])
+        raise OSError("the bucket doesn't answer")
+
+    bucket.put_object = put_object
+    with pytest.raises(OSError):
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW, layout="site")
+    assert len(tried) == 1 and not any(k.endswith("current.json") for k in bucket.objects)
+
+
+def test_a_site_s_prune_with_slack_waits_for_that_many_more_builds(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(4):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    later = NOW + timedelta(days=20)
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=later, slack=3)["builds_deleted"] == 0
+    assert len(deploy.builds(bucket, "b", "t.publick.org")) == 4
+    make_site(tmp_path, {"index.html": "<h1>Day 4</h1>"})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=4), layout="site")
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=later, slack=3)["builds_deleted"] == 4
 
 
 def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, capsys):
@@ -769,3 +833,16 @@ def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, caps
     monkeypatch.setattr("sys.argv", ["deploy", "prune"])
     assert deploy.main() == 1
     assert "::error::prune left 1 sites" in capsys.readouterr().out
+
+
+def test_a_site_s_prune_with_no_more_builds_than_it_keeps_reads_no_manifest(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(3):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    reads = []
+    get = bucket.get_object
+    bucket.get_object = lambda Bucket, Key: reads.append(Key) or get(Bucket=Bucket, Key=Key)
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=3, now=NOW + timedelta(days=10))
+    assert result["builds_deleted"] == 0 and reads == []
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=NOW + timedelta(days=10))["builds_deleted"] == 1

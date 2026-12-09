@@ -34,7 +34,7 @@ manifest's prefix, so a site can change layout with any publish.
 
     python -m pipeline.deploy publish  [--town gloucester] [--site _site] [--domain ...]
     python -m pipeline.deploy rollback [--town gloucester] [--build BUILD] [--domain ...]
-    python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ...]
+    python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ... | --town ... [--slack 5]]
     python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
 
 check fetches the live homepage through the Worker until it is the index.html of
@@ -74,6 +74,7 @@ import mimetypes
 import os
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -182,6 +183,11 @@ def site_key(domain: str, name: str) -> str:
 
 # Where a site's files are kept: one store shared by every site, or each site's own (SITES_BLOBS).
 LAYOUTS = ("shared", "site")
+# The settings a publish reads (make_client(), layout_from_env()), for the steps that run it to keep from the rest;
+# and a second bucket's, each as SITES_MIRROR_ (pipeline/network.py mirror_steps()).
+SETTINGS = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN",
+            "SITES_REGION", "SITES_CREDENTIALS", "SITES_BLOBS")
+MIRROR_SETTINGS = tuple(k.replace("SITES_", "SITES_MIRROR_", 1) for k in SETTINGS)
 
 
 def blob_prefix(domain: str, layout: str = "shared") -> str:
@@ -266,13 +272,27 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
         if entry["blob"] not in known:
             paths.setdefault(entry["blob"], files[rel])
 
-    def upload(item) -> None:
-        blob, path = item
-        client.put_object(Bucket=bucket, Key=f"{prefix}{blob}", Body=path.read_bytes(),
-                          ContentType="application/octet-stream")
+    # After a failed upload, the uploads not yet started never start: the error is raised once those under way end,
+    # not after every other file has been tried against a bucket that's failing. A thread can pick up the next upload
+    # before the error reaches this thread, so each one checks first.
+    failed = threading.Event()
 
-    with ThreadPoolExecutor(UPLOAD_THREADS) as pool:
+    def upload(item) -> None:
+        if failed.is_set():
+            return
+        blob, path = item
+        try:
+            client.put_object(Bucket=bucket, Key=f"{prefix}{blob}", Body=path.read_bytes(),
+                              ContentType="application/octet-stream")
+        except BaseException:
+            failed.set()
+            raise
+
+    pool = ThreadPoolExecutor(UPLOAD_THREADS)
+    try:
         list(pool.map(upload, paths.items()))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     uploaded = len(paths)
 
     pages = document_pages(site_dir, domain, *documents) if documents else None
@@ -353,11 +373,11 @@ def rollback(client, bucket: str, domain: str, build: str | None = None) -> dict
     return {"domain": domain, "build": build, "previous": live}
 
 
-def kept_builds(client, bucket: str, domain: str, keep: int) -> tuple[list[str], set[str]]:
+def kept_builds(client, bucket: str, domain: str, keep: int, history: list[str] | None = None) -> tuple[list[str], set[str]]:
     """A site's build manifests to delete (beyond the newest `keep`, never the live one), and the blobs the
-    builds kept use, by their keys (each build's under its own prefix)."""
+    builds kept use, by their keys (each build's under its own prefix). history: its builds, if already listed."""
     live = get_json(client, bucket, site_key(domain, "current.json"))
-    history = builds(client, bucket, domain)
+    history = builds(client, bucket, domain) if history is None else history
     kept = set(history[-keep:]) | ({live["build"]} if live else set())
     old = [site_key(domain, f"builds/{b}.json") for b in history if b not in kept]
     used = set()
@@ -431,8 +451,9 @@ def prune(client, bucket: str, keep: int = 10, dry_run: bool = False, now: datet
     return {"sites": len(domains), **totals, "failed": failed, "dry_run": dry_run}
 
 
-def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now: datetime) -> tuple[dict, set[str]]:
-    old_builds, used = kept_builds(client, bucket, domain, keep)
+def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now: datetime,
+                history: list[str] | None = None) -> tuple[dict, set[str]]:
+    old_builds, used = kept_builds(client, bucket, domain, keep, history)
     own = blob_prefix(domain, "site")
     old_blobs = unused_blobs(client, bucket, own, used, now)
     if not dry_run:
@@ -443,10 +464,16 @@ def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now:
 
 
 def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool = False,
-               now: datetime | None = None) -> dict:
+               now: datetime | None = None, slack: int = 0) -> dict:
     """Prune one site: its old builds, and its own blobs (SITES_BLOBS=site) that no kept build uses. Reads only
-    that site's keys, so a site's job can prune it however many sites share the bucket."""
-    return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc))[0]
+    that site's keys, so a site's job can prune it however many sites share the bucket. A site with no more than
+    keep + slack builds is left as it is, and only its builds are listed: with slack, a site pruned after each
+    publish reads its kept builds' manifests once every slack + 1 publishes, not every time. One with no builds (a
+    preview whose builds were deleted) may have files left."""
+    history = builds(client, bucket, domain)
+    if 0 < len(history) <= keep + slack:
+        return {"domain": domain, "builds_deleted": 0, "blobs_deleted": 0, "blobs_kept": None, "dry_run": dry_run}
+    return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc), history)[0]
 
 
 def make_client():
@@ -476,10 +503,17 @@ def make_client():
         raise SystemExit("Set SITES_ENDPOINT for an S3-compatible store, or SITES_REGION to the bucket's region "
                          "for Amazon S3.")
     import boto3
+    from botocore.config import Config
 
     options = {"aws_access_key_id": os.environ["SITES_ACCESS_KEY_ID"],
                "aws_secret_access_key": os.environ["SITES_SECRET_ACCESS_KEY"]} if keys else {}
-    client = boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", **options)
+    if keys and os.environ.get("SITES_SESSION_TOKEN"):
+        # A role's keys for this job, as GitHub's OIDC gives them.
+        options["aws_session_token"] = os.environ["SITES_SESSION_TOKEN"]
+    # A bucket that doesn't answer fails a request within minutes, not after boto3's five tries of a minute each
+    # to connect and a minute to read.
+    config = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3, "mode": "standard"})
+    client = boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", config=config, **options)
     print(f"Sites bucket {bucket} at {client.meta.endpoint_url}, with "
           f"{'its keys' if keys else 'the job’s own AWS credentials'}", file=sys.stderr)
     return client
@@ -494,20 +528,23 @@ def layout_from_env() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["publish", "rollback", "prune", "check"])
-    parser.add_argument("--town", help="the town (default: TOWN); not for prune, which takes --domain")
+    parser.add_argument("--town", help="the town (default: TOWN, except for prune, which prunes the town's site "
+                                       "alone only when it's named)")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
     parser.add_argument("--site", type=Path, default=TOWN_DIR / "_site", help="the built site (publish)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
     parser.add_argument("--keep", type=int, default=10, help="builds kept per site (prune)")
+    parser.add_argument("--slack", type=int, default=0,
+                        help="builds beyond --keep a site may have before it's pruned (prune of one site)")
     parser.add_argument("--dry-run", action="store_true", help="report what prune would delete")
     parser.add_argument("--wait", type=float, default=CHECK_SECONDS,
                         help="seconds check waits for the new build to be served")
     args = parser.parse_args()
-    if args.domain is not None and not args.domain.strip():
-        raise SystemExit("--domain is empty.")
-    if args.command == "prune" and args.town:
-        # A town's prune would otherwise be the whole bucket's.
-        raise SystemExit("prune takes --domain, not --town.")
+    for name in ("domain", "town"):
+        if getattr(args, name) is not None and not getattr(args, name).strip():
+            raise SystemExit(f"--{name} is empty.")
+    # prune's town is the one named, never TOWN's: a prune of the whole bucket stays one where TOWN is set.
+    named_town = args.town
     if args.town is None:
         args.town = DEFAULT_TOWN
     if args.command == "check":
@@ -524,8 +561,12 @@ def main() -> int:
     if args.command == "prune":
         if args.keep < 1:
             raise SystemExit("--keep must be at least 1.")
-        if args.domain:
-            result = prune_site(client, bucket, args.domain, args.keep, args.dry_run)
+        if args.slack < 0:
+            raise SystemExit("--slack can't be negative.")
+        # A town's prune is its site's alone, never the whole bucket's.
+        domain = args.domain or (load_config(named_town)["site"]["domain"] if named_town else None)
+        if domain:
+            result = prune_site(client, bucket, domain, args.keep, args.dry_run, slack=args.slack)
         else:
             result = prune(client, bucket, args.keep, args.dry_run)
             if result["failed"]:

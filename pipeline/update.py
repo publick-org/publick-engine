@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
+from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.http import (
     ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
     PLATFORMS_ENV, REFUSED_AS, parse_note,
@@ -89,8 +90,8 @@ STORAGE = ("STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY")
 # The private store's, where the summaries' costs are kept, and the network's budget for them
 # (pipeline/cost_log.py): for the summaries alone.
 COSTS = (*cost_log.PRIVATE_KEYS, *cost_log.BUDGET_KEYS)
-# The sites bucket's (pipeline/deploy.py): no step here publishes, so none is given them.
-SITES = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
+# The sites buckets' (pipeline/deploy.py): no step here publishes, so none is given them.
+SITES = (*SITES_SETTINGS, *MIRROR_SETTINGS)
 
 SOURCES = [
     Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
