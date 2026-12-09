@@ -6,27 +6,8 @@ import worker from "./index.js";
 import { DOCUMENT_PAGES_RETRY_MS, DOCUMENT_PAGES_TTL_MS, DOCUMENT_PAGE_WAIT_MS, DOCUMENT_READ_STALE_MS, MANIFEST_REFRESH_MS, MAX_CACHED_DOCUMENTS, MANIFEST_TTL_MS, MAX_CACHED_FILES, clearDocumentPages, clearManifests, documentPage,
   loadManifest, movedTo, resolve } from "./sites.js";
 import { MAX_FORM_BYTES } from "./digest.js";
+import { MANIFEST, entry, servingCases } from "./serving.cases.js";
 
-function entry(blob, type = "text/html; charset=utf-8") {
-  return { blob, type, size: `content ${blob}`.length };
-}
-
-const MANIFEST = {
-  format: 1,
-  domain: "t.publick.org",
-  build: "20261002T110000Z-abc",
-  files: {
-    "index.html": entry("home"),
-    "about/index.html": entry("about"),
-    "404.html": entry("missing"),
-    "es/index.html": entry("inicio"),
-    "es/404.html": entry("no-encontrada"),
-    "es/about/index.html": entry("acerca"),
-    "feed.xml": entry("feed", "application/xml; charset=utf-8"),
-    "static/css/site.css": entry("css", "text/css; charset=utf-8"),
-    "meetings/data/decisions.csv": entry("csv", "text/csv; charset=utf-8"),
-  },
-};
 
 function bucket(objects) {
   const reads = [];
@@ -54,65 +35,37 @@ beforeEach(() => {
   clearDocumentPages();
 });
 
-test("serves pages by clean URL", async () => {
-  const e = env();
-  for (const [path, body] of [["/", "home"], ["/about/", "about"], ["/feed.xml", "feed"]]) {
-    const response = await worker.fetch(get(path), e);
-    assert.equal(response.status, 200);
-    assert.equal(await response.text(), `content ${body}`);
+// The cases every server of the sites bucket answers the same way (serving.cases.js), answered by this Worker.
+// A new site (another manifest, or a bucket in another state) is read afresh, as if published.
+let lastSite = null;
+let open = 0;
+let realError = console.error;
+async function serve(request, site = {}) {
+  const { manifest = MANIFEST, blobs = true, down = false } = site;
+  const key = JSON.stringify([manifest, blobs, down]);
+  if (key !== lastSite) {
+    clearManifests();
+    lastSite = key;
   }
-  const csv = await worker.fetch(get("/meetings/data/decisions.csv"), e);
-  assert.equal(csv.headers.get("Content-Type"), "text/csv; charset=utf-8");
-  assert.equal(csv.headers.get("ETag"), '"csv"');
-});
-
-test("asks browsers for HTTPS only, for a year, on this host alone", async () => {
-  const e = env();
-  for (const path of ["/", "/feed.xml", "/no-such-page/"]) {
-    const response = await worker.fetch(get(path), e);
-    assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=31536000", path);
+  let e = env(manifest);
+  if (!blobs) e = { SITES: bucket({ "sites/t.publick.org/current.json": manifest }) };
+  if (down) e = { SITES: { get: async () => { throw new Error("R2 is down"); } } };
+  // The Worker logs what fails; the cases expect failures. Silenced while any request is open, so requests
+  // made at once still leave console.error as it was.
+  if (open++ === 0) {
+    realError = console.error;
+    console.error = () => {};
   }
-  const chose = await worker.fetch(get("/?lang=en"), e);
-  assert.equal(chose.headers.get("Strict-Transport-Security"), "max-age=31536000");
-});
-
-test("redirects a folder without its slash, keeping the query", async () => {
-  const response = await worker.fetch(get("/about?x=1"), env());
-  assert.equal(response.status, 301);
-  assert.equal(response.headers.get("Location"), "https://t.publick.org/about/?x=1");
-  assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=31536000");
-  assert.equal(response.headers.get("Cache-Control"), "public, max-age=300");
-});
-
-test("a moved page's address is a permanent redirect to its new one, in each language", async () => {
-  const manifest = {
-    ...MANIFEST,
-    files: { ...MANIFEST.files, "meetings/old/index.html": entry("moved"), "meetings/new/index.html": entry("new") },
-    redirects: { "/meetings/old/": "/meetings/new/", "/es/meetings/old/": "/es/meetings/new/" },
-  };
-  for (const [path, location] of [
-    ["/meetings/old/", "https://t.publick.org/meetings/new/"],
-    ["/meetings/old", "https://t.publick.org/meetings/new/"],
-    ["/meetings/old/?lang=es", "https://t.publick.org/meetings/new/?lang=es"],
-    ["/es/meetings/old/", "https://t.publick.org/es/meetings/new/"],
-  ]) {
-    const response = await worker.fetch(get(path), env(manifest));
-    assert.equal(response.status, 301, path);
-    assert.equal(response.headers.get("Location"), location, path);
-    assert.equal(response.headers.get("Cache-Control"), "public, max-age=300");
+  try {
+    return await worker.fetch(request, e);
+  } finally {
+    if (--open === 0) console.error = realError;
   }
-  // The new page, and every other, is served as before.
-  assert.equal(await (await worker.fetch(get("/meetings/new/"), env(manifest))).text(), "content new");
-  assert.equal((await worker.fetch(get("/about/"), env(manifest))).status, 200);
-});
+}
 
-test("a manifest without redirects, or one leading off the site, redirects nothing", async () => {
-  const files = { ...MANIFEST.files, "meetings/old/index.html": entry("moved") };
-  assert.equal(await (await worker.fetch(get("/meetings/old/"), env({ ...MANIFEST, files }))).text(), "content moved");
-  const away = { ...MANIFEST, files, redirects: { "/meetings/old/": "//other.site/", "/about/": "https://other.site/" } };
-  assert.equal((await worker.fetch(get("/meetings/old/"), env(away))).status, 200);
-  assert.equal((await worker.fetch(get("/about/"), env(away))).status, 200);
-});
+servingCases(test, serve);
+
+// ---- What this Worker does inside ----
 
 test("movedTo", () => {
   const redirects = { "/meetings/a/": "/meetings/b/" };
@@ -122,109 +75,6 @@ test("movedTo", () => {
   assert.equal(movedTo(redirects, "/constructor"), null);
   assert.equal(movedTo(redirects, "/%E0%A4%A"), null);
   assert.equal(movedTo(undefined, "/meetings/a/"), null);
-});
-
-test("unknown paths get the site's 404 page", async () => {
-  // Names every object has (/constructor, /__proto__) are paths like any other.
-  for (const path of ["/nope", "/nope/", "/about/extra", "/%E0%A4%A", "/..%2f..%2fetc/passwd",
-                      "/constructor", "/__proto__", "/toString", "/hasOwnProperty", "/valueOf.html"]) {
-    const response = await worker.fetch(get(path), env());
-    assert.equal(response.status, 404, path);
-    assert.equal(await response.text(), "content missing");
-    // Kept briefly, so a scanner's repeats don't each reach the Worker; never for long, in case the page appears.
-    assert.equal(response.headers.get("Cache-Control"), "public, max-age=60");
-  }
-});
-
-test("unknown paths in a language's folder get that language's 404 page", async () => {
-  for (const path of ["/es/nope/", "/es/about/extra"]) {
-    const response = await worker.fetch(get(path), env());
-    assert.equal(response.status, 404, path);
-    assert.equal(await response.text(), "content no-encontrada");
-  }
-  // A folder that isn't a language's, or a language the site doesn't have, gets the English page.
-  for (const path of ["/fr/nope/", "/esx/nope/"]) {
-    assert.equal(await (await worker.fetch(get(path), env())).text(), "content missing", path);
-  }
-});
-
-test("the homepage opens in the language the browser asks for first", async () => {
-  const spanish = { "Accept-Language": "es-US,es;q=0.9,en;q=0.8" };
-  const response = await worker.fetch(get("/?x=1", { headers: spanish }), env());
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get("Location"), "/es/?x=1");
-  assert.equal(response.headers.get("Vary"), "Accept-Language, Cookie");
-  // English first, or a language the site doesn't have: the English homepage.
-  for (const asked of ["en-US,en;q=0.9,es;q=0.8", "fr-FR,fr;q=0.9", "", "es;q=0"]) {
-    const page = await worker.fetch(get("/", { headers: { "Accept-Language": asked } }), env());
-    assert.equal(page.status, 200, asked);
-    assert.equal(await page.text(), "content home");
-    assert.equal(page.headers.get("Vary"), "Accept-Language, Cookie");
-  }
-});
-
-test("any other address opens as asked, so a shared link keeps its language", async () => {
-  const spanish = { "Accept-Language": "es", Cookie: "lang=es" };
-  const about = await worker.fetch(get("/about/", { headers: spanish }), env());
-  assert.equal(about.status, 200);
-  assert.equal(await about.text(), "content about");
-  assert.equal(about.headers.get("Vary"), null);
-  assert.equal((await worker.fetch(get("/feed.xml", { headers: spanish }), env())).status, 200);
-  const es = await worker.fetch(get("/es/about/", { headers: { "Accept-Language": "en", Cookie: "lang=en" } }), env());
-  assert.equal(await es.text(), "content acerca");
-});
-
-test("the language switch is remembered over the browser's language", async () => {
-  const chose = await worker.fetch(get("/about/?lang=en"), env());
-  assert.equal(chose.status, 302);
-  assert.equal(chose.headers.get("Location"), "/about/");
-  assert.match(chose.headers.get("Set-Cookie"), /^lang=en; Path=\/; Max-Age=\d+; SameSite=Lax; Secure$/);
-  const english = await worker.fetch(get("/", { headers: { "Accept-Language": "es", Cookie: "a=1; lang=en" } }), env());
-  assert.equal(await english.text(), "content home");
-  const spanish = await worker.fetch(get("/", { headers: { "Accept-Language": "en", Cookie: "lang=es" } }), env());
-  assert.equal(spanish.headers.get("Location"), "/es/");
-  // A language the site doesn't have isn't remembered.
-  const unknown = await worker.fetch(get("/about/?lang=fr"), env());
-  assert.equal(unknown.headers.get("Set-Cookie"), null);
-});
-
-test("the language switch never redirects to another site", async () => {
-  for (const path of ["//example.com/?lang=es", "///example.com/?lang=es", "/\\example.com/?lang=es"]) {
-    const response = await worker.fetch(get(path), env());
-    assert.equal(response.status, 302);
-    assert.equal(response.headers.get("Location"), "/example.com/", path);
-  }
-});
-
-test("a site in English only ignores the browser's language", async () => {
-  const files = Object.fromEntries(Object.entries(MANIFEST.files).filter(([k]) => !k.startsWith("es/")));
-  const page = await worker.fetch(get("/", { headers: { "Accept-Language": "es" } }), env({ ...MANIFEST, files }));
-  assert.equal(page.status, 200);
-  assert.equal(page.headers.get("Vary"), null);
-});
-
-test("an unknown hostname has no site", async () => {
-  const response = await worker.fetch(new Request("https://other.publick.org/"), env());
-  assert.equal(response.status, 404);
-  // A plain answer, with the headers every answer carries, kept briefly.
-  assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=31536000");
-  assert.equal(response.headers.get("Cache-Control"), "public, max-age=60");
-  assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
-});
-
-test("assets whose ?v= names their content are cached for good, everything else briefly", async () => {
-  const e = env();
-  // ?v= is the start of the hash of the file's content, which is the blob's name.
-  const versioned = await worker.fetch(get("/static/css/site.css?v=cs"), e);
-  assert.match(versioned.headers.get("Cache-Control"), /immutable/);
-  const plain = await worker.fetch(get("/static/css/site.css"), e);
-  assert.equal(plain.headers.get("Cache-Control"), "public, max-age=300");
-  const page = await worker.fetch(get("/"), e);
-  assert.equal(page.headers.get("Cache-Control"), "public, max-age=300");
-  // A ?v= that names other content (a build before or after the one served) must not keep this file for good.
-  const other = await worker.fetch(get("/static/css/site.css?v=4d569b50fe"), e);
-  assert.equal(other.status, 200);
-  assert.equal(other.headers.get("Cache-Control"), "public, max-age=300");
 });
 
 test("a request for a newer build's asset has the manifest read again, once in a while", async () => {
@@ -271,99 +121,12 @@ test("a file a newer build added, asked for by its version, has the manifest rea
   assert.equal(reads(), before);
 });
 
-test("HEAD and conditional requests read no file", async () => {
-  const e = env();
-  const head = await worker.fetch(get("/about/", { method: "HEAD" }), e);
-  assert.equal(head.status, 200);
-  assert.equal(head.headers.get("Content-Length"), String("content about".length));
-  const cached = await worker.fetch(get("/about/", { headers: { "If-None-Match": '"about"' } }), e);
-  assert.equal(cached.status, 304);
-  // The weak tag Cloudflare sends when it compresses the answer, and a list of tags, name the file too.
-  const weak = await worker.fetch(get("/about/", { headers: { "If-None-Match": 'W/"about"' } }), e);
-  assert.equal(weak.status, 304);
-  const listed = await worker.fetch(get("/about/", { headers: { "If-None-Match": '"old", W/"about"' } }), e);
-  assert.equal(listed.status, 304);
-  const other = await worker.fetch(get("/about/", { headers: { "If-None-Match": '"home"' } }), e);
-  assert.equal(other.status, 200);
-  assert.deepEqual(e.SITES.reads.filter((k) => k.startsWith("blobs/")), ["blobs/about"]);
-});
-
-test("only GET and HEAD are allowed", async () => {
-  const response = await worker.fetch(get("/", { method: "POST" }), env());
-  assert.equal(response.status, 405);
-  assert.equal(response.headers.get("Allow"), "GET, HEAD");
-  assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=31536000");
-});
-
-test("www redirects to the bare hostname", async () => {
-  const response = await worker.fetch(new Request("https://www.publick.org/about/"), env());
-  assert.equal(response.status, 301);
-  assert.equal(response.headers.get("Location"), "https://publick.org/about/");
-  assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=31536000");
-  assert.equal(response.headers.get("Cache-Control"), "public, max-age=300");
-});
-
-test("pages say what they may ask the browser for", async () => {
-  const response = await worker.fetch(get("/"), env());
-  assert.equal(response.headers.get("Permissions-Policy"), "camera=(), microphone=(), geolocation=(self)");
-});
-
-test("a missing file is an outage, not a 404", async () => {
-  const e = env();
-  delete e.SITES;
-  e.SITES = bucket({ "sites/t.publick.org/current.json": MANIFEST });
-  const response = await worker.fetch(get("/"), e);
-  assert.equal(response.status, 503);
-});
-
 test("the manifest is reread after its time to live", async () => {
   const e = env();
   await loadManifest(e, "t.publick.org", 0);
   await loadManifest(e, "t.publick.org", MANIFEST_TTL_MS - 1);
   await loadManifest(e, "t.publick.org", MANIFEST_TTL_MS + 1);
   assert.equal(e.SITES.reads.length, 2);
-});
-
-test("a manifest in another format is refused, and not read again until its time to live", async () => {
-  const e = env({ ...MANIFEST, format: 2 });
-  await assert.rejects(loadManifest(e, "t.publick.org", 0), /format 2/);
-  await assert.rejects(loadManifest(e, "t.publick.org", 1), /format 2/);
-  assert.equal(e.SITES.reads.length, 1);
-  await assert.rejects(loadManifest(e, "t.publick.org", MANIFEST_TTL_MS + 1), /format 2/);
-  assert.equal(e.SITES.reads.length, 2);
-  const response = await worker.fetch(get("/"), e);
-  assert.equal(response.status, 503);
-});
-
-test("no other site may frame the pages", async () => {
-  const e = env();
-  for (const path of ["/", "/no-such-page/"]) {
-    const response = await worker.fetch(get(path), e);
-    assert.equal(response.headers.get("Content-Security-Policy"), "frame-ancestors 'self'", path);
-    assert.equal(response.headers.get("X-Frame-Options"), "SAMEORIGIN", path);
-  }
-});
-
-test("a bucket that fails is a plain 503, and a site read before keeps being served", async () => {
-  const e = env();
-  const failing = { get: async () => { throw new Error("R2 is down"); } };
-  const logged = [];
-  const realError = console.error;
-  console.error = (message) => logged.push(message);
-  try {
-    // Never read: a 503 with Retry-After, not an exception (Cloudflare's error page).
-    const down = await worker.fetch(get("/"), { SITES: failing });
-    assert.equal(down.status, 503);
-    assert.equal(down.headers.get("Retry-After"), "60");
-    assert.equal(down.headers.get("Cache-Control"), "no-store");
-    // Read once, then the bucket fails when the manifest is due again: the last one read is used.
-    await loadManifest(e, "t.publick.org", 0);
-    const stale = await loadManifest({ SITES: failing }, "t.publick.org", MANIFEST_TTL_MS + 1);
-    assert.equal(stale.build, MANIFEST.build);
-  } finally {
-    console.error = realError;
-  }
-  assert.equal(logged.length, 2);
 });
 
 test("the manifests kept are bounded by the files they list, and the site used longest ago makes room", async () => {
@@ -448,6 +211,46 @@ test("the Worker's module exports only its handler", async () => {
   const module = await import("./index.js");
   assert.deepEqual(Object.keys(module), ["default"]);
   assert.equal(typeof module.default.fetch, "function");
+});
+
+test("each file's ETag is its blob, and a conditional or HEAD request reads no file", async () => {
+  const csv = await worker.fetch(get("/meetings/data/decisions.csv"), env());
+  assert.equal(csv.headers.get("ETag"), '"csv"');
+  const e = env();
+  await worker.fetch(get("/about/", { method: "HEAD" }), e);
+  for (const tag of ['"about"', 'W/"about"', '"old", W/"about"']) {
+    assert.equal((await worker.fetch(get("/about/", { headers: { "If-None-Match": tag } }), e)).status, 304, tag);
+  }
+  assert.deepEqual(e.SITES.reads.filter((k) => k.startsWith("blobs/")), []);
+  await worker.fetch(get("/about/", { headers: { "If-None-Match": '"home"' } }), e);
+  assert.deepEqual(e.SITES.reads.filter((k) => k.startsWith("blobs/")), ["blobs/about"]);
+});
+
+test("a manifest in another format is refused, and not read again until its time to live", async () => {
+  const e = env({ ...MANIFEST, format: 2 });
+  await assert.rejects(loadManifest(e, "t.publick.org", 0), /format 2/);
+  await assert.rejects(loadManifest(e, "t.publick.org", 1), /format 2/);
+  assert.equal(e.SITES.reads.length, 1);
+  await assert.rejects(loadManifest(e, "t.publick.org", MANIFEST_TTL_MS + 1), /format 2/);
+  assert.equal(e.SITES.reads.length, 2);
+});
+
+test("a bucket that fails is logged, and after a site was read keeps it served from the manifest read before", async () => {
+  const e = env();
+  const failing = { get: async () => { throw new Error("R2 is down"); } };
+  const logged = [];
+  const realError = console.error;
+  console.error = (message) => logged.push(message);
+  try {
+    assert.equal((await worker.fetch(get("/"), { SITES: failing })).status, 503);
+    await loadManifest(e, "t.publick.org", 0);
+    const stale = await loadManifest({ SITES: failing }, "t.publick.org", MANIFEST_TTL_MS + 1);
+    assert.equal(stale.build, MANIFEST.build);
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(logged.length, 2);
+  assert.match(logged[0], /R2 is down/);
 });
 
 // ---- The weekly digest's signup (digest.js) ----
