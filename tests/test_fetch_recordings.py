@@ -382,6 +382,90 @@ def test_a_failed_recording_is_tried_again_then_left(config, data_dir, monkeypat
     assert status["errors"] == []
 
 
+def test_a_recording_sent_back_again_is_tried_as_if_new(config, data_dir, monkeypatch):
+    # Lowell's recording of 2026-10-28: out of tries until an engine fix, then sent back by a person.
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+
+    def failing(model, media, folder, name, user_agent):
+        raise transcribe.TranscribeError("a one-second part")
+
+    for _ in range(3):
+        fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model", transcriber=failing)
+    assert recordings.load(data_dir)["fake-1"]["tries"] == fetch_recordings.MAX_TRIES
+    calls = []
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model",
+                                  transcriber=fake_transcriber(calls), again=["fake-1"])
+    assert calls == ["fake-1"] and status["sent_back"] == ["fake-1"] and status["unknown"] == []
+    recording = recordings.load(data_dir)["fake-1"]
+    assert "tries" not in recording and "error" not in recording and recording["transcript"]["words"] == 3
+
+
+def test_a_recording_sent_back_to_redo_is_transcribed_again(config, data_dir, monkeypatch):
+    # South Kingstown's of 2026-10-26: a transcript made mostly of gaps, made again.
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    calls = []
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model",
+                         transcriber=fake_transcriber(calls))
+    first = recordings.load(data_dir)["fake-1"]["transcript"]
+    # --again alone leaves a transcript as it is, and says so.
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model",
+                                  transcriber=fake_transcriber(calls), again=["fake-1"])
+    assert calls == ["fake-1"] and status["transcribed"] == [] and status["not_tried"] == ["fake-1"]
+    status = fetch_recordings.run(config, None, data_dir, now=NOW.replace(hour=7), load_model=lambda: "model",
+                                  transcriber=fake_transcriber(calls), redo=["fake-1"])
+    assert calls == ["fake-1", "fake-1"] and status["transcribed"] == ["fake-1"] and status["sent_back"] == ["fake-1"]
+    recording = recordings.load(data_dir)["fake-1"]
+    assert "redo" not in recording and recording["transcript"]["transcribed_at"] > first["transcribed_at"]
+
+
+def test_a_redo_that_fails_keeps_the_transcript_it_had(config, data_dir, monkeypatch):
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model", transcriber=fake_transcriber([]))
+    first = recordings.load(data_dir)["fake-1"]["transcript"]
+
+    def failing(model, media, folder, name, user_agent):
+        raise transcribe.TranscribeError("the station is processing it")
+
+    # Waiting on a find-only run, then failing until out of tries: the transcript stays, and so does its meeting's.
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True, redo=["fake-1"])
+    assert recordings.load(data_dir)["fake-1"]["transcript"] == first
+    for _ in range(3):
+        fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model", transcriber=failing)
+    recording = recordings.load(data_dir)["fake-1"]
+    assert recording["transcript"] == first and "redo" not in recording
+    assert recording["tries"] == fetch_recordings.MAX_TRIES
+    meetings, _ = listings.read(data_dir)
+    assert meetings["ac-1"]["transcripts"][0]["sha256"] == first["sha256"]
+
+
+def test_a_recording_sent_back_that_wont_be_transcribed_is_reported(config, data_dir, monkeypatch):
+    # The meeting of 2026-10-20 has its minutes, so its recording isn't transcribed, sent back or not.
+    use(monkeypatch, FakePlatform([found("2", "City Council", "2026-10-20")]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model",
+                                  transcriber=fake_transcriber([]), again=["fake-2"])
+    assert status["not_tried"] == ["fake-2"] and status["sent_back"] == []
+
+
+def test_a_recording_sent_back_that_the_town_doesnt_have_is_reported(config, data_dir, monkeypatch):
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True, again=["fake-9"])
+    assert status["unknown"] == ["fake-9"] and status["sent_back"] == []
+    assert "fake-9" not in recordings.load(data_dir)
+
+
+def test_the_command_line_fails_for_a_recording_the_town_doesnt_have(config, data_dir, monkeypatch, capsys):
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    monkeypatch.setattr(fetch_recordings, "load_config", lambda town: config)
+    monkeypatch.setattr(fetch_recordings, "vendor_client", lambda *a, **k: None)
+    monkeypatch.setattr("sys.argv", ["fetch_recordings", "--data", str(data_dir), "--find-only",
+                                     "--again", "fake-1", "--again", "fake-9"])
+    assert fetch_recordings.main() == 1
+    out = capsys.readouterr().out
+    assert '"sent_back": [\n    "fake-1"\n  ]' in out and "::error::No recording with these ids in gloucester: fake-9" in out
+
+
 def test_a_recording_published_again_gets_its_tries_back(config, data_dir, monkeypatch):
     # South Burlington's stream of 2026-11-02: refused twice while unlisted, then published the next afternoon.
     platform = FakePlatform([{**found("1", "City Council", "2026-10-27"), "published": "2026-10-23T15:53:36Z"}])
