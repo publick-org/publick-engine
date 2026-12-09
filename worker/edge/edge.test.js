@@ -42,6 +42,10 @@ test("the viewer function stays within CloudFront Functions' limits", () => {
   // No modules but CloudFront's, and nothing a CloudFront Function hasn't got.
   assert.deepEqual(SOURCE.match(/^import .*$/gm), ['import cf from "cloudfront";']);
   for (const missing of ["setTimeout", "process.", "require(", "fetch("]) assert.ok(!SOURCE.includes(missing), missing);
+  // Syntax Node runs but cloudfront-js-2.0 doesn't: CloudFront answers every request with FunctionExecutionError.
+  const code = SOURCE.replace(/^\s*\/\/.*$/gm, "");
+  assert.ok(!/\bfor\s*\([^;]*?\bof\b/.test(code), "for...of");
+  assert.ok(!code.includes("?."), "optional chaining");
 });
 
 // What the response headers policy adds to every answer from the cache or the origin.
