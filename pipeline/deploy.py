@@ -37,6 +37,7 @@ manifest's prefix, so a site can change layout with any publish.
     python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ... | --town ... [--slack 5]]
     python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
     python -m pipeline.deploy queue    [--dry-run] [--domain ... | --town ...]
+    python -m pipeline.deploy compare
 
 check fetches the live homepage through the Worker until it is the index.html of
 the built site, byte for byte, for up to --wait seconds (CHECK_SECONDS): a Worker
@@ -65,6 +66,14 @@ to the queue, and puts right one the updater gave up on. It writes nothing to th
 bucket, and the updater reads each site as it is when its turn comes, so it is
 safe beside publishes. It takes the bucket's settings below, and Amazon's
 credentials (not an S3-compatible store's endpoint).
+
+compare checks that a second bucket, named by the same settings with
+SITES_MIRROR_ in place of SITES_ (pipeline/network.py publishes to it after
+each publish), serves every site as the first does: each site's live build
+there has the same files, read from the start of each current.json. A build's
+name ends in the digest of its files, the same in both buckets; its time is each
+publish's own. It names the sites that differ, those missing from either, and
+those it couldn't read, and fails if there are any. It writes nothing.
 
 The bucket comes from the SITES_BUCKET environment variable. An S3-compatible
 store (R2) is named by its endpoint, SITES_ENDPOINT, and takes its own keys,
@@ -487,6 +496,65 @@ def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool =
     return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc), history)[0]
 
 
+# A manifest's build, its second key (put_json sorts them, after "blobs"), read from the start of its current.json
+# so a large site's manifest isn't downloaded whole; the whole manifest when it isn't there.
+BUILD_KEY = re.compile(rb'"build":"([^"\\]+)"')
+BUILD_HEAD_BYTES = 1024
+COMPARE_THREADS = 16
+
+
+def live_build(client, bucket: str, domain: str) -> str | None:
+    """The site's live build in the bucket, or None if it has none."""
+    key = site_key(domain, "current.json")
+    try:
+        head = client.get_object(Bucket=bucket, Key=key, Range=f"bytes=0-{BUILD_HEAD_BYTES - 1}")["Body"].read()
+    except Exception as e:
+        if is_missing(e):
+            return None
+        raise
+    match = BUILD_KEY.search(head)
+    if match:
+        return match.group(1).decode()
+    manifest = get_json(client, bucket, key)
+    return manifest["build"] if manifest else None
+
+
+def build_digest(build: str) -> str:
+    """The digest of a build's files, the end of its name: the same for the same files, whenever published."""
+    return build.rsplit("-", 1)[-1]
+
+
+def compare_sites(first, first_bucket: str, second, second_bucket: str, threads: int = COMPARE_THREADS) -> dict:
+    """Whether the second bucket serves each site as the first does: the sites (in either bucket) whose live
+    builds have the same files, those whose don't ("differ"), those live only in the first ("missing") or only in
+    the second ("extra"), and those that couldn't be read ("failed", with why)."""
+    domains = sorted(set(site_domains(first, first_bucket)) | set(site_domains(second, second_bucket)))
+
+    def builds(domain):
+        try:
+            return domain, live_build(first, first_bucket, domain), live_build(second, second_bucket, domain), None
+        except Exception as e:  # noqa: BLE001 (one site that can't be read doesn't stop the rest)
+            return domain, None, None, f"{type(e).__name__}: {e}"
+
+    result = {"sites": 0, "same": 0, "differ": [], "missing": [], "extra": [], "failed": {}}
+    with ThreadPoolExecutor(threads) as pool:
+        for domain, ours, theirs, error in pool.map(builds, domains):
+            if error:
+                result["failed"][domain] = error
+            elif ours is None and theirs is None:
+                continue  # A folder with no live build in either: a site taken down.
+            elif theirs is None:
+                result["missing"].append(domain)
+            elif ours is None:
+                result["extra"].append(domain)
+            elif build_digest(ours) == build_digest(theirs):
+                result["same"] += 1
+            else:
+                result["differ"].append(domain)
+            result["sites"] += 1
+    return result
+
+
 # SQS's most messages in one request.
 QUEUE_BATCH = 10
 
@@ -527,43 +595,44 @@ def queue_sites(client, bucket: str, queue, queue_url: str, domains: list[str] |
     return result
 
 
-def make_client(service: str = "s3"):
+def make_client(service: str = "s3", prefix: str = "SITES_"):
     """The sites bucket's client: an S3-compatible store's (SITES_ENDPOINT) with its keys, or Amazon S3's in
     SITES_REGION, with the keys or, with SITES_CREDENTIALS=default, the job's own AWS credentials (boto3's). Says
     on stderr which bucket, endpoint and credentials it uses. With service="sqs", the edge store's queue's
-    client in the same region, with the same credentials."""
-    bucket = os.environ.get("SITES_BUCKET")
+    client in the same region, with the same credentials. With prefix="SITES_MIRROR_", the second bucket's
+    (pipeline/network.py mirror_steps()), from its own settings."""
+    bucket = os.environ.get(f"{prefix}BUCKET")
     if not bucket:
-        raise SystemExit("Set SITES_BUCKET to deploy.")
-    keys = [k for k in ("SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY") if os.environ.get(k)]
+        raise SystemExit(f"Set {prefix}BUCKET to deploy.")
+    keys = [k for k in (f"{prefix}ACCESS_KEY_ID", f"{prefix}SECRET_ACCESS_KEY") if os.environ.get(k)]
     if len(keys) == 1:
         raise SystemExit(f"Only {keys[0]} is set: set both keys.")
-    endpoint = os.environ.get("SITES_ENDPOINT") or None
-    region = os.environ.get("SITES_REGION") or None
-    credentials = os.environ.get("SITES_CREDENTIALS") or None
+    endpoint = os.environ.get(f"{prefix}ENDPOINT") or None
+    region = os.environ.get(f"{prefix}REGION") or None
+    credentials = os.environ.get(f"{prefix}CREDENTIALS") or None
     if credentials not in (None, "default"):
-        raise SystemExit(f"SITES_CREDENTIALS is {credentials!r}: it may only be \"default\".")
+        raise SystemExit(f"{prefix}CREDENTIALS is {credentials!r}: it may only be \"default\".")
     if keys and credentials:
-        raise SystemExit("Set the SITES_* keys or SITES_CREDENTIALS=default, not both.")
+        raise SystemExit(f"Set the {prefix}* keys or {prefix}CREDENTIALS=default, not both.")
     if endpoint and service != "s3":
-        raise SystemExit(f"SITES_ENDPOINT names an S3-compatible store: {service} is Amazon's, named by SITES_REGION.")
+        raise SystemExit(f"{prefix}ENDPOINT names an S3-compatible store: {service} is Amazon's, named by {prefix}REGION.")
     if endpoint and not keys:
-        raise SystemExit("SITES_ENDPOINT names an S3-compatible store: set SITES_ACCESS_KEY_ID and "
-                         "SITES_SECRET_ACCESS_KEY for it.")
+        raise SystemExit(f"{prefix}ENDPOINT names an S3-compatible store: set {prefix}ACCESS_KEY_ID and "
+                         f"{prefix}SECRET_ACCESS_KEY for it.")
     if not keys and not credentials:
-        raise SystemExit("Set SITES_ACCESS_KEY_ID and SITES_SECRET_ACCESS_KEY, or SITES_CREDENTIALS=default to use "
+        raise SystemExit(f"Set {prefix}ACCESS_KEY_ID and {prefix}SECRET_ACCESS_KEY, or {prefix}CREDENTIALS=default to use "
                          "the job's own AWS credentials.")
     if not endpoint and (not region or region == "auto"):
-        raise SystemExit("Set SITES_ENDPOINT for an S3-compatible store, or SITES_REGION to the bucket's region "
+        raise SystemExit(f"Set {prefix}ENDPOINT for an S3-compatible store, or {prefix}REGION to the bucket's region "
                          "for Amazon S3.")
     import boto3
     from botocore.config import Config
 
-    options = {"aws_access_key_id": os.environ["SITES_ACCESS_KEY_ID"],
-               "aws_secret_access_key": os.environ["SITES_SECRET_ACCESS_KEY"]} if keys else {}
-    if keys and os.environ.get("SITES_SESSION_TOKEN"):
+    options = {"aws_access_key_id": os.environ[f"{prefix}ACCESS_KEY_ID"],
+               "aws_secret_access_key": os.environ[f"{prefix}SECRET_ACCESS_KEY"]} if keys else {}
+    if keys and os.environ.get(f"{prefix}SESSION_TOKEN"):
         # A role's keys for this job, as GitHub's OIDC gives them.
-        options["aws_session_token"] = os.environ["SITES_SESSION_TOKEN"]
+        options["aws_session_token"] = os.environ[f"{prefix}SESSION_TOKEN"]
     # A bucket that doesn't answer fails a request within minutes, not after boto3's five tries of a minute each
     # to connect and a minute to read.
     config = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3, "mode": "standard"})
@@ -583,7 +652,7 @@ def layout_from_env() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["publish", "rollback", "prune", "check", "queue"])
+    parser.add_argument("command", choices=["publish", "rollback", "prune", "check", "queue", "compare"])
     parser.add_argument("--town", help="the town (default: TOWN, except for prune and queue, which take the town's "
                                        "site alone only when it's named)")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
@@ -612,6 +681,21 @@ def main() -> int:
             print(f"::error::{result['domain']} doesn't serve the build just published (it serves "
                   f"{result.get('served') or 'nothing'}, status {result.get('status')})")
         return 0 if result["ok"] else 1
+    if args.command == "compare":
+        if not os.environ.get("SITES_MIRROR_BUCKET"):
+            raise SystemExit("Set SITES_MIRROR_BUCKET and the second bucket's other SITES_MIRROR_ settings to compare.")
+        first, second = make_client(), make_client(prefix="SITES_MIRROR_")
+        result = compare_sites(first, os.environ["SITES_BUCKET"], second, os.environ["SITES_MIRROR_BUCKET"])
+        print(json.dumps(result, indent=2))
+        for name, what in (("differ", "serves another build of"), ("missing", "has no live build of"),
+                           ("extra", "still serves")):
+            if result[name]:
+                print(f"::warning::The second sites bucket {what} {len(result[name])} sites: "
+                      f"{', '.join(result[name][:10])}{' and more' if len(result[name]) > 10 else ''}")
+        if result["failed"]:
+            print(f"::warning::{len(result['failed'])} sites couldn't be compared, e.g. "
+                  f"{next(iter(result['failed'].items()))}")
+        return 1 if any(result[k] for k in ("differ", "missing", "extra", "failed")) else 0
     layout = layout_from_env() if args.command == "publish" else None
     queue_url = os.environ.get("SITES_QUEUE_URL") if args.command == "queue" else None
     if args.command == "queue" and not queue_url:
