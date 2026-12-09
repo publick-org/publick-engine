@@ -1,0 +1,13 @@
+# What a town's run doesn't read: kept out of the image (Dockerfile).
+.git
+.github
+.venv
+**/__pycache__
+**/.pytest_cache
+_site
+tests
+worker
+node_modules
+*.local.md
+.ruff_cache
+.env*

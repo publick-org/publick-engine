@@ -213,6 +213,29 @@ done
 
 `tests/test_requirements.py` checks that each lock has its pins and a hash for every package, and that the locks agree.
 
+### The container image
+
+`Dockerfile` builds the engine as an image for the steps that need no browser, such as finding and transcribing a
+town's recordings (`pipeline.fetch_recordings`): Python 3.12 with `requirements.txt` and `requirements-recordings.txt`
+installed by hash, ffmpeg and git, and Whisper's model at the revision `pipeline/transcribe.py` pins (`MODEL_REPO`,
+`MODEL_REVISION`, which a checkout reads too), read with no network when a job runs (`HF_HUB_OFFLINE`). The site's
+checks and share cards drive a browser, which it doesn't have. Build it from a release tag, with BuildKit, so the
+image is what that release tested; `ENGINE_VERSION` is kept in the image as `PUBLICK_ENGINE_VERSION`:
+
+```sh
+git checkout v1.126.0
+docker build --build-arg ENGINE_VERSION=v1.126.0 -t publick-engine:v1.126.0 .
+docker run --rm -v "$PWD/network:/network" -e PUBLICK_TOWN_DIR=/network/towns/lowell-ma \
+  publick-engine:v1.126.0 python -m pipeline.fetch_recordings --town lowell --hours 4
+```
+
+It runs from `/engine` as a user of its own (uid 10001), with a network's folder mounted whole, so the network's
+`defaults/` are read with the town's config; the folder must be writable by that user, or the container run with
+`--user`. Whisper runs faster-whisper's default number of threads (4, or `OMP_NUM_THREADS`) unless `WHISPER_THREADS`
+says how many: set it to the cores a job is given on a larger machine. A value that isn't a count stops the run. The
+Image workflow builds it when a pull request or a push to `main` changes it or what it installs, and transcribes a
+short sample with no network. Nothing needs the image: a town runs the same from a checkout.
+
 ## Build and test locally
 
 Requires Python 3.12 or newer (what the workflows use; the tests need it). Clone this repository next to a town's repository, then run commands from the town's repository with the engine on `PYTHONPATH`:

@@ -25,7 +25,7 @@
 # A pull request that changes only files no town's run reads is left out
 # too, without a label: Markdown (such as the README), the tests, the
 # evaluation sets, the linter's settings, and what checks pull requests or
-# releases (the build-time, ci, evaluate, evaluate-label, public-check and
+# releases (the build-time, ci, evaluate, evaluate-label, image, public-check and
 # release workflows, dependabot.yml, public_check.py and scripts/build_time.py;
 # UNRELEASED below). With nothing left, nothing is released.
 #
@@ -71,7 +71,7 @@ jobs:
           BACKUP_HOUR: "8"
           # Files no town's run reads. A pull request that changes only these is left out of the release.
           UNRELEASED: >-
-            \.md$|^tests/|^evals/|^ruff\.toml$|^\.github/dependabot\.yml$|^\.github/public_check\.py$|^\.github/workflows/(build-time|ci|evaluate|evaluate-label|public-check|release)\.yml$|^\.github/scripts/build_time\.py$
+            \.md$|^tests/|^evals/|^ruff\.toml$|^\.github/dependabot\.yml$|^\.github/public_check\.py$|^\.github/workflows/(build-time|ci|evaluate|evaluate-label|image|public-check|release)\.yml$|^\.github/scripts/build_time\.py$
         run: |
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             since="$(date -u -d "$BACKUP_HOUR hours ago" +%F)T$(printf '%02d' "$BACKUP_HOUR"):00:00Z"
