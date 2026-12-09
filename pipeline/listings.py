@@ -49,6 +49,7 @@ REASONS = {
     "no_time": "same board and day; no listing gives a time",
     "only_meeting": "same board and day; the only meeting the listings could be, one calling it special or a hearing",
     "agenda_time": "same board, day and start time, named differently; a listing without a time has it from its agenda",
+    "joined": "joined by a person ([[meetings.joins]])",
 }
 
 
@@ -147,7 +148,8 @@ def combined(store: dict, listing_of=lambda m: m.get("source", "calendar"), ledg
     for meeting in identity.meetings(store, ledger, town, times):
         records = meeting["records"]
         if len(records) > 1:
-            m = combine(records, reason(records, meeting["kinds_differ"], times, meeting["kinds_apart"]), listing_of)
+            why = "joined" if meeting.get("joined") else reason(records, meeting["kinds_differ"], times, meeting["kinds_apart"])
+            m = combine(records, why, listing_of)
             for r in records[1:]:
                 moved[r["id"]] = records[0]["id"]
         else:
@@ -218,7 +220,7 @@ def main() -> int:
         if len(records) < 2 and not meeting["unplaced"]:
             continue
         why = "unplaced: could be more than one of the board's meetings that day" if meeting["unplaced"] else \
-            REASONS[reason(records, meeting["kinds_differ"], times, meeting["kinds_apart"])]
+            REASONS["joined" if meeting["joined"] else reason(records, meeting["kinds_differ"], times, meeting["kinds_apart"])]
         print(f"/meetings/{meeting['id']}/ {meeting['body']}: {why}")
         for m in records:
             print(f"    {m['id']:<28} {m.get('source', 'calendar'):<13} {m.get('start_time') or '--:--'}  "

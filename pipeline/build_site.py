@@ -3328,8 +3328,16 @@ def main() -> None:
     urls = build(args.town, args.out, args.data, missing=missing, share_cards=not args.no_share_cards, problems=problems,
                  preview=args.preview)
     print(f"Built {len(urls)} pages into {args.out}")
+    # The town's [[meetings.joins]] that no longer apply (identity.join(), only checked here: they're applied when
+    # its meetings are saved), reported with the corrections, for the daily alert.
+    from pipeline import identity
+    joins = load_config(args.town).get("meetings", {}).get("joins", [])
+    for problem in identity.join(identity.load(args.data) or {"meetings": {}}, joins, apply=False):
+        print(f"::warning::{problem}")
+        problems.append(problem)
     if args.report:
-        args.report.write_text(json.dumps({"corrections": problems}, indent=2) + "\n", encoding="utf-8")
+        args.report.write_text(json.dumps({"corrections": list(dict.fromkeys(problems))}, indent=2) + "\n",
+                               encoding="utf-8")
     for lang, texts in missing.items():
         if texts.get("drafted"):
             print(f"::notice::{i18n.LANGUAGES[lang]}: {len(texts.get('drafted', []))} texts are shown from machine drafts not yet "

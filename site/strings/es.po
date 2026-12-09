@@ -9688,6 +9688,14 @@ msgstr ""
 
 #: site/templates/meeting.html
 msgid ""
+"This meeting is listed in more than one place. We checked that the listings are of one meeting, "
+"so they're shown here as one meeting."
+msgstr ""
+"Esta reunión aparece en más de un lugar. Comprobamos que las publicaciones son de una misma "
+"reunión, así que aquí se muestran como una sola reunión."
+
+#: site/templates/meeting.html
+msgid ""
 "This meeting is listed in more than one place: the same board on the same day, and only one "
 "listing gives a time. The listings are shown here as one meeting."
 msgstr ""

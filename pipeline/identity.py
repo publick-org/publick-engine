@@ -526,8 +526,19 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
     for mid, entry in sorted(ledger.get("meetings", {}).items()):
         xs = sorted((listing[i] for i in entry.get("listings", []) if i in listing and i not in placed), key=lambda x: x.order)
         boards = {entry["board"], *entry.get("also_boards", [])}
-        fit = [x for x in xs if x.date == entry["date"] and x.board in boards]
-        if xs and not fit:
+        # A listing a person joined to it (join()) is its listing, whatever board it names.
+        person = {i for group in entry.get("joined", []) for i in group}
+
+        def ours(x: Listing) -> bool:
+            return x.board in boards or x.id in person
+
+        fit = [x for x in xs if x.date == entry["date"] and ours(x)]
+        if xs and not fit and ours(xs[0]):
+            # Moved to another day, still one of its boards': it keeps every board it's kept for, so a meeting of
+            # two boards' names (rule 5, or joined by a person: join()) moves as one.
+            fit = [x for x in xs if x.date == xs[0].date and ours(x)]
+            entry = {**entry, "date": xs[0].date}
+        elif xs and not fit:
             fit = [x for x in xs if (x.date, x.board) == (xs[0].date, xs[0].board)]
             entry = {**entry, "date": xs[0].date, "board": xs[0].board}
             if xs[0].board not in boards:
@@ -569,6 +580,7 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
                 # Its address leads to the meeting it's part of, as its other addresses did.
                 e = meetings.pop(c.meeting)
                 meetings[home.meeting]["addresses"] = meetings[home.meeting].get("addresses", []) + [c.meeting] + e.get("addresses", [])
+                keep_joined(meetings[home.meeting], e)
         created += [c for c in new if c not in gone]
         for c in [*existing, *new]:
             if c not in gone and all(o is not c for o in on_day[day[0]]):
@@ -582,6 +594,7 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
                 # Its address leads to the meeting it's part of (home, identified first, has one too).
                 e = meetings.pop(gone.meeting)
                 meetings[home.meeting]["addresses"] = meetings[home.meeting].get("addresses", []) + [gone.meeting] + e.get("addresses", [])
+                keep_joined(meetings[home.meeting], e)
             on_day[date].remove(gone)
     for c in (c for date in sorted(on_day) for c in on_day[date] if c.meeting in meetings):
         e = meetings[c.meeting]
@@ -628,23 +641,166 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
             "meetings": dict(sorted(meetings.items()))}
 
 
-def update(data_dir: Path, store: dict, town: str, previous: dict | None = None) -> dict:
+def keep_joined(home: dict, gone: dict) -> None:
+    """A meeting the rules join to another keeps the listings a person joined (merge()), so they stay together."""
+    if gone.get("joined"):
+        home["joined"] = home.get("joined", []) + gone["joined"]
+
+
+def holders(meetings: dict) -> dict[str, str]:
+    """Each address to the kept meeting at it: the meeting whose page it is, or the one it leads to (its
+    `addresses`)."""
+    out = {a: mid for mid, e in meetings.items() for a in e.get("addresses", [])}
+    out.update({mid: mid for mid in meetings})
+    return out
+
+
+def address(value) -> str | None:
+    """A meeting's address as a person may give it: `2026-10-27-finance-committee`, or its page's path."""
+    from urllib.parse import urlparse
+
+    from pipeline.i18n import LANGUAGES
+
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    path = urlparse(value if "://" in value else f"//{value}" if "." in value.split("/")[0] else value).path
+    parts = [p for p in path.split("/") if p and p != "index.html"]
+    if parts and parts[0] in LANGUAGES:
+        parts = parts[1:]
+    if parts and parts[0] == "meetings":
+        parts = parts[1:]
+    return "/".join(parts) or None
+
+
+def merge(meetings: dict, keep: str, gone: str, town: str) -> None:
+    """gone's meeting becomes part of keep's, as a person said (join()): its listings, its addresses, its board
+    where the two name one board (named_apart(), as rule 5 decides: a board named another way is one the meeting
+    is kept for too, so its listings found later are placed with it; a board of its own, such as the governing
+    board an Agenda Center files a committee's agenda under, isn't, or its own meetings that day would be taken
+    for this one), and the listings each side had, so the meeting is joined again if one side's source moves it
+    to another day before the other's does."""
+    home, e = meetings[keep], meetings.pop(gone)
+    listed = home.get("listings", [])
+    home["listings"] = listed + [i for i in e.get("listings", []) if i not in listed]
+    home["addresses"] = home.get("addresses", []) + [gone] + e.get("addresses", [])
+    named = {home["board"], *home.get("also_boards", [])}
+    boards = {b for b in {e["board"], *e.get("also_boards", [])} if any(named_apart(n, b, town) for n in named)}
+    boards = (boards | set(home.get("also_boards", []))) - {home["board"]}
+    if boards:
+        home["also_boards"] = sorted(boards)
+    groups = (home.get("joined") or [listed]) + (e.get("joined") or [e.get("listings", [])])
+    home["joined"] = [sorted(g) for g in groups if g]
+    home.pop("unplaced", None)
+
+
+def join(ledger: dict, joins, apply: bool = True) -> list[str]:
+    """Join kept meetings a person has found to be one ([[meetings.joins]] in the town's config): each entry's
+    `join` meeting becomes part of its `meeting` (merge()), in place of editing identities.json by hand. The
+    meeting keeps its address; the joined one's address, and every address it had, lead to it. Each address is
+    followed to the meeting that has it now, so an entry already applied, or two meetings since joined by the
+    rules or by another entry, is left as it is. A meeting a person joined that one source has moved to another
+    day, and the other's since too, is joined again, whether or not its entry is still in the config. Returns
+    the problems found: an entry that isn't a table of two addresses, one naming an address no meeting has, or
+    meetings on different days. apply False only finds them (the build reports them, as it does corrections)."""
+    problems = []
+    meetings = ledger.get("meetings", {})
+    town = ledger.get("town", "")
+    if not isinstance(joins, list):
+        return ["[[meetings.joins]] is a list of tables, each with `meeting` and `join`, so none is joined."]
+    at = holders(meetings)
+    for entry in joins:
+        if not isinstance(entry, dict):
+            problems.append(f"[[meetings.joins]] {entry!r}: each is a table with `meeting` and `join`, so it isn't "
+                            f"joined.")
+            continue
+        keep_at, gone_at = address(entry.get("meeting")), address(entry.get("join"))
+        what = f"[[meetings.joins]] {entry.get('join')} into {entry.get('meeting')}"
+        if not keep_at or not gone_at or keep_at == gone_at:
+            problems.append(f"{what}: give two addresses, `meeting` and `join`, so it isn't joined.")
+            continue
+        keep, gone = at.get(keep_at), at.get(gone_at)
+        missing = [a for a, m in ((keep_at, keep), (gone_at, gone)) if m is None]
+        if missing:
+            problems.append(f"{what}: no meeting has the address {', '.join(missing)}, so it isn't joined.")
+            continue
+        if keep == gone:
+            continue
+        home, e = meetings[keep], meetings[gone]
+        if home["date"] != e["date"]:
+            problems.append(f"{what}: they're on different days ({home['date']}, {e['date']}), so it isn't joined.")
+            continue
+        if not apply:
+            continue
+        merge(meetings, keep, gone, town)
+        at.update({a: keep for a, m in at.items() if m == gone})
+    if apply:
+        rejoin(meetings, town)
+    return problems
+
+
+def rejoin(meetings: dict, town: str = "") -> None:
+    """Join again each meeting a person joined whose listings are now in two meetings on one day: one source
+    moved it to another day, and the other followed on a later run. A meeting of one of its boards there is
+    the same meeting (its other sources' listings moved with it), so it's joined whole; from a meeting of
+    another board only the listings the person joined come back, and it goes only if none are left (its
+    address then leads to this one)."""
+    meeting_of = {i: mid for mid, e in meetings.items() for i in e.get("listings", [])}
+    for mid in list(meetings):
+        e = meetings.get(mid)
+        if not e:
+            continue
+        for i in sorted({i for group in e.get("joined", []) for i in group}):
+            other = meeting_of.get(i)
+            if other in (None, mid) or other not in meetings or meetings[other]["date"] != e["date"]:
+                continue
+            o = meetings[other]
+            if o["board"] in {e["board"], *e.get("also_boards", [])}:
+                merge(meetings, mid, other, town)
+                e = meetings[mid]
+                meeting_of.update({x: mid for x in e["listings"]})
+                continue
+            o["listings"] = [x for x in o["listings"] if x != i]
+            e["listings"] = e.get("listings", []) + [i]
+            meeting_of[i] = mid
+            if not o["listings"]:
+                meetings.pop(other)
+                e["addresses"] = e.get("addresses", []) + [other] + o.get("addresses", [])
+                keep_joined(e, o)
+
+
+def joined(entry: dict, ids: set[str]) -> bool:
+    """Whether a meeting's listings are of two or more meetings a person joined (merge()'s groups)."""
+    return sum(bool(ids & set(group)) for group in entry.get("joined", [])) > 1
+
+
+def update(data_dir: Path, store: dict, town: str, previous: dict | None = None,
+           joins: list[dict] | None = None) -> dict:
     """Place the store's new listings, and keep the result (pipeline/meeting_store.save_store).
     previous is the store as it was before this run: a town's first identities are those of the
     meetings it had published, before this run's new listings are placed among them; a new town's
-    (no meetings before this run) have their own addresses from the start."""
+    (no meetings before this run) have their own addresses from the start. joins: the meetings a person
+    has found to be one ([[meetings.joins]], join()), joined once the new listings are placed, so each
+    joined meeting's board is the one its listings now give."""
     ledger = load(data_dir)
     times = agenda_times({**(previous or {}), **store}, data_dir)
     if ledger is None:
         ledger = assign(previous or {}, None, town, times)
     ledger = assign(store, ledger, town, times)
+    before = json.dumps(ledger, sort_keys=True)
+    for problem in join(ledger, joins or []):
+        print(f"::warning::{problem}")
+    if json.dumps(ledger, sort_keys=True) != before:
+        # Placed again, as the next run would, so a join is kept as it'll stay (its listings in order).
+        ledger = assign(store, ledger, town, times)
     save(data_dir, ledger)
     return ledger
 
 
 def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None) -> list[dict]:
     """Each meeting with listings: {"id" (its address), "records" (first recorded first), "addresses"
-    (its other addresses), "unplaced", "body" (the board it's shown under), "body_names" (the boards
+    (its other addresses), "unplaced", "joined" (its listings are of meetings a person joined: join()), "body"
+    (the board it's shown under), "body_names" (the boards
     its listings name, which may have had pages of their own), "kinds_differ", "kinds_apart" (they differ
     in more than saying it's special or a hearing)}. ledger is
     the kept identities, from which any listing not yet placed is placed as assign() would; times, the
@@ -659,7 +815,7 @@ def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, 
         if not records:
             continue
         kinds = {Listing(m, known, town).kind for m in records}
-        out.append({"id": mid, "records": records, "addresses": e.get("addresses", []), "unplaced": e.get("unplaced", False),
+        out.append({"id": mid, "records": records, "addresses": e.get("addresses", []), "unplaced": e.get("unplaced", False), "joined": joined(e, {m["id"] for m in records}),
                     "body": display_body(records, known, town, e["board"] if e.get("also_boards") else None), "body_names": sorted({n for m in records
                                                         for n in full["boards"].get(board_key(m["body"], town), [m["body"]])}),
                     "kinds_differ": len(kinds) > 1, "kinds_apart": any((a ^ b) - SAME_MEETING for a in kinds for b in kinds)})
