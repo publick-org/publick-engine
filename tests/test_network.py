@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -248,23 +249,65 @@ def test_stale_data_is_reported_but_still_published(tmp_path, steps):
     assert result["ok"] and result["stale"] and result["deployed"]
 
 
-def test_failed_update_leaves_311_data_as_committed(tmp_path, steps):
-    _, failing = steps
+@pytest.mark.parametrize("in_git", [True, False])
+def test_failed_update_leaves_311_data_as_it_was(tmp_path, monkeypatch, in_git):
+    """With or without git: a town kept in the town data bucket alone has no data in git."""
     root = make_root(tmp_path)
     data = root / "towns" / "gloucester-ma" / "data" / "311"
     data.mkdir(parents=True)
-    (data / "requests.json").write_text("committed")
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run([*git, "commit", "-qm", "data"], cwd=root, check=True)
-    (data / "requests.json").write_text("half-updated")
-    (data / "new.json").write_text("partial")
+    (data / "requests.json").write_text("before")
+    (data / "old.json").write_text("kept")
+    if in_git:
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run([*git, "commit", "-qm", "data"], cwd=root, check=True)
 
-    failing.add("Fetch new data")
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            # The step changes the folder, then fails.
+            (data / "requests.json").write_text("half-updated")
+            (data / "new.json").write_text("partial")
+            (data / "old.json").unlink()
+            return {"name": name, "ok": False, "error": "exited with status 1", "seconds": 0.0}
+        return {"name": name, "ok": True, "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
     assert not result["ok"]
-    assert (data / "requests.json").read_text() == "committed" and not (data / "new.json").exists()
+    assert (data / "requests.json").read_text() == "before" and (data / "old.json").read_text() == "kept"
+    assert not (data / "new.json").exists()
+
+
+def test_failed_update_takes_away_a_311_folder_it_started(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data" / "311"
+
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            data.mkdir(parents=True)
+            (data / "requests.json").write_text("partial")
+        return {"name": name, "ok": name != "Fetch new data", "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert not data.exists()
+
+
+def test_failed_update_puts_back_a_311_folder_it_deleted(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data" / "311"
+    data.mkdir(parents=True)
+    (data / "requests.json").write_text("kept")
+
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            shutil.rmtree(data)
+        return {"name": name, "ok": name != "Fetch new data", "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert (data / "requests.json").read_text() == "kept"
 
 
 def test_run_continues_after_a_failing_town(tmp_path, steps, monkeypatch):

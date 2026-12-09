@@ -219,26 +219,36 @@ done
 
 ### The container image
 
-`Dockerfile` builds the engine as an image for the steps that need no browser, such as finding and transcribing a
-town's recordings (`pipeline.fetch_recordings`): Python 3.12 with `requirements.txt` and `requirements-recordings.txt`
-installed by hash, ffmpeg and git, and Whisper's model at the revision `pipeline/transcribe.py` pins (`MODEL_REPO`,
-`MODEL_REVISION`, which a checkout reads too), read with no network when a job runs (`HF_HUB_OFFLINE`). The site's
-checks and share cards drive a browser, which it doesn't have. Build it from a release tag, with BuildKit, so the
-image is what that release tested; `ENGINE_VERSION` is kept in the image as `PUBLICK_ENGINE_VERSION`:
+`Dockerfile` builds the engine as an image, in two flavors chosen by the `FLAVOR` build argument:
+
+- `recordings`, the default, for finding and transcribing a town's recordings (`pipeline.fetch_recordings`): Python
+  3.12 with `requirements.txt` and `requirements-recordings.txt` installed by hash, ffmpeg and git, and Whisper's model
+  at the revision `pipeline/transcribe.py` pins (`MODEL_REPO`, `MODEL_REVISION`, which a checkout reads too), read
+  with no network when a job runs (`HF_HUB_OFFLINE`). It has no browser.
+- `daily`, for a town's whole run (`pipeline.network run`): `requirements-dev.txt` installed by hash (the engine's
+  packages with pytest and Playwright), Playwright's headless Chromium with its system packages and fonts, for the
+  share cards and the site's browser checks, and git. No Whisper or ffmpeg.
+
+Build it from a release tag, with BuildKit, so the image is what that release tested; `ENGINE_VERSION` is kept in the
+image as `PUBLICK_ENGINE_VERSION`, and the flavor as `PUBLICK_IMAGE_FLAVOR`:
 
 ```sh
 git checkout v1.126.0
 docker build --build-arg ENGINE_VERSION=v1.126.0 -t publick-engine:v1.126.0 .
+docker build --build-arg ENGINE_VERSION=v1.126.0 --build-arg FLAVOR=daily -t publick-engine:v1.126.0-daily .
 docker run --rm -v "$PWD/network:/network" -e PUBLICK_TOWN_DIR=/network/towns/lowell-ma \
   publick-engine:v1.126.0 python -m pipeline.fetch_recordings --town lowell --hours 4
 ```
 
-It runs from `/engine` as a user of its own (uid 10001), with a network's folder mounted whole, so the network's
-`defaults/` are read with the town's config; the folder must be writable by that user, or the container run with
-`--user`. Whisper runs faster-whisper's default number of threads (4, or `OMP_NUM_THREADS`) unless `WHISPER_THREADS`
-says how many: set it to the cores a job is given on a larger machine. A value that isn't a count stops the run. The
-Image workflow builds it when a pull request or a push to `main` changes it or what it installs, and transcribes a
-short sample with no network. Nothing needs the image: a town runs the same from a checkout.
+It runs as a user of its own (uid 10001), with the engine on `PYTHONPATH` from any folder, and a network's folder
+mounted whole, so the network's `defaults/` are read with the town's config; the folder must be writable by that
+user, or the container run with `--user`. Whisper runs faster-whisper's default number of threads (4, or
+`OMP_NUM_THREADS`) unless `WHISPER_THREADS` says how many: set it to the cores a job is given on a larger machine. A
+value that isn't a count stops the run. The site's checks run on as many processes as the machine has cores, unless
+`PYTEST_XDIST_AUTO_NUM_WORKERS` says how many: set it the same way. The Image workflow builds both flavors when a pull request or a push to
+`main` changes them or what they install, and checks each with no network: the recordings image transcribes a short
+sample; the daily image builds the starter town, runs the site's checks on it, and draws a share card. Nothing needs
+the image: a town runs the same from a checkout.
 
 ## Build and test locally
 
@@ -274,6 +284,17 @@ To look at a change on a town's own data at an address other than the town's, bu
 A town with a `[storage]` table keeps agenda and minutes PDFs in a bucket (see [Document storage](storage.md#document-storage)). A local fetch then needs the bucket's keys (`STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`), or set `DOCUMENTS_LOCAL=1` to keep PDFs under `data/meetings/` instead. Building the site needs no keys.
 
 To see what a town's sources answer without keeping anything, run `python -m pipeline.update --town <town> --dry-run`. It runs only the steps that fetch from a source (no summaries, document uploads, 311 scorecard, or officials check), and only the figure sources that are due unless given `--force`, on a copy of the town's `config/` and `data/` in a temporary folder, with no keys that write; it fails if any step did; what it would save to the document bucket stays in the copy. `--keep-copy <folder>` makes the copy there and keeps it, to compare with the town's own data. Set `PUBLICK_REQUEST_LOG=<file>` on any run to log every HTTP request its steps make, one JSON line each: the town, step, host and path (never the query), status or error, size, and whether it was a browser check (`pipeline/request_log.py`).
+
+A network that runs many towns at once can limit how many of them read one vendor at a time, across machines, with
+`PUBLICK_VENDOR_GATE=<command>` (`pipeline/http.py`, `VendorGate`). Before a town step's first request to a vendor
+through the engine's HTTP client (`vendor_client()`), it runs `<command> acquire <vendor> <holder>` and waits for it:
+exit 0 is a turn; anything else, or no answer within 20 minutes, means the vendor is busy, and that request and the
+step's later ones to it fail as `vendor_busy` without waiting again. The step's process lets its turns go with
+`<command> release <vendor> <holder>` when it ends. The holder is unique to the process across machines, and the
+command lets go of one that never released (a step stopped at its timeout) when its lease runs out. A vendor is the
+one the client's politeness knows a request by: the reader's service (`"socrata"`), else the host, as a slug, so a
+town's own server never waits for other towns'. Only a town's steps take turns, never in a dry run. With no command
+set, as when a town runs on its own, nothing waits.
 
 The engine's own tests run from this repository, offline, against saved Gloucester data in `tests/fixtures/`, with whole sites for Manchester, Malden and Wallingford built from their meeting systems' saved pages (`tests/test_sample_towns.py`):
 
