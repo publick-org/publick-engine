@@ -1,5 +1,7 @@
 # Build output
 _site/
+dist/
+node_modules/
 
 # Python
 __pycache__/

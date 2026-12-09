@@ -26,3 +26,13 @@ updates:
         update-types: [minor, patch]
     commit-message:
       prefix: Requirements
+  # The edge's build (worker/edge/package.json): the AWS SDK's packages move together, in one pull request.
+  - package-ecosystem: npm
+    directory: /worker/edge
+    schedule:
+      interval: monthly
+    groups:
+      edge:
+        patterns: ["*"]
+    commit-message:
+      prefix: Edge

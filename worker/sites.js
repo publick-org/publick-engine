@@ -272,7 +272,7 @@ export function resolve(files, pathname) {
 }
 
 // The site's languages besides English: its folders with their own home page (es/index.html).
-function siteLanguages(files) {
+export function siteLanguages(files) {
   return Object.keys(files).filter((k) => /^[a-z]{2}\/index\.html$/.test(k)).map((k) => k.slice(0, 2));
 }
 

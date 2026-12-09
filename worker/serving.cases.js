@@ -79,7 +79,6 @@ export function servingCases(test, serve) {
     for (const [path, location] of [
       ["/meetings/old/", "https://t.publick.org/meetings/new/"],
       ["/meetings/old", "https://t.publick.org/meetings/new/"],
-      ["/meetings/old/?lang=es", "https://t.publick.org/meetings/new/?lang=es"],
       ["/es/meetings/old/", "https://t.publick.org/es/meetings/new/"],
     ]) {
       const response = await serve(get(path), { manifest });
@@ -87,6 +86,20 @@ export function servingCases(test, serve) {
       assert.equal(response.headers.get("Location"), location, path);
       assert.equal(response.headers.get("Cache-Control"), SHORT);
     }
+    // With the language switch too: the move and the switch, in either order, end on the new page with the
+    // choice remembered.
+    let path = "/meetings/old/?lang=es";
+    const cookies = [];
+    for (let hops = 0; hops < 3; hops++) {
+      const response = await serve(get(path), { manifest });
+      if (response.status === 200) break;
+      assert.ok([301, 302].includes(response.status), path);
+      if (response.headers.get("Set-Cookie")) cookies.push(response.headers.get("Set-Cookie"));
+      const next = new URL(response.headers.get("Location"), "https://t.publick.org");
+      path = `${next.pathname}${next.search}`;
+    }
+    assert.equal(path, "/meetings/new/");
+    assert.match(cookies.join("; "), /^lang=es;/);
     // The new page, and every other, is served as before.
     assert.equal(await (await serve(get("/meetings/new/"), { manifest })).text(), "content new");
     assert.equal((await serve(get("/about/"), { manifest })).status, 200);
