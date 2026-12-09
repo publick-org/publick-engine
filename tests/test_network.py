@@ -1356,6 +1356,37 @@ def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_war
     assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().err  # Not in a matrix or issue printed to stdout.
 
 
+def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    write_record(root, "gloucester-ma", finished_at="2026-10-01T09:00:00+00:00")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # Salem's record can't be read (its folder has none, as a town kept in the bucket alone); Lynn has none yet.
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "gloucester-ma"]
+    assert "1 towns kept in the town data bucket alone aren't run" in capsys.readouterr().err
+    # Without the bucket's keys, neither is.
+    def unreachable():
+        raise town_data.TownDataError("no keys")
+    monkeypatch.setattr(town_data, "make_client", unreachable)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
+    # Read, it's due as any town.
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "salem-ma", "gloucester-ma"]
+
+
 def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
     from pipeline import town_data
     root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))

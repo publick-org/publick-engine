@@ -212,6 +212,8 @@ def town_state(root: Path, name: str) -> str:
 
 # Towns' run records read from the town data bucket at once, by network folder and town folder: read once a process.
 _STORED_RECORDS: dict[str, dict[str, dict]] = {}
+# The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
+_UNREAD_RECORDS: dict[str, set[str]] = {}
 
 
 def run_record(root: Path, name: str) -> dict:
@@ -268,6 +270,7 @@ def stored_records(root: Path) -> dict[str, dict]:
     if key in _STORED_RECORDS:
         return _STORED_RECORDS[key]
     _STORED_RECORDS[key] = records = {}
+    _UNREAD_RECORDS[key] = unread = set()
     store_only = {}
     for name in town_dirs(root):
         try:
@@ -281,6 +284,7 @@ def stored_records(root: Path) -> dict[str, dict]:
     if not os.environ.get("TOWN_DATA_BUCKET"):
         warn(f"{len(store_only)} towns keep their data in the town data bucket alone, and TOWN_DATA_BUCKET isn't "
              f"set: their run records are read from their folders, which may be old.")
+        unread.update(store_only)
         return records
     # Imported only now: the network workflow's plan and home jobs run this module with few packages.
     from concurrent.futures import ThreadPoolExecutor
@@ -291,6 +295,7 @@ def stored_records(root: Path) -> dict[str, dict]:
     except (town_data.TownDataError, ImportError) as e:
         warn(f"the town data bucket can't be reached ({e}): {len(store_only)} towns' run records are read from "
              f"their folders, which may be old.")
+        unread.update(store_only)
         return records
 
     def read(name: str) -> tuple[str, dict | None]:
@@ -310,7 +315,14 @@ def stored_records(root: Path) -> dict[str, dict]:
              f"they're read from their folders, which may be old: {', '.join(failed[:5])}"
              + (f" and {len(failed) - 5} more" if len(failed) > 5 else ""))
     records.update({n: r for n, r in found.items() if r is not None})
+    unread.update(failed)
     return records
+
+
+def unread_records(root: Path) -> set[str]:
+    """The towns kept in the town data bucket alone whose run record it couldn't give (stored_records())."""
+    stored_records(root)
+    return _UNREAD_RECORDS.get(str(root.resolve()), set())
 
 
 def warn(text: str) -> None:
@@ -334,8 +346,16 @@ def full_fetch_at(record: dict) -> str | None:
 
 
 def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) -> list[str]:
-    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first."""
+    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first. A town
+    kept in the town data bucket alone whose record it couldn't give isn't one: its folder has no record, or an old
+    one, and it would be fetched again at every start until the bucket answers."""
     at = at or datetime.now(timezone.utc)
+    unknown = unread_records(root) & set(towns)
+    if unknown:
+        warn(f"{len(unknown)} towns kept in the town data bucket alone aren't run: their run records couldn't be "
+             f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
+             + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""))
+        towns = [t for t in towns if t not in unknown]
     last = {t: last_fetched(root, t) for t in towns}
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
