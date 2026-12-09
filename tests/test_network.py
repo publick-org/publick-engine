@@ -1,5 +1,6 @@
 """Running many towns from one repository: planning batches, running a town, and the run's report."""
 
+import io
 import json
 import os
 import subprocess
@@ -34,7 +35,9 @@ def test_loads_with_the_standard_library_only():
                "        if name.split('.')[0].lower() in BLOCKED:\n"
                "            raise ModuleNotFoundError(name + ' is not installed in this job')\n"
                "sys.meta_path.insert(0, Block())\n"
-               "import pipeline.network\n")
+               "import pipeline.network\n"
+               # run_record() reads a town kept in the town data bucket with its module, and boto3 alone.
+               "import pipeline.town_data\n")
     result = subprocess.run([sys.executable, "-c", blocker], capture_output=True, text=True,
                             cwd=network.ENGINE_DIR, env={**os.environ, "PYTHONPATH": str(network.ENGINE_DIR)})
     assert result.returncode == 0, result.stderr
@@ -366,8 +369,10 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     assert record["last_good_at"] == push["finished_at"] and record["finished_at"] == daily["finished_at"]
     assert [s["name"] for s in record["steps"]] == ["Fetch new data", "Build site", "Check site", "Publish site",
                                                     "Check live site"]
-    behind = network.behind(root, at=network.datetime.fromisoformat(push["finished_at"]))
-    assert "gloucester-ma" not in [r["folder"] for r in behind]
+    behind = {r["folder"]: r for r in network.behind(root, at=network.datetime.fromisoformat(push["finished_at"]))}
+    # Published, so not behind; the town here has no meetings, which its record says and the alert names.
+    assert behind["gloucester-ma"]["problems"] == [network.NO_MEETINGS]
+    assert behind["gloucester-ma"]["last_good_at"] == push["finished_at"]
 
 
 def test_run_record_keeps_the_last_good_update_and_the_datas_size(tmp_path, steps):
@@ -1211,3 +1216,87 @@ def test_a_budget_that_cant_write_the_total_still_counts_it(tmp_path, monkeypatc
 def test_no_town_prefix_starts_with_an_underscore():
     with pytest.raises(ValueError):
         network.cost_log.town_prefix({"storage": {"prefix": "_network"}})
+
+
+def test_the_alert_reads_whether_a_town_has_meetings_from_its_run_record(tmp_path):
+    """The network workflow's home job checks out each town's run record alone, not its meetings: a town with
+    none is found from the record's count of boards with meetings."""
+    from datetime import datetime, timezone
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma"))
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    for name, boards in (("gloucester-ma", 3), ("salem-ma", 0)):
+        write_record(root, name, finished_at="2026-10-02T09:00:00+00:00", deployed=True, stale=False, fetched=True,
+                     steps=[], activity={"boards": boards, "meetings_by_date": {}})
+    rows = network.behind(root, 30, at)
+    assert [(r["folder"], r["problems"]) for r in rows] == [("salem-ma", [network.NO_MEETINGS])]
+
+
+class RecordsS3:
+    """A bucket of run records, counting the reads."""
+
+    def __init__(self, objects):
+        self.objects, self.gets = objects, []
+
+    def get_object(self, Bucket, Key, **kwargs):
+        from botocore.exceptions import ClientError
+        self.gets.append(Key)
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": '"e"'}
+
+
+def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    write_record(root, "gloucester-ma", finished_at="2026-10-02T09:00:00+00:00")
+    write_record(root, "salem-ma", finished_at="an old copy in git")
+    s3 = RecordsS3({"salem-ma/data/run.json": json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    assert network.run_record(root, "salem-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
+    assert network.run_record(root, "gloucester-ma") == {"finished_at": "2026-10-02T09:00:00+00:00"}
+    assert network.run_record(root, "lynn-ma") == {}  # none yet
+    assert network.last_fetched(root, "salem-ma") == "2026-10-02T10:00:00+00:00"
+    # Read once a process, both at once.
+    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "salem-ma/data/run.json"]
+
+
+def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_warning(tmp_path, monkeypatch, capsys):
+    root = make_root(tmp_path, towns=("salem-ma",))
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[town_data]\nmode = "store"\n')
+    write_record(root, "salem-ma", finished_at="2026-10-02T09:00:00+00:00")
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    assert network.run_record(root, "salem-ma")["finished_at"] == "2026-10-02T09:00:00+00:00"
+    assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().err  # Not in a matrix or issue printed to stdout.
+
+
+def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    (root / "towns" / "gloucester-ma" / "config" / "gloucester.toml").write_text("[sumaries]\n")
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+        write_record(root, name, finished_at=f"{name} in git")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # One record the bucket can't give: that town's folder is read.
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
+    s3.objects["lynn-ma/data/run.json"] = json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.run_record(root, "salem-ma") == {"finished_at": "salem-ma in git"}
+    assert network.run_record(root, "lynn-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
+    assert "1 of 2 towns' run records couldn't be read" in capsys.readouterr().err
+    network.plan(root)  # The bad config is its own job's failure, not every reader's.
+    # The bucket out of reach: every such town's folder.
+    def unreachable():
+        raise town_data.TownDataError("no keys")
+    monkeypatch.setattr(town_data, "make_client", unreachable)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.run_record(root, "lynn-ma") == {"finished_at": "lynn-ma in git"}
+    assert "can't be reached" in capsys.readouterr().err
