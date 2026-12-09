@@ -112,8 +112,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import alerts, cost_log, deploy
+from pipeline import alerts, cost_log
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
+from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.files import write_atomic
 from pipeline.request_log import STEP_ENV
 
@@ -508,14 +509,42 @@ PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
 FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
               *PRIVATE_KEYS, *BUDGET_KEYS)
-PUBLISH_KEYS = deploy.SETTINGS
+PUBLISH_KEYS = SITES_SETTINGS
 # A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.
-MIRROR_KEYS = deploy.MIRROR_SETTINGS
+MIRROR_KEYS = MIRROR_SETTINGS
 # How long each of its steps may take: far less than a town's own, so a second bucket that hangs can't keep the
 # towns after it from their turn.
 MIRROR_TIMEOUT = 600
-# Whether the second bucket failed earlier in this run: if so, it isn't tried again for the towns after.
-mirror_failed: str | None = None
+# How many more builds than it keeps a site has on the second bucket before it's pruned: a prune reads every kept
+# build's manifest, so it runs once every few publishes rather than after each.
+MIRROR_PRUNE_SLACK = 5
+# A note that the second bucket failed earlier in this job: if so, it isn't tried again for the towns after. In a
+# file, since a job runs each town, and each collect pass, in a process of its own. RUNNER_TEMP is the job's own and
+# is emptied after it; elsewhere a note is taken as this run's only while it's recent.
+MIRROR_FAILED_HOURS = 12
+
+
+def mirror_failed_path() -> Path:
+    base = os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
+    return Path(base) / f"publick-sites-mirror-failed-{os.environ.get('GITHUB_RUN_ID', 'local')}"
+
+
+def mirror_failed() -> str | None:
+    """Why the second bucket failed earlier in this job, or None."""
+    path = mirror_failed_path()
+    try:
+        if time.time() - path.stat().st_mtime > MIRROR_FAILED_HOURS * 3600:
+            return None
+        return path.read_text(encoding="utf-8").strip() or "an earlier town"
+    except OSError:
+        return None
+
+
+def note_mirror_failed(reason: str) -> None:
+    try:
+        write_atomic(mirror_failed_path(), reason + "\n")
+    except OSError as error:
+        print(f"::warning::Couldn't note that the second sites bucket failed: {error}")
 
 
 def keyed(env: dict, keys: tuple[str, ...] = ()) -> dict:
@@ -529,27 +558,29 @@ def mirror_steps(env: dict, town: str, site: Path, cwd: Path, python: str = sys.
     its own there (SITES_BLOBS=site, the default), since only a site's own are pruned with it. What it says is
     kept apart from the town's steps and its run record: the second bucket failing is warned of once, and named
     in the run's summary (report()), and never fails the town's run, its publish, or its alerts."""
-    global mirror_failed
     if not env.get("SITES_MIRROR_BUCKET"):
         return None
-    if mirror_failed:
-        return {"ok": False, "steps": [], "skipped": mirror_failed}
+    earlier = mirror_failed()
+    if earlier:
+        return {"ok": False, "steps": [], "skipped": earlier}
     mirror = {**keyed(env), **{k: env[m] for k, m in zip(PUBLISH_KEYS, MIRROR_KEYS) if env.get(m)}}
     mirror["SITES_BLOBS"] = mirror.get("SITES_BLOBS") or "site"
     if mirror["SITES_BLOBS"] != "site":
-        mirror_failed = "SITES_MIRROR_BLOBS must be \"site\": a second bucket's shared files are never pruned"
-        print(f"::warning::The second sites bucket isn't published to: {mirror_failed}.")
-        return {"ok": False, "steps": [], "skipped": mirror_failed}
+        reason = "SITES_MIRROR_BLOBS must be \"site\": a second bucket's shared files are never pruned"
+        note_mirror_failed(reason)
+        print(f"::warning::The second sites bucket isn't published to: {reason}.")
+        return {"ok": False, "steps": [], "skipped": reason}
     steps = [step("Publish site to the mirror", [python, "-m", "pipeline.deploy", "publish", "--town", town,
                                                  "--site", str(site)], mirror, cwd, MIRROR_TIMEOUT)]
     if steps[-1]["ok"]:
-        steps.append(step("Prune site on the mirror", [python, "-m", "pipeline.deploy", "prune", "--town", town],
-                          mirror, cwd, MIRROR_TIMEOUT))
+        steps.append(step("Prune site on the mirror", [python, "-m", "pipeline.deploy", "prune", "--town", town,
+                                                       "--slack", str(MIRROR_PRUNE_SLACK)], mirror, cwd, MIRROR_TIMEOUT))
     failed = [s for s in steps if not s["ok"]]
     if failed:
-        mirror_failed = f"{town}: {failed[0]['name']} {failed[0]['error']}"
+        reason = f"{town}: {failed[0]['name']} {failed[0]['error']}"
+        note_mirror_failed(reason)
         print(f"::warning::The second sites bucket (its settings are SITES_MIRROR_*) failed, and isn't tried again "
-              f"in this run: {mirror_failed}.")
+              f"in this job: {reason}.")
     return {"ok": not failed, "steps": steps}
 
 

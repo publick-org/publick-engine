@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -110,9 +111,11 @@ def test_changes_rebuild_the_towns_they_touch(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def no_second_bucket(monkeypatch):
-    """No second sites bucket, unless a test sets one, whatever the shell running the tests has."""
-    monkeypatch.setattr(network, "mirror_failed", None)
+def no_second_bucket(monkeypatch, tmp_path_factory):
+    """No second sites bucket, unless a test sets one, whatever the shell running the tests has; and a job of its own
+    for the note that one failed."""
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path_factory.mktemp("runner-temp")))
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     for k in network.MIRROR_KEYS:
         monkeypatch.delenv(k, raising=False)
 
@@ -189,7 +192,8 @@ def test_a_second_sites_bucket_is_published_to_with_its_own_keys(tmp_path, steps
         "SITES_SECRET_ACCESS_KEY": "second", "SITES_SESSION_TOKEN": "second", "SITES_REGION": "second",
         "SITES_CREDENTIALS": None, "SITES_BLOBS": "site"}
     assert mirror["cmd"][-4:] == ["--town", "gloucester", "--site", mirror["cmd"][-1]]
-    assert calls[names.index("Prune site on the mirror")]["cmd"][-3:] == ["prune", "--town", "gloucester"]
+    assert calls[names.index("Prune site on the mirror")]["cmd"][-5:] == [
+        "prune", "--town", "gloucester", "--slack", str(network.MIRROR_PRUNE_SLACK)]
     # The second bucket's keys reach no other step, and no step gets both buckets'.
     for c in calls:
         assert not any(k in c["env"] for k in network.MIRROR_KEYS), c["name"]
@@ -210,6 +214,30 @@ def test_a_second_sites_bucket_is_published_to_with_its_own_keys(tmp_path, steps
     later = network.run_town(make_root(tmp_path / "later"), "gloucester-ma", fetch=False, deploy=True, reports=None)
     assert later["ok"] and later["mirror"]["skipped"].startswith("gloucester: Prune site on the mirror")
     assert not any("mirror" in c["name"] for c in calls) and "::warning::" not in capsys.readouterr().out
+
+
+def test_a_second_bucket_s_failure_holds_for_the_job_s_later_processes(tmp_path, steps, monkeypatch):
+    # network.yml runs each town, and each collect pass, in a process of its own: the note is a file in the job's
+    # RUNNER_TEMP, read again by each.
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    monkeypatch.setenv("GITHUB_RUN_ID", "41")
+    failing.add("Publish site to the mirror")
+    network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    note = network.mirror_failed_path()
+    assert note.parent == Path(os.environ["RUNNER_TEMP"]) and "Publish site to the mirror" in note.read_text()
+    failing.clear()
+    calls.clear()
+    later = network.run_town(make_root(tmp_path / "later"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert later["mirror"]["skipped"].startswith("gloucester: Publish site to the mirror")
+    assert not any("mirror" in c["name"] for c in calls)
+    # Another run's note, or an old one, is no failure of this job's.
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    assert network.mirror_failed() is None
+    monkeypatch.setenv("GITHUB_RUN_ID", "41")
+    old = time.time() - (network.MIRROR_FAILED_HOURS + 1) * 3600
+    os.utime(note, (old, old))
+    assert network.mirror_failed() is None
 
 
 def test_a_second_bucket_is_tried_only_after_the_first_and_never_with_shared_files(tmp_path, steps, monkeypatch, capsys):
