@@ -30,7 +30,8 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   doesn't already have, a few at once. With `--compare`, write how the folder's files differ from the
   manifests' (by sha256, nothing downloaded). A town the store can't be read for isn't built: the command
   fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless
-  `--first` says it's the town's first run. A pull that finishes leaves a mark in the folder
+  `--first` says it's the town's first run, or it's the recordings or publish writer and the store has none of
+  its files (its first run since the town moved). A pull that finishes leaves a mark in the folder
   (data/.town-data/), which push needs.
 - `push`: only by the run holding the writer's lock, from a folder a pull finished in, while the writer's
   manifest is still the one pulled. Upload the files the writer owns that differ from its manifest or that
@@ -412,6 +413,14 @@ def write_mark(data_dir: Path, etags: dict) -> None:
 
 # ---- Pull --------------------------------------------------------------------------------------------
 
+def may_start_empty(store: Store, writer: str) -> bool:
+    """Whether a writer with no manifest may start from empty in "store" mode without --first: the recordings and
+    publish writers, which a town may run for the first time long after it moved (its first recording, its first
+    push), if the store has none of their files, so none was ever saved. The daily writer never: a town moves to
+    "store" after its daily runs saved its data, so a daily writer with no manifest has lost it."""
+    return writer != "daily" and not any(owner(name) == writer for name in store.stored())
+
+
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
          compare: bool = False) -> dict:
     """Read every writer's manifest and, store_only, download into data_dir the files whose sha256 it doesn't
@@ -420,7 +429,7 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     manifest, with no object in the store)."""
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
-    if store_only and manifests[writer][0] is None and not first:
+    if store_only and manifests[writer][0] is None and not first and not may_start_empty(store, writer):
         raise TownDataError(f"town data: the store has no {writer} data for {store.prefix}, which keeps its data only "
                             f"there; its data isn't started from empty (--first for a town's first run)")
     files: dict[str, dict] = {}

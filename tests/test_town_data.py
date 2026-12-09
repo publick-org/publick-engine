@@ -474,6 +474,18 @@ def test_a_writer_kept_only_in_the_store_never_starts_from_empty(store, s3, tmp_
         town_data.pull(store, tmp_path / "b", "daily", store_only=True)
 
 
+def test_a_town_s_first_recording_or_push_after_it_moved_starts_from_empty(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    # Neither writer has saved anything: their first run since the town moved.
+    for writer in ("recordings", "publish"):
+        assert town_data.pull(store, tmp_path / writer, writer, store_only=True)["files"] == len(DAILY)
+    # A recordings file in the store with no manifest listing it: the manifest was lost, so it doesn't start empty.
+    s3.objects["nashua-nh/data/meetings/recordings.json"] = b"{}"
+    with pytest.raises(town_data.TownDataError, match="no recordings data"):
+        town_data.pull(store, tmp_path / "c", "recordings", store_only=True)
+    assert town_data.pull(store, tmp_path / "d", "publish", store_only=True)
+
+
 def test_an_unreadable_store_fails_the_pull(store, s3, tmp_path):
     def broken(**kwargs):
         raise error("AccessDenied")
