@@ -248,6 +248,9 @@ def test_server_tools_are_read_only_and_scoped():
 
     async def run():
         async with Client(build_server(FakeReader(), mq.Scope(state="ma"))) as client:
+            # The instructions name the scope, and say the record is all these tools hold.
+            assert "the towns in MA" in client.instructions
+            assert "official record only" in client.instructions and "news" in client.instructions
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions"}
