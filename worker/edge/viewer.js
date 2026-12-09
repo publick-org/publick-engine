@@ -12,7 +12,8 @@
 // each site's 404 page, and the files themselves. serving.cases.js is what the two answer, together.
 //
 // A CloudFront Function has no timers, environment, file system or modules beyond CloudFront's, and is at most
-// 10 KB: keep it small and plain.
+// 10 KB: keep it small and plain. Its runtime is ES 5.1 with some later syntax, and has no for...of: a function using
+// it fails on every request (SyntaxError), though Node runs it.
 import cf from "cloudfront";
 
 const store = cf.kvs();
@@ -27,7 +28,9 @@ const YEAR = 365 * 24 * 60 * 60;
 
 function answer(status, headers, text) {
   const response = { statusCode: status, headers: { "strict-transport-security": { value: HSTS } } };
-  for (const name of Object.keys(headers)) response.headers[name] = { value: headers[name] };
+  Object.keys(headers).forEach((name) => {
+    response.headers[name] = { value: headers[name] };
+  });
   if (text !== undefined) {
     response.headers["content-type"] = { value: "text/plain; charset=utf-8" };
     response.headers["x-content-type-options"] = { value: "nosniff" };
@@ -39,12 +42,12 @@ function answer(status, headers, text) {
 // The query string as received, without the parameters named in `drop`, with its "?"; or "".
 function search(querystring, drop) {
   const parts = [];
-  for (const name of Object.keys(querystring)) {
-    if (name === drop) continue;
+  Object.keys(querystring).forEach((name) => {
+    if (name === drop) return;
     const item = querystring[name];
     const values = item.multiValue ? item.multiValue.map((v) => v.value) : [item.value];
-    for (const value of values) parts.push(value === "" ? name : `${name}=${value}`);
-  }
+    values.forEach((value) => parts.push(value === "" ? name : `${name}=${value}`));
+  });
   return parts.length ? `?${parts.join("&")}` : "";
 }
 
@@ -107,7 +110,7 @@ async function handler(event) {
       }
       const response = answer(302, {
         // One leading slash only: "//other.site/?lang=es" would otherwise send the visitor to another site.
-        location: `/${request.uri.replace(/^[/\\]+/, "")}${search(request.querystring, LANG_COOKIE)}`,
+        location: `/${request.uri.replace(/^[\/\\]+/, "")}${search(request.querystring, LANG_COOKIE)}`,
         "cache-control": "no-store",
       });
       if (lang === "en" || languages.includes(lang)) {
