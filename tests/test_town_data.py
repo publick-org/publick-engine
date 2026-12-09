@@ -192,6 +192,24 @@ def test_a_publish_is_saved_by_its_own_writer_and_never_by_the_daily_run(store, 
     assert (fresh / "published.json").read_text() == '{"p": 1}' and (fresh / "run.json").read_text() == '{"run": 2}'
 
 
+def test_a_file_an_older_engine_s_daily_run_saved_is_kept_by_the_publish_writer(store, s3, tmp_path, monkeypatch):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS, "published.json": '{"p": 1}'})
+    monkeypatch.setattr(town_data, "PUBLISH_FILES", ())
+    saved(store, s3, data)
+    saved(store, s3, data, "recordings", "r")
+    assert_listed(s3, "published.json", True)
+    monkeypatch.setattr(town_data, "PUBLISH_FILES", ("published.json",))
+    # The daily manifest keeps it until the publish writer's lists it; then drops it, without deleting the object.
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "published.json", True)
+    saved(store, s3, data, "publish", "p")
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "published.json", False)
+    assert s3.objects["nashua-nh/data/published.json"] == b'{"p": 1}'
+
+
 def test_only_paths_that_stay_in_the_folder_are_the_store_s():
     for name in ("../escaped.txt", "a/../../b.json", "/etc/passwd", "a\\b.json", "", ".", "a//b"):
         assert not town_data.kept_here(name), name

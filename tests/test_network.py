@@ -418,6 +418,33 @@ def test_a_publish_is_read_with_its_run_record(tmp_path):
     # One that followed an earlier fetching run, none, or no record at all.
     assert network.with_published(record, published | {"fetched_at": "2026-10-01T09:00:00+00:00"}) == record
     assert network.with_published(record, None) == record and network.with_published({}, published) == {}
+    # One the record's own later publish (a collect's, or an older engine's) has replaced.
+    later = record | {"published_at": "2026-10-02T12:00:00+00:00", "deployed": True}
+    assert network.with_published(later, published) == later
+
+
+def test_a_run_that_collects_summaries_records_its_publish_in_the_run_record(tmp_path, steps, monkeypatch):
+    """A collect is the daily job's, which writes run.json, so its publish is recorded there (town_data's writers)."""
+    from datetime import datetime, timedelta, timezone
+    from itertools import count
+    minutes = count()
+    start = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(network, "now", lambda: (start + timedelta(minutes=next(minutes))).isoformat())
+    _, failing = steps
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    failing.add("Check site")
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    failing.clear()
+    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    (data / network.SUMMARY_BATCH).write_text("{}")
+    collect = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None, collect=True)
+    raw = json.loads((data / network.RUN_RECORD).read_text())
+    assert raw["deployed"] and raw["published_at"] == collect["finished_at"] and raw["finished_at"] == daily["finished_at"]
+    assert json.loads((data / network.PUBLISHED_RECORD).read_text())["published_at"] == push["finished_at"]
+    # The push's publish is older than the collect's, so it doesn't stand in for it.
+    assert network.run_record(root, "gloucester-ma")["published_at"] == collect["finished_at"]
 
 
 def test_run_record_keeps_the_last_good_update_and_the_datas_size(tmp_path, steps):

@@ -18,8 +18,8 @@ before a town moves; "store" runs from the bucket's copy alone. "store" without 
 never a run from whatever the folder has.
 
 Three writers own different files, so they can run on a town at once without one writing over another:
-the recordings run owns its two files (RECORDINGS_FILES), a run that publishes without fetching (a push, a
-rebuild) its record of that (PUBLISH_FILES), and the daily run every other file it writes. Files
+the recordings run owns its two files (RECORDINGS_FILES), a push or a rebuild (a run that publishes without
+fetching, outside the daily job) its record of that (PUBLISH_FILES), and the daily run every other file it writes. Files
 people write once, at setup (data/README.md, data/static/), stay in git, as do the 311 files the documents
 bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_log: they stay private).
 
@@ -617,7 +617,7 @@ def snapshot_dates(store: Store) -> list[str]:
 
 
 def snapshot(store: Store, data_dir: Path, at: datetime) -> str | None:
-    """The whole folder (both writers' files) as a compressed tar, if the last snapshot is SNAPSHOT_DAYS old or
+    """The whole folder (every writer's files) as a compressed tar, if the last snapshot is SNAPSHOT_DAYS old or
     there's none. Only ever created, never written over (If-None-Match), in one request (the bucket's policy
     may refuse a snapshot written any other way). Returns its key, or None."""
     dates = snapshot_dates(store)
