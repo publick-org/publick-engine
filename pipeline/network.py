@@ -1287,7 +1287,12 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             network_rows.append(row)
             continue
         record = run_record(root, name)
-        if not record:
+        if UNREAD_RECORD in row["problems"]:
+            # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
+            problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",
+                                       alerts.MEETINGS, UNREAD_RECORD)]
+            record = {}
+        elif not record:
             problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
         else:
             problems = town_alert_problems(root, name, record)
@@ -1302,7 +1307,7 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         # Without the record's problems_since (from before it), a problem keeping the town from a good update
         # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
         # (no run yet, no meetings).
-        unkept = {"no_run|no_run", "no_meetings|no_meetings"}
+        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record"}
         dated = {p["key"] for p in problems if p["key"] not in unkept
                  and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
         good = alerts.parse(record.get("last_good_at"))

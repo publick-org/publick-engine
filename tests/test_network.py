@@ -1432,6 +1432,9 @@ def test_a_bad_publish_record_or_a_record_of_another_shape_is_its_own_town_s(tmp
     # The daily alert says why.
     rows = {r["folder"]: r for r in network.behind(root, at=at)}
     assert rows["danvers-ma"]["problems"] == [network.UNREAD_RECORD]
+    causes = network.alert_causes(root, list(rows.values()), at)
+    unread_cause = [c for c in causes if "danvers-ma" in json.dumps(c)]
+    assert unread_cause and "town data bucket" in json.dumps(unread_cause).lower()
     # The plan lists only the towns it left out: none for a run naming its towns, which runs them.
     monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--towns", "peabody-ma",
                                      "--unread", str(tmp_path / "unread.txt")])

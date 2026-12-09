@@ -85,6 +85,7 @@ KINDS = {
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
+    "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }
 # Kinds that are a source failing: they can be a platform's failure.
