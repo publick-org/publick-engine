@@ -214,6 +214,8 @@ def town_state(root: Path, name: str) -> str:
 _STORED_RECORDS: dict[str, dict[str, dict]] = {}
 # The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
 _UNREAD_RECORDS: dict[str, set[str]] = {}
+# The towns due() left out of its plan for that (unread_records()), by network root.
+_LEFT_OUT: dict[str, set[str]] = {}
 
 
 def run_record(root: Path, name: str) -> dict:
@@ -310,6 +312,10 @@ def stored_records(root: Path) -> dict[str, dict]:
             record = json.loads(body)
             if not isinstance(record, dict):
                 raise ValueError("not a run record")
+            # What the plan reads of it (due()): a record it can't read is the town's alone, not the plan's.
+            fetched = full_fetch_at(record)
+            if fetched is not None:
+                datetime.fromisoformat(fetched)
         except Exception:
             return name, None
         # A later publish that can't be read leaves the fetching run's record, which says when the town is due.
@@ -318,10 +324,10 @@ def stored_records(root: Path) -> dict[str, dict]:
             published = json.loads(published) if published else None
             if published is not None and not isinstance(published, dict):
                 raise ValueError("not a publish record")
+            return name, with_published(record, published)
         except Exception:
             unpublished.append(name)
-            published = None
-        return name, with_published(record, published)
+            return name, record
 
     with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
         found = dict(pool.map(read, sorted(store_only)))
@@ -371,6 +377,7 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
     one, and it would be fetched again at every start until the bucket answers."""
     at = at or datetime.now(timezone.utc)
     unknown = unread_records(root) & set(towns)
+    _LEFT_OUT.setdefault(str(root.resolve()), set()).update(unknown)
     if unknown:
         warn(f"{len(unknown)} towns kept in the town data bucket alone aren't run: their run records couldn't be "
              f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
@@ -411,6 +418,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
          at: datetime | None = None) -> dict:
+    _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
     if unknown:
@@ -1091,6 +1099,9 @@ NO_MEETINGS = "no meetings: none has ever been fetched"
 CORRECTIONS_LISTED = 3
 
 
+UNREAD_RECORD = "run record couldn't be read from the town data bucket"
+
+
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
     """Towns without a good update in the last `hours`, whose figure checks keep failing (not behind
     yet, but worth knowing about), that have run and still have no meetings, or with a correction its
@@ -1100,8 +1111,13 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     (governing_body()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
+    unread = unread_records(root)
     for name in town_dirs(root):
         record = run_record(root, name)
+        if name in unread:
+            # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none.
+            rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [UNREAD_RECORD]})
+            continue
         last = last_good(record)
         empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
@@ -1693,8 +1709,8 @@ def main() -> int:
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--due-hours", type=float, help="only towns whose last full fetch finished this many hours ago")
-    p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns kept in the town data bucket "
-                   "alone whose run records couldn't be read, so no plan can say whether they're due")
+    p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns --due-hours left out: kept "
+                   "in the town data bucket alone, their run records couldn't be read, so whether they're due isn't known")
     r = sub.add_parser("run")
     r.add_argument("--root", type=Path, default=Path.cwd())
     r.add_argument("--towns", required=True, help="town folders, comma- or space-separated")
@@ -1763,7 +1779,8 @@ def main() -> int:
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
                               args.due_hours)))
         if args.unread:
-            args.unread.write_text("".join(f"{t}\n" for t in sorted(unread_records(args.root.resolve()))))
+            left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
+            args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))
         return 0
     if args.command == "run":
         root = args.root.resolve()
