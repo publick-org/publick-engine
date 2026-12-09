@@ -489,30 +489,12 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
         root = data_dir.resolve()
 
         def download(name: str) -> bool:
-            entry, path = files[name], data_dir / name
-            key, version = store.key("data", name), entry.get("version")
-            body = store.get(key, version)
-            if body is None and version:
-                # The version is gone (old versions expire): the current object, if it's the same file.
-                body = store.get(key)
-                if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
-                    raise TownDataError(f"town data: {store.prefix}'s data/{name}: the version its manifest names "
-                                        f"is gone, and the store's copy is another file")
+            body = read_entry(store, name, files[name])
             if body is None:
                 if name in missing:
                     return False  # Warned of above.
                 raise TownDataError(f"town data: {store.prefix}'s data/{name} went missing while it was pulled")
-            if hashlib.sha256(body).hexdigest() != entry["sha256"]:
-                if version:
-                    raise TownDataError(f"town data: {store.prefix}'s data/{name} isn't the file its manifest lists")
-                # A bucket without versions: saved by a run stopped before its manifest. The newest copy.
-                print(f"::warning::town data: {store.prefix}'s data/{name} differs from its manifest; the store's "
-                      f"copy is used (a bucket with versioning gives the manifest's).")
-            temp = path.with_name(path.name + TEMP_SUFFIX)
-            # The file itself may be a link: it's replaced, not written through. Its temporary file is written to.
-            if path.parent.resolve() != root / PurePosixPath(name).parent or temp.is_symlink():
-                raise TownDataError(f"town data: {store.prefix}'s data/{name} would be written through a link")
-            write_atomic(path, body)
+            write_entry(store, data_dir, root, name, body)
             return True
 
         with ThreadPoolExecutor(AT_ONCE) as pool:
@@ -538,6 +520,62 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
         out.update(changed=[n for n in differ if n in here], only_here=sorted(set(here) - set(files)),
                    only_in_store=[n for n in differ if n not in here], missing=missing)
     write_mark(data_dir, {w: etag for w, (_, etag) in manifests.items()})
+    return out
+
+
+def read_entry(store: Store, name: str, entry: dict) -> bytes | None:
+    """The file a manifest's entry names: its version, or the current object if that version expired and it's the
+    same file; None if the store has neither."""
+    key, version = store.key("data", name), entry.get("version")
+    body = store.get(key, version)
+    if body is None and version:
+        # The version is gone (old versions expire): the current object, if it's the same file.
+        body = store.get(key)
+        if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
+            raise TownDataError(f"town data: {store.prefix}'s data/{name}: the version its manifest names "
+                                f"is gone, and the store's copy is another file")
+    if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
+        if version:
+            raise TownDataError(f"town data: {store.prefix}'s data/{name} isn't the file its manifest lists")
+        # A bucket without versions: saved by a run stopped before its manifest. The newest copy.
+        print(f"::warning::town data: {store.prefix}'s data/{name} differs from its manifest; the store's "
+              f"copy is used (a bucket with versioning gives the manifest's).")
+    return body
+
+
+def write_entry(store: Store, data_dir: Path, root: Path, name: str, body: bytes) -> None:
+    """Write a file downloaded into the folder (root: the folder, resolved), never through a link."""
+    path = data_dir / name
+    temp = path.with_name(path.name + TEMP_SUFFIX)
+    # The file itself may be a link: it's replaced, not written through. Its temporary file is written to.
+    if path.parent.resolve() != root / PurePosixPath(name).parent or temp.is_symlink():
+        raise TownDataError(f"town data: {store.prefix}'s data/{name} would be written through a link")
+    write_atomic(path, body)
+
+
+def get(store: Store, data_dir: Path, names: list[str]) -> dict:
+    """Download the files named, as the writers' manifests list them (the owner's first, as pull reads them), into
+    data_dir: no lock, and nothing else in the folder changed. Returns the files got, those no manifest lists, and
+    those listed that the store doesn't have (warned of)."""
+    for name in names:
+        if not kept_here(name):
+            raise TownDataError(f"town data: data/{name} isn't a file the store keeps")
+    manifests = {w: (store.manifest(w)[0] or {}).get("files", {}) for w in WRITERS}
+    out: dict[str, list[str]] = {"got": [], "unlisted": [], "missing": []}
+    root = data_dir.resolve()
+    for name in names:
+        listed = [manifests[owner(name)]] + [m for w, m in manifests.items() if w != owner(name)]
+        entry = next((m[name] for m in listed if name in m), None)
+        if entry is None:
+            out["unlisted"].append(name)
+            continue
+        body = read_entry(store, name, entry)
+        if body is None:
+            print(f"::warning::town data: {store.prefix}'s manifest lists data/{name}, which the store doesn't have.")
+            out["missing"].append(name)
+            continue
+        write_entry(store, data_dir, root, name, body)
+        out["got"].append(name)
     return out
 
 
