@@ -137,7 +137,7 @@ jobs:
             patch) version="v$major.$minor.$((patch + 1))" ;;
           esac
           # The release says which locked requirements it installs (each with every package's hash).
-          locks=$(for f in requirements.txt requirements-recordings.txt; do
+          locks=$(for f in requirements.txt requirements-recordings.txt requirements-mcp.txt; do
                     echo "Installs $f with sha256 $(git show "$sha:$f" | sha256sum | cut -d" " -f1)."
                   done)
           gh release create "$version" --target "$sha" --title "$version" --generate-notes --notes-start-tag "$latest" \
