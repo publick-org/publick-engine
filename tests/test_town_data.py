@@ -766,7 +766,8 @@ def test_get_downloads_only_the_files_named_as_their_manifests_list_them(store, 
     saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
     reader = folder(tmp_path / "b", {"run.json": "an old copy"})
     out = town_data.get(store, reader, ["words.txt", "meetings/recordings_status.json", "digest/none.json"])
-    assert out == {"got": ["words.txt", "meetings/recordings_status.json"], "unlisted": ["digest/none.json"]}
+    assert out == {"got": ["words.txt", "meetings/recordings_status.json"], "unlisted": ["digest/none.json"],
+                   "missing": []}
     assert (reader / "words.txt").read_text() == "meeting\n"
     assert (reader / "meetings/recordings_status.json").read_text() == '{"ok": true}'
     # Nothing else: no mark, no other file, and the folder's own files left as they were.
@@ -778,3 +779,24 @@ def test_get_downloads_only_the_files_named_as_their_manifests_list_them(store, 
         town_data.get(store, reader, ["costs/runs/r.json"])
     with pytest.raises(town_data.TownDataError, match="isn't a file the store keeps"):
         town_data.get(store, reader, ["../other-town/data/run.json"])
+
+
+def test_get_finds_a_file_on_another_writer_s_manifest_and_warns_of_one_the_store_lost(store, s3, tmp_path, capsys):
+    # An older engine's daily run saved the recordings statuses: until the recordings writer lists them, they're on
+    # the daily manifest, as pull finds them.
+    data = folder(tmp_path / "a", {**DAILY, "meetings/recordings_status.json": '{"old": true}'})
+    real = town_data.owner
+    town_data.owner = lambda n: "daily" if n == "meetings/recordings_status.json" else real(n)
+    try:
+        saved(store, s3, data)
+    finally:
+        town_data.owner = real
+    reader = tmp_path / "b"
+    assert town_data.get(store, reader, ["meetings/recordings_status.json"])["got"] == [
+        "meetings/recordings_status.json"]
+    assert (reader / "meetings/recordings_status.json").read_text() == '{"old": true}'
+    # Listed, but gone from the store: reported and warned of, never taken for a file no manifest lists.
+    del s3.objects["nashua-nh/data/meetings/meetings.json"]
+    out = town_data.get(store, reader, ["meetings/meetings.json"])
+    assert out == {"got": [], "unlisted": [], "missing": ["meetings/meetings.json"]}
+    assert "lists data/meetings/meetings.json, which the store doesn't have" in capsys.readouterr().out

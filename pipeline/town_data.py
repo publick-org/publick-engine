@@ -39,9 +39,6 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   writer, a snapshot if the last is a week old. A file that couldn't be uploaded is left as the manifest had
   it, and the push fails.
 - `unlock`: let the lock go, if this run still holds it.
-- `get`: download only the files named (`--file`, a path under data/) as their writers' manifests list them, with
-  no lock and nothing removed, for a reader of a few files of every town (the network's word list, the recordings
-  run's statuses). A file no manifest lists is left as the folder has it.
 
 `--run` names the job, uniquely: in GitHub Actions, its run id, attempt and job.
 
@@ -52,7 +49,6 @@ TOWN_DATA_ENDPOINT name the store's region and address where boto3's defaults ar
 Usage:
     python -m pipeline.town_data lock|pull|push|unlock --town TOWN --writer daily|recordings|publish --run ID
                                 [--hours H] [--compare FILE] [--first]
-    python -m pipeline.town_data get --town TOWN --file PATH [--file PATH ...]
 """
 
 from __future__ import annotations
@@ -504,23 +500,29 @@ def write_entry(store: Store, data_dir: Path, root: Path, name: str, body: bytes
 
 
 def get(store: Store, data_dir: Path, names: list[str]) -> dict:
-    """Download the files named, as their writers' manifests list them, into data_dir: no lock, and nothing else in
-    the folder changed. Returns the files got and those no manifest lists."""
+    """Download the files named, as the writers' manifests list them (the owner's first, as pull reads them), into
+    data_dir: no lock, and nothing else in the folder changed. Returns the files got, those no manifest lists, and
+    those listed that the store doesn't have (warned of)."""
     for name in names:
         if not kept_here(name):
             raise TownDataError(f"town data: data/{name} isn't a file the store keeps")
-    manifests = {w: store.manifest(w)[0] for w in {owner(n) for n in names}}
-    got, unlisted = [], []
+    manifests = {w: (store.manifest(w)[0] or {}).get("files", {}) for w in WRITERS}
+    out: dict[str, list[str]] = {"got": [], "unlisted": [], "missing": []}
+    root = data_dir.resolve()
     for name in names:
-        entry = (manifests[owner(name)] or {}).get("files", {}).get(name)
-        body = read_entry(store, name, entry) if entry else None
-        if body is None:
-            unlisted.append(name)
+        listed = [manifests[owner(name)]] + [m for w, m in manifests.items() if w != owner(name)]
+        entry = next((m[name] for m in listed if name in m), None)
+        if entry is None:
+            out["unlisted"].append(name)
             continue
-        (data_dir / name).parent.mkdir(parents=True, exist_ok=True)
-        write_entry(store, data_dir, data_dir.resolve(), name, body)
-        got.append(name)
-    return {"got": got, "unlisted": unlisted}
+        body = read_entry(store, name, entry)
+        if body is None:
+            print(f"::warning::town data: {store.prefix}'s manifest lists data/{name}, which the store doesn't have.")
+            out["missing"].append(name)
+            continue
+        write_entry(store, data_dir, root, name, body)
+        out["got"].append(name)
+    return out
 
 
 # ---- Push --------------------------------------------------------------------------------------------
@@ -680,7 +682,7 @@ def snapshot(store: Store, data_dir: Path, at: datetime) -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["lock", "pull", "push", "unlock", "get"])
+    parser.add_argument("command", choices=["lock", "pull", "push", "unlock"])
     parser.add_argument("--town", default=DEFAULT_TOWN)
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--writer", choices=WRITERS, default="daily")
@@ -690,7 +692,6 @@ def main() -> int:
                              f"(default {LOCK_HOURS})")
     parser.add_argument("--compare", type=Path, help="pull: write how the folder's files differ from the store's here")
     parser.add_argument("--first", action="store_true", help="pull: the town's first run, so an empty store is right")
-    parser.add_argument("--file", action="append", default=[], help="get: a path under data/ to download (repeat)")
     args = parser.parse_args()
     if not (MARGIN.total_seconds() / 3600 < args.hours <= MOST_HOURS):  # NaN fails it too.
         parser.error(f"--hours is more than {MARGIN.total_seconds() / 3600:g} and at most {MOST_HOURS}")
@@ -704,10 +705,8 @@ def main() -> int:
         print(f"::notice::{args.town}: a dry run, which doesn't use the store." if dry_run() and config.get("town_data")
               else f"::notice::{args.town} keeps its data in its folder alone.")
         return 0
-    if args.command not in ("pull", "get") and not args.run:
+    if args.command != "pull" and not args.run:
         parser.error(f"{args.command} needs --run")
-    if (args.command == "get") != bool(args.file):
-        parser.error("get, and only get, takes --file")
     try:
         store = Store(config)
         if args.command == "lock":
@@ -725,8 +724,6 @@ def main() -> int:
                 if differ:
                     print(f"::warning::{args.town}: {differ} files differ between the folder and the store "
                           f"({args.compare}).")
-        elif args.command == "get":
-            result = get(store, args.data, args.file)
         else:
             result = push(store, args.data, args.writer, args.run)
     except TownDataError as e:

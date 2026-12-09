@@ -258,6 +258,65 @@ def with_published(record: dict, published: dict | None) -> dict:
     return record
 
 
+def store_towns(root: Path) -> dict[str, dict]:
+    """The towns kept in the town data bucket alone ([town_data] mode = "store"), by folder, with their configs. A
+    town whose config can't be read is left to its own job, which fails on it."""
+    found = {}
+    for name in town_dirs(root):
+        try:
+            config = town_config(root, name)
+        except (SystemExit, OSError, ValueError):
+            continue
+        if (config.get("town_data") or {}).get("mode") == "store":
+            found[name] = config
+    return found
+
+
+def get_stored(root: Path, names: list[str]) -> dict:
+    """Download the files named (paths under a town's data/) of every town kept in the town data bucket alone into
+    its folder, as the writers' manifests list them, the towns in parallel with one client: for a network reader of
+    a few files of every town (the word list, the recordings run's statuses), which reads the other towns' from
+    their folders. No lock, and nothing else in the folders changed. Returns the files got, unlisted and missing,
+    and the towns that couldn't be read, which the caller decides about; warnings go to stderr."""
+    store_only = store_towns(root)
+    out = {"towns": len(store_only), "got": 0, "unlisted": {}, "missing": {}, "failed": []}
+    if not store_only:
+        return out
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import redirect_stdout
+
+    from pipeline import town_data
+    try:
+        if not os.environ.get("TOWN_DATA_BUCKET"):
+            raise town_data.TownDataError("TOWN_DATA_BUCKET isn't set")
+        client = town_data.make_client()
+    except (town_data.TownDataError, ImportError) as e:
+        warn(f"the town data bucket can't be reached ({e}): none of {len(store_only)} towns' files were read.")
+        out["failed"] = sorted(store_only)
+        return out
+
+    def read(name: str) -> tuple[str, dict | str]:
+        try:
+            store = town_data.Store(store_only[name], client=client)
+            # town_data's warnings are on stdout, where a command's output is: here, stderr.
+            with redirect_stdout(sys.stderr):
+                return name, town_data.get(store, root / TOWNS / name / "data", names)
+        except (town_data.TownDataError, ValueError, OSError) as e:
+            return name, str(e)
+
+    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+        for name, result in pool.map(read, sorted(store_only)):
+            if isinstance(result, str):
+                warn(f"{name}: its files couldn't be read from the town data bucket: {result}")
+                out["failed"].append(name)
+                continue
+            out["got"] += len(result["got"])
+            for kind in ("unlisted", "missing"):
+                if result[kind]:
+                    out[kind][name] = result[kind]
+    return out
+
+
 def stored_records(root: Path) -> dict[str, dict]:
     """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
     process: about two thousand small reads at a thousand towns (run.json and published.json). Its warnings go to stderr, as the readers' output
@@ -268,14 +327,7 @@ def stored_records(root: Path) -> dict[str, dict]:
     if key in _STORED_RECORDS:
         return _STORED_RECORDS[key]
     _STORED_RECORDS[key] = records = {}
-    store_only = {}
-    for name in town_dirs(root):
-        try:
-            config = town_config(root, name)
-        except (SystemExit, OSError, ValueError):
-            continue
-        if (config.get("town_data") or {}).get("mode") == "store":
-            store_only[name] = config
+    store_only = store_towns(root)
     if not store_only:
         return records
     if not os.environ.get("TOWN_DATA_BUCKET"):
@@ -1698,6 +1750,10 @@ def main() -> int:
     wd = sub.add_parser("words", help="join every town's ordinary words (towns/*/data/words.txt) into the network's "
                                       "(states/words.txt), which every town's checks read")
     wd.add_argument("--root", type=Path, default=Path.cwd())
+    gs = sub.add_parser("get", help="download the files named (paths under a town's data/) of every town kept in the "
+                                    "town data bucket alone into its folder; fails if a town couldn't be read")
+    gs.add_argument("--file", action="append", required=True, help="a path under data/ (repeat)")
+    gs.add_argument("--root", type=Path, default=Path.cwd())
     m = sub.add_parser("budget")
     m.add_argument("--root", type=Path, default=Path.cwd())
     m.add_argument("--monthly", type=float,
@@ -1773,6 +1829,10 @@ def main() -> int:
         from pipeline import translate
         print(json.dumps(translate.write_network_words(args.root.resolve()), indent=2))
         return 0
+    if args.command == "get":
+        result = get_stored(args.root.resolve(), args.file)
+        print(json.dumps(result, indent=2))
+        return 1 if result["failed"] else 0
     if args.command == "budget":
         month = datetime.now(NETWORK_TZ).strftime("%Y-%m")
         monthly = args.monthly if args.monthly is not None else cost_log.monthly_budget(month)
