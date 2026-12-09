@@ -1,6 +1,8 @@
-# Builds the engine's container image (Dockerfile) when a pull request, or a push to main, changes it or what it
-# installs, and checks it: the dependencies install by hash, ffmpeg is there, and Whisper's model loads and
-# transcribes with no network, as a job running the image would. Nothing is pushed anywhere.
+# Builds the engine's container image (Dockerfile), in both its flavors, when a pull request, or a push to main,
+# changes it or what it installs, and checks each with no network, as a job running it would: the recordings image's
+# dependencies install by hash, ffmpeg is there, and Whisper's model loads and transcribes; the daily image builds the
+# starter town and runs the site's checks on it, the browser's included, and draws a share card with the browser.
+# Nothing is pushed anywhere.
 name: Image
 
 on:
@@ -10,6 +12,7 @@ on:
       - .dockerignore
       - requirements.txt
       - requirements-recordings.txt
+      - requirements-dev.txt
       - pipeline/transcribe.py
       - .github/workflows/image.yml
   push:
@@ -19,6 +22,7 @@ on:
       - .dockerignore
       - requirements.txt
       - requirements-recordings.txt
+      - requirements-dev.txt
       - pipeline/transcribe.py
       - .github/workflows/image.yml
 
@@ -26,7 +30,7 @@ permissions:
   contents: read
 
 jobs:
-  image:
+  recordings:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,6 +46,7 @@ jobs:
         run: |
           docker run --rm --network none -e WHISPER_THREADS=2 publick-engine:check bash -c '
             set -e
+            test "$PUBLICK_IMAGE_FLAVOR" = recordings
             ffmpeg -nostdin -loglevel error -f lavfi -i "anoisesrc=d=30:c=pink:a=0.1" -ac 1 -ar 16000 -c:a libopus /tmp/noise.ogg
             python - <<PY
           from pathlib import Path
@@ -53,3 +58,39 @@ jobs:
           PY
             python -m pipeline.fetch_recordings --help > /dev/null
             echo "Engine $PUBLICK_ENGINE_VERSION, running as $(id -un)"'
+
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker build --build-arg ENGINE_VERSION="check-${GITHUB_SHA::12}" --build-arg FLAVOR=daily -t publick-engine:check-daily .
+
+      # The starter town, built and checked as a town's run checks it, the browser's checks on every page (-rs lists
+      # what was skipped: a browser that won't load would skip them). The starter keeps lines to fill in on purpose,
+      # so the check for them is left out. Then a share card drawn by the browser, as a town with meetings has them.
+      - name: Build and check a site with no network
+        run: |
+          docker run --rm --network none publick-engine:check-daily bash -c '
+            set -e
+            test "$PUBLICK_IMAGE_FLAVOR" = daily
+            cp -r /engine/starter /tmp/town
+            cd /tmp/town
+            export PUBLICK_TOWN_DIR=/tmp/town
+            python -m pipeline.build_site --out /tmp/site
+            PUBLICK_SITE_DIR=/tmp/site python -m pytest -p no:cacheprovider -q -rs -n auto /engine/site_checks \
+              -k "not test_nothing_left_to_fill_in"
+            python - <<PY
+          from pathlib import Path
+          from pipeline import config, share_cards
+          c = config.read_config(Path("/engine/starter/config/town.toml"))
+          card = {"board": "Select Board", "when": "Jan 5 · 7 pm", "kicker": "Coming up", "headline": "", "foot": "example.org"}
+          share_cards.write({"check": card}, Path("/tmp/cards"), share_cards.page_html(c, Path("/engine/starter/static")))
+          PY
+            test -s /tmp/cards/share/meetings/check.png
+            python -m pipeline.network run --help > /dev/null
+            echo "Engine $PUBLICK_ENGINE_VERSION ($PUBLICK_IMAGE_FLAVOR), running as $(id -un)"'
