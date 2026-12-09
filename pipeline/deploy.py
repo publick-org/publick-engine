@@ -34,7 +34,7 @@ manifest's prefix, so a site can change layout with any publish.
 
     python -m pipeline.deploy publish  [--town gloucester] [--site _site] [--domain ...]
     python -m pipeline.deploy rollback [--town gloucester] [--build BUILD] [--domain ...]
-    python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ...]
+    python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ... | --town ...]
     python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
 
 check fetches the live homepage through the Worker until it is the index.html of
@@ -182,6 +182,11 @@ def site_key(domain: str, name: str) -> str:
 
 # Where a site's files are kept: one store shared by every site, or each site's own (SITES_BLOBS).
 LAYOUTS = ("shared", "site")
+# The settings a publish reads (make_client(), layout_from_env()), for the steps that run it to keep from the rest;
+# and a second bucket's, each as SITES_MIRROR_ (pipeline/network.py mirror_steps()).
+SETTINGS = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN",
+            "SITES_REGION", "SITES_CREDENTIALS", "SITES_BLOBS")
+MIRROR_SETTINGS = tuple(k.replace("SITES_", "SITES_MIRROR_", 1) for k in SETTINGS)
 
 
 def blob_prefix(domain: str, layout: str = "shared") -> str:
@@ -445,7 +450,11 @@ def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now:
 def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool = False,
                now: datetime | None = None) -> dict:
     """Prune one site: its old builds, and its own blobs (SITES_BLOBS=site) that no kept build uses. Reads only
-    that site's keys, so a site's job can prune it however many sites share the bucket."""
+    that site's keys, so a site's job can prune it however many sites share the bucket. A site with no more builds
+    than it keeps has nothing to prune, and only its builds are listed; one with none (a preview whose builds were
+    deleted) may have files left."""
+    if 0 < len(builds(client, bucket, domain)) <= keep:
+        return {"domain": domain, "builds_deleted": 0, "blobs_deleted": 0, "blobs_kept": None, "dry_run": dry_run}
     return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc))[0]
 
 
@@ -479,6 +488,9 @@ def make_client():
 
     options = {"aws_access_key_id": os.environ["SITES_ACCESS_KEY_ID"],
                "aws_secret_access_key": os.environ["SITES_SECRET_ACCESS_KEY"]} if keys else {}
+    if keys and os.environ.get("SITES_SESSION_TOKEN"):
+        # A role's keys for this job, as GitHub's OIDC gives them.
+        options["aws_session_token"] = os.environ["SITES_SESSION_TOKEN"]
     client = boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", **options)
     print(f"Sites bucket {bucket} at {client.meta.endpoint_url}, with "
           f"{'its keys' if keys else 'the job’s own AWS credentials'}", file=sys.stderr)
@@ -494,7 +506,8 @@ def layout_from_env() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["publish", "rollback", "prune", "check"])
-    parser.add_argument("--town", help="the town (default: TOWN); not for prune, which takes --domain")
+    parser.add_argument("--town", help="the town (default: TOWN, except for prune, which prunes the town's site "
+                                       "alone only when it's named)")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
     parser.add_argument("--site", type=Path, default=TOWN_DIR / "_site", help="the built site (publish)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
@@ -503,11 +516,11 @@ def main() -> int:
     parser.add_argument("--wait", type=float, default=CHECK_SECONDS,
                         help="seconds check waits for the new build to be served")
     args = parser.parse_args()
-    if args.domain is not None and not args.domain.strip():
-        raise SystemExit("--domain is empty.")
-    if args.command == "prune" and args.town:
-        # A town's prune would otherwise be the whole bucket's.
-        raise SystemExit("prune takes --domain, not --town.")
+    for name in ("domain", "town"):
+        if getattr(args, name) is not None and not getattr(args, name).strip():
+            raise SystemExit(f"--{name} is empty.")
+    # prune's town is the one named, never TOWN's: a prune of the whole bucket stays one where TOWN is set.
+    named_town = args.town
     if args.town is None:
         args.town = DEFAULT_TOWN
     if args.command == "check":
@@ -524,8 +537,10 @@ def main() -> int:
     if args.command == "prune":
         if args.keep < 1:
             raise SystemExit("--keep must be at least 1.")
-        if args.domain:
-            result = prune_site(client, bucket, args.domain, args.keep, args.dry_run)
+        # A town's prune is its site's alone, never the whole bucket's.
+        domain = args.domain or (load_config(named_town)["site"]["domain"] if named_town else None)
+        if domain:
+            result = prune_site(client, bucket, domain, args.keep, args.dry_run)
         else:
             result = prune(client, bucket, args.keep, args.dry_run)
             if result["failed"]:

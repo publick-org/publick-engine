@@ -676,7 +676,8 @@ def clients(monkeypatch):
 
     made = []
     monkeypatch.setattr(boto3, "client", lambda service, **kwargs: made.append(FakeClient(**kwargs)) or made[-1])
-    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_REGION", "SITES_CREDENTIALS"):
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN", "SITES_REGION",
+                "SITES_CREDENTIALS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SITES_BUCKET", "sites")
     return made
@@ -752,11 +753,34 @@ def test_make_client_names_the_endpoint_boto3_chose(clients, monkeypatch, capsys
 def test_main_refuses_a_prune_that_would_be_the_whole_bucket_s_by_mistake(bucket, monkeypatch):
     monkeypatch.setattr(deploy, "make_client", lambda: pytest.fail("reached the bucket"))
     monkeypatch.setenv("SITES_BUCKET", "b")
-    for argv, message in ((["prune", "--domain", ""], "--domain is empty"),
-                          (["prune", "--town", "gloucester"], "prune takes --domain, not --town")):
-        monkeypatch.setattr("sys.argv", ["deploy", *argv])
-        with pytest.raises(SystemExit, match=message):
+    for name in ("domain", "town"):
+        monkeypatch.setattr("sys.argv", ["deploy", "prune", f"--{name}", ""])
+        with pytest.raises(SystemExit, match=f"--{name} is empty"):
             deploy.main()
+
+
+def test_main_prunes_a_named_town_s_site_alone_and_the_whole_bucket_otherwise(bucket, tmp_path, monkeypatch):
+    """--town prunes that town's site; TOWN alone, as a network's jobs set it, doesn't narrow a whole prune."""
+    seen = []
+    monkeypatch.setattr(deploy, "make_client", lambda: bucket)
+    monkeypatch.setattr(deploy, "prune_site", lambda client, b, domain, *a: seen.append(domain) or {})
+    monkeypatch.setattr(deploy, "prune", lambda *a: seen.append("all") or {"failed": []})
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--town", "gloucester"])
+    deploy.main()
+    monkeypatch.setattr(deploy, "DEFAULT_TOWN", "gloucester")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune"])
+    deploy.main()
+    assert seen == [deploy.load_config("gloucester")["site"]["domain"], "all"]
+
+
+def test_make_client_takes_a_role_s_session_token(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("SITES_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("SITES_SESSION_TOKEN", "token")
+    deploy.make_client()
+    assert clients[-1].kwargs["aws_session_token"] == "token"
 
 
 def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, capsys):
@@ -769,3 +793,16 @@ def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, caps
     monkeypatch.setattr("sys.argv", ["deploy", "prune"])
     assert deploy.main() == 1
     assert "::error::prune left 1 sites" in capsys.readouterr().out
+
+
+def test_a_site_s_prune_with_no_more_builds_than_it_keeps_reads_no_manifest(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(3):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    reads = []
+    get = bucket.get_object
+    bucket.get_object = lambda Bucket, Key: reads.append(Key) or get(Bucket=Bucket, Key=Key)
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=3, now=NOW + timedelta(days=10))
+    assert result["builds_deleted"] == 0 and reads == []
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=NOW + timedelta(days=10))["builds_deleted"] == 1

@@ -109,13 +109,21 @@ def test_changes_rebuild_the_towns_they_touch(tmp_path):
     assert batches(network.plan(root, changed=["towns/salem-ma/config/salem.toml"])) == [["salem-ma"]]
 
 
+@pytest.fixture(autouse=True)
+def no_second_bucket(monkeypatch):
+    """No second sites bucket, unless a test sets one, whatever the shell running the tests has."""
+    monkeypatch.setattr(network, "mirror_failed", None)
+    for k in network.MIRROR_KEYS:
+        monkeypatch.delenv(k, raising=False)
+
+
 @pytest.fixture
 def steps(monkeypatch):
     """Record each step instead of running it; a step named in `failing` fails."""
     calls, failing = [], set()
 
     def fake(name, cmd, env, cwd, timeout):
-        calls.append({"name": name, "cmd": cmd, "env": env, "cwd": cwd})
+        calls.append({"name": name, "cmd": cmd, "env": env, "cwd": cwd, "timeout": timeout})
         ok = name not in failing
         return {"name": name, "ok": ok, "error": None if ok else "exited with status 1", "seconds": 0.0}
 
@@ -160,6 +168,84 @@ def test_each_step_gets_only_the_keys_it_uses(tmp_path, steps, monkeypatch):
                      "Check site": set(), "Publish site": set(network.PUBLISH_KEYS), "Check live site": set()}
     # Everything else is passed on.
     assert all(c["env"]["TOWN"] and c["env"]["PATH"] for c in calls)
+
+
+def test_a_second_sites_bucket_is_published_to_with_its_own_keys(tmp_path, steps, monkeypatch, capsys):
+    calls, failing = steps
+    for k in network.FETCH_KEYS + network.PUBLISH_KEYS:
+        monkeypatch.setenv(k, "first")
+    for k in ("BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN"):
+        monkeypatch.setenv(f"SITES_MIRROR_{k}", "second")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    names = [c["name"] for c in calls]
+    assert names[-4:] == ["Publish site", "Publish site to the mirror", "Prune site on the mirror", "Check live site"]
+    assert result["ok"] and result["deployed"] and result["mirror"]["ok"]
+    assert [s["name"] for s in result["steps"]][-2:] == ["Publish site", "Check live site"]
+    mirror = calls[names.index("Publish site to the mirror")]
+    # Its own settings, and none of the first bucket's: not its endpoint (R2's), credentials or layout. Each
+    # site's files are its own there.
+    assert {k: mirror["env"].get(k) for k in network.PUBLISH_KEYS} == {
+        "SITES_ENDPOINT": None, "SITES_BUCKET": "second", "SITES_ACCESS_KEY_ID": "second",
+        "SITES_SECRET_ACCESS_KEY": "second", "SITES_SESSION_TOKEN": "second", "SITES_REGION": "second",
+        "SITES_CREDENTIALS": None, "SITES_BLOBS": "site"}
+    assert mirror["cmd"][-4:] == ["--town", "gloucester", "--site", mirror["cmd"][-1]]
+    assert calls[names.index("Prune site on the mirror")]["cmd"][-3:] == ["prune", "--town", "gloucester"]
+    # The second bucket's keys reach no other step, and no step gets both buckets'.
+    for c in calls:
+        assert not any(k in c["env"] for k in network.MIRROR_KEYS), c["name"]
+    assert calls[names.index("Publish site")]["env"]["SITES_BUCKET"] == "first"
+
+    assert {c["name"]: c["timeout"] for c in calls if "mirror" in c["name"]} == dict.fromkeys(
+        ["Publish site to the mirror", "Prune site on the mirror"], network.MIRROR_TIMEOUT)
+
+    # The second bucket failing is warned of once, leaves the town's run and publish as they were, and isn't
+    # tried again for the towns after.
+    calls.clear()
+    capsys.readouterr()
+    failing.add("Prune site on the mirror")
+    result = network.run_town(make_root(tmp_path / "again"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert result["ok"] and result["deployed"] and not result["mirror"]["ok"]
+    assert "::warning::The second sites bucket (its settings are SITES_MIRROR_*) failed" in capsys.readouterr().out
+    calls.clear()
+    later = network.run_town(make_root(tmp_path / "later"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert later["ok"] and later["mirror"]["skipped"].startswith("gloucester: Prune site on the mirror")
+    assert not any("mirror" in c["name"] for c in calls) and "::warning::" not in capsys.readouterr().out
+
+
+def test_a_second_bucket_is_tried_only_after_the_first_and_never_with_shared_files(tmp_path, steps, monkeypatch, capsys):
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    failing.add("Publish site")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert "mirror" not in result and not any("mirror" in c["name"] for c in calls)
+    failing.clear()
+    monkeypatch.setenv("SITES_MIRROR_BLOBS", "shared")
+    result = network.run_town(make_root(tmp_path / "again"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert result["ok"] and not result["mirror"]["ok"] and "never pruned" in result["mirror"]["skipped"]
+    assert not any("mirror" in c["name"] for c in calls)
+
+
+def test_the_second_bucket_is_in_the_run_s_summary_and_not_the_town_s_record(tmp_path, steps, monkeypatch):
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    failing.add("Publish site to the mirror")
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir(exist_ok=True)
+    reports = tmp_path / "reports"
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=reports)
+    assert not result["mirror"]["ok"] and "mirror" in json.loads((reports / "gloucester-ma.json").read_text())
+    assert "mirror" not in json.loads((root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD).read_text())
+    summary, ok = network.report(reports)
+    assert "**1 not published to the second sites bucket**: gloucester-ma" in summary and ok
+
+
+def test_without_a_second_sites_bucket_there_is_no_mirror(tmp_path, steps, monkeypatch):
+    calls, _ = steps
+    for k in network.MIRROR_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SITES_MIRROR_ACCESS_KEY_ID", "a key without its bucket")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert "mirror" not in result and not any("mirror" in c["name"] for c in calls)
 
 
 def test_a_run_can_fetch_only_some_sources(tmp_path, steps, monkeypatch):

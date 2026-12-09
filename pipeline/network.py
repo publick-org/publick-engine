@@ -112,7 +112,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import alerts, cost_log
+from pipeline import alerts, cost_log, deploy
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
 from pipeline.files import write_atomic
 from pipeline.request_log import STEP_ENV
@@ -508,12 +508,49 @@ PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
 FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
               *PRIVATE_KEYS, *BUDGET_KEYS)
-PUBLISH_KEYS = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
+PUBLISH_KEYS = deploy.SETTINGS
+# A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.
+MIRROR_KEYS = deploy.MIRROR_SETTINGS
+# How long each of its steps may take: far less than a town's own, so a second bucket that hangs can't keep the
+# towns after it from their turn.
+MIRROR_TIMEOUT = 600
+# Whether the second bucket failed earlier in this run: if so, it isn't tried again for the towns after.
+mirror_failed: str | None = None
 
 
 def keyed(env: dict, keys: tuple[str, ...] = ()) -> dict:
     """The environment without any step's keys but these."""
-    return {k: v for k, v in env.items() if k not in FETCH_KEYS + PUBLISH_KEYS or k in keys}
+    return {k: v for k, v in env.items() if k not in FETCH_KEYS + PUBLISH_KEYS + MIRROR_KEYS or k in keys}
+
+
+def mirror_steps(env: dict, town: str, site: Path, cwd: Path, python: str = sys.executable) -> dict | None:
+    """Publish the town's site to the second sites bucket too, if there is one (SITES_MIRROR_BUCKET), and prune
+    the site there: its own settings, as SITES_*, to these steps alone. None without one. Each site's files are
+    its own there (SITES_BLOBS=site, the default), since only a site's own are pruned with it. What it says is
+    kept apart from the town's steps and its run record: the second bucket failing is warned of once, and named
+    in the run's summary (report()), and never fails the town's run, its publish, or its alerts."""
+    global mirror_failed
+    if not env.get("SITES_MIRROR_BUCKET"):
+        return None
+    if mirror_failed:
+        return {"ok": False, "steps": [], "skipped": mirror_failed}
+    mirror = {**keyed(env), **{k: env[m] for k, m in zip(PUBLISH_KEYS, MIRROR_KEYS) if env.get(m)}}
+    mirror["SITES_BLOBS"] = mirror.get("SITES_BLOBS") or "site"
+    if mirror["SITES_BLOBS"] != "site":
+        mirror_failed = "SITES_MIRROR_BLOBS must be \"site\": a second bucket's shared files are never pruned"
+        print(f"::warning::The second sites bucket isn't published to: {mirror_failed}.")
+        return {"ok": False, "steps": [], "skipped": mirror_failed}
+    steps = [step("Publish site to the mirror", [python, "-m", "pipeline.deploy", "publish", "--town", town,
+                                                 "--site", str(site)], mirror, cwd, MIRROR_TIMEOUT)]
+    if steps[-1]["ok"]:
+        steps.append(step("Prune site on the mirror", [python, "-m", "pipeline.deploy", "prune", "--town", town],
+                          mirror, cwd, MIRROR_TIMEOUT))
+    failed = [s for s in steps if not s["ok"]]
+    if failed:
+        mirror_failed = f"{town}: {failed[0]['name']} {failed[0]['error']}"
+        print(f"::warning::The second sites bucket (its settings are SITES_MIRROR_*) failed, and isn't tried again "
+              f"in this run: {mirror_failed}.")
+    return {"ok": not failed, "steps": steps}
 
 
 def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None) -> dict:
@@ -735,6 +772,11 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
                                            "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
         if steps[-1]["ok"]:
+            # The same build in the second bucket, if there is one, before visitors' check, so the two differ as
+            # briefly as can be.
+            mirror = mirror_steps(env, town, site, town_dir, python)
+            if mirror is not None:
+                result["mirror"] = mirror
             # What visitors get, through the Worker, is the build just published.
             steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
                                                   "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
@@ -769,7 +811,8 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # towns' configs and run records.
         result["problems_since"] = alerts.since_map(town_alert_problems(root, name, result), previous.get("problems_since"),
                                                     result["finished_at"], result["last_good_at"])
-        write_atomic(record, json.dumps(result, indent=2) + "\n")
+        # The second bucket's steps are the run's report's alone (report()).
+        write_atomic(record, json.dumps({k: v for k, v in result.items() if k != "mirror"}, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
         republished(town_dir / "data", result, collect)
     if reports:
@@ -1773,6 +1816,10 @@ def report(reports: Path) -> tuple[str, bool]:
     heading = f"{len(results)} towns; {len(bad)} need attention" if results else "No towns ran"
     if unpublished:
         heading += f"; **{len(unpublished)} not published**: {', '.join(r['folder'] for r in unpublished)}"
+    mirror = [r["folder"] for r in results if r.get("mirror") and not r["mirror"]["ok"]]
+    if mirror:
+        heading += (f"; **{len(mirror)} not published to the second sites bucket**: {', '.join(mirror[:5])}"
+                    + (" and more" if len(mirror) > 5 else ""))
     failed = [r for r in results if not r["ok"] and not fetched(r)]
     # A run that fetched and published none of its towns fails, so it can't look like success.
     nothing_published = bool(results) and len(unpublished) == len(results)
