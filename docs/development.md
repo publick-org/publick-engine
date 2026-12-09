@@ -114,6 +114,9 @@ pipeline/                   Python package
   fetch_permits.py          Building and demolition permits (city Data Hub) -> data/permits/
   fetch_housing.py          Housing (Census, plus the state's own figures: Massachusetts's SHI and parcels) -> data/housing/
   documents.py              Where agenda and minutes PDFs live: the town's bucket, or data/meetings/
+  meetings_query.py         Questions about the network's meetings, answered from each site's /data/meetings.json and
+                            decisions.csv, within one town, one state, or every town (docs/mcp.md)
+  meetings_mcp.py           The read-only MCP server over meetings_query.py (requirements-mcp.txt; docs/mcp.md)
   make_share_image.py       Draws the share image (and PNG icons for a town with its own icon)
   share_cards.py            Each recent and upcoming meeting's share card, drawn by build_site.py (Playwright)
   streets.py                Street-name matching for the street lookup
