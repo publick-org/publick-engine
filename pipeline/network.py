@@ -504,6 +504,24 @@ def run_costs(root: Path, name: str, run: str, began: datetime, ended: datetime,
         return None
 
 
+def not_pulled(root: Path, name: str) -> str | None:
+    """Why a town kept in the town data bucket alone ([town_data] mode = "store") can't be run from its folder, or
+    None if it can: a pull of it finished there (pipeline/town_data.py's mark), or it isn't such a town, or it's a dry
+    run, which never uses the bucket."""
+    config = town_config(root, name)
+    if (config.get("town_data") or {}).get("mode") != "store":
+        return None
+    from pipeline import town_data
+    try:
+        if town_data.mode(config) is None:
+            return None
+    except town_data.TownDataError as e:
+        return str(e)
+    if town_data.read_mark(root / TOWNS / name / "data") is None:
+        return "its data, kept in the town data bucket alone, wasn't pulled into its folder (pipeline.town_data pull)"
+    return None
+
+
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
              sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
              clock: float) -> dict:
@@ -516,6 +534,19 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
               "engine": engine_version(root), "fetched": fetch, "steps": [], "update": None, "stale": False,
               "sources": None, "failing": [], "deployed": False}
     steps = result["steps"]
+    # A town kept in the town data bucket alone is built only from a folder a pull of it finished in: otherwise its
+    # folder is empty or old, and its site would be published from that.
+    unpulled = not_pulled(root, name)
+    if unpulled:
+        print(f"::error::{name}: {unpulled}, so it isn't run.")
+        steps.append({"name": "Pull town data", "ok": False, "error": unpulled, "seconds": 0.0})
+        result.update(ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
+        if collect:
+            result["collected"] = False
+        if reports:
+            reports.mkdir(parents=True, exist_ok=True)
+            (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return result
     data_before = folder_bytes(town_dir / "data")
     if collect:
         batch_file = town_dir / "data" / SUMMARY_BATCH

@@ -884,6 +884,41 @@ def test_collecting_a_towns_batch_of_summaries_publishes_it_again(tmp_path, step
     assert result["collected"] and result["deployed"]
 
 
+def test_a_town_kept_in_the_bucket_alone_is_run_only_from_a_folder_a_pull_finished_in(tmp_path, steps, monkeypatch):
+    from pipeline import town_data
+    calls, _ = steps
+    monkeypatch.delenv("PUBLICK_DRY_RUN", raising=False)
+    monkeypatch.setattr(town_data, "dry_run", lambda: False)
+    root = make_root(tmp_path, towns=("salem-ma",))
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[town_data]\nmode = "store"\n')
+    data = root / "towns" / "salem-ma" / "data"
+    data.mkdir()
+    (data / network.RUN_RECORD).write_text('{"finished_at": "an old copy"}')
+    reports = tmp_path / "reports"
+    # Without the bucket: not run, never from the folder.
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    result = network.run_town(root, "salem-ma", fetch=True, deploy=True, reports=reports)
+    assert calls == [] and not result["ok"] and not result["deployed"]
+    assert "TOWN_DATA_BUCKET isn't set" in result["steps"][0]["error"]
+    # With it, but no pull: the same, for a fetch, a publish, or a collect, and nothing written in the folder.
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    for kwargs in ({"fetch": True}, {"fetch": False}, {"fetch": False, "collect": True}):
+        result = network.run_town(root, "salem-ma", deploy=True, reports=reports, **kwargs)
+        assert calls == [] and not result["ok"] and result["steps"][0]["name"] == "Pull town data"
+        assert json.loads((reports / "salem-ma.json").read_text())["deployed"] is False
+    assert (data / network.RUN_RECORD).read_text() == '{"finished_at": "an old copy"}'
+    assert sorted(p.name for p in data.iterdir()) == [network.RUN_RECORD]
+    # Once a pull finished there, it runs.
+    town_data.write_mark(data, {"daily": '"e"'})
+    assert network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=None)["ok"]
+    assert [c["name"] for c in calls][:1] == ["Build site"]
+    # A dry run never uses the bucket, and runs from the folder.
+    calls.clear()
+    monkeypatch.setattr(town_data, "dry_run", lambda: True)
+    (data / town_data.MARK).unlink()
+    assert network.run_town(root, "salem-ma", fetch=False, deploy=False, reports=None)["ok"] and calls
+
+
 def test_the_batch_file_is_the_one_summarize_keeps():
     from pipeline import summarize
     assert network.SUMMARY_BATCH == summarize.BATCH_FILE
