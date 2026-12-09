@@ -17,15 +17,16 @@ as the private store's: cost_log.town_prefix()). The bucket must be private: not
 before a town moves; "store" runs from the bucket's copy alone. "store" without TOWN_DATA_BUCKET is an error,
 never a run from whatever the folder has.
 
-Two writers own different files, so they can run on a town at once without either writing over the other:
-the recordings run owns its two files (RECORDINGS_FILES), the daily run every other file it writes. Files
+Three writers own different files, so they can run on a town at once without one writing over another:
+the recordings run owns its two files (RECORDINGS_FILES), a push or a rebuild (a run that publishes without
+fetching, outside the daily job) its record of that (PUBLISH_FILES), and the daily run every other file it writes. Files
 people write once, at setup (data/README.md, data/static/), stay in git, as do the 311 files the documents
 bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_log: they stay private).
 
 - `lock`: take the town's lock for a writer, or fail if another run holds it. A lock lasts `--hours` (as long
   as the job may run) and is taken over once that's past; the same run taking it again renews it. Conditional
   writes (If-None-Match, If-Match on the lock as read) make taking it safe when two runs try at once.
-- `pull`: read both writers' manifests and, in "store" mode, download the files whose sha256 the folder
+- `pull`: read every writer's manifest and, in "store" mode, download the files whose sha256 the folder
   doesn't already have, a few at once. With `--compare`, write how the folder's files differ from the
   manifests' (by sha256, nothing downloaded). A town the store can't be read for isn't built: the command
   fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless
@@ -34,7 +35,7 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
 - `push`: only by the run holding the writer's lock, from a folder a pull finished in, while the writer's
   manifest is still the one pulled. Upload the files the writer owns that differ from its manifest or that
   the bucket lacks (run.json last, as the sign the run finished), then the manifest of what's saved, then
-  delete what's gone from the folder (never a file the other writer's manifest lists); then, for the daily
+  delete what's gone from the folder (never a file another writer's manifest lists); then, for the daily
   writer, a snapshot if the last is a week old. A file that couldn't be uploaded is left as the manifest had
   it, and the push fails.
 - `unlock`: let the lock go, if this run still holds it.
@@ -46,7 +47,7 @@ environment's AWS_* variables, as GitHub's OIDC sets them, or a profile). TOWN_D
 TOWN_DATA_ENDPOINT name the store's region and address where boto3's defaults aren't it.
 
 Usage:
-    python -m pipeline.town_data lock|pull|push|unlock --town TOWN --writer daily|recordings --run ID
+    python -m pipeline.town_data lock|pull|push|unlock --town TOWN --writer daily|recordings|publish --run ID
                                 [--hours H] [--compare FILE] [--first]
 """
 
@@ -68,8 +69,9 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import TEMP_SUFFIX, write_atomic
 
 MODES = ("both", "store")
-WRITERS = ("daily", "recordings")
+WRITERS = ("daily", "recordings", "publish")
 RECORDINGS_FILES = ("meetings/recordings.json", "meetings/recordings_status.json")
+PUBLISH_FILES = ("published.json",)  # pipeline/network.py's PUBLISHED_RECORD
 # Under data/, kept in git: written by people at setup, not by runs.
 IN_GIT = ("README.md", "static/")
 # Under data/, never uploaded: what the town's requests cost (pipeline/cost_log.py keeps them private).
@@ -154,7 +156,7 @@ def kept_here(path: str) -> bool:
 
 
 def owner(path: str) -> str:
-    return "recordings" if path in RECORDINGS_FILES else "daily"
+    return "recordings" if path in RECORDINGS_FILES else "publish" if path in PUBLISH_FILES else "daily"
 
 
 def owned(path: str, writer: str) -> bool:
@@ -412,7 +414,7 @@ def write_mark(data_dir: Path, etags: dict) -> None:
 
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
          compare: bool = False) -> dict:
-    """Read both writers' manifests and, store_only, download into data_dir the files whose sha256 it doesn't
+    """Read every writer's manifest and, store_only, download into data_dir the files whose sha256 it doesn't
     have. Returns what was done, and with compare, how the folder's files differ from the manifests': changed,
     only_here (in the folder, a file a run writes, not in the store), only_in_store, and missing (listed by a
     manifest, with no object in the store)."""
@@ -510,8 +512,8 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
     if not here and old:
         raise TownDataError(f"town data: {store.prefix}'s folder has none of the {writer} files the store has; "
                             f"nothing is saved over them")
-    other = next(w for w in WRITERS if w != writer)
-    other_files = (store.manifest(other)[0] or {}).get("files", {})
+    others = [w for w in WRITERS if w != writer]
+    other_files = {n: e for w in others for n, e in ((store.manifest(w)[0] or {}).get("files", {})).items()}
     stored = store.stored()
     # Saved again: a file changed since the manifest, one the store lacks, and one whose object isn't the one the
     # manifest names (a run whose lock was taken over saved over it late), so the current object is always the
@@ -543,12 +545,12 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
             failed[LAST] = "not saved, since other files weren't"
         else:
             upload(LAST)
-    # What the store has now: each file saved, and as it was for one that wasn't. A file now the other writer's
-    # (a newer engine moved it) stays on this manifest until the other's lists it, so a pull still finds it.
+    # What the store has now: each file saved, and as it was for one that wasn't. A file now another writer's
+    # (a newer engine moved it) stays on this manifest until that writer's lists it, so a pull still finds it.
     saved = {n: old[n] for n in sums if n not in changed}
     saved.update(uploaded)
     saved.update({n: old[n] for n in failed if n in old})
-    saved.update({n: e for n, e in old.items() if owner(n) == other and kept_here(n) and n not in other_files})
+    saved.update({n: e for n, e in old.items() if owner(n) != writer and kept_here(n) and n not in other_files})
     gone = sorted(n for n in set(old) - set(saved) if n not in other_files)
     if failed:
         saved.update({n: old[n] for n in gone})
@@ -615,7 +617,7 @@ def snapshot_dates(store: Store) -> list[str]:
 
 
 def snapshot(store: Store, data_dir: Path, at: datetime) -> str | None:
-    """The whole folder (both writers' files) as a compressed tar, if the last snapshot is SNAPSHOT_DAYS old or
+    """The whole folder (every writer's files) as a compressed tar, if the last snapshot is SNAPSHOT_DAYS old or
     there's none. Only ever created, never written over (If-None-Match), in one request (the bucket's policy
     may refuse a snapshot written any other way). Returns its key, or None."""
     dates = snapshot_dates(store)

@@ -364,7 +364,12 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     assert not daily["deployed"] and json.loads(record_path.read_text())["last_good_at"] is None
     failing.clear()
     push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
-    record = json.loads(record_path.read_text())
+    # Recorded in a file of its own: run.json is the fetching run's alone (pipeline/town_data.py's writers).
+    raw = json.loads(record_path.read_text())
+    assert not raw["deployed"] and "published_at" not in raw and raw["finished_at"] == daily["finished_at"]
+    published = json.loads((record_path.parent / network.PUBLISHED_RECORD).read_text())
+    assert published["fetched_at"] == daily["finished_at"] and published["published_at"] == push["finished_at"]
+    record = network.run_record(root, "gloucester-ma")
     assert record["deployed"] and record["ok"] and record["published_at"] == push["finished_at"]
     assert record["last_good_at"] == push["finished_at"] and record["finished_at"] == daily["finished_at"]
     assert [s["name"] for s in record["steps"]] == ["Fetch new data", "Build site", "Check site", "Publish site",
@@ -373,6 +378,76 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     # Published, so not behind; the town here has no meetings, which its record says and the alert names.
     assert behind["gloucester-ma"]["problems"] == [network.NO_MEETINGS]
     assert behind["gloucester-ma"]["last_good_at"] == push["finished_at"]
+
+
+def test_a_publish_is_past_once_the_town_fetches_again_and_its_last_good_update_is_kept(tmp_path, steps,
+                                                                                         monkeypatch):
+    _, failing = steps
+    from datetime import datetime, timedelta, timezone
+    from itertools import count
+    minutes = count()
+    start = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(network, "now", lambda: (start + timedelta(minutes=next(minutes))).isoformat())
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir()
+    failing.add("Check site")
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    failing.clear()
+    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    failing.add("Check site")
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    record = network.run_record(root, "gloucester-ma")
+    # The new fetching run's own result: the publish before it doesn't stand in for its failed checks.
+    assert not record["deployed"] and record["finished_at"] == daily["finished_at"] and "published_at" not in record
+    assert record["last_good_at"] == push["finished_at"]
+    assert (root / "towns" / "gloucester-ma" / "data" / network.PUBLISHED_RECORD).exists()
+
+
+def test_a_publish_is_read_with_its_run_record(tmp_path):
+    record = {"finished_at": "2026-10-02T09:00:00+00:00", "deployed": False, "ok": False, "stale": False,
+              "steps": [{"name": "Fetch new data", "ok": True}, {"name": "Check site", "ok": False}],
+              "corrections": ["one"]}
+    published = {"fetched_at": "2026-10-02T09:00:00+00:00", "published_at": "2026-10-02T11:00:00+00:00",
+                 "seconds": 60, "engine": "v2", "corrections": [],
+                 "steps": [{"name": "Build site", "ok": True}, {"name": "Publish site", "ok": True}]}
+    merged = network.with_published(record, published)
+    assert merged["deployed"] and merged["ok"] and merged["last_good_at"] == "2026-10-02T11:00:00+00:00"
+    assert merged["published_engine"] == "v2" and merged["published_seconds"] == 60 and merged["corrections"] == []
+    assert [s["name"] for s in merged["steps"]] == ["Fetch new data", "Build site", "Publish site"]
+    assert not record["deployed"]  # The record read isn't changed.
+    # One that followed an earlier fetching run, none, or no record at all.
+    assert network.with_published(record, published | {"fetched_at": "2026-10-01T09:00:00+00:00"}) == record
+    assert network.with_published(record, None) == record and network.with_published({}, published) == {}
+    # One the record's own later publish (a collect's, or an older engine's) has replaced.
+    later = record | {"published_at": "2026-10-02T12:00:00+00:00", "deployed": True}
+    assert network.with_published(later, published) == later
+    # One that came after the record's own publish stands in for it.
+    earlier = record | {"published_at": "2026-10-02T10:00:00+00:00", "deployed": True}
+    assert network.with_published(earlier, published)["published_at"] == "2026-10-02T11:00:00+00:00"
+
+
+def test_a_run_that_collects_summaries_records_its_publish_in_the_run_record(tmp_path, steps, monkeypatch):
+    """A collect is the daily job's, which writes run.json, so its publish is recorded there (town_data's writers)."""
+    from datetime import datetime, timedelta, timezone
+    from itertools import count
+    minutes = count()
+    start = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(network, "now", lambda: (start + timedelta(minutes=next(minutes))).isoformat())
+    _, failing = steps
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    failing.add("Check site")
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    failing.clear()
+    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    (data / network.SUMMARY_BATCH).write_text("{}")
+    collect = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None, collect=True)
+    raw = json.loads((data / network.RUN_RECORD).read_text())
+    assert raw["deployed"] and raw["published_at"] == collect["finished_at"] and raw["finished_at"] == daily["finished_at"]
+    assert json.loads((data / network.PUBLISHED_RECORD).read_text())["published_at"] == push["finished_at"]
+    # The push's publish is older than the collect's, so it doesn't stand in for it.
+    assert network.run_record(root, "gloucester-ma")["published_at"] == collect["finished_at"]
 
 
 def test_run_record_keeps_the_last_good_update_and_the_datas_size(tmp_path, steps):
@@ -1254,6 +1329,8 @@ def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_
     write_record(root, "gloucester-ma", finished_at="2026-10-02T09:00:00+00:00")
     write_record(root, "salem-ma", finished_at="an old copy in git")
     s3 = RecordsS3({"salem-ma/data/run.json": json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()})
+    s3.objects["salem-ma/data/published.json"] = json.dumps(
+        {"fetched_at": "2026-10-01T10:00:00+00:00", "published_at": "2026-10-01T12:00:00+00:00"}).encode()
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
     monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
@@ -1261,8 +1338,12 @@ def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_
     assert network.run_record(root, "gloucester-ma") == {"finished_at": "2026-10-02T09:00:00+00:00"}
     assert network.run_record(root, "lynn-ma") == {}  # none yet
     assert network.last_fetched(root, "salem-ma") == "2026-10-02T10:00:00+00:00"
-    # Read once a process, both at once.
-    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "salem-ma/data/run.json"]
+    # Read once a process, both at once, with a publish only for a town with a record (salem's is past).
+    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "salem-ma/data/published.json", "salem-ma/data/run.json"]
+    network._STORED_RECORDS.clear()
+    s3.objects["salem-ma/data/published.json"] = json.dumps(
+        {"fetched_at": "2026-10-02T10:00:00+00:00", "published_at": "2026-10-02T12:00:00+00:00"}).encode()
+    assert network.run_record(root, "salem-ma")["published_at"] == "2026-10-02T12:00:00+00:00"
 
 
 def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_warning(tmp_path, monkeypatch, capsys):

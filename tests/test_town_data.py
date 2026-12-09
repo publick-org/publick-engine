@@ -170,6 +170,44 @@ def test_each_writer_owns_its_files_and_setup_and_cost_files_are_never_uploaded(
     (data / "linked").symlink_to(tmp_path / "elsewhere")
     assert sorted(town_data.local_files(data, "daily")) == sorted(DAILY)
     assert sorted(town_data.local_files(data, "recordings")) == sorted(RECORDINGS)
+    assert sorted(town_data.local_files(data, "publish")) == []
+
+
+def test_a_publish_is_saved_by_its_own_writer_and_never_by_the_daily_run(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS})
+    saved(store, s3, data)
+    saved(store, s3, data, "recordings", "r")
+    # A push run publishes the town: its record is its writer's alone.
+    out = saved(store, s3, data, "publish", "p", files={"published.json": '{"p": 1}', "run.json": '{"run": 2}'})
+    assert out["uploaded"] == 1 and out["files"] == 1 and "snapshot" not in out
+    assert s3.objects["nashua-nh/data/run.json"] == b'{"run": 1}'
+    # The daily run's push neither saves nor deletes it, with the file in its folder or not.
+    (data / "published.json").unlink()
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert "nashua-nh/data/published.json" in s3.objects
+    assert_listed(s3, "published.json", False)
+    fresh = tmp_path / "fresh"
+    town_data.pull(store, fresh, "daily", store_only=True)
+    assert (fresh / "published.json").read_text() == '{"p": 1}' and (fresh / "run.json").read_text() == '{"run": 2}'
+
+
+def test_a_file_an_older_engine_s_daily_run_saved_is_kept_by_the_publish_writer(store, s3, tmp_path, monkeypatch):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS, "published.json": '{"p": 1}'})
+    monkeypatch.setattr(town_data, "PUBLISH_FILES", ())
+    saved(store, s3, data)
+    saved(store, s3, data, "recordings", "r")
+    assert_listed(s3, "published.json", True)
+    monkeypatch.setattr(town_data, "PUBLISH_FILES", ("published.json",))
+    # The daily manifest keeps it until the publish writer's lists it; then drops it, without deleting the object.
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "published.json", True)
+    saved(store, s3, data, "publish", "p")
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "published.json", False)
+    assert s3.objects["nashua-nh/data/published.json"] == b'{"p": 1}'
 
 
 def test_only_paths_that_stay_in_the_folder_are_the_store_s():

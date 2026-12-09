@@ -138,6 +138,9 @@ BUILD_TIMEOUT = 1800
 SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
 # A fetching run's result, in the town's data/, for the status page.
 RUN_RECORD = "run.json"
+# A run that publishes a town without fetching (a push, a rebuild) records it here, not in run.json, which only a
+# fetching run writes: so the two kinds of run never write the same file (pipeline/town_data.py's writers).
+PUBLISHED_RECORD = "published.json"
 # Agendas waiting for a summary kept in that record; the rest are counted.
 WAITING_KEPT = 10
 # Hours without a good update before a town is listed as behind.
@@ -218,13 +221,46 @@ def run_record(root: Path, name: str) -> dict:
     stored = stored_records(root)
     if name in stored:
         return stored[name]
-    path = root / TOWNS / name / "data" / RUN_RECORD
-    return json.loads(path.read_text()) if path.exists() else {}
+    return folder_record(root / TOWNS / name / "data")
+
+
+def folder_record(data: Path) -> dict:
+    """The run record in a town's data folder, with the publish recorded since its fetching run (with_published())."""
+    record, published = (data / RUN_RECORD, data / PUBLISHED_RECORD)
+    return with_published(json.loads(record.read_text()) if record.exists() else {},
+                          json.loads(published.read_text()) if published.exists() else None)
+
+
+def with_published(record: dict, published: dict | None) -> dict:
+    """The fetching run's record with a later run's publish (published.json, written by republished()) in place of
+    its build, checks, and publish, if that publish followed this fetching run and the record's own last publish (a
+    collect's, republished()): one that followed an earlier fetching run is past. So a site fixed and published after a daily run that couldn't publish it isn't shown
+    as not published, on the status page and in the daily alert, until the next daily run. When the town is next
+    due is unchanged (full_fetch_at)."""
+    if not record or not published or published.get("fetched_at") != record.get("finished_at"):
+        return record
+    if record.get("published_at") and record["published_at"] >= published.get("published_at", ""):
+        return record
+    record = dict(record)
+    record["steps"] = ([s for s in record.get("steps", []) if s["name"] not in PUBLISH_STEPS]
+                       + [s for s in published.get("steps", []) if s["name"] in PUBLISH_STEPS])
+    record["deployed"] = True
+    record["ok"] = all(s["ok"] for s in record["steps"])
+    record["published_at"] = published["published_at"]
+    # The fetching run's seconds stay its own; the publishing run's are its own record's.
+    record["published_seconds"] = published.get("seconds")
+    record["published_engine"] = published.get("engine")
+    # A correction fixed and published since is no longer listed.
+    if "corrections" in published:
+        record["corrections"] = published["corrections"]
+    if good(record):
+        record["last_good_at"] = published["published_at"]
+    return record
 
 
 def stored_records(root: Path) -> dict[str, dict]:
     """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
-    process: about a thousand small reads at a thousand towns. Its warnings go to stderr, as the readers' output
+    process: about two thousand small reads at a thousand towns (run.json and published.json). Its warnings go to stderr, as the readers' output
     is a matrix or an issue's body. A town whose config can't be read is left to its own job, which fails on it;
     a town whose record can't be read from the bucket (or every such town, without the bucket or its keys) is read
     from its folder, which may be old, with a warning."""
@@ -261,7 +297,8 @@ def stored_records(root: Path) -> dict[str, dict]:
         try:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
-            return name, json.loads(body) if body else {}
+            published = store.get(store.key("data", PUBLISHED_RECORD)) if body else None
+            return name, with_published(json.loads(body), json.loads(published) if published else None) if body else {}
         except (town_data.TownDataError, ValueError):
             return name, None
 
@@ -556,7 +593,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
     result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
         record = town_dir / "data" / RUN_RECORD
-        previous = json.loads(record.read_text()) if record.exists() else {}
+        previous = folder_record(town_dir / "data")
         result["last_good_at"] = result["finished_at"] if good(result) else last_good(previous)
         result["full_fetch_at"] = result["finished_at"] if sources == "all" else full_fetch_at(previous)
         # What the town's data takes up, and how much this run added, for the status page.
@@ -582,7 +619,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                                                     result["finished_at"], result["last_good_at"])
         write_atomic(record, json.dumps(result, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
-        republished(town_dir / "data" / RUN_RECORD, result)
+        republished(town_dir / "data", result, collect)
     if reports:
         reports.mkdir(parents=True, exist_ok=True)
         (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -593,27 +630,22 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 PUBLISH_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
 
 
-def republished(path: Path, result: dict) -> None:
-    """Record a run that published the town without fetching (a push, a rebuild) in its run record:
-    the last fetching run's, with this run's build, checks, and publish in place of that run's. So a
-    site fixed and published after a daily run that couldn't publish it isn't shown as not
-    published, on the status page and in the daily alert, until the next daily run. When the
-    town is next due is unchanged (full_fetch_at)."""
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record["steps"] = ([s for s in record.get("steps", []) if s["name"] not in PUBLISH_STEPS]
-                       + [s for s in result["steps"] if s["name"] in PUBLISH_STEPS])
-    record["deployed"] = True
-    record["ok"] = all(s["ok"] for s in record["steps"])
-    record["published_at"] = result["finished_at"]
-    # The fetching run's seconds stay its own; the publishing run's are its own record's.
-    record["published_seconds"] = result.get("seconds")
-    record["published_engine"] = result["engine"]
-    # A correction fixed and published since is no longer listed.
+def republished(data: Path, result: dict, collect: bool = False) -> None:
+    """Record a run that published the town without fetching: its build, checks, and publish, and the fetching run's
+    record it followed. A push or a rebuild records them in published.json, which readers see in that record's
+    place (with_published()); a later publish replaces it, and a later fetching run's record makes it past. A run
+    that collects the town's summaries is the daily job's, the writer of run.json (pipeline/town_data.py's daily
+    writer), so it records them in run.json itself."""
+    record = json.loads((data / RUN_RECORD).read_text(encoding="utf-8"))
+    published = {"fetched_at": record.get("finished_at"), "published_at": result["finished_at"],
+                 "seconds": result.get("seconds"), "engine": result["engine"],
+                 "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
-        record["corrections"] = result["corrections"]
-    if good(record):
-        record["last_good_at"] = result["finished_at"]
-    write_atomic(path, json.dumps(record, indent=2) + "\n")
+        published["corrections"] = result["corrections"]
+    if collect:
+        write_atomic(data / RUN_RECORD, json.dumps(with_published(record, published), indent=2) + "\n")
+    else:
+        write_atomic(data / PUBLISHED_RECORD, json.dumps(published, indent=2) + "\n")
 
 
 # Days of upcoming meetings counted for the network homepage.
