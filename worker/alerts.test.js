@@ -7,7 +7,8 @@ import { beforeEach, test } from "node:test";
 
 import worker from "./index.js";
 import {
-  CONFIRMS_PER_DAY, MAX_FOLLOWS, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readerToken, send, slug, streetLabel, unsubscribe,
+  CONFIRMS_PER_DAY, MAX_FOLLOWS, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readMentions, readerToken, send, slug, streetLabel,
+  unsubscribe,
 } from "./alerts.js";
 import { clearManifests } from "./sites.js";
 
@@ -326,4 +327,13 @@ test("a site without alerts doesn't take their posts", async () => {
   const answer = await worker.fetch(followForm(), sitesEnv, {});
   assert.equal(answer.status, 405);
   assert.equal(env.ALERTS_DB.rows("SELECT * FROM follows").length, 0);
+});
+
+test("mentions.json is read from where the build's files are", async () => {
+  const own = { ...manifest(), domain: "salem-ma.publick.org", blobs: "sites/salem-ma.publick.org/blobs/" };
+  const reads = [];
+  const bucket = { SITES: { get: async (key) => { reads.push(key); return { text: async () => mentionsJson }; } } };
+  assert.equal((await readMentions(bucket, own)).site, "Salem Publick");
+  assert.equal((await readMentions(bucket, manifest())).site, "Salem Publick");
+  assert.deepEqual(reads, ["sites/salem-ma.publick.org/blobs/mentions", "blobs/mentions"]);
 });

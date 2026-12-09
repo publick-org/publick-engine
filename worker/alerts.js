@@ -34,6 +34,7 @@
 // optionally ALERTS_STREAM (Postmark's message stream, "outbound" by default), ALERTS_MAILING_ADDRESS
 // (the footer's postal address) and SIGNUP_LIMITER (digest.js).
 
+import { blobPrefix } from "./blobs.js";
 import { EMAIL, smallForm, withinLimits } from "./digest.js";
 
 export const FOLLOW_PATH = "/alerts/follow";
@@ -101,10 +102,10 @@ function daysAgo(now, days) {
 }
 
 // The site's mentions.json (pipeline/mentions.py recent()), read from the bucket by its blob.
-export async function readMentions(env, manifest) {
+export async function readMentions(env, manifest, host = manifest?.domain) {
   const entry = manifest?.files?.[MENTIONS];
   if (!entry) return null;
-  const object = await env.SITES.get(`blobs/${entry.blob}`);
+  const object = await env.SITES.get(`${blobPrefix(manifest, host)}${entry.blob}`);
   return object ? JSON.parse(await object.text()) : null;
 }
 
@@ -300,7 +301,7 @@ export async function follow(request, env, url, manifest, now = new Date(), fetc
   await db.prepare(`INSERT INTO follows (email, town, kind, key, lang, token, created_at) VALUES (?1, ?2, ?7, ?3, ?4, ?5, ?6)
     ON CONFLICT (email, town, kind, key) DO UPDATE SET token = ?5, created_at = ?6, lang = ?4`)
     .bind(email, town, key, lang, await hashed(token), now.toISOString(), kind).run();
-  const mentions = await readMentions(env, manifest).catch(() => null);
+  const mentions = await readMentions(env, manifest, url.hostname.toLowerCase()).catch(() => null);
   const site = mentions?.site || url.hostname;
   const name = followLabel(kind, key);
   const { failed, inactive } = await sendEmails(env, [confirmEmail(env, site, url.origin, email, name, token)], fetchImpl);
@@ -376,7 +377,7 @@ export async function send(request, env, url, manifest, now = new Date(), fetchI
   ]);
   const last = await db.prepare("SELECT through, day FROM sends WHERE town = ?1").bind(town).first();
   if (last?.day === today) return json({ ok: true, skipped: "sent today", sent: 0 });
-  const mentions = await readMentions(env, manifest);
+  const mentions = await readMentions(env, manifest, url.hostname.toLowerCase());
   if (!mentions) return json({ ok: false, error: "no mentions.json" }, 404);
   // The first send starts from now: what came before was there when the reader followed it.
   const through = last?.through || now.toISOString();

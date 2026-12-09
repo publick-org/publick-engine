@@ -1,13 +1,19 @@
 """Publish a built site to the sites bucket, where the network's Worker serves it.
 
-The bucket (Cloudflare R2, or any S3-compatible store) holds:
+The bucket (Cloudflare R2, Amazon S3, or any S3-compatible store) holds:
 
   blobs/<sha256>                       every file, stored once by its content and
                                        shared by every site (the engine's CSS,
-                                       scripts and fonts are stored once in all)
+                                       scripts and fonts are stored once in all);
+                                       or, with SITES_BLOBS=site, each site's own
+                                       files under sites/<domain>/blobs/<sha256>,
+                                       so a site can be pruned on its own
   sites/<domain>/builds/<build>.json   one build's manifest: each path, its blob,
-                                       content type and size, and the addresses
-                                       that have moved (redirects), each to its new one
+                                       content type and size, the addresses that
+                                       have moved (redirects), each to its new one,
+                                       and where its blobs are (blobs: "blobs/" or
+                                       "sites/<domain>/blobs/"; a manifest without
+                                       it, written before, means the first)
   sites/<domain>/current.json          the live build's manifest; the Worker
                                        (worker/index.js) reads this
   files/<host>/<prefix>.json           each of a town's saved PDFs' paths on <host>
@@ -19,30 +25,44 @@ The bucket (Cloudflare R2, or any S3-compatible store) holds:
                                        manifest's document_pages, for remove-site.
 
 Publishing uploads every file the live build doesn't already use (on a daily
-run, only what changed), writes the build's manifest, then replaces
-current.json in one write, so a visitor sees the old site or the new one,
-never a mix. Rolling back writes an earlier manifest to current.json.
+run, only what changed; every file, when the live build's blobs are under the
+other prefix), writes the build's manifest, then replaces current.json in one
+write, so a visitor sees the old site or the new one, never a mix. Rolling
+back writes an earlier manifest to current.json, once its blobs are all where
+it says. Whatever serves the bucket reads each build's blobs from its
+manifest's prefix, so a site can change layout with any publish.
 
     python -m pipeline.deploy publish  [--town gloucester] [--site _site] [--domain ...]
     python -m pipeline.deploy rollback [--town gloucester] [--build BUILD] [--domain ...]
-    python -m pipeline.deploy prune    [--keep 10] [--dry-run]
-    python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...]
+    python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ...]
+    python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
 
 check fetches the live homepage through the Worker until it is the index.html of
-the built site, byte for byte, for up to CHECK_SECONDS: a Worker reuses a site's
-manifest for a minute. (The Worker's ETag is each file's blob, but Cloudflare
+the built site, byte for byte, for up to --wait seconds (CHECK_SECONDS): a Worker
+reuses a site's manifest for a minute, and a server that learns of a new build
+some other way may take longer. (The Worker's ETag is each file's blob, but Cloudflare
 drops it from HTML, so the page itself is compared.) It needs no keys.
 
 prune deletes build manifests beyond the newest --keep for each site (never
 the live one), then blobs no remaining manifest uses and that are older than
 two days. It is safe while a publish runs: a publish relies only on blobs its
 site's live build uses, which prune keeps, and on blobs it has just uploaded,
-which are too new to delete.
+which are too new to delete. It isn't safe beside a rollback of the same site
+to a build it may delete, or two publishes of the same site at once: run a
+site's publish, rollback and prune one at a time. With --domain it prunes that
+site alone, reading only its own keys: its old manifests and its own unused
+blobs. The shared blobs are left to a prune of the whole bucket, since another
+site may use them; it prunes each site in turn, and the shared blobs only if
+it could read every site.
 
-The bucket comes from the SITES_ENDPOINT and SITES_BUCKET environment
-variables, and its keys from SITES_ACCESS_KEY_ID and SITES_SECRET_ACCESS_KEY.
-Its region from SITES_REGION, optional: R2 takes "auto", the default; Amazon S3
-needs the bucket's own.
+The bucket comes from the SITES_BUCKET environment variable. An S3-compatible
+store (R2) is named by its endpoint, SITES_ENDPOINT, and takes its own keys,
+SITES_ACCESS_KEY_ID and SITES_SECRET_ACCESS_KEY, in the region "auto" unless
+SITES_REGION says otherwise. Amazon S3 is named by the bucket's region,
+SITES_REGION, without an endpoint, and takes the keys, or, with
+SITES_CREDENTIALS=default, the job's own AWS credentials (boto3's: AWS_*
+variables, a web identity token, an instance's role), never by default. Where a publish puts a site's files comes from SITES_BLOBS:
+"shared" (the default) or "site" (above).
 """
 
 from __future__ import annotations
@@ -160,6 +180,25 @@ def site_key(domain: str, name: str) -> str:
     return f"sites/{domain}/{name}"
 
 
+# Where a site's files are kept: one store shared by every site, or each site's own (SITES_BLOBS).
+LAYOUTS = ("shared", "site")
+
+
+def blob_prefix(domain: str, layout: str = "shared") -> str:
+    if layout not in LAYOUTS:
+        raise SystemExit(f"SITES_BLOBS is {layout!r}: it must be one of {', '.join(LAYOUTS)}.")
+    return site_key(domain, "blobs/") if layout == "site" else "blobs/"
+
+
+def manifest_blobs(manifest: dict | None, domain: str) -> str:
+    """Where a build's blobs are, as its manifest says: one of the two prefixes, the shared one for a manifest
+    written before they could be either."""
+    prefix = (manifest or {}).get("blobs", "blobs/")
+    if prefix not in (blob_prefix(domain, layout) for layout in LAYOUTS):
+        raise SystemExit(f"{domain}: a manifest puts its files under {prefix!r}, which isn't one of this site's")
+    return prefix
+
+
 def is_missing(error: Exception) -> bool:
     response = getattr(error, "response", None) or {}
     return str(response.get("Error", {}).get("Code")) in ("404", "NoSuchKey", "NotFound")
@@ -180,9 +219,9 @@ def put_json(client, bucket: str, key: str, data: dict) -> None:
                       CacheControl="no-store")
 
 
-def blob_exists(client, bucket: str, blob: str) -> bool:
+def blob_exists(client, bucket: str, key: str) -> bool:
     try:
-        client.head_object(Bucket=bucket, Key=f"blobs/{blob}")
+        client.head_object(Bucket=bucket, Key=key)
         return True
     except Exception as e:
         if is_missing(e):
@@ -202,10 +241,12 @@ def list_keys(client, bucket: str, prefix: str) -> list[dict]:
 
 
 def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
-            now: datetime | None = None, documents: tuple[str, str] | None = None) -> dict:
+            now: datetime | None = None, documents: tuple[str, str] | None = None, layout: str = "shared") -> dict:
     """Publish the built site at site_dir as domain's live build. documents, the town's documents bucket's
-    hostname and folder (document_store()), stores the build's list of its saved PDFs' pages there too."""
+    hostname and folder (document_store()), stores the build's list of its saved PDFs' pages there too.
+    layout: where its files go (blob_prefix())."""
     now = now or datetime.now(timezone.utc)
+    prefix = blob_prefix(domain, layout)
     files = site_files(site_dir)
     if "index.html" not in files:
         raise SystemExit(f"{site_dir} has no index.html; build the site first.")
@@ -216,9 +257,10 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
 
     # Blobs the live build uses are kept by prune, so they're safe to reuse. Everything else is
     # uploaded, even if the bucket may have it: an old blob could be pruned before this build's
-    # manifest is written, and uploading it again makes it new.
+    # manifest is written, and uploading it again makes it new. A live build whose blobs are under the
+    # other prefix (the site's layout changed) has none here.
     live = get_json(client, bucket, site_key(domain, "current.json"))
-    known = {e["blob"] for e in (live or {}).get("files", {}).values()}
+    known = {e["blob"] for e in live["files"].values()} if live and live.get("blobs", "blobs/") == prefix else set()
     paths = {}
     for rel, entry in entries.items():
         if entry["blob"] not in known:
@@ -226,7 +268,7 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
 
     def upload(item) -> None:
         blob, path = item
-        client.put_object(Bucket=bucket, Key=f"blobs/{blob}", Body=path.read_bytes(),
+        client.put_object(Bucket=bucket, Key=f"{prefix}{blob}", Body=path.read_bytes(),
                           ContentType="application/octet-stream")
 
     with ThreadPoolExecutor(UPLOAD_THREADS) as pool:
@@ -240,7 +282,7 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
     build = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{digest}"
     manifest = {"format": FORMAT, "domain": domain, "town": town, "build": build,
                 "created_at": now.isoformat(timespec="seconds"), "files": entries,
-                "redirects": redirects, "document_pages": [pages_key] if pages_key else []}
+                "redirects": redirects, "document_pages": [pages_key] if pages_key else [], "blobs": prefix}
     put_json(client, bucket, site_key(domain, f"builds/{build}.json"), manifest)
     put_json(client, bucket, site_key(domain, "current.json"), manifest)
     # After the site is live, so a PDF is never named as belonging to a page that isn't there yet.
@@ -290,7 +332,8 @@ def builds(client, bucket: str, domain: str) -> list[str]:
 
 
 def rollback(client, bucket: str, domain: str, build: str | None = None) -> dict:
-    """Make an earlier build live: the given one, or the one before the live build."""
+    """Make an earlier build live: the given one, or the one before the live build, if its blobs are all
+    where its manifest says."""
     live = (get_json(client, bucket, site_key(domain, "current.json")) or {}).get("build")
     history = builds(client, bucket, domain)
     if build is None:
@@ -301,79 +344,195 @@ def rollback(client, bucket: str, domain: str, build: str | None = None) -> dict
     manifest = get_json(client, bucket, site_key(domain, f"builds/{build}.json"))
     if manifest is None:
         raise SystemExit(f"{domain}: no build {build}; builds kept: {', '.join(history) or 'none'}")
-    missing = [b for b in {e["blob"] for e in manifest["files"].values()} if not blob_exists(client, bucket, b)]
+    prefix = manifest_blobs(manifest, domain)
+    missing = [b for b in {e["blob"] for e in manifest["files"].values()}
+               if not blob_exists(client, bucket, f"{prefix}{b}")]
     if missing:
         raise SystemExit(f"{domain}: build {build} is missing {len(missing)} files; not rolling back")
     put_json(client, bucket, site_key(domain, "current.json"), manifest)
     return {"domain": domain, "build": build, "previous": live}
 
 
-def prune(client, bucket: str, keep: int = 10, dry_run: bool = False, now: datetime | None = None) -> dict:
+def kept_builds(client, bucket: str, domain: str, keep: int) -> tuple[list[str], set[str]]:
+    """A site's build manifests to delete (beyond the newest `keep`, never the live one), and the blobs the
+    builds kept use, by their keys (each build's under its own prefix)."""
+    live = get_json(client, bucket, site_key(domain, "current.json"))
+    history = builds(client, bucket, domain)
+    kept = set(history[-keep:]) | ({live["build"]} if live else set())
+    old = [site_key(domain, f"builds/{b}.json") for b in history if b not in kept]
+    used = set()
+    for build in sorted(kept):
+        manifest = live if live and live["build"] == build else \
+            get_json(client, bucket, site_key(domain, f"builds/{build}.json"))
+        if manifest:
+            prefix = manifest_blobs(manifest, domain)
+            used |= {f"{prefix}{e['blob']}" for e in manifest.get("files", {}).values()}
+    return old, used
+
+
+def unused_blobs(client, bucket: str, prefix: str, used: set[str], now: datetime) -> list[str]:
+    """The blobs under prefix that nothing kept uses (used: their keys), and old enough that no publish still
+    in progress needs them."""
+    return [o["Key"] for o in list_keys(client, bucket, prefix)
+            if o["Key"] not in used and now - o["LastModified"] > BLOB_GRACE]
+
+
+def delete(client, bucket: str, *batches: list[str]) -> None:
+    """Delete each batch of keys in turn, a thousand to a request, stopping at the first failure."""
+    for batch in batches:
+        for i in range(0, len(batch), 1000):
+            response = client.delete_objects(Bucket=bucket, Delete={
+                "Objects": [{"Key": k} for k in batch[i:i + 1000]], "Quiet": True})
+            if response.get("Errors"):
+                first = response["Errors"][0]
+                raise SystemExit(f"prune: {len(response['Errors'])} deletions failed, "
+                                 f"e.g. {first.get('Key')}: {first.get('Message')}")
+
+
+def site_domains(client, bucket: str) -> list[str]:
+    """Every site in the bucket, from its folders under sites/: one listing entry a site, however many files
+    each has."""
+    domains, token = [], None
+    while True:
+        page = client.list_objects_v2(Bucket=bucket, Prefix="sites/", Delimiter="/",
+                                      **({"ContinuationToken": token} if token else {}))
+        domains += [p["Prefix"][len("sites/"):-1] for p in page.get("CommonPrefixes", [])]
+        if not page.get("IsTruncated"):
+            return sorted(domains)
+        token = page["NextContinuationToken"]
+
+
+def prune(client, bucket: str, keep: int = 10, dry_run: bool = False, now: datetime | None = None,
+          log=None) -> dict:
+    """Prune every site in the bucket, one at a time: each one's old builds and its own unused blobs. Then the
+    shared blobs no kept build of any site uses, unless a site couldn't be read: its builds may use any of them.
+    A site that fails is logged and left; the rest are pruned."""
     now = now or datetime.now(timezone.utc)
-    site_keys = [o["Key"] for o in list_keys(client, bucket, "sites/")]
-    domains = sorted({k.split("/")[1] for k in site_keys if k.count("/") >= 2})
-    old_builds, used = [], set()
+    log = log or (lambda line: print(line, file=sys.stderr))
+    domains = site_domains(client, bucket)
+    totals = {"builds_deleted": 0, "blobs_deleted": 0, "blobs_kept": 0}
+    shared, failed = set(), []
     for domain in domains:
-        live = get_json(client, bucket, site_key(domain, "current.json"))
-        history = build_names(site_keys, site_key(domain, "builds/"))
-        kept = set(history[-keep:]) | ({live["build"]} if live else set())
-        old_builds += [site_key(domain, f"builds/{b}.json") for b in history if b not in kept]
-        for build in sorted(kept):
-            manifest = live if live and live["build"] == build else \
-                get_json(client, bucket, site_key(domain, f"builds/{build}.json"))
-            used |= {e["blob"] for e in (manifest or {}).get("files", {}).values()}
-    old_blobs = [o["Key"] for o in list_keys(client, bucket, "blobs/")
-                 if o["Key"][len("blobs/"):] not in used and now - o["LastModified"] > BLOB_GRACE]
+        try:
+            result, used = _prune_site(client, bucket, domain, keep, dry_run, now)
+        except (Exception, SystemExit) as e:
+            log(f"prune: {domain}: {e}")
+            failed.append(domain)
+            continue
+        for name in totals:
+            totals[name] += result[name]
+        shared |= {k for k in used if k.startswith("blobs/")}
+    if not failed:
+        old_blobs = unused_blobs(client, bucket, "blobs/", shared, now)
+        if not dry_run:
+            delete(client, bucket, old_blobs)
+        totals["blobs_deleted"] += len(old_blobs)
+        totals["blobs_kept"] += len(shared)
+    return {"sites": len(domains), **totals, "failed": failed, "dry_run": dry_run}
+
+
+def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now: datetime) -> tuple[dict, set[str]]:
+    old_builds, used = kept_builds(client, bucket, domain, keep)
+    own = blob_prefix(domain, "site")
+    old_blobs = unused_blobs(client, bucket, own, used, now)
     if not dry_run:
         # Manifests first, so a failure part-way never leaves a kept build without its blobs.
-        for batch in (old_builds, old_blobs):
-            for i in range(0, len(batch), 1000):
-                response = client.delete_objects(Bucket=bucket, Delete={
-                    "Objects": [{"Key": k} for k in batch[i:i + 1000]], "Quiet": True})
-                if response.get("Errors"):
-                    first = response["Errors"][0]
-                    raise SystemExit(f"prune: {len(response['Errors'])} deletions failed, "
-                                     f"e.g. {first.get('Key')}: {first.get('Message')}")
-    return {"sites": len(domains), "builds_deleted": len(old_builds), "blobs_deleted": len(old_blobs),
-            "blobs_kept": len(used), "dry_run": dry_run}
+        delete(client, bucket, old_builds, old_blobs)
+    return {"domain": domain, "builds_deleted": len(old_builds), "blobs_deleted": len(old_blobs),
+            "blobs_kept": sum(k.startswith(own) for k in used), "dry_run": dry_run}, used
+
+
+def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool = False,
+               now: datetime | None = None) -> dict:
+    """Prune one site: its old builds, and its own blobs (SITES_BLOBS=site) that no kept build uses. Reads only
+    that site's keys, so a site's job can prune it however many sites share the bucket."""
+    return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc))[0]
 
 
 def make_client():
-    missing = [k for k in ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
-               if not os.environ.get(k)]
-    if missing:
-        raise SystemExit(f"Set {', '.join(missing)} to deploy.")
+    """The sites bucket's client: an S3-compatible store's (SITES_ENDPOINT) with its keys, or Amazon S3's in
+    SITES_REGION, with the keys or, with SITES_CREDENTIALS=default, the job's own AWS credentials (boto3's). Says
+    on stderr which bucket, endpoint and credentials it uses."""
+    bucket = os.environ.get("SITES_BUCKET")
+    if not bucket:
+        raise SystemExit("Set SITES_BUCKET to deploy.")
+    keys = [k for k in ("SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY") if os.environ.get(k)]
+    if len(keys) == 1:
+        raise SystemExit(f"Only {keys[0]} is set: set both keys.")
+    endpoint = os.environ.get("SITES_ENDPOINT") or None
+    region = os.environ.get("SITES_REGION") or None
+    credentials = os.environ.get("SITES_CREDENTIALS") or None
+    if credentials not in (None, "default"):
+        raise SystemExit(f"SITES_CREDENTIALS is {credentials!r}: it may only be \"default\".")
+    if keys and credentials:
+        raise SystemExit("Set the SITES_* keys or SITES_CREDENTIALS=default, not both.")
+    if endpoint and not keys:
+        raise SystemExit("SITES_ENDPOINT names an S3-compatible store: set SITES_ACCESS_KEY_ID and "
+                         "SITES_SECRET_ACCESS_KEY for it.")
+    if not keys and not credentials:
+        raise SystemExit("Set SITES_ACCESS_KEY_ID and SITES_SECRET_ACCESS_KEY, or SITES_CREDENTIALS=default to use "
+                         "the job's own AWS credentials.")
+    if not endpoint and (not region or region == "auto"):
+        raise SystemExit("Set SITES_ENDPOINT for an S3-compatible store, or SITES_REGION to the bucket's region "
+                         "for Amazon S3.")
     import boto3
 
-    return boto3.client("s3", endpoint_url=os.environ["SITES_ENDPOINT"],
-                        region_name=os.environ.get("SITES_REGION") or "auto",
-                        aws_access_key_id=os.environ["SITES_ACCESS_KEY_ID"],
-                        aws_secret_access_key=os.environ["SITES_SECRET_ACCESS_KEY"])
+    options = {"aws_access_key_id": os.environ["SITES_ACCESS_KEY_ID"],
+               "aws_secret_access_key": os.environ["SITES_SECRET_ACCESS_KEY"]} if keys else {}
+    client = boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", **options)
+    print(f"Sites bucket {bucket} at {client.meta.endpoint_url}, with "
+          f"{'its keys' if keys else 'the job’s own AWS credentials'}", file=sys.stderr)
+    return client
+
+
+def layout_from_env() -> str:
+    layout = os.environ.get("SITES_BLOBS") or "shared"
+    blob_prefix("", layout)
+    return layout
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["publish", "rollback", "prune", "check"])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
+    parser.add_argument("--town", help="the town (default: TOWN); not for prune, which takes --domain")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
     parser.add_argument("--site", type=Path, default=TOWN_DIR / "_site", help="the built site (publish)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
     parser.add_argument("--keep", type=int, default=10, help="builds kept per site (prune)")
     parser.add_argument("--dry-run", action="store_true", help="report what prune would delete")
+    parser.add_argument("--wait", type=float, default=CHECK_SECONDS,
+                        help="seconds check waits for the new build to be served")
     args = parser.parse_args()
+    if args.domain is not None and not args.domain.strip():
+        raise SystemExit("--domain is empty.")
+    if args.command == "prune" and args.town:
+        # A town's prune would otherwise be the whole bucket's.
+        raise SystemExit("prune takes --domain, not --town.")
+    if args.town is None:
+        args.town = DEFAULT_TOWN
     if args.command == "check":
         config = load_config(args.town)
-        result = check_live(args.domain or config["site"]["domain"], args.site, config["site"]["user_agent"])
+        result = check_live(args.domain or config["site"]["domain"], args.site, config["site"]["user_agent"],
+                            seconds=args.wait)
         print(json.dumps(result, indent=2))
         if not result["ok"]:
             print(f"::error::{result['domain']} doesn't serve the build just published (it serves "
                   f"{result.get('served') or 'nothing'}, status {result.get('status')})")
         return 0 if result["ok"] else 1
+    layout = layout_from_env() if args.command == "publish" else None
     client, bucket = make_client(), os.environ["SITES_BUCKET"]
     if args.command == "prune":
         if args.keep < 1:
             raise SystemExit("--keep must be at least 1.")
-        result = prune(client, bucket, args.keep, args.dry_run)
+        if args.domain:
+            result = prune_site(client, bucket, args.domain, args.keep, args.dry_run)
+        else:
+            result = prune(client, bucket, args.keep, args.dry_run)
+            if result["failed"]:
+                print(json.dumps(result, indent=2))
+                print(f"::error::prune left {len(result['failed'])} sites it couldn't read, and the shared files: "
+                      f"{', '.join(result['failed'][:5])}")
+                return 1
     else:
         if not args.domain and not args.town:
             raise SystemExit("Pass --domain, or --town (or set TOWN).")
@@ -389,7 +548,7 @@ def main() -> int:
         domain = args.domain or config["site"]["domain"]
         if args.command == "publish":
             result = publish(client, bucket, args.site, domain, town=args.town or "",
-                             documents=document_store(config, domain) if config else None)
+                             documents=document_store(config, domain) if config else None, layout=layout)
         else:
             result = rollback(client, bucket, domain, args.build)
     print(json.dumps(result, indent=2))
