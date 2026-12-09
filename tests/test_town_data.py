@@ -17,8 +17,9 @@ CONFIG = {"slug": "nashua", "town": {"state_abbr": "NH"}, "storage": {"prefix": 
 LOCK = "nashua-nh/locks/daily.json"
 
 
-def error(code):
-    return ClientError({"Error": {"Code": code, "Message": code}}, "op")
+def error(code, headers=None):
+    return ClientError({"Error": {"Code": code, "Message": code},
+                        "ResponseMetadata": {"HTTPHeaders": headers or {}}}, "op")
 
 
 class FakeS3:
@@ -36,6 +37,7 @@ class FakeS3:
         # A versioned bucket's earlier versions of each key, by VersionId (versioned=True).
         self.versioned = False
         self.versions = {}
+        self.deleted = set()
 
     def etag(self, key):
         return f'"{hashlib.md5(self.objects[key]).hexdigest()}"'
@@ -54,7 +56,8 @@ class FakeS3:
                 raise error("NoSuchVersion")
             return {"Body": io.BytesIO(self.versions[Key][VersionId]), "ETag": '"v"'}
         if Key not in self.objects:
-            raise error("NoSuchKey")
+            # A versioned bucket answers a deleted object's read with its delete marker.
+            raise error("NoSuchKey", {"x-amz-delete-marker": "true"} if Key in self.deleted else None)
         return {"Body": io.BytesIO(self.objects[Key]), "ETag": self.etag(Key)}
 
     def put_object(self, Bucket, Key, Body, ContentType=None, IfNoneMatch=None, IfMatch=None):
@@ -78,7 +81,8 @@ class FakeS3:
         self.step("delete", Key)
         if IfMatch is not None and Key in self.objects and self.etag(Key) != IfMatch:
             raise error("PreconditionFailed")
-        self.objects.pop(Key, None)
+        if self.objects.pop(Key, None) is not None and self.versioned:
+            self.deleted.add(Key)
         self.deletes.append(Key)
 
     def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
@@ -299,7 +303,10 @@ def test_a_push_uploads_what_changed_run_json_last_then_the_manifest_then_delete
     assert result["uploaded"] == 4 and result["deleted"] == 0
     data_puts = [k for k in s3.puts if "/data/" in k]
     assert data_puts[-1] == "nashua-nh/data/run.json"
-    assert s3.puts.index("nashua-nh/manifests/daily.json") > s3.puts.index("nashua-nh/data/run.json")
+    # A first push: an empty manifest before any file, and the manifest of what's saved after run.json.
+    manifests = [i for i, k in enumerate(s3.puts) if k == "nashua-nh/manifests/daily.json"]
+    assert manifests[0] < s3.puts.index("nashua-nh/data/meetings/meetings.json")
+    assert manifests[-1] > s3.puts.index("nashua-nh/data/run.json")
     for name in [*SETUP, *PRIVATE, *RECORDINGS]:
         assert f"nashua-nh/data/{name}" not in s3.objects
     assert json.loads(s3.objects["nashua-nh/manifests/daily.json"])["town"] == "nashua-nh"
@@ -470,7 +477,7 @@ def test_a_writer_kept_only_in_the_store_never_starts_from_empty(store, s3, tmp_
     assert town_data.pull(store, tmp_path, "daily", store_only=False)["empty"]
     # The other writer's data isn't this writer's.
     saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
-    with pytest.raises(town_data.TownDataError, match="no daily data"):
+    with pytest.raises(town_data.TownDataError, match="no daily manifest"):
         town_data.pull(store, tmp_path / "b", "daily", store_only=True)
 
 
@@ -481,9 +488,34 @@ def test_a_town_s_first_recording_or_push_after_it_moved_starts_from_empty(store
         assert town_data.pull(store, tmp_path / writer, writer, store_only=True)["files"] == len(DAILY)
     # A recordings file in the store with no manifest listing it: the manifest was lost, so it doesn't start empty.
     s3.objects["nashua-nh/data/meetings/recordings.json"] = b"{}"
-    with pytest.raises(town_data.TownDataError, match="no recordings data"):
+    with pytest.raises(town_data.TownDataError, match="no recordings manifest"):
         town_data.pull(store, tmp_path / "c", "recordings", store_only=True)
-    assert town_data.pull(store, tmp_path / "d", "publish", store_only=True)
+    assert town_data.pull(store, tmp_path / "d", "publish", store_only=True)["files"] == len(DAILY)
+
+
+def test_a_first_push_stopped_partway_leaves_a_manifest_and_a_deleted_one_is_refused(store, s3, tmp_path):
+    s3.versioned = True
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    # The first recordings push saves an empty manifest, then its files; stopped before the manifest of what's saved.
+    data = tmp_path / "r"
+    town_data.lock(store, "recordings", "r", at=AT)
+    town_data.pull(store, data, "recordings", store_only=True)
+    folder(data, RECORDINGS)
+    s3.broken.add(("put", "nashua-nh/data/meetings/recordings_status.json"))
+    with pytest.raises(town_data.TownDataError, match="weren't saved"):
+        town_data.push(store, data, "recordings", "r", at=AT)
+    s3.broken.clear()
+    # The next run finds a manifest (the empty one), so it isn't refused, and saves the files again.
+    again = tmp_path / "again"
+    town_data.pull(store, again, "recordings", store_only=True)
+    folder(again, RECORDINGS)
+    assert town_data.push(store, again, "recordings", "r", at=AT)["files"] == 2
+    # A manifest deleted with its files (their delete markers the current versions) isn't a writer that never saved.
+    for key in ("manifests/recordings.json", "data/meetings/recordings.json", "data/meetings/recordings_status.json"):
+        store.delete(f"nashua-nh/{key}")
+    assert not any(town_data.owner(n) == "recordings" for n in store.stored())
+    with pytest.raises(town_data.TownDataError, match="no recordings manifest"):
+        town_data.pull(store, tmp_path / "gone", "recordings", store_only=True)
 
 
 def test_an_unreadable_store_fails_the_pull(store, s3, tmp_path):
@@ -740,7 +772,8 @@ def test_a_push_checks_its_lock_again_by_the_clock(store, s3, tmp_path, monkeypa
     s3.put_object = slow  # The uploads take 50 minutes.
     with pytest.raises(town_data.TownDataError, match="runs out at"):
         town_data.push(store, data, "daily", "d")
-    assert "nashua-nh/manifests/daily.json" not in s3.objects
+    # Only the empty manifest a first push saves before its files.
+    assert json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"] == {}
 
 
 def test_a_link_in_the_folder_is_replaced_by_the_store_s_file(store, s3, tmp_path):

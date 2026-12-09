@@ -236,6 +236,18 @@ class Store:
         found = self.read(key, version)
         return None if found is None else found[0]
 
+    def deleted(self, key: str) -> bool:
+        """Whether the object was there and was deleted: in a versioned bucket, its current version is a delete
+        marker, which S3 says when it's read (x-amz-delete-marker), while its old versions are kept."""
+        try:
+            self.client.get_object(Bucket=self.bucket, Key=key)
+            return False
+        except Exception as e:  # botocore's errors
+            if error_code(e) not in MISSING:
+                raise TownDataError(f"town data: couldn't read {key}: {e}") from e
+            headers = getattr(e, "response", {}).get("ResponseMetadata", {}).get("HTTPHeaders", {})
+            return str(headers.get("x-amz-delete-marker", "")).lower() == "true"
+
     def put(self, key: str, body: bytes, content_type: str = "application/octet-stream", **conditions) -> dict:
         """Save the object; returns S3's answer (its ETag, and VersionId in a versioned bucket). Raises Conflict
         if a condition (IfNoneMatch, IfMatch) didn't hold."""
@@ -416,9 +428,13 @@ def write_mark(data_dir: Path, etags: dict) -> None:
 def may_start_empty(store: Store, writer: str) -> bool:
     """Whether a writer with no manifest may start from empty in "store" mode without --first: the recordings and
     publish writers, which a town may run for the first time long after it moved (its first recording, its first
-    push), if the store has none of their files, so none was ever saved. The daily writer never: a town moves to
-    "store" after its daily runs saved its data, so a daily writer with no manifest has lost it."""
-    return writer != "daily" and not any(owner(name) == writer for name in store.stored())
+    push), if their manifest was never deleted and the store has none of their files, so none was ever saved (a
+    first push saves an empty manifest before any file, so one stopped partway leaves a manifest). The daily writer
+    never: a town moves to "store" after its daily runs saved its data, so a daily writer with no manifest has lost
+    it."""
+    if writer == "daily" or store.deleted(store.key("manifests", f"{writer}.json")):
+        return False
+    return not any(owner(name) == writer for name in store.stored())
 
 
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
@@ -429,9 +445,12 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     manifest, with no object in the store)."""
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
-    if store_only and manifests[writer][0] is None and not first and not may_start_empty(store, writer):
-        raise TownDataError(f"town data: the store has no {writer} data for {store.prefix}, which keeps its data only "
-                            f"there; its data isn't started from empty (--first for a town's first run)")
+    if store_only and manifests[writer][0] is None and not first:
+        if not may_start_empty(store, writer):
+            raise TownDataError(f"town data: the store has no {writer} manifest for {store.prefix}, which keeps its "
+                                f"data only there (a manifest lost, or deleted, or a writer that must have one); its "
+                                f"data isn't started from empty (--first for a town's first run)")
+        print(f"::notice::town data: {store.prefix}'s {writer} data starts from empty: the store has never had any.")
     files: dict[str, dict] = {}
     for w, (manifest, _) in manifests.items():
         for name, entry in (manifest or {}).get("files", {}).items():
@@ -516,6 +535,20 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
         raise TownDataError(f"town data: {store.prefix}'s {writer} manifest changed since the folder was pulled, so "
                             f"nothing is saved over it")
     old = (old_manifest or {}).get("files", {})
+    if old_manifest is None:
+        # A first push: an empty manifest before any file, so one stopped partway leaves a manifest, and the files
+        # it saved are never taken for a writer that never saved (may_start_empty()).
+        empty = {"writer": writer, "town": store.town, "run": run, "saved_at": stamp(at), "files": {}}
+        try:
+            etag = store.put(store.key("manifests", f"{writer}.json"),
+                             (json.dumps(empty, indent=1, sort_keys=True) + "\n").encode(), "application/json",
+                             IfNoneMatch="*").get("ETag", "")
+        except Conflict as e:
+            found, found_etag = store.manifest(writer)
+            if found != empty:
+                raise TownDataError(f"town data: {store.prefix}'s {writer} manifest was saved by another run since "
+                                    f"this one pulled; nothing is saved over it") from e
+            etag = found_etag
     here = local_files(data_dir, writer)
     sums = {name: sha256(path) for name, path in here.items()}
     if not here and old:
