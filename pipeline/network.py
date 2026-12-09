@@ -504,21 +504,22 @@ def run_costs(root: Path, name: str, run: str, began: datetime, ended: datetime,
         return None
 
 
-def not_pulled(root: Path, name: str) -> str | None:
+def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     """Why a town kept in the town data bucket alone ([town_data] mode = "store") can't be run from its folder, or
-    None if it can: a pull of it finished there (pipeline/town_data.py's mark), or it isn't such a town, or it's a dry
-    run, which never uses the bucket."""
-    config = town_config(root, name)
+    None if it can: a pull of it finished there (pipeline/town_data.py's mark, which a job's sync leaves; the run
+    itself needs no bucket or keys), or it isn't such a town, or it's a dry run that publishes nothing. A config
+    that can't be read is its steps' failure, as for any town."""
+    try:
+        config = town_config(root, name)
+    except (SystemExit, OSError, ValueError):
+        return None
     if (config.get("town_data") or {}).get("mode") != "store":
         return None
     from pipeline import town_data
-    try:
-        if town_data.mode(config) is None:
-            return None
-    except town_data.TownDataError as e:
-        return str(e)
+    if town_data.dry_run() and not deploy:
+        return None
     if town_data.read_mark(root / TOWNS / name / "data") is None:
-        return "its data, kept in the town data bucket alone, wasn't pulled into its folder (pipeline.town_data pull)"
+        return "its data is kept in the town data bucket alone, and no pull of it finished in its folder"
     return None
 
 
@@ -536,9 +537,10 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
     steps = result["steps"]
     # A town kept in the town data bucket alone is built only from a folder a pull of it finished in: otherwise its
     # folder is empty or old, and its site would be published from that.
-    unpulled = not_pulled(root, name)
+    unpulled = not_pulled(root, name, deploy)
     if unpulled:
-        print(f"::error::{name}: {unpulled}, so it isn't run.")
+        # Its annotation is the run's (main()), with the step's name.
+        print(f"{name}: {unpulled} (pipeline.town_data pull), so it isn't run.")
         steps.append({"name": "Pull town data", "ok": False, "error": unpulled, "seconds": 0.0})
         result.update(ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
         if collect:
