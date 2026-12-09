@@ -298,17 +298,37 @@ def stored_records(root: Path) -> dict[str, dict]:
         unread.update(store_only)
         return records
 
+    unpublished = []
+
     def read(name: str) -> tuple[str, dict | None]:
+        # Any failure is this town's alone: one bad record never stops the readers of every town.
         try:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
-            published = store.get(store.key("data", PUBLISHED_RECORD)) if body else None
-            return name, with_published(json.loads(body), json.loads(published) if published else None) if body else {}
-        except (town_data.TownDataError, ValueError):
+            if not body:
+                return name, {}
+            record = json.loads(body)
+            if not isinstance(record, dict):
+                raise ValueError("not a run record")
+        except Exception:
             return name, None
+        # A later publish that can't be read leaves the fetching run's record, which says when the town is due.
+        try:
+            published = store.get(store.key("data", PUBLISHED_RECORD))
+            published = json.loads(published) if published else None
+            if published is not None and not isinstance(published, dict):
+                raise ValueError("not a publish record")
+        except Exception:
+            unpublished.append(name)
+            published = None
+        return name, with_published(record, published)
 
     with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
         found = dict(pool.map(read, sorted(store_only)))
+    if unpublished:
+        warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
+             f"daily runs' publishes are shown: {', '.join(sorted(unpublished)[:5])}"
+             + (f" and {len(unpublished) - 5} more" if len(unpublished) > 5 else ""))
     failed = sorted(n for n, r in found.items() if r is None)
     if failed:
         warn(f"{len(failed)} of {len(found)} towns' run records couldn't be read from the town data bucket, so "
@@ -1673,6 +1693,8 @@ def main() -> int:
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--due-hours", type=float, help="only towns whose last full fetch finished this many hours ago")
+    p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns kept in the town data bucket "
+                   "alone whose run records couldn't be read, so no plan can say whether they're due")
     r = sub.add_parser("run")
     r.add_argument("--root", type=Path, default=Path.cwd())
     r.add_argument("--towns", required=True, help="town folders, comma- or space-separated")
@@ -1740,6 +1762,8 @@ def main() -> int:
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
                               args.due_hours)))
+        if args.unread:
+            args.unread.write_text("".join(f"{t}\n" for t in sorted(unread_records(args.root.resolve()))))
         return 0
     if args.command == "run":
         root = args.root.resolve()

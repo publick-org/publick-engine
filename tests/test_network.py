@@ -1385,6 +1385,43 @@ def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
     assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "salem-ma", "gloucester-ma"]
+    # The plan lists the towns it couldn't tell about, for the workflow to raise.
+    s3.objects["salem-ma/data/run.json"] = b"not json"
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--due-hours", "20",
+                                     "--unread", str(tmp_path / "unread.txt")])
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == "salem-ma\n"
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == ""
+
+
+def test_a_bad_publish_record_or_a_record_of_another_shape_is_its_own_town_s(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("salem-ma", "lynn-ma", "peabody-ma"))
+    for name in ("salem-ma", "lynn-ma", "peabody-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    fetched = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    s3 = RecordsS3({"salem-ma/data/run.json": fetched, "salem-ma/data/published.json": b"not json",
+                    "lynn-ma/data/run.json": fetched, "lynn-ma/data/published.json": b"[]",
+                    "peabody-ma/data/run.json": b'"a string"'})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    # A publish record that can't be read leaves the fetching run's, which says when the town is due.
+    assert network.due(root, ["salem-ma", "lynn-ma", "peabody-ma"], 20, at) == ["salem-ma", "lynn-ma"]
+    assert network.run_record(root, "salem-ma") == {"finished_at": "2026-09-30T09:00:00+00:00"}
+    err = capsys.readouterr().err
+    assert "2 towns' later publishes couldn't be read" in err
+    # A run record that isn't one is that town's alone, not every reader's.
+    assert network.unread_records(root) == {"peabody-ma"}
 
 
 def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
