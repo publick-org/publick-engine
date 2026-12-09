@@ -51,7 +51,7 @@ jobs:
         run: python -m pytest -n auto
 
       - name: Test Worker
-        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js
+        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js
 
       # Every town's colors in the Publick network (its towns' configs and shared defaults, nothing else) against
       # each pair in site/color-pairs.toml, so a pairing a change adds is checked against every town, not only
@@ -69,3 +69,36 @@ jobs:
 
       - name: Town colors
         run: python -m pipeline.contrast .network
+
+  # The edge's release files (worker/edge/build.mjs), in a job of their own: nothing but the checkout, Node and the
+  # locked packages (without their install scripts) runs before the build, and the job can't write. A push to
+  # main keeps them for 90 days: the release of that commit attaches them (release.yml).
+  edge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build the edge
+        run: |
+          npm ci --ignore-scripts --prefix worker/edge
+          node worker/edge/build.mjs dist/edge
+          node --input-type=module -e '
+            const lambda = await import("./dist/edge/lambda.mjs");
+            for (const name of ["originRequest", "updateStore"]) {
+              if (typeof lambda[name] !== "function") throw new Error(`dist/edge/lambda.mjs has no ${name}`);
+            }'
+          sha256sum dist/edge/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: edge
+          path: dist/edge/
+          if-no-files-found: error
+          retention-days: 90

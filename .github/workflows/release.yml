@@ -83,8 +83,10 @@ jobs:
             fi
           fi
           # The newest commit on main whose engine tests passed.
-          sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status success \
-            --limit 1 --json headSha --jq '.[0].headSha // empty')
+          # Its run's id too: the run kept the edge's files.
+          tested=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status success \
+            --limit 1 --json headSha,databaseId --jq '.[0] // empty | "\(.headSha) \(.databaseId)"')
+          read -r sha run <<< "$tested"
           if [ -z "$sha" ]; then
             echo "No commit on main has passed the engine tests yet."
             exit 0
@@ -140,8 +142,23 @@ jobs:
           locks=$(for f in requirements.txt requirements-recordings.txt requirements-mcp.txt; do
                     echo "Installs $f with sha256 $(git show "$sha:$f" | sha256sum | cut -d" " -f1)."
                   done)
+          # And the edge's files, built by that commit's test run (ci.yml), with their hashes. A run without them
+          # (from before the edge job, or past the artifact's retention) still releases the engine, without them.
+          files=()
+          edge=""
+          if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name edge --dir "$RUNNER_TEMP/edge"; then
+            mv "$RUNNER_TEMP/edge/viewer.js" "$RUNNER_TEMP/edge/edge-viewer.js"
+            mv "$RUNNER_TEMP/edge/lambda.mjs" "$RUNNER_TEMP/edge/edge-lambda.mjs"
+            files=("$RUNNER_TEMP/edge/edge-viewer.js" "$RUNNER_TEMP/edge/edge-lambda.mjs")
+            edge=$(cd "$RUNNER_TEMP/edge" && for f in edge-viewer.js edge-lambda.mjs; do
+                     echo "Attaches $f with sha256 $(sha256sum "$f" | cut -d" " -f1)."
+                   done)
+          else
+            echo "::warning::The test run of $sha kept no edge files: $version is released without them."
+          fi
           gh release create "$version" --target "$sha" --title "$version" --generate-notes --notes-start-tag "$latest" \
-            --notes "$locks"
+            --notes "$locks
+          $edge" "${files[@]}"
           # A release made with this workflow's token doesn't start other workflows, so the major tag moves here.
           git fetch --tags --force
           git tag -f "${version%%.*}" "$sha"
