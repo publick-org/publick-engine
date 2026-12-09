@@ -1,0 +1,126 @@
+"""A read-only MCP server over the towns' published meetings (pipeline/meetings_query.py).
+
+It lets an AI assistant answer questions about the meetings of the towns Publick covers: what's coming
+up, what a board has done on a subject, what was decided across a state. Every tool only reads what the
+sites already publish, and every answer carries the meeting's page and the town's own document, which
+is the record; summaries are labeled as a model's.
+
+A server answers about every town, one state's towns, or one town (meetings_query.Scope):
+
+  python -m pipeline.meetings_mcp                      # every town, over stdio
+  python -m pipeline.meetings_mcp --state ma           # Massachusetts's towns
+  python -m pipeline.meetings_mcp --town gloucester-ma # Gloucester alone
+  python -m pipeline.meetings_mcp --http --port 8000   # Streamable HTTP at http://127.0.0.1:8000/mcp
+
+Its packages are in requirements-mcp.txt. docs/mcp.md says how to add it to a client.
+"""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+import anyio
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+from pipeline.meetings_query import NETWORK, Meetings, QueryError, Reader, Scope, SiteReader
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+INSTRUCTIONS = """\
+Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
+each town posts. Each meeting has the town's own document (the record), Publick's saved copy, and a \
+plain-language summary written by a language model. Lead with the record: quote and link the town's \
+document, and say when something comes from a summary. A meeting marked removed_from_town_listing \
+is one the town took off its own listing: say so rather than that it will take place. Towns are named \
+as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
+with state=ma. Dates are YYYY-MM-DD."""
+
+
+def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
+    meetings = Meetings(reader or SiteReader(network), scope)
+    one_town = scope.town is not None
+    town_help = (f"Always {scope.town}; may be left out." if one_town
+                 else "The town, as its site names it: gloucester-ma.")
+
+    server = MCPServer(name="publick-meetings", title="Publick: town meetings",
+                       instructions=INSTRUCTIONS.format(scope=scope.describe()), website_url=network)
+
+    async def answer(fn, *args, **kwargs) -> dict[str, Any]:
+        try:
+            return await anyio.to_thread.run_sync(lambda: fn(*args, **kwargs))
+        except QueryError as error:
+            raise ToolError(str(error)) from None
+
+    @server.tool(title="List the towns covered", annotations=READ_ONLY,
+                 description=f"The towns this server covers ({scope.describe()}), each with its site, "
+                             "a page at a time (offset, limit up to 500; next_offset for the next page). "
+                             "state: a two-letter code (ma) to list one state's towns.")
+    async def list_towns(state: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+        return await answer(meetings.list_towns, state, offset, limit)
+
+    @server.tool(title="Upcoming meetings", annotations=READ_ONLY,
+                 description="A town's meetings from today through the next `days` days (1 to 90, "
+                             f"14 if left out): board, date, time, place, remote link, agenda. {town_help}")
+    async def upcoming_meetings(town: str | None = None, days: int = 14) -> dict[str, Any]:
+        return await answer(meetings.upcoming, town, days)
+
+    @server.tool(title="Search a town's meetings", annotations=READ_ONLY,
+                 description="A town's meetings, newest first, narrowed by any of: words in the board's "
+                             "name or the agenda's and minutes' summaries and decisions (text); the board "
+                             "(board); dates "
+                             f"(date_from, date_to, YYYY-MM-DD). {town_help}")
+    async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
+                              date_from: str | None = None, date_to: str | None = None,
+                              limit: int = 20) -> dict[str, Any]:
+        return await answer(meetings.search_meetings, town, text, board, date_from, date_to, limit)
+
+    @server.tool(title="One meeting", annotations=READ_ONLY,
+                 description="One meeting whole: its agenda and minutes (the town's document, Publick's "
+                             "saved copy, and the summary with its decisions), place, recording and "
+                             "corrections. meeting: its id or page address, as the other tools give them. "
+                             f"{town_help}")
+    async def get_meeting(meeting: str, town: str | None = None) -> dict[str, Any]:
+        return await answer(meetings.get_meeting, town, meeting)
+
+    @server.tool(title="Search decisions", annotations=READ_ONLY,
+                 description="Decisions taken at meetings (votes, approvals, recommendations) that "
+                             "contain all the words in text, newest first, each with its town, board, "
+                             "meeting page and the record it was read from (minutes, agenda or recording). "
+                             + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
+                             + "kind: decided, recommended, procedural, and the other kinds the sites "
+                             "show; dates as YYYY-MM-DD.")
+    async def search_decisions(text: str, town: str | None = None, state: str | None = None,
+                               kind: str | None = None, date_from: str | None = None,
+                               date_to: str | None = None, limit: int = 25) -> dict[str, Any]:
+        return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
+
+    return server
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--town", help="answer only about this town (gloucester-ma)")
+    where.add_argument("--state", help="answer only about this state's towns (ma)")
+    parser.add_argument("--network", default=NETWORK, help="the network's address (%(default)s)")
+    parser.add_argument("--http", action="store_true", help="serve Streamable HTTP rather than stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args(argv)
+    try:
+        scope = Scope(town=args.town.strip().lower() if args.town is not None else None,
+                      state=args.state.strip().lower() if args.state is not None else None)
+    except QueryError as error:
+        parser.error(str(error))
+    server = build_server(scope=scope, network=args.network)
+    if args.http:
+        server.run("streamable-http", host=args.host, port=args.port, stateless_http=True, json_response=True)
+    else:
+        server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

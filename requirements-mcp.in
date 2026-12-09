@@ -1,0 +1,7 @@
+# What pipeline.meetings_mcp needs besides requirements.in: the MCP SDK, for the read-only server over the
+# towns' published meetings (docs/mcp.md). Only the server installs it; the daily runs and builds don't.
+mcp==2.3.0
+
+# The engine's own, at the versions requirements.txt locks them to.
+-r requirements.in
+-c requirements.txt

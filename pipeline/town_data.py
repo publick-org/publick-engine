@@ -30,7 +30,8 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   doesn't already have, a few at once. With `--compare`, write how the folder's files differ from the
   manifests' (by sha256, nothing downloaded). A town the store can't be read for isn't built: the command
   fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless
-  `--first` says it's the town's first run. A pull that finishes leaves a mark in the folder
+  `--first` says it's the town's first run, or it's the recordings or publish writer and the store has none of
+  its files (its first run since the town moved). A pull that finishes leaves a mark in the folder
   (data/.town-data/), which push needs.
 - `push`: only by the run holding the writer's lock, from a folder a pull finished in, while the writer's
   manifest is still the one pulled. Upload the files the writer owns that differ from its manifest or that
@@ -235,6 +236,18 @@ class Store:
         found = self.read(key, version)
         return None if found is None else found[0]
 
+    def deleted(self, key: str) -> bool:
+        """Whether the object was there and was deleted: in a versioned bucket, its current version is a delete
+        marker, which S3 says when it's read (x-amz-delete-marker), while its old versions are kept."""
+        try:
+            self.client.get_object(Bucket=self.bucket, Key=key)
+            return False
+        except Exception as e:  # botocore's errors
+            if error_code(e) not in MISSING:
+                raise TownDataError(f"town data: couldn't read {key}: {e}") from e
+            headers = getattr(e, "response", {}).get("ResponseMetadata", {}).get("HTTPHeaders", {})
+            return str(headers.get("x-amz-delete-marker", "")).lower() == "true"
+
     def put(self, key: str, body: bytes, content_type: str = "application/octet-stream", **conditions) -> dict:
         """Save the object; returns S3's answer (its ETag, and VersionId in a versioned bucket). Raises Conflict
         if a condition (IfNoneMatch, IfMatch) didn't hold."""
@@ -412,6 +425,25 @@ def write_mark(data_dir: Path, etags: dict) -> None:
 
 # ---- Pull --------------------------------------------------------------------------------------------
 
+def may_start_empty(store: Store, writer: str, listed: set[str]) -> bool:
+    """Whether a writer with no manifest may start from empty in "store" mode without --first: the recordings and
+    publish writers, which a town may run for the first time long after it moved (its first recording, its first
+    push), if their manifest was never deleted and the store has none of their files, so none was ever saved (a
+    first push saves an empty manifest before any file, so one stopped partway leaves a manifest). The daily writer
+    never: a town moves to "store" after its daily runs saved its data, so a daily writer with no manifest has lost
+    it. listed: the files the other writers' manifests list, which aren't this writer's though it would own them (a
+    newer engine moved them)."""
+    if writer == "daily" or store.deleted(store.key("manifests", f"{writer}.json")):
+        return False
+    return not any(owner(name) == writer and name not in listed for name in store.stored())
+
+
+def unfinished(manifest: dict | None) -> bool:
+    """Whether a manifest is the empty one a first push saves before its files (push()), left by a push stopped
+    before its own: its files may be in the store, listed by none."""
+    return bool(manifest and manifest.get("first"))
+
+
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
          compare: bool = False) -> dict:
     """Read every writer's manifest and, store_only, download into data_dir the files whose sha256 it doesn't
@@ -421,8 +453,12 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
     if store_only and manifests[writer][0] is None and not first:
-        raise TownDataError(f"town data: the store has no {writer} data for {store.prefix}, which keeps its data only "
-                            f"there; its data isn't started from empty (--first for a town's first run)")
+        listed = {n for w, (m, _) in manifests.items() if w != writer for n in (m or {}).get("files", {})}
+        if not may_start_empty(store, writer, listed):
+            raise TownDataError(f"town data: the store has no {writer} manifest for {store.prefix}, which keeps its "
+                                f"data only there (a manifest lost, or deleted, or a writer that must have one); its "
+                                f"data isn't started from empty (--first for a town's first run)")
+        print(f"::notice::town data: {store.prefix}'s {writer} data starts from empty: the store has none of its files and no deleted manifest.")
     files: dict[str, dict] = {}
     for w, (manifest, _) in manifests.items():
         for name, entry in (manifest or {}).get("files", {}).items():
@@ -442,8 +478,9 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     if store_only:
         # The folder is the store's copy: a file a writer's manifest doesn't list was deleted by a run (git's
         # copy of the folder, or one left from before, still has it), so it isn't saved back. A writer with no
-        # manifest yet (its first run) keeps the folder's.
-        stale = [n for n in sorted(set(here) - set(files)) if manifests[owner(n)][0] is not None]
+        # manifest yet (its first run), or only a first push's unfinished one, keeps the folder's.
+        stale = [n for n in sorted(set(here) - set(files))
+                 if manifests[owner(n)][0] is not None and not unfinished(manifests[owner(n)][0])]
         for name in stale:
             here.pop(name).unlink()
         out["removed"] = len(stale)
@@ -480,6 +517,23 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
 
         with ThreadPoolExecutor(AT_ONCE) as pool:
             out["pulled"] = sum(pool.map(download, fetch))
+        # A first push stopped before its manifest left the files it saved listed by none: they're the folder's
+        # now (their run's), and the writer's next push lists them.
+        stopped = [w for w, (m, _) in manifests.items() if unfinished(m)]
+        if stopped:
+            left = sorted(n for n in store.stored() if owner(n) in stopped and n not in files and kept_here(n))
+            for name in left:
+                body = store.get(store.key("data", name))
+                if body is None:
+                    continue
+                path = data_dir / name
+                temp = path.with_name(path.name + TEMP_SUFFIX)
+                if path.parent.resolve() != root / PurePosixPath(name).parent or temp.is_symlink():
+                    raise TownDataError(f"town data: {store.prefix}'s data/{name} would be written through a link")
+                write_atomic(path, body)
+                out["pulled"] += 1
+            print(f"::notice::town data: {store.prefix}'s first {', '.join(stopped)} push stopped before its "
+                  f"manifest; the {len(left)} files it saved are pulled.")
     if compare:
         out.update(changed=[n for n in differ if n in here], only_here=sorted(set(here) - set(files)),
                    only_in_store=[n for n in differ if n not in here], missing=missing)
@@ -507,6 +561,21 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
         raise TownDataError(f"town data: {store.prefix}'s {writer} manifest changed since the folder was pulled, so "
                             f"nothing is saved over it")
     old = (old_manifest or {}).get("files", {})
+    if old_manifest is None:
+        # A first push: an empty manifest before any file, marked as a first push's, so one stopped partway leaves
+        # a manifest: the files it saved are never taken for a writer that never saved (may_start_empty()), and
+        # the next pull takes them (unfinished()).
+        empty = {"writer": writer, "town": store.town, "run": run, "saved_at": stamp(at), "files": {}, "first": True}
+        try:
+            etag = store.put(store.key("manifests", f"{writer}.json"),
+                             (json.dumps(empty, indent=1, sort_keys=True) + "\n").encode(), "application/json",
+                             IfNoneMatch="*").get("ETag", "")
+        except Conflict as e:
+            found, found_etag = store.manifest(writer)
+            if found != empty:
+                raise TownDataError(f"town data: {store.prefix}'s {writer} manifest was saved by another run since "
+                                    f"this one pulled; nothing is saved over it") from e
+            etag = found_etag
     here = local_files(data_dir, writer)
     sums = {name: sha256(path) for name, path in here.items()}
     if not here and old:
