@@ -103,8 +103,10 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -527,10 +529,24 @@ def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None)
     return {"name": name, "ok": error is None, "error": error, "seconds": round(time.monotonic() - started, 1)}
 
 
-def restore(folder: Path) -> None:
-    """Put a data folder back as it was committed, when the step that completes it failed."""
-    subprocess.run(["git", "checkout", "HEAD", "--", "."], cwd=folder, check=False)
-    subprocess.run(["git", "clean", "-fdq", "--", "."], cwd=folder, check=False)
+def set_aside(folder: Path, into: Path) -> Path | None:
+    """A copy of a data folder as it is before a step, in `into`, to put back if the step fails (restore()); None
+    if there's no folder yet. A copy rather than git's, since a town kept in the town data bucket alone has no data
+    in git."""
+    if not folder.is_dir():
+        return None
+    kept = into / folder.name
+    shutil.copytree(folder, kept, symlinks=True)
+    return kept
+
+
+def restore(folder: Path, kept: Path | None) -> None:
+    """Put a data folder back as it was before the step that completes it failed: the copy set_aside() made, or no
+    folder, if there was none."""
+    if folder.exists():
+        shutil.rmtree(folder)
+    if kept is not None:
+        shutil.copytree(kept, folder, symlinks=True)
 
 
 def now() -> str:
@@ -675,16 +691,19 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 
     if fetch:
         update_report = town_dir / ".update-report.json"
-        steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
-                                             "--step-timeout", str(step_timeout), "--report", str(update_report)]
-                          + (["--force"] if force else []),
-                          keyed(env, FETCH_KEYS), town_dir, None))
+        folder_311 = town_dir / "data" / "311"
+        with tempfile.TemporaryDirectory() as aside:
+            before_311 = set_aside(folder_311, Path(aside))
+            steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
+                                                 "--step-timeout", str(step_timeout), "--report", str(update_report)]
+                              + (["--force"] if force else []),
+                              keyed(env, FETCH_KEYS), town_dir, None))
+            # As in town.yml: without a scorecard, the 311 data isn't kept.
+            if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
+                restore(folder_311, before_311)
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
-        # As in town.yml: without a scorecard, the 311 data isn't committed.
-        if not steps[-1]["ok"] and (town_dir / "data" / "311").is_dir():
-            restore(town_dir / "data" / "311")
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
