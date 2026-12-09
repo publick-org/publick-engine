@@ -493,7 +493,7 @@ def test_a_town_s_first_recording_or_push_after_it_moved_starts_from_empty(store
     assert town_data.pull(store, tmp_path / "d", "publish", store_only=True)["files"] == len(DAILY)
 
 
-def test_a_first_push_stopped_partway_leaves_a_manifest_and_a_deleted_one_is_refused(store, s3, tmp_path):
+def test_a_first_push_stopped_before_its_manifest_is_taken_up_by_the_next_run(store, s3, tmp_path):
     s3.versioned = True
     saved(store, s3, folder(tmp_path / "a", DAILY))
     # The first recordings push saves an empty manifest, then its files; stopped before the manifest of what's saved.
@@ -501,21 +501,56 @@ def test_a_first_push_stopped_partway_leaves_a_manifest_and_a_deleted_one_is_ref
     town_data.lock(store, "recordings", "r", at=AT)
     town_data.pull(store, data, "recordings", store_only=True)
     folder(data, RECORDINGS)
-    s3.broken.add(("put", "nashua-nh/data/meetings/recordings_status.json"))
-    with pytest.raises(town_data.TownDataError, match="weren't saved"):
+    put, manifests = s3.put_object, []
+
+    def stopped(**kwargs):
+        if kwargs["Key"] == "nashua-nh/manifests/recordings.json":
+            manifests.append(kwargs["Key"])
+            if len(manifests) == 2:
+                raise KeyboardInterrupt  # The job, stopped.
+        return put(**kwargs)
+    s3.put_object = stopped
+    with pytest.raises(KeyboardInterrupt):
         town_data.push(store, data, "recordings", "r", at=AT)
-    s3.broken.clear()
-    # The next run finds a manifest (the empty one), so it isn't refused, and saves the files again.
+    s3.put_object = put
+    assert json.loads(s3.objects["nashua-nh/manifests/recordings.json"])["files"] == {}
+    # The next run, in a new folder, isn't refused and takes the files that push saved; its push lists them.
     again = tmp_path / "again"
     town_data.pull(store, again, "recordings", store_only=True)
-    folder(again, RECORDINGS)
+    assert {n: (again / n).read_text() for n in RECORDINGS} == RECORDINGS
     assert town_data.push(store, again, "recordings", "r", at=AT)["files"] == 2
-    # A manifest deleted with its files (their delete markers the current versions) isn't a writer that never saved.
+    manifest = json.loads(s3.objects["nashua-nh/manifests/recordings.json"])
+    assert sorted(manifest["files"]) == sorted(RECORDINGS) and "first" not in manifest
+    # The daily writer's files are untouched by it.
+    assert town_data.pull(store, tmp_path / "b", "daily", store_only=True)["files"] == len(DAILY) + len(RECORDINGS)
+
+
+def test_a_manifest_deleted_with_its_files_is_refused(store, s3, tmp_path):
+    s3.versioned = True
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), writer="recordings", run="r")
+    # Its delete markers the current versions: not a writer that never saved.
     for key in ("manifests/recordings.json", "data/meetings/recordings.json", "data/meetings/recordings_status.json"):
         store.delete(f"nashua-nh/{key}")
     assert not any(town_data.owner(n) == "recordings" for n in store.stored())
     with pytest.raises(town_data.TownDataError, match="no recordings manifest"):
         town_data.pull(store, tmp_path / "gone", "recordings", store_only=True)
+
+
+def test_a_file_another_writer_lists_doesn_t_stop_a_writer_s_first_run(store, s3, tmp_path):
+    # An older engine's daily run saved the publish record: the daily manifest lists it, so the publish writer,
+    # which owns it now, still has never saved.
+    data = folder(tmp_path / "a", {**DAILY, "published.json": '{"p": 1}'})
+    town_data.lock(store, "daily", "d", at=AT)
+    town_data.pull(store, data, "daily", store_only=False, first=True)
+    real = town_data.owner
+    town_data.owner = lambda n: "daily" if n == "published.json" else real(n)
+    try:
+        town_data.push(store, data, "daily", "d", at=AT)
+    finally:
+        town_data.owner = real
+    assert "published.json" in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    town_data.pull(store, tmp_path / "p", "publish", store_only=True)
 
 
 def test_an_unreadable_store_fails_the_pull(store, s3, tmp_path):
