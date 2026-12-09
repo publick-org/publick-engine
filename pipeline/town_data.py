@@ -63,10 +63,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-from pipeline import bucket_data, cost_log
+from pipeline import cost_log
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import TEMP_SUFFIX, write_atomic
-from pipeline.http import dry_run
 
 MODES = ("both", "store")
 WRITERS = ("daily", "recordings")
@@ -140,8 +139,16 @@ def safe(path: str) -> bool:
             and ".." not in parts)
 
 
+def dry_run() -> bool:
+    # Imported here, as bucket_data is in kept_here(): the network workflow's readers (pipeline/network.py's
+    # run_record()) read town data with boto3 alone, without the engine's other requirements.
+    from pipeline.http import dry_run as dry
+    return dry()
+
+
 def kept_here(path: str) -> bool:
     """Whether a file under data/ is the town's data the store keeps: neither git's, nor private, nor the mark."""
+    from pipeline import bucket_data
     return (safe(path) and not path.startswith(IN_GIT + PRIVATE + (MARK_DIR,)) and path not in bucket_data.FILES
             and not path.endswith(TEMP_SUFFIX))
 

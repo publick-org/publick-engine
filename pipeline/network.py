@@ -207,10 +207,83 @@ def town_state(root: Path, name: str) -> str:
     return config.get("town", {}).get("state_abbr", "").lower()
 
 
+# Towns' run records read from the town data bucket at once, by network folder and town folder: read once a process.
+_STORED_RECORDS: dict[str, dict[str, dict]] = {}
+
+
+def run_record(root: Path, name: str) -> dict:
+    """The town's run record (data/run.json), or {} if it has none. A town kept in the town data bucket alone
+    ([town_data] mode = "store") has it there, read with every other such town's the first time one is asked for
+    (stored_records()); any other town has it in its folder, as git keeps it."""
+    stored = stored_records(root)
+    if name in stored:
+        return stored[name]
+    path = root / TOWNS / name / "data" / RUN_RECORD
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def stored_records(root: Path) -> dict[str, dict]:
+    """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
+    process: about a thousand small reads at a thousand towns. Its warnings go to stderr, as the readers' output
+    is a matrix or an issue's body. A town whose config can't be read is left to its own job, which fails on it;
+    a town whose record can't be read from the bucket (or every such town, without the bucket or its keys) is read
+    from its folder, which may be old, with a warning."""
+    key = str(root.resolve())
+    if key in _STORED_RECORDS:
+        return _STORED_RECORDS[key]
+    _STORED_RECORDS[key] = records = {}
+    store_only = {}
+    for name in town_dirs(root):
+        try:
+            config = town_config(root, name)
+        except (SystemExit, OSError, ValueError):
+            continue
+        if (config.get("town_data") or {}).get("mode") == "store":
+            store_only[name] = config
+    if not store_only:
+        return records
+    if not os.environ.get("TOWN_DATA_BUCKET"):
+        warn(f"{len(store_only)} towns keep their data in the town data bucket alone, and TOWN_DATA_BUCKET isn't "
+             f"set: their run records are read from their folders, which may be old.")
+        return records
+    # Imported only now: the network workflow's plan and home jobs run this module with few packages.
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pipeline import town_data
+    try:
+        client = town_data.make_client()
+    except (town_data.TownDataError, ImportError) as e:
+        warn(f"the town data bucket can't be reached ({e}): {len(store_only)} towns' run records are read from "
+             f"their folders, which may be old.")
+        return records
+
+    def read(name: str) -> tuple[str, dict | None]:
+        try:
+            store = town_data.Store(store_only[name], client=client)
+            body = store.get(store.key("data", RUN_RECORD))
+            return name, json.loads(body) if body else {}
+        except (town_data.TownDataError, ValueError):
+            return name, None
+
+    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+        found = dict(pool.map(read, sorted(store_only)))
+    failed = sorted(n for n, r in found.items() if r is None)
+    if failed:
+        warn(f"{len(failed)} of {len(found)} towns' run records couldn't be read from the town data bucket, so "
+             f"they're read from their folders, which may be old: {', '.join(failed[:5])}"
+             + (f" and {len(failed) - 5} more" if len(failed) > 5 else ""))
+    records.update({n: r for n, r in found.items() if r is not None})
+    return records
+
+
+def warn(text: str) -> None:
+    print(f"::warning::{text}", file=sys.stderr)
+
+
 def last_fetched(root: Path, name: str) -> str | None:
     """When the town's last run that fetched all its data finished (its run record), or None if none has."""
-    path = root / TOWNS / name / "data" / RUN_RECORD
-    return full_fetch_at(json.loads(path.read_text())) if path.exists() else None
+    record = run_record(root, name)
+    return full_fetch_at(record) if record else None
 
 
 def full_fetch_at(record: dict) -> str | None:
@@ -233,9 +306,8 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
 
 def last_run_seconds(root: Path, name: str) -> float:
     """How long the town's last fetching run took (its run record), or UNKNOWN_RUN_SECONDS."""
-    path = root / TOWNS / name / "data" / RUN_RECORD
     try:
-        record = json.loads(path.read_text())
+        record = run_record(root, name)
         took = datetime.fromisoformat(record["finished_at"]) - datetime.fromisoformat(record["started_at"])
     except (OSError, ValueError, KeyError, TypeError):
         return UNKNOWN_RUN_SECONDS
@@ -923,11 +995,18 @@ def last_good(record: dict) -> str | None:
     return record.get("finished_at") if record.get("fetched", True) and good(record) else None
 
 
-def no_meetings(root: Path, name: str) -> bool:
+def no_meetings(root: Path, name: str, record: dict | None = None) -> bool:
     """Whether a town that has run has no meetings at all: its meeting fetch is an optional step, so a run
-    whose every calendar failed (a city's site that never answers) still counts as a good update."""
+    whose every calendar failed (a city's site that never answers) still counts as a good update. From its run
+    record's count of boards with meetings (activity()), so the daily alert needs only each town's record; a
+    record from before that count, from the town's meetings."""
+    record = run_record(root, name) if record is None else record
+    if not record:
+        return False
+    if isinstance(record.get("activity"), dict) and "boards" in record["activity"]:
+        return not record["activity"]["boards"]
     path = root / TOWNS / name / "data" / "meetings" / "meetings.json"
-    if not path.exists() or not (root / TOWNS / name / "data" / RUN_RECORD).exists():
+    if not path.exists():
         return False
     stored = json.loads(path.read_text())
     # The store is the meetings by id; a list, or {"meetings": [...]}, in older ones.
@@ -950,10 +1029,9 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     at = at or datetime.now(timezone.utc)
     rows = []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         last = last_good(record)
-        empty = no_meetings(root, name)
+        empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
         if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
@@ -1029,8 +1107,7 @@ def gemini_refusals(root: Path, hours: float = BEHIND_HOURS, at: datetime | None
     at = at or datetime.now(timezone.utc)
     counted = []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        gemini = (json.loads(path.read_text()) if path.exists() else {}).get("gemini")
+        gemini = run_record(root, name).get("gemini")
         if gemini and gemini.get("at") and datetime.fromisoformat(gemini["at"]) >= at - timedelta(hours=hours):
             counted.append(gemini)
     refused = sum(g["refused"] for g in counted)
@@ -1121,8 +1198,7 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         if name not in known:
             network_rows.append(row)
             continue
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         if not record:
             problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
         else:
@@ -1180,8 +1256,7 @@ def recordings_text(root: Path, at: datetime | None = None) -> str:
     at = at or datetime.now(timezone.utc)
     counted, uncounted, shares = [], [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         cov, finished = record.get("recordings"), record.get("finished_at")
         recent = finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS)
         if cov and recent:
@@ -1262,8 +1337,7 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
     at = at or datetime.now(timezone.utc)
     counted, uncounted = [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         gaps, finished = record.get("documents"), record.get("finished_at")
         if gaps and finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS):
             counted.append((name, gaps))
@@ -1330,8 +1404,7 @@ def officials_text(root: Path) -> str:
     the network: COVERAGE_TOWNS towns are named, and the rest counted."""
     listed, unchecked = [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        checked = (json.loads(path.read_text()) if path.exists() else {}).get("officials")
+        checked = run_record(root, name).get("officials")
         if not checked:
             unchecked.append(name)
         elif checked["leads"]:
