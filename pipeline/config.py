@@ -81,7 +81,7 @@ LAYERS = "defaults"
 # A meeting source's [<source>_meetings] tables are pipeline/meeting_sources.py's.
 TABLES = {"site", "town", "sections", "analytics", "digest", "alerts", "meetings", "archive", *meeting_sources.TABLES,
           "recordings", "seeclickfix", "socrata_311",
-          "storage", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
+          "storage", "town_data", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
           "permits", "freshness", "officials", "votes", "absences", "strings"}
 # Merged into every town, not only one whose own file has the table: wording looked up by key.
 EVERY_TOWN = ("terms", "strings")
