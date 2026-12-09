@@ -33,8 +33,10 @@ INSTRUCTIONS = """\
 Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
 each town posts. Each meeting has the town's own document (the record), Publick's saved copy, and a \
 plain-language summary written by a language model. Lead with the record: quote and link the town's \
-document, and say when something comes from a summary. Towns are named as their sites name them: \
-gloucester-ma, worcester-ma, bristol-ct; list_towns gives them all. Dates are YYYY-MM-DD."""
+document, and say when something comes from a summary. A meeting marked removed_from_town_listing \
+is one the town took off its own listing: say so rather than that it will take place. Towns are named \
+as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
+with state=ma. Dates are YYYY-MM-DD."""
 
 
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
@@ -53,10 +55,11 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             raise ToolError(str(error)) from None
 
     @server.tool(title="List the towns covered", annotations=READ_ONLY,
-                 description=f"The towns this server covers ({scope.describe()}), each with its site and "
-                             "its meetings data. state: a two-letter code (ma) to list one state's towns.")
-    async def list_towns(state: str | None = None) -> dict[str, Any]:
-        return {"towns": await answer(meetings.list_towns, state)}
+                 description=f"The towns this server covers ({scope.describe()}), each with its site, "
+                             "a page at a time (offset, limit up to 500; next_offset for the next page). "
+                             "state: a two-letter code (ma) to list one state's towns.")
+    async def list_towns(state: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+        return await answer(meetings.list_towns, state, offset, limit)
 
     @server.tool(title="Upcoming meetings", annotations=READ_ONLY,
                  description="A town's meetings from today through the next `days` days (1 to 90, "
@@ -66,7 +69,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="Search a town's meetings", annotations=READ_ONLY,
                  description="A town's meetings, newest first, narrowed by any of: words in the board's "
-                             "name, the summaries or the decisions (text); the board (board); dates "
+                             "name or the agenda's and minutes' summaries and decisions (text); the board "
+                             "(board); dates "
                              f"(date_from, date_to, YYYY-MM-DD). {town_help}")
     async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
                               date_from: str | None = None, date_to: str | None = None,
@@ -84,7 +88,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="Search decisions", annotations=READ_ONLY,
                  description="Decisions taken at meetings (votes, approvals, recommendations) that "
                              "contain all the words in text, newest first, each with its town, board, "
-                             "meeting page and the minutes it was read from. "
+                             "meeting page and the record it was read from (minutes, agenda or recording). "
                              + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
                              + "kind: decided, recommended, procedural, and the other kinds the sites "
                              "show; dates as YYYY-MM-DD.")
@@ -107,7 +111,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
     try:
-        scope = Scope(town=(args.town or "").lower() or None, state=(args.state or "").lower() or None)
+        scope = Scope(town=args.town.strip().lower() if args.town is not None else None,
+                      state=args.state.strip().lower() if args.state is not None else None)
     except QueryError as error:
         parser.error(str(error))
     server = build_server(scope=scope, network=args.network)

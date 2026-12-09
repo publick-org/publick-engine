@@ -13,14 +13,14 @@ which lists every live town from its first build), so no list of towns is kept h
 (the sites' bucket, say) only has to give the same two methods.
 
 A Scope narrows every answer to one town or one state: a server for gloucester-ma answers only about
-Gloucester, one for "ma" only about Massachusetts's towns. scope_for_request() reads the scope from a
-request's address (gloucester-ma.publick.org/mcp, publick.org/mcp/ma), so it comes from the town list
-and the address, never from a list typed here.
+Gloucester, one for "ma" only about Massachusetts's towns. A town's server reads only that town's
+files, not the network's town list.
 
-Searching decisions across many towns reads each town's decisions.csv (about 200 KB for a town with a
-year of minutes). SiteReader reads them in parallel and keeps them for a while, and refuses a search
-over more than MAX_TOWNS_PER_SEARCH towns at once; a reader with one index of every town's decisions
-can answer any scope by giving decisions_for() itself.
+Searching decisions across towns asks the reader for the towns' decisions (Reader.decisions()).
+SiteReader reads each town's decisions.csv (about 200 KB for a town with a year of minutes), eight at a
+time, and refuses a search over more than its max_towns towns at once; a town it can't read is left out
+and named in the answer. A reader with one index of every town's decisions gives decisions() from it,
+with no such limit.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Iterable, Protocol
+from typing import Protocol
 from urllib.parse import urlparse
 
 import requests
@@ -54,8 +54,8 @@ EXPORT_VERSIONS = {1}
 TOWN_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z]{2}$")
 STATE_CODE = re.compile(r"^[a-z]{2}$")
 
-# How many towns one search of decisions may read file by file. Past this, the question has to name a
-# state or a town; a reader with one index of every town's decisions has no such limit.
+# How many towns one search of decisions may read file by file (SiteReader). A reader with one index of
+# every town's decisions has no such limit.
 MAX_TOWNS_PER_SEARCH = 100
 
 SUMMARY_NOTE = ("Written by a language model from the document linked beside it, which is the record. "
@@ -77,7 +77,7 @@ class Town:
         return self.slug[-2:]
 
 
-def town_from_site(url: str, network_host: str) -> Town | None:
+def town_from_site(url: str, network_host: str, scheme: str = "https") -> Town | None:
     """The town whose site is at url (https://gloucester-ma.publick.org/...), or None for any other
     address."""
     host = (urlparse(url).hostname or "").lower()
@@ -87,7 +87,7 @@ def town_from_site(url: str, network_host: str) -> Town | None:
     slug = host[: -len(suffix)]
     if not TOWN_SLUG.match(slug):
         return None
-    return Town(slug=slug, site=f"https://{host}/")
+    return Town(slug=slug, site=f"{scheme}://{host}/")
 
 
 @dataclass(frozen=True)
@@ -97,6 +97,8 @@ class Scope:
     state: str | None = None
 
     def __post_init__(self):
+        if self.town == "" or self.state == "":
+            raise QueryError("Give a town (gloucester-ma) or a state (ma), or neither for every town.")
         if self.town and not TOWN_SLUG.match(self.town):
             raise QueryError(f"{self.town!r} isn't a town's name as its site gives it, such as gloucester-ma.")
         if self.state and not STATE_CODE.match(self.state):
@@ -119,31 +121,23 @@ class Scope:
         return "every town Publick covers"
 
 
-def scope_for_request(host: str, path: str, network_host: str = "publick.org") -> Scope:
-    """The scope a request's address asks for: a town's own host (gloucester-ma.publick.org/mcp) is
-    that town, the network's host with a state (publick.org/mcp/ma) that state, and the network's
-    host alone (publick.org/mcp) every town."""
-    host = (host or "").split(":")[0].lower()
-    parts = [p for p in (path or "").lower().split("/") if p]
-    if parts[:1] == ["mcp"]:
-        parts = parts[1:]
-    if host == network_host or host == "www." + network_host:
-        if not parts:
-            return Scope()
-        if len(parts) == 1 and STATE_CODE.match(parts[0]):
-            return Scope(state=parts[0])
-        if len(parts) == 1 and TOWN_SLUG.match(parts[0]):
-            return Scope(town=parts[0])
-        raise QueryError(f"No scope at {path}: use /mcp, /mcp/<state> or /mcp/<town>.")
-    town = town_from_site(f"https://{host}/", network_host)
-    if town is None or parts:
-        raise QueryError(f"No scope at {host}{path}.")
-    return Scope(town=town.slug)
-
-
 class Reader(Protocol):
-    def towns(self) -> list[Town]: ...
-    def read(self, town: Town, path: str) -> bytes: ...
+    network_host: str
+    scheme: str
+
+    def towns(self) -> list[Town]:
+        """Every town the network covers."""
+
+    def read(self, town: Town, path: str) -> bytes:
+        """One of a town's published files; FileNotFoundError when it has none, ReadError when it can't
+        be read."""
+
+    def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
+        """Each of the towns' decisions, as decisions.csv's rows, and the towns that couldn't be read."""
+
+
+class ReadError(QueryError):
+    """A file that couldn't be read or understood: the site down, or an answer that isn't the file."""
 
 
 class _Cache:
@@ -176,37 +170,69 @@ class SiteReader:
     sitemap index."""
 
     def __init__(self, network: str = NETWORK, ttl: float = 600, cache_size: int = 256,
-                 session: requests.Session | None = None, timeout: float = 30):
+                 session: requests.Session | None = None, timeout: float = 30,
+                 max_towns: int = MAX_TOWNS_PER_SEARCH):
         self.network = network.rstrip("/")
         self.network_host = urlparse(self.network).hostname or ""
+        self.scheme = urlparse(self.network).scheme or "https"
         self.session = session or requests.Session()
         self.session.headers.setdefault("User-Agent", USER_AGENT)
         self.timeout = timeout
+        self.max_towns = max_towns
         self._cache = _Cache(ttl, cache_size)
 
     def _get(self, url: str) -> bytes:
         cached = self._cache.get(url)
         if cached is not None:
             return cached
-        response = self.session.get(url, timeout=self.timeout)
+        try:
+            response = self.session.get(url, timeout=self.timeout)
+        except requests.RequestException as error:
+            raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
         if response.status_code == 404:
             raise FileNotFoundError(url)
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
         self._cache.put(url, response.content)
         return response.content
 
     def towns(self) -> list[Town]:
-        root = ET.fromstring(self._get(self.network + "/sitemap.xml"))
+        try:
+            root = ET.fromstring(self._get(self.network + "/sitemap.xml"))
+        except ET.ParseError:
+            raise ReadError(f"The network's sitemap index ({self.network}/sitemap.xml) isn't XML.") from None
         found = {}
         for loc in root.iter():
             if loc.tag.endswith("loc") and loc.text:
-                town = town_from_site(loc.text.strip(), self.network_host)
+                town = town_from_site(loc.text.strip(), self.network_host, self.scheme)
                 if town:
                     found[town.slug] = town
         return sorted(found.values(), key=lambda t: t.slug)
 
     def read(self, town: Town, path: str) -> bytes:
         return self._get(town.site.rstrip("/") + path)
+
+    def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
+        if len(towns) > self.max_towns:
+            raise QueryError(f"That would search {len(towns)} towns' decisions, more than {self.max_towns} "
+                             "at once: name a town, or a state with fewer towns.")
+
+        def one(town: Town):
+            try:
+                text = self.read(town, DECISIONS_PATH).decode("utf-8-sig")
+                return town, list(csv.DictReader(io.StringIO(text))), True
+            except FileNotFoundError:
+                return town, [], True
+            except (QueryError, UnicodeDecodeError, csv.Error):
+                return town, [], False
+
+        rows, unread = [], []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for town, found, ok in pool.map(one, towns):
+                rows += [(town, row) for row in found]
+                if not ok:
+                    unread.append(town.slug)
+        return rows, unread
 
 
 class Meetings:
@@ -235,14 +261,27 @@ class Meetings:
             raise QueryError("Name a town, as its site gives it (gloucester-ma); list_towns gives them all.")
         if not self.scope.allows(slug):
             raise QueryError(f"This server answers only about {self.scope.describe()}.")
+        if self.scope.town:
+            # A town's server needs only that town's files, not the network's list.
+            return town_from_site(f"{self.reader.scheme}://{slug}.{self.reader.network_host}/",
+                                  self.reader.network_host, self.reader.scheme)
         for town in self.reader.towns():
             if town.slug == slug:
                 return town
         raise QueryError(f"No town {slug!r}. list_towns gives the towns covered, such as gloucester-ma.")
 
-    def list_towns(self, state: str | None = None) -> list[dict]:
-        return [{"town": t.slug, "state": t.state.upper(), "site": t.site,
-                 "meetings_data": t.site + MEETINGS_PATH.lstrip("/")} for t in self.towns(state)]
+    def list_towns(self, state: str | None = None, offset: int = 0, limit: int = 200) -> dict:
+        if self.scope.town:
+            towns = [self.town(None)]
+            if state and state.strip().lower() != towns[0].state:
+                raise QueryError(f"This server answers only about {self.scope.describe()}.")
+        else:
+            towns = self.towns(state)
+        offset, limit = max(0, int(offset)), max(1, min(int(limit), 500))
+        page = towns[offset:offset + limit]
+        return {"total": len(towns), "offset": offset,
+                "next_offset": offset + limit if offset + limit < len(towns) else None,
+                "towns": [{"town": t.slug, "state": t.state.upper(), "site": t.site} for t in page]}
 
     # One town's meetings.
 
@@ -251,6 +290,10 @@ class Meetings:
             data = json.loads(self.reader.read(town, MEETINGS_PATH))
         except FileNotFoundError:
             raise QueryError(f"{town.slug}'s site doesn't publish its meetings as data yet.") from None
+        except (ValueError, UnicodeDecodeError):
+            raise ReadError(f"{town.slug}'s meetings data isn't JSON. Try again shortly.") from None
+        if not isinstance(data, dict):
+            raise ReadError(f"{town.slug}'s meetings data isn't in the format this server reads.")
         if data.get("format") != EXPORT_FORMAT or data.get("version") not in EXPORT_VERSIONS:
             raise QueryError(f"{town.slug}'s meetings data is in a format this server doesn't read "
                              f"({data.get('format')} version {data.get('version')}).")
@@ -312,33 +355,20 @@ class Meetings:
 
     # Decisions, across towns.
 
-    def decisions_for(self, towns: list[Town]) -> Iterable[tuple[Town, dict]]:
-        if len(towns) > MAX_TOWNS_PER_SEARCH:
-            raise QueryError(f"That would search {len(towns)} towns' decisions; name a state or a town.")
-
-        def one(town: Town):
-            try:
-                text = self.reader.read(town, DECISIONS_PATH).decode("utf-8-sig")
-            except FileNotFoundError:
-                return town, []
-            return town, list(csv.DictReader(io.StringIO(text)))
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for town, rows in pool.map(one, towns):
-                for row in rows:
-                    yield town, row
-
     def search_decisions(self, text: str, town: str | None = None, state: str | None = None,
                          kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                          limit: int = 25) -> dict:
         words = _words(text)
         if not words:
             raise QueryError("Give some words to search the decisions for, such as \"short-term rentals\".")
-        towns = [self.town(town)] if town else self.towns(state)
+        if town and state and town.strip().lower()[-2:] != state.strip().lower():
+            raise QueryError(f"{town} isn't in {state.upper()}: give the town or the state.")
+        towns = [self.town(town)] if town or self.scope.town else self.towns(state)
         start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
         kind = (kind or "").strip().lower() or None
         found = []
-        for place, row in self.decisions_for(towns):
+        rows, unread = self.reader.decisions(towns)
+        for place, row in rows:
             day = row.get("meeting_date") or ""
             if (start and day < start) or (end and day > end):
                 continue
@@ -352,8 +382,11 @@ class Meetings:
                           "recording": row.get("recording_url") or None})
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
         limit = max(1, min(int(limit), 100))
-        return {"searched": [t.slug for t in towns], "count": len(found), "decisions": found[:limit],
-                "note": "Each decision is as a language model read it from the record linked beside it."}
+        out = {"searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
+               "note": "Each decision is as a language model read it from the record linked beside it."}
+        if unread:
+            out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
+        return out
 
 
 def _date(value: str | None, name: str) -> str | None:
@@ -370,8 +403,9 @@ def _words(text: str | None) -> list[str]:
 
 
 def _has_all(words: list[str], *fields) -> bool:
+    """Whether every word starts a word in the fields: "rental" finds "rentals", "art" doesn't find "start"."""
     haystack = " ".join(str(f) for f in fields if f).lower()
-    return all(w in haystack for w in words)
+    return all(re.search(r"(?<![\w'])" + re.escape(w), haystack) for w in words)
 
 
 def _documents(m: dict) -> list[dict]:
@@ -397,6 +431,8 @@ def _about(export: dict) -> dict:
 def _brief(m: dict) -> dict:
     """A meeting in a list: when and where, and a link to everything else."""
     out = {k: m.get(k) for k in ("id", "date", "start_time", "board", "title", "status", "special")}
+    if m.get("listed") is False:
+        out["removed_from_town_listing"] = True
     out["location"] = m.get("location")
     out["remote_url"] = m.get("remote_url")
     out["page"] = m.get("url")
@@ -414,6 +450,8 @@ def _brief(m: dict) -> dict:
 def _whole(m: dict) -> dict:
     """A meeting whole, as the export gives it, with each summary labeled for what it is."""
     out = json.loads(json.dumps(m))
+    if out.get("listed") is False:
+        out["removed_from_town_listing"] = True
     for kind in ("agenda", "minutes"):
         doc = out.get(kind)
         if doc and doc.get("summary"):

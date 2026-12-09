@@ -1,4 +1,4 @@
-"""The locked requirements: requirements.txt, requirements-recordings.txt and requirements-dev.txt, each made by
+"""The locked requirements: requirements.txt, requirements-recordings.txt, requirements-dev.txt and requirements-mcp.txt, each made by
 pip-compile from its .in file with every package's hashes, so an install gets exactly what was tested."""
 
 import re
@@ -7,7 +7,7 @@ import pytest
 
 from conftest import ROOT
 
-LOCKS = ("requirements.txt", "requirements-recordings.txt", "requirements-dev.txt")
+LOCKS = ("requirements.txt", "requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt")
 
 
 def pins(path) -> dict[str, str]:
@@ -55,9 +55,12 @@ def test_a_package_in_two_locks_is_the_same_in_both(lock):
     assert {n: (pins(lock)[n], sorted(other[n])) for n in main} == {n: (pins("requirements.txt")[n], sorted(main[n])) for n in main}
 
 
-def test_the_recordings_and_development_locks_agree_on_what_they_share():
-    """Installed together with requirements.txt where a run needs both."""
-    dev, recordings = hashes("requirements-dev.txt"), hashes("requirements-recordings.txt")
-    shared = set(dev) & set(recordings)
-    assert {n: sorted(dev[n]) for n in shared} == {n: sorted(recordings[n]) for n in shared}
-    assert {n: pins("requirements-dev.txt")[n] for n in shared} == {n: pins("requirements-recordings.txt")[n] for n in shared}
+@pytest.mark.parametrize("one,other", [("requirements-dev.txt", "requirements-recordings.txt"),
+                                       ("requirements-dev.txt", "requirements-mcp.txt"),
+                                       ("requirements-recordings.txt", "requirements-mcp.txt")])
+def test_the_other_locks_agree_on_what_they_share(one, other):
+    """Installed together with requirements.txt where a run needs both (CI installs the development and MCP locks)."""
+    a, b = hashes(one), hashes(other)
+    shared = set(a) & set(b)
+    assert {n: sorted(a[n]) for n in shared} == {n: sorted(b[n]) for n in shared}
+    assert {n: pins(one)[n] for n in shared} == {n: pins(other)[n] for n in shared}

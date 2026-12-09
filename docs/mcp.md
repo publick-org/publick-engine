@@ -15,7 +15,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 
 | Tool | Answers |
 |---|---|
-| `list_towns(state?)` | The towns covered, each with its site and its meetings data |
+| `list_towns(state?, offset?, limit?)` | The towns covered, each with its site, a page at a time |
 | `upcoming_meetings(town, days?)` | A town's meetings from today through the next 14 days (up to 90): board, time, place, remote link, agenda |
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions, board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions |
@@ -23,7 +23,8 @@ about the questions it is asked. The towns come from the network's sitemap index
 
 Every tool is marked read-only. Each answer carries the meeting's page, the town's document (the
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
-server's instructions ask the client to quote and cite the record.
+server's instructions ask the client to quote and cite the record. A meeting the town has taken off its
+own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
 ## Scope
 
@@ -36,13 +37,7 @@ python -m pipeline.meetings_mcp --state ma            # Massachusetts's towns
 python -m pipeline.meetings_mcp --town gloucester-ma  # Gloucester alone
 ```
 
-Served over HTTP, the scope comes from the request's address (`meetings_query.scope_for_request`):
-
-| Address | Scope |
-|---|---|
-| `publick.org/mcp` | every town |
-| `publick.org/mcp/ma` | the towns in Massachusetts |
-| `publick.org/mcp/gloucester-ma` or `gloucester-ma.publick.org/mcp` | Gloucester |
+A town's server reads only that town's files; the others read the town list from the sitemap index.
 
 ## Running it
 
@@ -78,19 +73,24 @@ Over Streamable HTTP, on this machine: `python -m pipeline.meetings_mcp --http -
 
 ## How it reads
 
-`pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list and a
-town's file. `SiteReader` reads the live sites over HTTPS and keeps each file for ten minutes. Another
-reader (the sites' bucket, for one) needs only the same two methods, `towns()` and `read()`.
+`pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list
+(`towns()`), a town's file (`read()`), and the decisions of a list of towns (`decisions()`).
+`SiteReader` reads the live sites over HTTPS and keeps each file for ten minutes. Another reader (the
+sites' bucket, for one) gives the same three methods.
 
-A search of decisions reads each town's `decisions.csv` in its scope, eight at a time; a town with a
-year of minutes has about 200 KB. A search over more than `MAX_TOWNS_PER_SEARCH` towns (100) is refused
-with a request to name a state or a town. A reader with one index of every town's decisions can answer
-any scope instead, by giving its own `decisions_for()`.
+`SiteReader.decisions()` reads each town's `decisions.csv`, eight at a time; a town with a year of
+minutes has about 200 KB. It refuses a search over more than `max_towns` towns at once
+(`MAX_TOWNS_PER_SEARCH`, 100), asking for a town or a smaller state. A reader with one index of every
+town's decisions answers `decisions()` from it instead, with no such limit.
+
+A file that can't be read (the site down, an answer that isn't the file) is an error that says so. In
+a search across towns, a town whose decisions can't be read is left out, and the answer names it under
+`not_searched`.
 
 The server reads export format `publick-meetings` version 1 (`EXPORT_VERSIONS`). When the export's
 version moves up, add it there once the queries read it.
 
 ## Tests
 
-`tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, and the
-server through the MCP SDK's in-process client.
+`tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
+can't be read, and the server through the MCP SDK's in-process client.
