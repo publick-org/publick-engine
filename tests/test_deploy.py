@@ -1005,8 +1005,11 @@ def test_compare_reads_a_manifest_whole_when_its_build_isn_t_at_its_start(tmp_pa
     first, second = FakeBucket(), FakeBucket()
     result = publish_to(first, tmp_path, "a.publick.org", {})
     manifest = first.json("sites/a.publick.org/current.json")
-    # Written by something that didn't sort its keys: the build after a long list of files.
-    body = json.dumps({"files": {f"p{i}.html": {} for i in range(200)}, **manifest}).encode()
+    # Written by something that didn't sort its keys: the build after a long list of files, past the part read.
+    files = {f"p{i}.html": {} for i in range(200)}
+    body = json.dumps({"files": files, **{k: v for k, v in manifest.items() if k != "files"}},
+                      separators=(",", ":")).encode()
+    assert body.index(b'"build":') > deploy.BUILD_HEAD_BYTES
     second.objects["sites/a.publick.org/current.json"] = {"body": body, "type": None, "modified": NOW}
     assert deploy.live_build(second, "b", "a.publick.org") == result["build"]
     assert second.reads[-1] == ("sites/a.publick.org/current.json", None)
@@ -1062,3 +1065,38 @@ def test_make_client_reads_the_second_bucket_s_own_settings(clients, monkeypatch
     monkeypatch.delenv("SITES_MIRROR_REGION")
     with pytest.raises(SystemExit, match="SITES_MIRROR_REGION"):
         deploy.make_client(prefix="SITES_MIRROR_")
+
+
+
+def test_compare_reads_a_manifest_whole_when_a_part_of_it_fails_its_checksum(tmp_path):
+    first = FakeBucket()
+    result = publish_to(first, tmp_path, "a.publick.org", {})
+    read = first.get_object
+
+    class FlexibleChecksumError(Exception):
+        pass
+
+    def get_object(Bucket, Key, Range=None):
+        if Range:
+            raise FlexibleChecksumError("expected checksum didn't match")
+        return read(Bucket=Bucket, Key=Key)
+
+    first.get_object = get_object
+    assert deploy.live_build(first, "b", "a.publick.org") == result["build"]
+
+
+def test_compare_leaves_out_the_sites_it_s_told_to(tmp_path, monkeypatch, capsys):
+    first, second = FakeBucket(), FakeBucket()
+    publish_to(first, tmp_path, "a.publick.org", {})
+    publish_to(second, tmp_path, "a.publick.org", {})
+    publish_to(first, tmp_path, "preview-a.publick.org", {})
+    assert deploy.compare_sites(first, "b", second, "b", ignore=("preview-*",))["missing"] == []
+    monkeypatch.setattr(deploy, "make_client",
+                        lambda service="s3", prefix="SITES_": second if prefix == "SITES_MIRROR_" else first)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "compare", "--ignore", "preview-*"])
+    assert deploy.main() == 0
+    monkeypatch.setattr("sys.argv", ["deploy", "compare"])
+    assert deploy.main() == 1
+    assert "has no live build of 1 sites: preview-a.publick.org" in capsys.readouterr().out

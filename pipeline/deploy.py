@@ -37,7 +37,7 @@ manifest's prefix, so a site can change layout with any publish.
     python -m pipeline.deploy prune    [--keep 10] [--dry-run] [--domain ... | --town ... [--slack 5]]
     python -m pipeline.deploy check    [--town gloucester] [--site _site] [--domain ...] [--wait 120]
     python -m pipeline.deploy queue    [--dry-run] [--domain ... | --town ...]
-    python -m pipeline.deploy compare
+    python -m pipeline.deploy compare  [--ignore 'preview-*' ...]
 
 check fetches the live homepage through the Worker until it is the index.html of
 the built site, byte for byte, for up to --wait seconds (CHECK_SECONDS): a Worker
@@ -73,7 +73,9 @@ each publish), serves every site as the first does: each site's live build
 there has the same files, read from the start of each current.json. A build's
 name ends in the digest of its files, the same in both buckets; its time is each
 publish's own. It names the sites that differ, those missing from either, and
-those it couldn't read, and fails if there are any. It writes nothing.
+those it couldn't read, and fails if there are any. --ignore leaves out the
+sites whose address matches a pattern (sites published to the first bucket
+alone, such as previews). It writes nothing.
 
 The bucket comes from the SITES_BUCKET environment variable. An S3-compatible
 store (R2) is named by its endpoint, SITES_ENDPOINT, and takes its own keys,
@@ -88,6 +90,7 @@ variables, a web identity token, an instance's role), never by default. Where a 
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatch
 import hashlib
 import json
 import mimetypes
@@ -511,7 +514,10 @@ def live_build(client, bucket: str, domain: str) -> str | None:
     except Exception as e:
         if is_missing(e):
             return None
-        raise
+        # A store that sends the whole object's checksum with a part of it fails boto3's check: read it whole.
+        if type(e).__name__ != "FlexibleChecksumError":
+            raise
+        head = b""
     match = BUILD_KEY.search(head)
     if match:
         return match.group(1).decode()
@@ -524,11 +530,14 @@ def build_digest(build: str) -> str:
     return build.rsplit("-", 1)[-1]
 
 
-def compare_sites(first, first_bucket: str, second, second_bucket: str, threads: int = COMPARE_THREADS) -> dict:
+def compare_sites(first, first_bucket: str, second, second_bucket: str, threads: int = COMPARE_THREADS,
+                  ignore: tuple[str, ...] = ()) -> dict:
     """Whether the second bucket serves each site as the first does: the sites (in either bucket) whose live
     builds have the same files, those whose don't ("differ"), those live only in the first ("missing") or only in
-    the second ("extra"), and those that couldn't be read ("failed", with why)."""
-    domains = sorted(set(site_domains(first, first_bucket)) | set(site_domains(second, second_bucket)))
+    the second ("extra"), and those that couldn't be read ("failed", with why). Sites whose address matches one
+    of the ignore patterns (fnmatch's, such as "preview-*") aren't compared."""
+    domains = sorted(d for d in set(site_domains(first, first_bucket)) | set(site_domains(second, second_bucket))
+                     if not any(fnmatch(d, pattern) for pattern in ignore))
 
     def builds(domain):
         try:
@@ -635,7 +644,9 @@ def make_client(service: str = "s3", prefix: str = "SITES_"):
         options["aws_session_token"] = os.environ[f"{prefix}SESSION_TOKEN"]
     # A bucket that doesn't answer fails a request within minutes, not after boto3's five tries of a minute each
     # to connect and a minute to read.
-    config = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3, "mode": "standard"})
+    config = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3, "mode": "standard"},
+                    # A connection for each thread that uploads or compares.
+                    max_pool_connections=max(UPLOAD_THREADS, COMPARE_THREADS))
     client = boto3.client(service, endpoint_url=endpoint, region_name=region or "auto", config=config, **options)
     if service != "s3":
         return client
@@ -662,6 +673,8 @@ def main() -> int:
     parser.add_argument("--slack", type=int, default=0,
                         help="builds beyond --keep a site may have before it's pruned (prune of one site)")
     parser.add_argument("--dry-run", action="store_true", help="report what prune would delete, or the sites queue would send")
+    parser.add_argument("--ignore", action="append", default=[], metavar="PATTERN",
+                        help="sites whose address matches (fnmatch, such as 'preview-*') compare leaves out; repeatable")
     parser.add_argument("--wait", type=float, default=CHECK_SECONDS,
                         help="seconds check waits for the new build to be served")
     args = parser.parse_args()
@@ -685,7 +698,8 @@ def main() -> int:
         if not os.environ.get("SITES_MIRROR_BUCKET"):
             raise SystemExit("Set SITES_MIRROR_BUCKET and the second bucket's other SITES_MIRROR_ settings to compare.")
         first, second = make_client(), make_client(prefix="SITES_MIRROR_")
-        result = compare_sites(first, os.environ["SITES_BUCKET"], second, os.environ["SITES_MIRROR_BUCKET"])
+        result = compare_sites(first, os.environ["SITES_BUCKET"], second, os.environ["SITES_MIRROR_BUCKET"],
+                               ignore=tuple(args.ignore))
         print(json.dumps(result, indent=2))
         for name, what in (("differ", "serves another build of"), ("missing", "has no live build of"),
                            ("extra", "still serves")):
@@ -693,8 +707,8 @@ def main() -> int:
                 print(f"::warning::The second sites bucket {what} {len(result[name])} sites: "
                       f"{', '.join(result[name][:10])}{' and more' if len(result[name]) > 10 else ''}")
         if result["failed"]:
-            print(f"::warning::{len(result['failed'])} sites couldn't be compared, e.g. "
-                  f"{next(iter(result['failed'].items()))}")
+            domain, error = next(iter(result["failed"].items()))
+            print(f"::warning::{len(result['failed'])} sites couldn't be compared, e.g. {domain}: {error}")
         return 1 if any(result[k] for k in ("differ", "missing", "extra", "failed")) else 0
     layout = layout_from_env() if args.command == "publish" else None
     queue_url = os.environ.get("SITES_QUEUE_URL") if args.command == "queue" else None
