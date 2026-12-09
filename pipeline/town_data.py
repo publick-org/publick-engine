@@ -39,6 +39,9 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   writer, a snapshot if the last is a week old. A file that couldn't be uploaded is left as the manifest had
   it, and the push fails.
 - `unlock`: let the lock go, if this run still holds it.
+- `get`: download only the files named (`--file`, a path under data/) as their writers' manifests list them, with
+  no lock and nothing removed, for a reader of a few files of every town (the network's word list, the recordings
+  run's statuses). A file no manifest lists is left as the folder has it.
 
 `--run` names the job, uniquely: in GitHub Actions, its run id, attempt and job.
 
@@ -49,6 +52,7 @@ TOWN_DATA_ENDPOINT name the store's region and address where boto3's defaults ar
 Usage:
     python -m pipeline.town_data lock|pull|push|unlock --town TOWN --writer daily|recordings|publish --run ID
                                 [--hours H] [--compare FILE] [--first]
+    python -m pipeline.town_data get --town TOWN --file PATH [--file PATH ...]
 """
 
 from __future__ import annotations
@@ -452,30 +456,12 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
         root = data_dir.resolve()
 
         def download(name: str) -> bool:
-            entry, path = files[name], data_dir / name
-            key, version = store.key("data", name), entry.get("version")
-            body = store.get(key, version)
-            if body is None and version:
-                # The version is gone (old versions expire): the current object, if it's the same file.
-                body = store.get(key)
-                if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
-                    raise TownDataError(f"town data: {store.prefix}'s data/{name}: the version its manifest names "
-                                        f"is gone, and the store's copy is another file")
+            body = read_entry(store, name, files[name])
             if body is None:
                 if name in missing:
                     return False  # Warned of above.
                 raise TownDataError(f"town data: {store.prefix}'s data/{name} went missing while it was pulled")
-            if hashlib.sha256(body).hexdigest() != entry["sha256"]:
-                if version:
-                    raise TownDataError(f"town data: {store.prefix}'s data/{name} isn't the file its manifest lists")
-                # A bucket without versions: saved by a run stopped before its manifest. The newest copy.
-                print(f"::warning::town data: {store.prefix}'s data/{name} differs from its manifest; the store's "
-                      f"copy is used (a bucket with versioning gives the manifest's).")
-            temp = path.with_name(path.name + TEMP_SUFFIX)
-            # The file itself may be a link: it's replaced, not written through. Its temporary file is written to.
-            if path.parent.resolve() != root / PurePosixPath(name).parent or temp.is_symlink():
-                raise TownDataError(f"town data: {store.prefix}'s data/{name} would be written through a link")
-            write_atomic(path, body)
+            write_entry(store, data_dir, root, name, body)
             return True
 
         with ThreadPoolExecutor(AT_ONCE) as pool:
@@ -485,6 +471,56 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
                    only_in_store=[n for n in differ if n not in here], missing=missing)
     write_mark(data_dir, {w: etag for w, (_, etag) in manifests.items()})
     return out
+
+
+def read_entry(store: Store, name: str, entry: dict) -> bytes | None:
+    """The file a manifest's entry names: its version, or the current object if that version expired and it's the
+    same file; None if the store has neither."""
+    key, version = store.key("data", name), entry.get("version")
+    body = store.get(key, version)
+    if body is None and version:
+        # The version is gone (old versions expire): the current object, if it's the same file.
+        body = store.get(key)
+        if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
+            raise TownDataError(f"town data: {store.prefix}'s data/{name}: the version its manifest names "
+                                f"is gone, and the store's copy is another file")
+    if body is not None and hashlib.sha256(body).hexdigest() != entry["sha256"]:
+        if version:
+            raise TownDataError(f"town data: {store.prefix}'s data/{name} isn't the file its manifest lists")
+        # A bucket without versions: saved by a run stopped before its manifest. The newest copy.
+        print(f"::warning::town data: {store.prefix}'s data/{name} differs from its manifest; the store's "
+              f"copy is used (a bucket with versioning gives the manifest's).")
+    return body
+
+
+def write_entry(store: Store, data_dir: Path, root: Path, name: str, body: bytes) -> None:
+    """Write a file downloaded into the folder (root: the folder, resolved), never through a link."""
+    path = data_dir / name
+    temp = path.with_name(path.name + TEMP_SUFFIX)
+    # The file itself may be a link: it's replaced, not written through. Its temporary file is written to.
+    if path.parent.resolve() != root / PurePosixPath(name).parent or temp.is_symlink():
+        raise TownDataError(f"town data: {store.prefix}'s data/{name} would be written through a link")
+    write_atomic(path, body)
+
+
+def get(store: Store, data_dir: Path, names: list[str]) -> dict:
+    """Download the files named, as their writers' manifests list them, into data_dir: no lock, and nothing else in
+    the folder changed. Returns the files got and those no manifest lists."""
+    for name in names:
+        if not kept_here(name):
+            raise TownDataError(f"town data: data/{name} isn't a file the store keeps")
+    manifests = {w: store.manifest(w)[0] for w in {owner(n) for n in names}}
+    got, unlisted = [], []
+    for name in names:
+        entry = (manifests[owner(name)] or {}).get("files", {}).get(name)
+        body = read_entry(store, name, entry) if entry else None
+        if body is None:
+            unlisted.append(name)
+            continue
+        (data_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        write_entry(store, data_dir, data_dir.resolve(), name, body)
+        got.append(name)
+    return {"got": got, "unlisted": unlisted}
 
 
 # ---- Push --------------------------------------------------------------------------------------------
@@ -644,7 +680,7 @@ def snapshot(store: Store, data_dir: Path, at: datetime) -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["lock", "pull", "push", "unlock"])
+    parser.add_argument("command", choices=["lock", "pull", "push", "unlock", "get"])
     parser.add_argument("--town", default=DEFAULT_TOWN)
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--writer", choices=WRITERS, default="daily")
@@ -654,6 +690,7 @@ def main() -> int:
                              f"(default {LOCK_HOURS})")
     parser.add_argument("--compare", type=Path, help="pull: write how the folder's files differ from the store's here")
     parser.add_argument("--first", action="store_true", help="pull: the town's first run, so an empty store is right")
+    parser.add_argument("--file", action="append", default=[], help="get: a path under data/ to download (repeat)")
     args = parser.parse_args()
     if not (MARGIN.total_seconds() / 3600 < args.hours <= MOST_HOURS):  # NaN fails it too.
         parser.error(f"--hours is more than {MARGIN.total_seconds() / 3600:g} and at most {MOST_HOURS}")
@@ -667,8 +704,10 @@ def main() -> int:
         print(f"::notice::{args.town}: a dry run, which doesn't use the store." if dry_run() and config.get("town_data")
               else f"::notice::{args.town} keeps its data in its folder alone.")
         return 0
-    if args.command != "pull" and not args.run:
+    if args.command not in ("pull", "get") and not args.run:
         parser.error(f"{args.command} needs --run")
+    if (args.command == "get") != bool(args.file):
+        parser.error("get, and only get, takes --file")
     try:
         store = Store(config)
         if args.command == "lock":
@@ -686,6 +725,8 @@ def main() -> int:
                 if differ:
                     print(f"::warning::{args.town}: {differ} files differ between the folder and the store "
                           f"({args.compare}).")
+        elif args.command == "get":
+            result = get(store, args.data, args.file)
         else:
             result = push(store, args.data, args.writer, args.run)
     except TownDataError as e:

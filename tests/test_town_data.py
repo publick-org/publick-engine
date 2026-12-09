@@ -757,3 +757,24 @@ def test_a_snapshot_that_fails_is_warned_of_and_the_data_kept(store, s3, tmp_pat
     monkeypatch.setattr(town_data, "snapshot", broken)
     assert saved(store, s3, folder(tmp_path / "a", DAILY))["snapshot"] is None
     assert "no snapshot" in capsys.readouterr().out and "nashua-nh/manifests/daily.json" in s3.objects
+
+
+# ---- Get ----------------------------------------------------------------------------------------------
+
+def test_get_downloads_only_the_files_named_as_their_manifests_list_them(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", {**DAILY, "words.txt": "meeting\n"}))
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    reader = folder(tmp_path / "b", {"run.json": "an old copy"})
+    out = town_data.get(store, reader, ["words.txt", "meetings/recordings_status.json", "digest/none.json"])
+    assert out == {"got": ["words.txt", "meetings/recordings_status.json"], "unlisted": ["digest/none.json"]}
+    assert (reader / "words.txt").read_text() == "meeting\n"
+    assert (reader / "meetings/recordings_status.json").read_text() == '{"ok": true}'
+    # Nothing else: no mark, no other file, and the folder's own files left as they were.
+    assert sorted(p.relative_to(reader).as_posix() for p in reader.rglob("*") if p.is_file()) == [
+        "meetings/recordings_status.json", "run.json", "words.txt"]
+    assert (reader / "run.json").read_text() == "an old copy"
+    # Never a file the store doesn't keep.
+    with pytest.raises(town_data.TownDataError, match="isn't a file the store keeps"):
+        town_data.get(store, reader, ["costs/runs/r.json"])
+    with pytest.raises(town_data.TownDataError, match="isn't a file the store keeps"):
+        town_data.get(store, reader, ["../other-town/data/run.json"])
