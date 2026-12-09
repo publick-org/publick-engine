@@ -212,6 +212,10 @@ def town_state(root: Path, name: str) -> str:
 
 # Towns' run records read from the town data bucket at once, by network folder and town folder: read once a process.
 _STORED_RECORDS: dict[str, dict[str, dict]] = {}
+# The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
+_UNREAD_RECORDS: dict[str, set[str]] = {}
+# The towns due() left out of its plan for that (unread_records()), by network root.
+_LEFT_OUT: dict[str, set[str]] = {}
 
 
 def run_record(root: Path, name: str) -> dict:
@@ -327,12 +331,14 @@ def stored_records(root: Path) -> dict[str, dict]:
     if key in _STORED_RECORDS:
         return _STORED_RECORDS[key]
     _STORED_RECORDS[key] = records = {}
+    _UNREAD_RECORDS[key] = unread = set()
     store_only = store_towns(root)
     if not store_only:
         return records
     if not os.environ.get("TOWN_DATA_BUCKET"):
         warn(f"{len(store_only)} towns keep their data in the town data bucket alone, and TOWN_DATA_BUCKET isn't "
              f"set: their run records are read from their folders, which may be old.")
+        unread.update(store_only)
         return records
     # Imported only now: the network workflow's plan and home jobs run this module with few packages.
     from concurrent.futures import ThreadPoolExecutor
@@ -343,26 +349,58 @@ def stored_records(root: Path) -> dict[str, dict]:
     except (town_data.TownDataError, ImportError) as e:
         warn(f"the town data bucket can't be reached ({e}): {len(store_only)} towns' run records are read from "
              f"their folders, which may be old.")
+        unread.update(store_only)
         return records
 
+    unpublished = []
+
     def read(name: str) -> tuple[str, dict | None]:
+        # Any failure is this town's alone: one bad record never stops the readers of every town.
         try:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
-            published = store.get(store.key("data", PUBLISHED_RECORD)) if body else None
-            return name, with_published(json.loads(body), json.loads(published) if published else None) if body else {}
-        except (town_data.TownDataError, ValueError):
+            if not body:
+                return name, {}
+            record = json.loads(body)
+            if not isinstance(record, dict):
+                raise ValueError("not a run record")
+            # What the plan reads of it (due()): a record it can't read is the town's alone, not the plan's.
+            fetched = full_fetch_at(record)
+            if fetched is not None:
+                datetime.fromisoformat(fetched)
+        except Exception:
             return name, None
+        # A later publish that can't be read leaves the fetching run's record, which says when the town is due.
+        try:
+            published = store.get(store.key("data", PUBLISHED_RECORD))
+            published = json.loads(published) if published else None
+            if published is not None and not isinstance(published, dict):
+                raise ValueError("not a publish record")
+            return name, with_published(record, published)
+        except Exception:
+            unpublished.append(name)
+            return name, record
 
     with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
         found = dict(pool.map(read, sorted(store_only)))
+    if unpublished:
+        warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
+             f"daily runs' publishes are shown: {', '.join(sorted(unpublished)[:5])}"
+             + (f" and {len(unpublished) - 5} more" if len(unpublished) > 5 else ""))
     failed = sorted(n for n, r in found.items() if r is None)
     if failed:
         warn(f"{len(failed)} of {len(found)} towns' run records couldn't be read from the town data bucket, so "
              f"they're read from their folders, which may be old: {', '.join(failed[:5])}"
              + (f" and {len(failed) - 5} more" if len(failed) > 5 else ""))
     records.update({n: r for n, r in found.items() if r is not None})
+    unread.update(failed)
     return records
+
+
+def unread_records(root: Path) -> set[str]:
+    """The towns kept in the town data bucket alone whose run record it couldn't give (stored_records())."""
+    stored_records(root)
+    return _UNREAD_RECORDS.get(str(root.resolve()), set())
 
 
 def warn(text: str) -> None:
@@ -386,8 +424,17 @@ def full_fetch_at(record: dict) -> str | None:
 
 
 def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) -> list[str]:
-    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first."""
+    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first. A town
+    kept in the town data bucket alone whose record it couldn't give isn't one: its folder has no record, or an old
+    one, and it would be fetched again at every start until the bucket answers."""
     at = at or datetime.now(timezone.utc)
+    unknown = unread_records(root) & set(towns)
+    _LEFT_OUT.setdefault(str(root.resolve()), set()).update(unknown)
+    if unknown:
+        warn(f"{len(unknown)} towns kept in the town data bucket alone aren't run: their run records couldn't be "
+             f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
+             + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""))
+        towns = [t for t in towns if t not in unknown]
     last = {t: last_fetched(root, t) for t in towns}
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
@@ -423,6 +470,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
          at: datetime | None = None) -> dict:
+    _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
     if unknown:
@@ -1136,6 +1184,9 @@ NO_MEETINGS = "no meetings: none has ever been fetched"
 CORRECTIONS_LISTED = 3
 
 
+UNREAD_RECORD = "run record couldn't be read from the town data bucket"
+
+
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
     """Towns without a good update in the last `hours`, whose figure checks keep failing (not behind
     yet, but worth knowing about), that have run and still have no meetings, or with a correction its
@@ -1145,8 +1196,13 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     (governing_body()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
+    unread = unread_records(root)
     for name in town_dirs(root):
         record = run_record(root, name)
+        if name in unread:
+            # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none.
+            rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [UNREAD_RECORD]})
+            continue
         last = last_good(record)
         empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
@@ -1316,7 +1372,12 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             network_rows.append(row)
             continue
         record = run_record(root, name)
-        if not record:
+        if UNREAD_RECORD in row["problems"]:
+            # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
+            problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",
+                                       alerts.MEETINGS, UNREAD_RECORD)]
+            record = {}
+        elif not record:
             problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
         else:
             problems = town_alert_problems(root, name, record)
@@ -1331,7 +1392,7 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         # Without the record's problems_since (from before it), a problem keeping the town from a good update
         # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
         # (no run yet, no meetings).
-        unkept = {"no_run|no_run", "no_meetings|no_meetings"}
+        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record"}
         dated = {p["key"] for p in problems if p["key"] not in unkept
                  and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
         good = alerts.parse(record.get("last_good_at"))
@@ -1738,6 +1799,8 @@ def main() -> int:
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--due-hours", type=float, help="only towns whose last full fetch finished this many hours ago")
+    p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns --due-hours left out: kept "
+                   "in the town data bucket alone, their run records couldn't be read, so whether they're due isn't known")
     r = sub.add_parser("run")
     r.add_argument("--root", type=Path, default=Path.cwd())
     r.add_argument("--towns", required=True, help="town folders, comma- or space-separated")
@@ -1809,6 +1872,9 @@ def main() -> int:
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
                               args.due_hours)))
+        if args.unread:
+            left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
+            args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))
         return 0
     if args.command == "run":
         root = args.root.resolve()

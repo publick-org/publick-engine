@@ -1426,6 +1426,92 @@ def test_get_stored_reads_the_files_of_every_town_kept_in_the_bucket_alone(tmp_p
     assert network.get_stored(make_root(tmp_path / "other", towns=("gloucester-ma",)), ["words.txt"])["towns"] == 0
 
 
+def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    write_record(root, "gloucester-ma", finished_at="2026-10-01T09:00:00+00:00")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # Salem's record can't be read (its folder has none, as a town kept in the bucket alone); Lynn has none yet.
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "gloucester-ma"]
+    assert "1 towns kept in the town data bucket alone aren't run" in capsys.readouterr().err
+    # Without the bucket's keys, neither is.
+    def unreachable():
+        raise town_data.TownDataError("no keys")
+    monkeypatch.setattr(town_data, "make_client", unreachable)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
+    # Read, it's due as any town.
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "salem-ma", "gloucester-ma"]
+    # The plan lists the towns it couldn't tell about, for the workflow to raise.
+    s3.objects["salem-ma/data/run.json"] = b"not json"
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--due-hours", "20",
+                                     "--unread", str(tmp_path / "unread.txt")])
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == "salem-ma\n"
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == ""
+
+
+def test_a_bad_publish_record_or_a_record_of_another_shape_is_its_own_town_s(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"))
+    for name in ("salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    fetched = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    s3 = RecordsS3({"salem-ma/data/run.json": fetched, "salem-ma/data/published.json": b"not json",
+                    "lynn-ma/data/run.json": fetched, "lynn-ma/data/published.json": b"[]",
+                    "peabody-ma/data/run.json": b'"a string"',
+                    # A publish of this run's that lacks what with_published() reads.
+                    "beverly-ma/data/run.json": fetched,
+                    "beverly-ma/data/published.json": json.dumps({"fetched_at": "2026-09-30T09:00:00+00:00"}).encode(),
+                    # A record whose time isn't one.
+                    "danvers-ma/data/run.json": json.dumps({"finished_at": "yesterday"}).encode()})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    # A publish record that can't be read leaves the fetching run's, which says when the town is due.
+    towns = ["salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"]
+    assert network.due(root, towns, 20, at) == ["salem-ma", "lynn-ma", "beverly-ma"]
+    assert network.run_record(root, "salem-ma") == {"finished_at": "2026-09-30T09:00:00+00:00"}
+    assert network.run_record(root, "beverly-ma") == {"finished_at": "2026-09-30T09:00:00+00:00"}
+    err = capsys.readouterr().err
+    assert "3 towns' later publishes couldn't be read" in err
+    # A run record that isn't one, or whose time isn't one, is that town's alone, not every reader's.
+    assert network.unread_records(root) == {"peabody-ma", "danvers-ma"}
+    # The daily alert says why.
+    rows = {r["folder"]: r for r in network.behind(root, at=at)}
+    assert rows["danvers-ma"]["problems"] == [network.UNREAD_RECORD]
+    causes = network.alert_causes(root, list(rows.values()), at)
+    unread_cause = [c for c in causes if "danvers-ma" in json.dumps(c)]
+    assert unread_cause and "town data bucket" in json.dumps(unread_cause).lower()
+    # The plan lists only the towns it left out: none for a run naming its towns, which runs them.
+    monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--towns", "peabody-ma",
+                                     "--unread", str(tmp_path / "unread.txt")])
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == ""
+
+
 def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
     from pipeline import town_data
     root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
