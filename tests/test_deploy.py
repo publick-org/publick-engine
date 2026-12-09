@@ -21,6 +21,7 @@ class FakeBucket:
     def __init__(self):
         self.objects = {}  # key -> {"body", "type", "modified"}
         self.puts = []
+        self.listed = []
         self.clock = NOW
 
     def put_object(self, Bucket, Key, Body, ContentType=None, CacheControl=None):
@@ -39,12 +40,17 @@ class FakeBucket:
     def head_object(self, Bucket, Key):
         return {"ContentLength": len(self._get(Key, "HeadObject")["body"])}
 
-    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
-        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None, Delimiter=None):
+        self.listed.append((Prefix, Delimiter))
+        # With a delimiter, each folder under the prefix once, as S3's CommonPrefixes, in the same pages.
+        entries = sorted({k[:len(Prefix) + k[len(Prefix):].index(Delimiter) + 1]
+                          if Delimiter and Delimiter in k[len(Prefix):] else k
+                          for k in self.objects if k.startswith(Prefix)})
         start = int(ContinuationToken or 0)
-        page = keys[start:start + 2]
-        more = start + 2 < len(keys)
-        return {"Contents": [{"Key": k, "LastModified": self.objects[k]["modified"]} for k in page],
+        page = entries[start:start + 2]
+        more = start + 2 < len(entries)
+        return {"Contents": [{"Key": k, "LastModified": self.objects[k]["modified"]} for k in page if k in self.objects],
+                "CommonPrefixes": [{"Prefix": k} for k in page if k not in self.objects],
                 "IsTruncated": more, **({"NextContinuationToken": str(start + 2)} if more else {})}
 
     def delete_objects(self, Bucket, Delete):
@@ -356,10 +362,11 @@ console.log(JSON.stringify(out));
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node for the Worker")
-def test_worker_serves_every_published_page(bucket, site_dir, tmp_path):
+@pytest.mark.parametrize("layout", deploy.LAYOUTS)
+def test_worker_serves_every_published_page(bucket, site_dir, tmp_path, layout):
     from conftest import PAGE_PATHS
 
-    deploy.publish(bucket, "b", site_dir, "gloucester-ma.publick.org", now=NOW)
+    deploy.publish(bucket, "b", site_dir, "gloucester-ma.publick.org", now=NOW, layout=layout)
     for key, obj in bucket.objects.items():
         (tmp_path / key).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / key).write_bytes(obj["body"])
@@ -378,29 +385,6 @@ def test_worker_serves_every_published_page(bucket, site_dir, tmp_path):
     assert served["/feed.xml"][0] == 200
     assert served["/meetings"][0] == 301
     assert served["/no-such-page/"][:2] == [404, "text/html; charset=utf-8"]
-
-
-def test_prune_reports_failed_deletions(bucket, tmp_path):
-    site = make_site(tmp_path, {})
-    publish_days(bucket, site, "t.publick.org", 3)
-    bucket.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Message": "denied"}]}
-    with pytest.raises(SystemExit, match="1 deletions failed.*denied"):
-        deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10))
-
-
-def test_make_client_region_from_the_environment(monkeypatch):
-    """R2's "auto" unless SITES_REGION names the bucket's (Amazon S3 needs it)."""
-    import boto3
-
-    seen = []
-    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: seen.append(kwargs["region_name"]))
-    for key in ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
-        monkeypatch.setenv(key, "x")
-    monkeypatch.delenv("SITES_REGION", raising=False)
-    deploy.make_client()
-    monkeypatch.setenv("SITES_REGION", "us-east-2")
-    deploy.make_client()
-    assert seen == ["auto", "us-east-2"]
 
 
 def test_each_site_keeps_its_own_files_when_asked(bucket, tmp_path):
@@ -427,11 +411,11 @@ def test_rollback_checks_the_site_s_own_files(bucket, tmp_path):
     first = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW, layout="site")["build"]
     make_site(tmp_path, {"index.html": "<h1>New</h1>"})
     deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=1), layout="site")
-    assert deploy.rollback(bucket, "b", "t.publick.org", layout="site")["build"] == first
+    assert deploy.rollback(bucket, "b", "t.publick.org")["build"] == first
     old = bucket.json(f"sites/t.publick.org/builds/{first}.json")["files"]["index.html"]["blob"]
     del bucket.objects[f"sites/t.publick.org/blobs/{old}"]
     with pytest.raises(SystemExit, match="missing 1 files"):
-        deploy.rollback(bucket, "b", "t.publick.org", first, layout="site")
+        deploy.rollback(bucket, "b", "t.publick.org", first)
 
 
 def test_a_site_is_pruned_alone(bucket, tmp_path):
@@ -444,10 +428,10 @@ def test_a_site_is_pruned_alone(bucket, tmp_path):
     deploy.publish(bucket, "b", other, "o.publick.org", now=NOW, layout="site")
     bucket.clock = NOW + timedelta(days=10)
     before = set(bucket.objects)
-    dry = deploy.prune_site(bucket, "b", "t.publick.org", keep=2, dry_run=True, now=bucket.clock, layout="site")
+    dry = deploy.prune_site(bucket, "b", "t.publick.org", keep=2, dry_run=True, now=bucket.clock)
     assert (dry["builds_deleted"], dry["blobs_deleted"]) == (2, 2)
     assert set(bucket.objects) == before
-    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=bucket.clock, layout="site")
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=bucket.clock)
     assert result == {**dry, "dry_run": False}
     assert deploy.builds(bucket, "b", "t.publick.org") == names[2:]
     for build in names[2:]:
@@ -463,10 +447,10 @@ def test_a_site_s_prune_spares_new_files_and_the_live_build(bucket, tmp_path):
     for day in range(3):
         make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
         names.append(deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")["build"])
-    deploy.rollback(bucket, "b", "t.publick.org", names[0], layout="site")
+    deploy.rollback(bucket, "b", "t.publick.org", names[0])
     bucket.clock = NOW + timedelta(days=2, hours=1)
     bucket.put_object(Bucket="b", Key="sites/t.publick.org/blobs/" + "0" * 64, Body=b"uploading")
-    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=bucket.clock, layout="site")
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=bucket.clock)
     # The newest build and the live one (rolled back to) are kept; the file being uploaded is too new to go.
     assert deploy.builds(bucket, "b", "t.publick.org") == [names[0], names[2]]
     assert "sites/t.publick.org/blobs/" + "0" * 64 in bucket.objects
@@ -488,8 +472,9 @@ def test_prune_of_the_whole_bucket_with_each_site_s_own_files(bucket, tmp_path):
         for day in range(3):
             make_site(tmp_path / name, {"index.html": f"<h1>{name} {day}</h1>"})
             deploy.publish(bucket, "b", site, f"{name}.publick.org", now=NOW + timedelta(days=day), layout="site")
-    result = deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10), layout="site")
-    assert result == {"sites": 2, "builds_deleted": 4, "blobs_deleted": 4, "blobs_kept": 2, "dry_run": False}
+    result = deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10))
+    assert result == {"sites": 2, "builds_deleted": 4, "blobs_deleted": 4, "blobs_kept": 2, "failed": [],
+                      "dry_run": False}
 
 
 def test_an_unknown_layout_is_refused(bucket, tmp_path, monkeypatch):
@@ -504,21 +489,283 @@ def test_an_unknown_layout_is_refused(bucket, tmp_path, monkeypatch):
     assert deploy.layout_from_env() == "shared"
 
 
-def test_make_client_uses_boto3_s_own_credentials_without_keys(monkeypatch):
+def test_publish_after_a_change_of_layout_puts_every_file_under_the_new_prefix(bucket, tmp_path):
+    """A live build's blobs are reused only where the new build's are kept: after a change of layout every file
+    is uploaded again, under the new prefix, and each manifest says where its own are."""
+    site = make_site(tmp_path, {"static/site.css": "body{}"})
+    first = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)
+    assert bucket.json("sites/t.publick.org/current.json")["blobs"] == "blobs/"
+    second = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=1), layout="site")
+    live = bucket.json("sites/t.publick.org/current.json")
+    assert live["blobs"] == "sites/t.publick.org/blobs/" and second["uploaded"] == first["uploaded"] == 2
+    for entry in live["files"].values():
+        assert f"sites/t.publick.org/blobs/{entry['blob']}" in bucket.objects
+    bucket.puts.clear()
+    third = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=2))
+    assert third["uploaded"] == 2 and bucket.json("sites/t.publick.org/current.json")["blobs"] == "blobs/"
+    assert sorted(k for k in bucket.puts if "blobs/" in k) == sorted(
+        f"blobs/{e['blob']}" for e in bucket.json("sites/t.publick.org/current.json")["files"].values())
+
+
+def test_rollback_reads_each_build_s_own_prefix(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    first = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)["build"]
+    make_site(tmp_path, {"index.html": "<h1>New</h1>"})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=1), layout="site")
+    assert deploy.rollback(bucket, "b", "t.publick.org")["build"] == first
+    # The site's own copy of the same file doesn't stand in for the shared one the build names.
+    old = bucket.json(f"sites/t.publick.org/builds/{first}.json")["files"]["index.html"]["blob"]
+    bucket.put_object(Bucket="b", Key=f"sites/t.publick.org/blobs/{old}", Body=b"<h1>Home</h1>")
+    del bucket.objects[f"blobs/{old}"]
+    with pytest.raises(SystemExit, match="missing 1 files"):
+        deploy.rollback(bucket, "b", "t.publick.org", first)
+
+
+def test_a_manifest_naming_another_prefix_is_refused(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    build = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)["build"]
+    manifest = bucket.json("sites/t.publick.org/current.json")
+    for prefix in ("sites/o.publick.org/blobs/", "", "files/"):
+        bucket.put_object(Bucket="b", Key=f"sites/t.publick.org/builds/{build}.json",
+                          Body=json.dumps({**manifest, "blobs": prefix}).encode())
+        with pytest.raises(SystemExit, match="isn't one of this site's"):
+            deploy.rollback(bucket, "b", "t.publick.org", build)
+
+
+def test_prune_after_a_change_of_layout_deletes_the_old_prefix_s_files(bucket, tmp_path):
+    """Builds of both layouts are kept, each with its own files; the files of builds pruned go, wherever they were."""
+    site = make_site(tmp_path, {})
+    layouts = ["site", "site", "shared", "shared"]
+    for day, layout in enumerate(layouts):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout=layout)
+    bucket.clock = NOW + timedelta(days=10)
+    result = deploy.prune(bucket, "b", keep=1, now=bucket.clock)
+    live = bucket.json("sites/t.publick.org/current.json")
+    assert result["builds_deleted"] == 3
+    assert {k for k in bucket.objects if "blobs/" in k} == {f"blobs/{e['blob']}" for e in live["files"].values()}
+    # Pruned alone, the same: its own files no kept build uses.
+    make_site(tmp_path, {"index.html": "<h1>Day 4</h1>"})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=11), layout="site")
+    make_site(tmp_path, {"index.html": "<h1>Day 5</h1>"})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=12), layout="site")
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=NOW + timedelta(days=20))
+    assert (result["builds_deleted"], result["blobs_deleted"], result["blobs_kept"]) == (2, 1, 1)
+
+
+def test_a_site_s_prune_clears_a_site_without_builds(bucket, tmp_path):
+    """A preview whose builds were deleted leaves its own files, which its prune then deletes."""
+    deploy.publish(bucket, "b", make_site(tmp_path, {}), "p.publick.org", now=NOW, layout="site")
+    for key in [k for k in bucket.objects if "/builds/" in k or k.endswith("current.json")]:
+        del bucket.objects[key]
+    result = deploy.prune_site(bucket, "b", "p.publick.org", keep=1, now=NOW + timedelta(days=10))
+    assert result["blobs_deleted"] == 1 and not bucket.objects
+
+
+def test_a_failed_manifest_deletion_stops_before_any_file_is_deleted(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(3):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    before = {k for k in bucket.objects if "/blobs/" in k}
+    bucket.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Message": "denied"}]}
+    with pytest.raises(SystemExit, match="deletions failed"):
+        deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=NOW + timedelta(days=10))
+    assert {k for k in bucket.objects if "/blobs/" in k} == before
+
+
+def test_prune_lists_the_sites_by_folder(bucket, tmp_path):
+    """A whole-bucket prune finds its sites from their folders, not by listing every file of every site."""
+    for name in ("a", "b", "c"):
+        deploy.publish(bucket, "b", make_site(tmp_path / name, {"x.html": name}), f"{name}.publick.org",
+                       now=NOW, layout="site")
+    assert deploy.site_domains(bucket, "b") == ["a.publick.org", "b.publick.org", "c.publick.org"]
+    bucket.listed.clear()
+    deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10), dry_run=True)
+    # Two pages of the three folders, then each site's own keys: never every key under sites/.
+    assert bucket.listed.count(("sites/", "/")) == 2 and ("sites/", None) not in bucket.listed
+
+
+def test_main_prunes_one_site_with_domain(bucket, tmp_path, monkeypatch):
+    site = make_site(tmp_path, {})
+    for day in range(3):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    deploy.publish(bucket, "b", make_site(tmp_path / "o", {}), "o.publick.org", now=NOW)
+    deploy.publish(bucket, "b", make_site(tmp_path / "o", {"index.html": "<h1>O</h1>"}), "o.publick.org",
+                   now=NOW + timedelta(days=1))
+    monkeypatch.setattr(deploy, "make_client", lambda: bucket)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setenv("SITES_BLOBS", "not used by prune")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--domain", "t.publick.org", "--keep", "1"])
+    assert deploy.main() == 0
+    assert len(deploy.builds(bucket, "b", "t.publick.org")) == 1
+    assert len(deploy.builds(bucket, "b", "o.publick.org")) == 2
+    # A publish reads the layout, and refuses one it doesn't know before reaching the bucket.
+    monkeypatch.setattr(deploy, "make_client", lambda: pytest.fail("reached the bucket"))
+    monkeypatch.setattr("sys.argv", ["deploy", "publish", "--domain", "t.publick.org", "--site", str(site)])
+    with pytest.raises(SystemExit, match="SITES_BLOBS"):
+        deploy.main()
+
+
+def test_prune_reports_failed_deletions(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    publish_days(bucket, site, "t.publick.org", 3)
+    bucket.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Message": "denied"}]}
+    with pytest.raises(SystemExit, match="1 deletions failed.*denied"):
+        deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=NOW + timedelta(days=10))
+    logged = []
+    result = deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10), log=logged.append)
+    assert result["failed"] == ["t.publick.org"] and "denied" in logged[0]
+
+
+def test_one_site_that_can_t_be_read_leaves_the_rest_pruned_and_the_shared_files_alone(bucket, tmp_path):
+    for name in ("a", "z"):
+        site = make_site(tmp_path / name, {})
+        for day in range(3):
+            make_site(tmp_path / name, {"index.html": f"<h1>{name} {day}</h1>"})
+            deploy.publish(bucket, "b", site, f"{name}.publick.org", now=NOW + timedelta(days=day),
+                           layout="site" if name == "a" else "shared")
+    live = bucket.json("sites/z.publick.org/current.json")
+    bucket.put_object(Bucket="b", Key="sites/z.publick.org/current.json",
+                      Body=json.dumps({**live, "blobs": "elsewhere/"}).encode())
+    shared = {k for k in bucket.objects if k.startswith("blobs/")}
+    logged = []
+    result = deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10), log=logged.append)
+    assert result["failed"] == ["z.publick.org"] and "isn't one of this site's" in logged[0]
+    assert len(deploy.builds(bucket, "b", "a.publick.org")) == 1
+    assert len(deploy.builds(bucket, "b", "z.publick.org")) == 3
+    assert {k for k in bucket.objects if k.startswith("blobs/")} == shared
+
+
+def test_a_publish_over_a_live_manifest_it_can_t_read_uploads_everything(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)
+    live = bucket.json("sites/t.publick.org/current.json")
+    bucket.put_object(Bucket="b", Key="sites/t.publick.org/current.json",
+                      Body=json.dumps({**live, "blobs": "elsewhere/"}).encode())
+    assert deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=1))["uploaded"] == 1
+    assert bucket.json("sites/t.publick.org/current.json")["blobs"] == "blobs/"
+
+
+def test_prune_of_a_bucket_of_both_layouts_keeps_each_build_s_files(bucket, tmp_path):
+    """The same file, under the shared prefix for one site and its own for another: each kept where it's used."""
+    for name, layout in (("a", "shared"), ("b", "site")):
+        site = make_site(tmp_path / name, {"static/site.css": "body{}"})
+        for day in range(3):
+            make_site(tmp_path / name, {"index.html": f"<h1>{name} {day}</h1>"})
+            deploy.publish(bucket, "b", site, f"{name}.publick.org", now=NOW + timedelta(days=day), layout=layout)
+    deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=10))
+    css = hashlib.sha256(b"body{}").hexdigest()
+    assert {f"blobs/{css}", f"sites/b.publick.org/blobs/{css}"} <= set(bucket.objects)
+    for name in ("a", "b"):
+        live = bucket.json(f"sites/{name}.publick.org/current.json")
+        for e in live["files"].values():
+            assert f"{live['blobs']}{e['blob']}" in bucket.objects
+
+
+class FakeClient:
+    def __init__(self, endpoint_url=None, region_name=None, **keys):
+        self.kwargs = {"endpoint_url": endpoint_url, "region_name": region_name, **keys}
+        self.meta = type("Meta", (), {"endpoint_url": endpoint_url or f"https://s3.{region_name}.amazonaws.com"})()
+
+
+@pytest.fixture
+def clients(monkeypatch):
     import boto3
 
-    seen = []
-    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: seen.append(kwargs))
-    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_REGION"):
+    made = []
+    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: made.append(FakeClient(**kwargs)) or made[-1])
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_REGION", "SITES_CREDENTIALS"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SITES_BUCKET", "sites")
+    return made
+
+
+def test_make_client_for_an_s3_compatible_store(clients, monkeypatch):
+    """R2: its endpoint and its keys, in "auto" unless SITES_REGION names another region."""
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "x")
+    deploy.make_client()
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    deploy.make_client()
+    assert [c.kwargs["region_name"] for c in clients] == ["auto", "us-east-2"]
+    # Its keys, never the job's own.
+    monkeypatch.delenv("SITES_ACCESS_KEY_ID")
+    monkeypatch.delenv("SITES_SECRET_ACCESS_KEY")
+    with pytest.raises(SystemExit, match="SITES_ENDPOINT names an S3-compatible store"):
+        deploy.make_client()
+
+
+def test_make_client_for_amazon_s3(clients, monkeypatch, capsys):
+    monkeypatch.delenv("SITES_BUCKET")
     with pytest.raises(SystemExit, match="SITES_BUCKET"):
         deploy.make_client()
     monkeypatch.setenv("SITES_BUCKET", "sites")
-    deploy.make_client()
-    assert seen[-1] == {"endpoint_url": None, "region_name": None}
+    # Nothing set isn't taken to mean whatever credentials the job has.
+    with pytest.raises(SystemExit, match="SITES_CREDENTIALS=default"):
+        deploy.make_client()
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    for region in (None, "auto"):
+        if region:
+            monkeypatch.setenv("SITES_REGION", region)
+        with pytest.raises(SystemExit, match="SITES_REGION to the bucket's region"):
+            deploy.make_client()
     monkeypatch.setenv("SITES_REGION", "us-east-2")
     deploy.make_client()
-    assert seen[-1] == {"endpoint_url": None, "region_name": "us-east-2"}
-    monkeypatch.setenv("SITES_ACCESS_KEY_ID", "id")
-    with pytest.raises(SystemExit, match="set both keys, or neither"):
+    assert clients[-1].kwargs == {"endpoint_url": None, "region_name": "us-east-2"}
+    assert "sites at https://s3.us-east-2.amazonaws.com, with the job" in capsys.readouterr().err
+    monkeypatch.setenv("SITES_CREDENTIALS", "yes")
+    with pytest.raises(SystemExit, match="may only be"):
         deploy.make_client()
+    monkeypatch.delenv("SITES_CREDENTIALS")
+    monkeypatch.setenv("SITES_ACCESS_KEY_ID", "id")
+    with pytest.raises(SystemExit, match="set both keys"):
+        deploy.make_client()
+    monkeypatch.setenv("SITES_SECRET_ACCESS_KEY", "secret")
+    deploy.make_client()
+    assert clients[-1].kwargs == {"endpoint_url": None, "region_name": "us-east-2",
+                                  "aws_access_key_id": "id", "aws_secret_access_key": "secret"}
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    with pytest.raises(SystemExit, match="not both"):
+        deploy.make_client()
+
+
+def test_make_client_names_the_endpoint_boto3_chose(clients, monkeypatch, capsys):
+    """boto3 may take another endpoint from its own settings (AWS_ENDPOINT_URL_S3): the one it uses is named."""
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    import boto3
+
+    real = FakeClient
+
+    class Elsewhere(real):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.meta.endpoint_url = "https://elsewhere.example"
+
+    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: Elsewhere(**kwargs))
+    deploy.make_client()
+    assert "at https://elsewhere.example" in capsys.readouterr().err
+
+
+def test_main_refuses_a_prune_that_would_be_the_whole_bucket_s_by_mistake(bucket, monkeypatch):
+    monkeypatch.setattr(deploy, "make_client", lambda: pytest.fail("reached the bucket"))
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    for argv, message in ((["prune", "--domain", ""], "--domain is empty"),
+                          (["prune", "--town", "gloucester"], "prune takes --domain, not --town")):
+        monkeypatch.setattr("sys.argv", ["deploy", *argv])
+        with pytest.raises(SystemExit, match=message):
+            deploy.main()
+
+
+def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, capsys):
+    deploy.publish(bucket, "b", make_site(tmp_path, {}), "t.publick.org", now=NOW)
+    live = bucket.json("sites/t.publick.org/current.json")
+    bucket.put_object(Bucket="b", Key="sites/t.publick.org/current.json",
+                      Body=json.dumps({**live, "blobs": "elsewhere/"}).encode())
+    monkeypatch.setattr(deploy, "make_client", lambda: bucket)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune"])
+    assert deploy.main() == 1
+    assert "::error::prune left 1 sites" in capsys.readouterr().out

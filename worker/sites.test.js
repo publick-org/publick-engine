@@ -316,6 +316,30 @@ test("a missing file is an outage, not a 404", async () => {
   assert.equal(response.status, 503);
 });
 
+test("a build's files are read from where its manifest says, the site's own or the shared ones", async () => {
+  const own = { ...MANIFEST, blobs: "sites/t.publick.org/blobs/" };
+  const e = { SITES: bucket({ "sites/t.publick.org/current.json": own, "sites/t.publick.org/blobs/home": "content home" }) };
+  const response = await worker.fetch(get("/"), e);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "content home");
+  assert.ok(e.SITES.reads.includes("sites/t.publick.org/blobs/home"));
+  // The site's 404 page too; a HEAD request reads no file at all.
+  e.SITES = bucket({ "sites/t.publick.org/current.json": own, "sites/t.publick.org/blobs/missing": "content missing" });
+  clearManifests();
+  const missing = await worker.fetch(get("/no-such-page/"), e);
+  assert.equal(missing.status, 404);
+  assert.equal(await missing.text(), "content missing");
+  assert.equal((await worker.fetch(get("/about/", { method: "HEAD" }), e)).status, 200);
+  assert.ok(!e.SITES.reads.some((k) => k.endsWith("/about")));
+  // Another site's files, or anywhere else, aren't this site's: the shared ones are read instead.
+  for (const blobs of ["sites/o.publick.org/blobs/", "files/", ""]) {
+    clearManifests();
+    const other = env({ ...MANIFEST, blobs });
+    assert.equal(await (await worker.fetch(get("/"), other)).text(), "content home");
+    assert.ok(other.SITES.reads.includes("blobs/home"));
+  }
+});
+
 test("the manifest is reread after its time to live", async () => {
   const e = env();
   await loadManifest(e, "t.publick.org", 0);
