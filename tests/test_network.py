@@ -1394,6 +1394,38 @@ def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_war
     assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().err  # Not in a matrix or issue printed to stdout.
 
 
+def test_get_stored_reads_the_files_of_every_town_kept_in_the_bucket_alone(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    asked = []
+
+    def get(store, data_dir, names):
+        asked.append((data_dir.relative_to(root).as_posix(), names))
+        if store.prefix == "lynn-ma":
+            raise town_data.TownDataError("lynn-ma's daily manifest can't be read")
+        print("::warning::a warning of town_data's")
+        return {"got": names, "unlisted": [], "missing": ["meetings/recordings_status.json"]}
+    monkeypatch.setattr(town_data, "get", get)
+    monkeypatch.setattr(town_data, "make_client", lambda: object())
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    out = network.get_stored(root, ["words.txt"])
+    # Only the towns kept in the bucket alone; one that can't be read is named, and the rest are read all the same.
+    assert sorted(asked) == [("towns/lynn-ma/data", ["words.txt"]), ("towns/salem-ma/data", ["words.txt"])]
+    assert out == {"towns": 2, "got": 1, "unlisted": {}, "missing": {"salem-ma": ["meetings/recordings_status.json"]},
+                   "failed": ["lynn-ma"]}
+    captured = capsys.readouterr()
+    assert "a warning of town_data's" in captured.err and "lynn-ma" in captured.err and not captured.out
+    # Without the bucket, every such town fails, and none is read.
+    monkeypatch.delenv("TOWN_DATA_BUCKET")
+    asked.clear()
+    assert network.get_stored(root, ["words.txt"])["failed"] == ["lynn-ma", "salem-ma"] and not asked
+    # No such town: nothing to do.
+    assert network.get_stored(make_root(tmp_path / "other", towns=("gloucester-ma",)), ["words.txt"])["towns"] == 0
+
+
 def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
     from pipeline import town_data
     root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
