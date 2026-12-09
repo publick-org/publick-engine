@@ -421,6 +421,9 @@ def test_a_publish_is_read_with_its_run_record(tmp_path):
     # One the record's own later publish (a collect's, or an older engine's) has replaced.
     later = record | {"published_at": "2026-10-02T12:00:00+00:00", "deployed": True}
     assert network.with_published(later, published) == later
+    # One that came after the record's own publish stands in for it.
+    earlier = record | {"published_at": "2026-10-02T10:00:00+00:00", "deployed": True}
+    assert network.with_published(earlier, published)["published_at"] == "2026-10-02T11:00:00+00:00"
 
 
 def test_a_run_that_collects_summaries_records_its_publish_in_the_run_record(tmp_path, steps, monkeypatch):
