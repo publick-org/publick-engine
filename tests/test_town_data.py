@@ -1,0 +1,721 @@
+"""A town's data folder kept in an object store, synced file by file (pipeline/town_data.py)."""
+
+import hashlib
+import io
+import json
+import tarfile
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from botocore.exceptions import ClientError
+
+from pipeline import config as config_module
+from pipeline import town_data
+
+AT = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
+CONFIG = {"slug": "nashua", "town": {"state_abbr": "NH"}, "storage": {"prefix": "nashua-nh"}, "town_data": {"mode": "both"}}
+LOCK = "nashua-nh/locks/daily.json"
+
+
+def error(code):
+    return ClientError({"Error": {"Code": code, "Message": code}}, "op")
+
+
+class FakeS3:
+    """An S3 bucket's objects, with conditional puts and deletes (If-None-Match: *, If-Match) as S3 answers them:
+    If-Match on an object that isn't there is a 404. `before` runs a test's step once before an operation on a
+    key ((operation, key) -> function), to put another run's request between a run's read and its write."""
+
+    def __init__(self):
+        self.objects = {}
+        self.puts = []
+        self.deletes = []
+        self.gets = []
+        self.before = {}
+        self.broken = set()
+        # A versioned bucket's earlier versions of each key, by VersionId (versioned=True).
+        self.versioned = False
+        self.versions = {}
+
+    def etag(self, key):
+        return f'"{hashlib.md5(self.objects[key]).hexdigest()}"'
+
+    def step(self, operation, key):
+        if (operation, key) in self.before:
+            self.before.pop((operation, key))()
+        if (operation, key) in self.broken:
+            raise error("InternalError")
+
+    def get_object(self, Bucket, Key, VersionId=None):
+        self.step("get", Key)
+        self.gets.append(Key)
+        if VersionId is not None:
+            if VersionId not in self.versions.get(Key, {}):
+                raise error("NoSuchVersion")
+            return {"Body": io.BytesIO(self.versions[Key][VersionId]), "ETag": '"v"'}
+        if Key not in self.objects:
+            raise error("NoSuchKey")
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": self.etag(Key)}
+
+    def put_object(self, Bucket, Key, Body, ContentType=None, IfNoneMatch=None, IfMatch=None):
+        self.step("put", Key)
+        if IfNoneMatch == "*" and Key in self.objects:
+            raise error("PreconditionFailed")
+        if IfMatch is not None:
+            if Key not in self.objects:
+                raise error("NoSuchKey")
+            if self.etag(Key) != IfMatch:
+                raise error("PreconditionFailed")
+        self.objects[Key] = bytes(Body)
+        self.puts.append(Key)
+        if not self.versioned:
+            return {"ETag": self.etag(Key)}
+        version = f"v{len(self.puts)}"
+        self.versions.setdefault(Key, {})[version] = bytes(Body)
+        return {"ETag": self.etag(Key), "VersionId": version}
+
+    def delete_object(self, Bucket, Key, IfMatch=None):
+        self.step("delete", Key)
+        if IfMatch is not None and Key in self.objects and self.etag(Key) != IfMatch:
+            raise error("PreconditionFailed")
+        self.objects.pop(Key, None)
+        self.deletes.append(Key)
+
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
+        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+        start = int(ContinuationToken or 0)
+        page = keys[start:start + 2]
+        more = start + 2 < len(keys)
+        return {"Contents": [{"Key": k, "ETag": self.etag(k)} for k in page], "IsTruncated": more,
+                **({"NextContinuationToken": str(start + 2)} if more else {})}
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The time is AT unless a test says otherwise, so no test depends on when it's run."""
+    monkeypatch.setattr(town_data, "now", lambda: AT)
+
+
+@pytest.fixture
+def s3():
+    return FakeS3()
+
+
+@pytest.fixture
+def store(s3):
+    return town_data.Store(CONFIG, client=s3, bucket="town-data")
+
+
+def folder(path, files):
+    for name, content in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(content)
+    return path
+
+
+DAILY = {"run.json": '{"run": 1}', "meetings/meetings.json": "{}", "summaries/en/a.json": '{"a": 1}',
+         "summaries/es/a.json": '{"a": "uno"}'}
+RECORDINGS = {"meetings/recordings.json": '{"r": 1}', "meetings/recordings_status.json": '{"ok": true}'}
+SETUP = {"README.md": "# Nashua's data", "static/wards.geojson": "{}", "311/requests.json": "[]"}
+PRIVATE = {"summary-costs.json": '{"2026-12": {}}', "costs/runs/r.json": "{}"}
+
+
+def saved(store, s3, data, writer="daily", run="d", files=None, store_only=False):
+    """A run of the writer: lock, pull, the run's files, push."""
+    town_data.lock(store, writer, run, at=AT)
+    town_data.pull(store, data, writer, store_only=store_only, first=True)
+    if files:
+        folder(data, files)
+    return town_data.push(store, data, writer, run, at=AT)
+
+
+# ---- Which towns, and which files ----------------------------------------------------------------------
+
+def test_without_a_bucket_or_a_mode_a_town_keeps_its_data_in_its_folder(monkeypatch):
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    assert town_data.mode(CONFIG) is None
+    assert town_data.mode({"slug": "x"}, env={"TOWN_DATA_BUCKET": "b"}) is None
+    assert town_data.mode({"town_data": {"mode": "git"}}, env={"TOWN_DATA_BUCKET": "b"}) is None
+    assert town_data.mode(CONFIG, env={"TOWN_DATA_BUCKET": "b"}) == "both"
+    with pytest.raises(town_data.TownDataError):
+        town_data.mode({"town_data": {"mode": "s3"}}, env={"TOWN_DATA_BUCKET": "b"})
+
+
+def test_a_town_kept_only_in_the_store_is_never_run_from_its_folder_without_the_bucket():
+    with pytest.raises(town_data.TownDataError, match="TOWN_DATA_BUCKET isn't set"):
+        town_data.mode({"town_data": {"mode": "store"}}, env={})
+
+
+def test_a_dry_run_never_uses_the_store(monkeypatch):
+    monkeypatch.setattr(town_data, "dry_run", lambda: True)
+    assert town_data.mode(CONFIG, env={"TOWN_DATA_BUCKET": "b"}) is None
+    assert town_data.mode({"town_data": {"mode": "store"}}, env={}) is None
+
+
+def test_a_town_s_config_may_say_where_its_data_is_kept(tmp_path):
+    config_module.check_town({"town_data": {"mode": "both"}}, "nashua.toml")
+    with pytest.raises(SystemExit, match="isn't a table the engine reads"):
+        config_module.check_town({"town_dat": {"mode": "both"}}, "nashua.toml")
+
+
+def test_each_writer_owns_its_files_and_setup_and_cost_files_are_never_uploaded(tmp_path):
+    data = folder(tmp_path / "data", {**DAILY, **RECORDINGS, **SETUP, **PRIVATE, "run.json.partial": "x",
+                                      ".town-data/pulled.json": "{}"})
+    (tmp_path / "elsewhere.json").write_text("{}")
+    (data / "linked.json").symlink_to(tmp_path / "elsewhere.json")
+    # Never a file through a link: it could be a cost record, or a file outside the folder.
+    (data / "meetings" / "notes.json").symlink_to(data / "costs" / "runs" / "r.json")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.json").write_text("{}")
+    (data / "linked").symlink_to(tmp_path / "elsewhere")
+    assert sorted(town_data.local_files(data, "daily")) == sorted(DAILY)
+    assert sorted(town_data.local_files(data, "recordings")) == sorted(RECORDINGS)
+
+
+def test_only_paths_that_stay_in_the_folder_are_the_store_s():
+    for name in ("../escaped.txt", "a/../../b.json", "/etc/passwd", "a\\b.json", "", ".", "a//b"):
+        assert not town_data.kept_here(name), name
+    assert town_data.kept_here("summaries/en/a.json")
+
+
+# ---- The lock -----------------------------------------------------------------------------------------
+
+def test_one_run_of_a_writer_holds_the_lock(store):
+    town_data.lock(store, "daily", "run-1", at=AT)
+    town_data.lock(store, "daily", "run-1", at=AT)  # the same run, again
+    with pytest.raises(town_data.Locked):
+        town_data.lock(store, "daily", "run-2", at=AT + timedelta(hours=1))
+    # The recordings run owns other files: it runs beside the daily run.
+    town_data.lock(store, "recordings", "rec-1", at=AT)
+    town_data.unlock(store, "daily", "run-2")  # not its lock: kept
+    assert town_data.held_by(store, "daily")["run"] == "run-1"
+    town_data.unlock(store, "daily", "run-1")
+    town_data.lock(store, "daily", "run-2", at=AT)
+    assert town_data.held_by(store, "daily")["run"] == "run-2"
+
+
+def test_a_lock_lasts_as_long_as_its_run_asks_and_is_then_taken_over(store, capsys):
+    town_data.lock(store, "daily", "run-1", hours=2, at=AT)
+    with pytest.raises(town_data.Locked, match="until 2026-12-09T11:00:00"):
+        town_data.lock(store, "daily", "run-2", at=AT + timedelta(hours=1, minutes=59))
+    # The run taking it again renews it.
+    town_data.lock(store, "daily", "run-1", hours=2, at=AT + timedelta(hours=1))
+    with pytest.raises(town_data.Locked):
+        town_data.lock(store, "daily", "run-2", at=AT + timedelta(hours=2, minutes=30))
+    town_data.lock(store, "daily", "run-2", at=AT + timedelta(hours=3))
+    assert town_data.held_by(store, "daily")["run"] == "run-2"
+    assert "Took over nashua-nh's daily lock, held by run run-1" in capsys.readouterr().out
+    # A lock that can't be read is past its time.
+    store.client.objects[LOCK] = b"not json"
+    town_data.lock(store, "daily", "run-3", at=AT)
+    assert town_data.held_by(store, "daily")["run"] == "run-3"
+
+
+def test_of_two_runs_taking_over_a_lock_at_once_one_does(store, s3):
+    town_data.lock(store, "daily", "old", at=AT)
+    later = AT + timedelta(hours=town_data.LOCK_HOURS + 1)
+    # Run B takes it over after run A read the old lock, before A's write.
+    s3.before[("put", LOCK)] = lambda: None  # A's first try, to create it, fails as the lock is there
+    s3.before[("get", LOCK)] = lambda: s3.before.update(
+        {("put", LOCK): lambda: town_data.lock(town_data.Store(CONFIG, client=s3, bucket="town-data"), "daily", "B",
+                                               at=later)})
+    with pytest.raises(town_data.Locked, match="held by run B"):
+        town_data.lock(store, "daily", "A", at=later)
+    assert town_data.held_by(store, "daily")["run"] == "B"
+
+
+def test_a_lock_let_go_while_it_was_read_is_taken(store, s3):
+    town_data.lock(store, "daily", "other", at=AT)
+    s3.before[("get", LOCK)] = lambda: s3.objects.pop(LOCK)
+    town_data.lock(store, "daily", "mine", at=AT)
+    assert town_data.held_by(store, "daily")["run"] == "mine"
+
+
+def test_a_lock_saved_though_its_answer_was_lost_is_the_run_s(store, s3):
+    real = s3.put_object
+
+    def saved_then_retried(**kwargs):
+        real(**kwargs)
+        raise error("PreconditionFailed")  # botocore's retry of a write that was saved
+    s3.put_object = saved_then_retried
+    with pytest.raises(town_data.Locked, match="changed each time"):
+        town_data.lock(store, "daily", "mine", at=AT)  # every write "fails": never said to be held
+    s3.put_object = real
+    town_data.lock(store, "daily", "mine", at=AT)
+    assert town_data.held_by(store, "daily")["run"] == "mine"
+
+
+def test_a_run_lets_go_only_of_its_own_lock(store, s3):
+    town_data.lock(store, "daily", "A", hours=1, at=AT)
+    # B takes it over between A's read and its delete: B's is kept.
+    s3.before[("delete", LOCK)] = lambda: town_data.lock(store, "daily", "B", at=AT + timedelta(hours=2))
+    town_data.unlock(store, "daily", "A")
+    assert town_data.held_by(store, "daily")["run"] == "B"
+
+
+# ---- Push ---------------------------------------------------------------------------------------------
+
+def test_a_push_uploads_what_changed_run_json_last_then_the_manifest_then_deletes(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS, **SETUP, **PRIVATE})
+    result = saved(store, s3, data)
+    assert result["uploaded"] == 4 and result["deleted"] == 0
+    data_puts = [k for k in s3.puts if "/data/" in k]
+    assert data_puts[-1] == "nashua-nh/data/run.json"
+    assert s3.puts.index("nashua-nh/manifests/daily.json") > s3.puts.index("nashua-nh/data/run.json")
+    for name in [*SETUP, *PRIVATE, *RECORDINGS]:
+        assert f"nashua-nh/data/{name}" not in s3.objects
+    assert json.loads(s3.objects["nashua-nh/manifests/daily.json"])["town"] == "nashua-nh"
+    # A second push uploads only what changed, and deletes what's gone once the manifest no longer lists it.
+    s3.puts.clear()
+    (data / "summaries/en/a.json").write_text('{"a": 2}')
+    (data / "summaries/es/a.json").unlink()
+    s3.before[("delete", "nashua-nh/data/summaries/es/a.json")] = lambda: (
+        assert_listed(s3, "summaries/es/a.json", False))
+    result = town_data.push(store, data, "daily", "d", at=AT)
+    assert [k for k in s3.puts if "/data/" in k] == ["nashua-nh/data/summaries/en/a.json"]
+    assert result["deleted"] == 1 and "nashua-nh/data/summaries/es/a.json" not in s3.objects
+
+
+def assert_listed(s3, name, listed):
+    assert (name in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]) == listed
+
+
+def test_only_the_run_holding_the_lock_saves(store, tmp_path):
+    data = folder(tmp_path, DAILY)
+    town_data.pull(store, data, "daily", store_only=False)
+    with pytest.raises(town_data.TownDataError, match="doesn't hold"):
+        town_data.push(store, data, "daily", "run-1", at=AT)
+    town_data.lock(store, "daily", "run-1", at=AT)
+    with pytest.raises(town_data.TownDataError, match="doesn't hold"):
+        town_data.push(store, data, "daily", "run-2", at=AT)
+
+
+def test_a_folder_not_pulled_whole_is_never_saved_over_the_store(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", {**DAILY, **RECORDINGS}))
+    saved(store, s3, tmp_path / "a", "recordings", "r")
+    # Pulled without a lock-holding run's pull: no mark.
+    partial = folder(tmp_path / "partial", {"run.json": "{}"})
+    town_data.lock(store, "daily", "d2", at=AT + timedelta(hours=8))
+    with pytest.raises(town_data.TownDataError, match="wasn't pulled whole"):
+        town_data.push(store, partial, "daily", "d2", at=AT)
+    # A pull that failed partway leaves none.
+    s3.broken.add(("get", "nashua-nh/data/summaries/en/a.json"))
+    with pytest.raises(town_data.TownDataError, match="couldn't read"):
+        town_data.pull(store, partial, "daily", store_only=True)
+    with pytest.raises(town_data.TownDataError, match="wasn't pulled whole"):
+        town_data.push(store, partial, "daily", "d2", at=AT)
+    assert "nashua-nh/data/summaries/es/a.json" in s3.objects
+    # The recordings writer's folder without its transcripts is refused the same way.
+    lone = folder(tmp_path / "lone", {"meetings/recordings_status.json": "{}"})
+    town_data.lock(store, "recordings", "r2", at=AT + timedelta(hours=8))
+    with pytest.raises(town_data.TownDataError, match="wasn't pulled whole"):
+        town_data.push(store, lone, "recordings", "r2", at=AT)
+    assert "nashua-nh/data/meetings/recordings.json" in s3.objects
+
+
+def test_a_folder_pulled_before_another_run_saved_is_never_saved_over_it(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    stale = tmp_path / "stale"
+    town_data.pull(store, stale, "daily", store_only=True)
+    folder(tmp_path / "a", {"run.json": '{"run": 2}'})
+    town_data.push(store, tmp_path / "a", "daily", "d", at=AT)
+    town_data.unlock(store, "daily", "d")
+    town_data.lock(store, "daily", "late", at=AT)
+    with pytest.raises(town_data.TownDataError, match="changed since the folder was pulled"):
+        town_data.push(store, stale, "daily", "late", at=AT)
+
+
+def test_a_folder_without_the_writer_s_files_is_never_saved_over_the_store(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    empty = tmp_path / "empty"
+    town_data.pull(store, empty, "daily", store_only=False)
+    with pytest.raises(town_data.TownDataError, match="nothing is saved over them"):
+        town_data.push(store, empty, "daily", "d", at=AT)
+
+
+def test_files_that_couldn_t_be_uploaded_stay_as_the_manifest_had_them(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    folder(data, {"summaries/en/a.json": '{"a": 2}', "summaries/en/b.json": '{"b": 1}', "run.json": '{"run": 2}'})
+    (data / "summaries/es/a.json").unlink()
+    s3.broken.add(("put", "nashua-nh/data/summaries/en/a.json"))
+    with pytest.raises(town_data.TownDataError, match="2 of nashua-nh's files weren't saved"):
+        town_data.push(store, data, "daily", "d", at=AT)
+    files = json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    assert files["summaries/en/a.json"]["sha256"] == hashlib.sha256(b'{"a": 1}').hexdigest()
+    assert "summaries/en/b.json" in files and "summaries/es/a.json" in files
+    assert s3.objects["nashua-nh/data/run.json"] == b'{"run": 1}'  # not the sign of a finished run
+    assert "nashua-nh/data/summaries/es/a.json" in s3.objects  # nothing deleted
+    # The next push saves the rest.
+    s3.broken.clear()
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert s3.objects["nashua-nh/data/summaries/en/a.json"] == b'{"a": 2}'
+    assert s3.objects["nashua-nh/data/run.json"] == b'{"run": 2}'
+    assert "nashua-nh/data/summaries/es/a.json" not in s3.objects
+
+
+def test_a_file_the_store_lost_is_saved_again_or_taken_off_the_manifest(store, s3, tmp_path, capsys):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    s3.objects.pop("nashua-nh/data/summaries/en/a.json")
+    # While both are kept, the folder has it: the next push saves it again.
+    result = town_data.pull(store, data, "daily", store_only=False, compare=True)
+    assert result["missing"] == ["summaries/en/a.json"]
+    assert "which the store doesn't have" in capsys.readouterr().out
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert s3.objects["nashua-nh/data/summaries/en/a.json"] == b'{"a": 1}'
+    # Kept only in the store, a pull leaves it out, and the push takes it off the manifest: never stuck.
+    s3.objects.pop("nashua-nh/data/summaries/en/a.json")
+    fresh = tmp_path / "fresh"
+    assert town_data.pull(store, fresh, "daily", store_only=True)["pulled"] == 3
+    town_data.push(store, fresh, "daily", "d", at=AT)
+    assert_listed(s3, "summaries/en/a.json", False)
+    assert town_data.pull(store, tmp_path / "again", "daily", store_only=True)["pulled"] == 3
+
+
+def test_a_file_moved_to_the_other_writer_is_never_lost(store, s3, tmp_path, monkeypatch):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS, "meetings/youtube.json": '{"y": 1}'})
+    saved(store, s3, data)
+    saved(store, s3, data, "recordings", "r")
+    # A newer engine makes it the recordings writer's: the daily run's manifest keeps it until the other lists it.
+    monkeypatch.setattr(town_data, "RECORDINGS_FILES", (*town_data.RECORDINGS_FILES, "meetings/youtube.json"))
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "meetings/youtube.json", True)
+    assert "nashua-nh/data/meetings/youtube.json" in s3.objects
+    fresh = tmp_path / "fresh"
+    town_data.pull(store, fresh, "recordings", store_only=True)
+    assert (fresh / "meetings/youtube.json").read_text() == '{"y": 1}'
+    town_data.push(store, fresh, "recordings", "r", at=AT)
+    town_data.pull(store, data, "daily", store_only=False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "meetings/youtube.json", False)
+    assert "nashua-nh/data/meetings/youtube.json" in s3.objects
+
+
+# ---- Pull ---------------------------------------------------------------------------------------------
+
+def test_a_pull_compares_the_folder_with_the_store_and_leaves_it_as_it_is_while_both_are_kept(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    # git's copy: one file changed, one the store doesn't have, one missing.
+    git = folder(tmp_path / "git", {**DAILY, "meetings/meetings.json": '{"old": 1}', "words.txt": "x"})
+    (git / "summaries/es/a.json").unlink()
+    s3.gets.clear()
+    result = town_data.pull(store, git, "daily", store_only=False, compare=True)
+    assert result["pulled"] == 0 and not [k for k in s3.gets if "/data/" in k]
+    assert result["changed"] == ["meetings/meetings.json"]
+    assert result["only_here"] == ["words.txt"]
+    assert result["only_in_store"] == ["meetings/recordings.json", "meetings/recordings_status.json",
+                                       "summaries/es/a.json"]
+    assert (git / "meetings/meetings.json").read_text() == '{"old": 1}'
+    assert (git / ".town-data/.gitignore").read_text() == "*\n"
+
+
+def test_a_pull_from_the_store_alone_downloads_only_what_the_folder_lacks(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    fresh = tmp_path / "fresh"
+    assert town_data.pull(store, fresh, "daily", store_only=True)["pulled"] == 6
+    assert sorted(town_data.local_files(fresh, "daily")) == sorted(DAILY)
+    assert sorted(town_data.local_files(fresh, "recordings")) == sorted(RECORDINGS)
+    (fresh / "run.json").write_text("changed here")
+    assert town_data.pull(store, fresh, "daily", store_only=True)["pulled"] == 1
+    assert (fresh / "run.json").read_text() == DAILY["run.json"]
+
+
+def test_a_writer_kept_only_in_the_store_never_starts_from_empty(store, s3, tmp_path):
+    with pytest.raises(town_data.TownDataError, match="isn't started from empty"):
+        town_data.pull(store, tmp_path, "daily", store_only=True)
+    assert town_data.pull(store, tmp_path, "daily", store_only=True, first=True)["empty"]
+    # While both are written, an empty store is the first push's to fill.
+    assert town_data.pull(store, tmp_path, "daily", store_only=False)["empty"]
+    # The other writer's data isn't this writer's.
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    with pytest.raises(town_data.TownDataError, match="no daily data"):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+
+
+def test_an_unreadable_store_fails_the_pull(store, s3, tmp_path):
+    def broken(**kwargs):
+        raise error("AccessDenied")
+    s3.get_object = broken
+    with pytest.raises(town_data.TownDataError, match="couldn't read"):
+        town_data.pull(store, tmp_path, "daily", store_only=False)
+
+
+def test_a_manifest_naming_a_path_outside_the_folder_is_left_out(store, s3, tmp_path, capsys):
+    s3.objects["nashua-nh/manifests/daily.json"] = json.dumps({"files": {
+        "../../escaped.txt": {"sha256": "x"}, "run.json": {"sha256": hashlib.sha256(b"{}").hexdigest()}}}).encode()
+    s3.objects["nashua-nh/data/run.json"] = b"{}"
+    town_data.pull(store, tmp_path / "town" / "data", "daily", store_only=True)
+    assert not (tmp_path / "escaped.txt").exists()
+    assert (tmp_path / "town" / "data" / "run.json").read_text() == "{}"
+    assert "lists '../../escaped.txt', which isn't a file the store keeps" in capsys.readouterr().out
+
+
+def test_a_manifest_another_town_wrote_is_refused(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    salem = town_data.Store({**CONFIG, "slug": "salem", "town": {"state_abbr": "MA"}}, client=s3, bucket="town-data")
+    with pytest.raises(town_data.TownDataError, match="two towns have the same storage prefix"):
+        town_data.pull(salem, tmp_path / "salem", "daily", store_only=True)
+    s3.objects["nashua-nh/manifests/daily.json"] = b"not json"
+    with pytest.raises(town_data.TownDataError, match="manifest can't be read"):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+
+
+# ---- Snapshots ----------------------------------------------------------------------------------------
+
+def test_a_snapshot_is_made_weekly_and_never_written_over(store, s3, tmp_path):
+    data = folder(tmp_path, {**DAILY, **RECORDINGS, **SETUP, **PRIVATE})
+    s3.objects["nashua-nh/snapshots/notes.tar.gz"] = b"not ours"
+    assert saved(store, s3, data)["snapshot"] == "nashua-nh/snapshots/2026-12-09.tar.gz"
+    with tarfile.open(fileobj=io.BytesIO(s3.objects["nashua-nh/snapshots/2026-12-09.tar.gz"])) as tar:
+        assert sorted(tar.getnames()) == sorted(f"data/{n}" for n in {**DAILY, **RECORDINGS})
+    town_data.lock(store, "daily", "d", at=AT + timedelta(days=6))
+    assert town_data.push(store, data, "daily", "d", at=AT + timedelta(days=6))["snapshot"] is None
+    town_data.lock(store, "daily", "d", at=AT + timedelta(days=7))
+    assert town_data.push(store, data, "daily", "d", at=AT + timedelta(days=7))["snapshot"] == \
+        "nashua-nh/snapshots/2026-12-16.tar.gz"
+    # One made by another run the same day is left as it is.
+    s3.objects["nashua-nh/snapshots/2026-12-23.tar.gz"] = b"other"
+    s3.objects.pop("nashua-nh/snapshots/2026-12-16.tar.gz")
+    s3.objects.pop("nashua-nh/snapshots/2026-12-09.tar.gz")
+    assert town_data.snapshot(store, data, AT + timedelta(days=14)) is None
+    assert s3.objects["nashua-nh/snapshots/2026-12-23.tar.gz"] == b"other"
+    # The recordings writer makes none.
+    assert "snapshot" not in saved(store, s3, data, "recordings", "r")
+
+
+# ---- The command line ---------------------------------------------------------------------------------
+
+def test_the_command_line_does_nothing_for_a_town_without_the_store(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    monkeypatch.setattr(town_data, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(tmp_path), "--run", "1"])
+    assert town_data.main() == 0
+    assert "keeps its data in its folder alone" in capsys.readouterr().out
+    monkeypatch.setattr(town_data, "load_config", lambda town: {**CONFIG, "town_data": {"mode": "store"}})
+    assert town_data.main() == 1
+    assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().out
+
+
+def test_the_command_line_compares_and_reports(monkeypatch, tmp_path, s3, capsys):
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    monkeypatch.setattr(town_data, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    store = town_data.Store(CONFIG, client=s3, bucket="town-data")
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    git = folder(tmp_path / "git", {**DAILY, "run.json": '{"run": 0}'})
+    report = tmp_path / "compare" / "nashua.json"
+    monkeypatch.setattr("sys.argv", ["town_data", "pull", "--data", str(git), "--compare", str(report)])
+    assert town_data.main() == 0
+    assert json.loads(report.read_text())["changed"] == ["run.json"]
+    assert "1 files differ between the folder and the store" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(git), "--run", "other"])
+    assert town_data.main() == 1
+    monkeypatch.setattr("sys.argv", ["town_data", "lock", "--run", "other", "--hours", "5.5"])
+    assert town_data.main() == 1  # run d holds it
+    town_data.unlock(store, "daily", "d")
+    assert town_data.main() == 0
+    held = town_data.held_by(store, "daily")
+    assert datetime.fromisoformat(held["until"]) - datetime.fromisoformat(held["taken_at"]) == timedelta(hours=5.5)
+
+
+# ---- A run whose lock ran out, and a versioned bucket -------------------------------------------------------
+
+def test_a_run_saves_nothing_on_a_lock_about_to_run_out(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    town_data.lock(store, "daily", "d", hours=1, at=AT)
+    town_data.pull(store, data, "daily", store_only=False)
+    with pytest.raises(town_data.TownDataError, match="runs out at"):
+        town_data.push(store, data, "daily", "d", at=AT + timedelta(minutes=50))
+    town_data.lock(store, "daily", "d", hours=1, at=AT + timedelta(minutes=50))  # renewed
+    town_data.push(store, data, "daily", "d", at=AT + timedelta(minutes=50))
+
+
+def test_a_run_whose_lock_was_taken_over_never_writes_over_the_next_run_s_manifest(store, s3, tmp_path):
+    s3.versioned = True
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    town_data.unlock(store, "daily", "d")
+    slow = folder(tmp_path / "slow", DAILY)
+    town_data.lock(store, "daily", "A", hours=1, at=AT)
+    town_data.pull(store, slow, "daily", store_only=True)
+    folder(slow, {"summaries/en/a.json": '{"from": "A"}'})
+    # A's lock runs out while it uploads; B takes over, pulls and saves before A writes its manifest.
+    later = AT + timedelta(hours=2)
+
+    def b_runs():
+        b = tmp_path / "b"
+        town_data.lock(store, "daily", "B", at=later)
+        town_data.pull(store, b, "daily", store_only=True)
+        folder(b, {"summaries/en/b.json": '{"from": "B"}'})
+        town_data.push(store, b, "daily", "B", at=later)
+    s3.before[("put", "nashua-nh/data/summaries/en/a.json")] = b_runs
+    real_holds = town_data.holds
+    town_data.holds = lambda *args, **kwargs: None  # A doesn't look again before its manifest
+    try:
+        with pytest.raises(town_data.TownDataError, match="saved by another run"):
+            town_data.push(store, slow, "daily", "A", at=AT)
+    finally:
+        town_data.holds = real_holds
+    manifest = json.loads(s3.objects["nashua-nh/manifests/daily.json"])
+    assert manifest["run"] == "B" and "summaries/en/b.json" in manifest["files"]
+    # A's late upload is the bucket's newest copy, but a pull gets the version B's manifest names.
+    assert s3.objects["nashua-nh/data/summaries/en/a.json"] == b'{"from": "A"}'
+    fresh = tmp_path / "fresh"
+    town_data.pull(store, fresh, "daily", store_only=True)
+    assert (fresh / "summaries/en/a.json").read_text() == DAILY["summaries/en/a.json"]
+    assert (fresh / "summaries/en/b.json").read_text() == '{"from": "B"}'
+    # The next run saves the manifest's file again, so the current object is it and no pull needs the old version.
+    town_data.unlock(store, "daily", "B")
+    saved(store, s3, fresh, run="C", store_only=True)
+    assert s3.objects["nashua-nh/data/summaries/en/a.json"].decode() == DAILY["summaries/en/a.json"]
+
+
+def test_a_download_that_isn_t_its_manifest_s_file_is_refused_or_warned_of(store, s3, tmp_path, capsys):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    s3.objects["nashua-nh/data/run.json"] = b'{"from": "a run stopped before its manifest"}'
+    # Without versions, the store's newest copy, with a warning.
+    town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert "differs from its manifest" in capsys.readouterr().out
+    # With them, the manifest's version must be its file.
+    manifest = json.loads(s3.objects["nashua-nh/manifests/daily.json"])
+    manifest["files"]["run.json"]["version"] = "v-bad"
+    s3.objects["nashua-nh/manifests/daily.json"] = json.dumps(manifest).encode()
+    s3.versions["nashua-nh/data/run.json"] = {"v-bad": b"other"}
+    with pytest.raises(town_data.TownDataError, match="isn't the file its manifest lists"):
+        town_data.pull(store, tmp_path / "c", "daily", store_only=True)
+
+
+def test_a_file_a_run_deleted_isn_t_saved_back_from_an_old_copy_of_the_folder(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS})
+    saved(store, s3, data)
+    (data / "summaries/es/a.json").unlink()
+    town_data.push(store, data, "daily", "d", at=AT)
+    # git's old copy of the folder still has it: a pull from the store alone takes it away.
+    old = folder(tmp_path / "old", {**DAILY, **RECORDINGS})
+    result = town_data.pull(store, old, "daily", store_only=True)
+    assert not (old / "summaries/es/a.json").exists() and result["removed"] == 1
+    # The recordings writer has no manifest yet: its files in the folder are kept, for its first run.
+    assert (old / "meetings/recordings.json").exists()
+    town_data.push(store, old, "daily", "d", at=AT)
+    assert "nashua-nh/data/summaries/es/a.json" not in s3.objects
+
+
+def test_the_store_s_keys_are_given_together_or_not_at_all(monkeypatch):
+    monkeypatch.setenv("TOWN_DATA_ACCESS_KEY_ID", "id")
+    monkeypatch.delenv("TOWN_DATA_SECRET_ACCESS_KEY", raising=False)
+    with pytest.raises(town_data.TownDataError, match="set together, or neither"):
+        town_data.make_client()
+
+
+@pytest.mark.parametrize("hours", ["0", "0.2", "1e9", "inf", "nan"])
+def test_a_lock_lasts_longer_than_the_margin_a_push_needs(monkeypatch, hours):
+    monkeypatch.setattr(town_data, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr("sys.argv", ["town_data", "lock", "--run", "r", "--hours", hours])
+    with pytest.raises(SystemExit):
+        town_data.main()
+
+
+def test_a_version_that_expired_is_pulled_from_the_current_object_only_if_it_s_the_same_file(store, s3, tmp_path):
+    s3.versioned = True
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    s3.versions["nashua-nh/data/summaries/en/a.json"].clear()  # Old versions expire.
+    town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert (tmp_path / "b/summaries/en/a.json").read_text() == DAILY["summaries/en/a.json"]
+    s3.objects["nashua-nh/data/summaries/en/a.json"] = b"another file"
+    with pytest.raises(town_data.TownDataError, match="the version its manifest names is gone"):
+        town_data.pull(store, tmp_path / "c", "daily", store_only=True)
+
+
+def test_a_file_whose_current_object_was_deleted_is_pulled_by_its_version(store, s3, tmp_path, capsys):
+    s3.versioned = True
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    del s3.objects["nashua-nh/data/summaries/en/a.json"]  # A delete marker: the versions stay.
+    result = town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert (tmp_path / "b/summaries/en/a.json").read_text() == DAILY["summaries/en/a.json"]
+    assert result["pulled"] == len(DAILY) and "doesn't have" in capsys.readouterr().out
+    # Without a version to get, it's warned of and left out.
+    s3.versions["nashua-nh/data/summaries/en/a.json"].clear()
+    result = town_data.pull(store, tmp_path / "c", "daily", store_only=True)
+    assert result["pulled"] == len(DAILY) - 1 and not (tmp_path / "c/summaries/en/a.json").exists()
+
+
+def test_a_manifest_saved_though_its_answer_was_lost_is_the_run_s(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    folder(data, {"summaries/en/a.json": '{"a": 2}'})
+    real_put, key = s3.put_object, "nashua-nh/manifests/daily.json"
+
+    def put_then_lose_the_answer(**kwargs):
+        real_put(**kwargs)
+        if kwargs["Key"] == key:
+            s3.put_object = real_put
+            raise error("PreconditionFailed")  # The SDK's retry of a write whose answer was lost.
+        return {"ETag": s3.etag(kwargs["Key"])}
+    s3.put_object = put_then_lose_the_answer
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert town_data.read_mark(data)["manifests"]["daily"] == s3.etag(key)
+    town_data.push(store, data, "daily", "d", at=AT)  # The mark is the manifest's: the next push saves.
+
+
+def test_a_file_whose_object_isn_t_known_to_be_the_manifest_s_is_saved_once_more(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    key = "nashua-nh/manifests/daily.json"
+    manifest = json.loads(s3.objects[key])
+    del manifest["files"]["summaries/en/a.json"]["etag"]  # Saved before entries had one.
+    s3.objects[key] = json.dumps(manifest).encode()
+    town_data.pull(store, data, "daily", store_only=False)
+    assert town_data.push(store, data, "daily", "d", at=AT)["uploaded"] == 1
+    # A store whose listing has no ETags, or quotes them otherwise, isn't saved to again.
+    town_data.pull(store, data, "daily", store_only=False)
+    real = s3.list_objects_v2
+    s3.list_objects_v2 = lambda **kw: {**real(**kw), "Contents": [
+        {"Key": o["Key"], **({"ETag": o["ETag"].strip('"')} if i % 2 else {})}
+        for i, o in enumerate(real(**kw)["Contents"])]}
+    assert town_data.push(store, data, "daily", "d", at=AT)["uploaded"] == 0
+
+
+def test_a_push_checks_its_lock_again_by_the_clock(store, s3, tmp_path, monkeypatch):
+    data = folder(tmp_path / "a", DAILY)
+    town_data.lock(store, "daily", "d", hours=1)
+    town_data.pull(store, data, "daily", store_only=False)
+    real_put = s3.put_object
+
+    def slow(**kwargs):
+        monkeypatch.setattr(town_data, "now", lambda: AT + timedelta(minutes=50))
+        return real_put(**kwargs)
+    s3.put_object = slow  # The uploads take 50 minutes.
+    with pytest.raises(town_data.TownDataError, match="runs out at"):
+        town_data.push(store, data, "daily", "d")
+    assert "nashua-nh/manifests/daily.json" not in s3.objects
+
+
+def test_a_link_in_the_folder_is_replaced_by_the_store_s_file(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    b = tmp_path / "b"
+    (b / "summaries/en").mkdir(parents=True)
+    (tmp_path / "elsewhere").write_text("kept")
+    (b / "summaries/en/a.json").symlink_to(tmp_path / "elsewhere")
+    town_data.pull(store, b, "daily", store_only=True)
+    assert not (b / "summaries/en/a.json").is_symlink() and (tmp_path / "elsewhere").read_text() == "kept"
+
+
+def test_a_download_is_never_written_through_a_link(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    b = tmp_path / "b"
+    (b / "summaries/en").mkdir(parents=True)
+    (b / "summaries/en/a.json.partial").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(town_data.TownDataError, match="through a link"):
+        town_data.pull(store, b, "daily", store_only=True)
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def test_a_snapshot_that_fails_is_warned_of_and_the_data_kept(store, s3, tmp_path, monkeypatch, capsys):
+    def broken(*args):
+        raise OSError("disk")
+    monkeypatch.setattr(town_data, "snapshot", broken)
+    assert saved(store, s3, folder(tmp_path / "a", DAILY))["snapshot"] is None
+    assert "no snapshot" in capsys.readouterr().out and "nashua-nh/manifests/daily.json" in s3.objects
