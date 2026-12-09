@@ -285,6 +285,17 @@ A town with a `[storage]` table keeps agenda and minutes PDFs in a bucket (see [
 
 To see what a town's sources answer without keeping anything, run `python -m pipeline.update --town <town> --dry-run`. It runs only the steps that fetch from a source (no summaries, document uploads, 311 scorecard, or officials check), and only the figure sources that are due unless given `--force`, on a copy of the town's `config/` and `data/` in a temporary folder, with no keys that write; it fails if any step did; what it would save to the document bucket stays in the copy. `--keep-copy <folder>` makes the copy there and keeps it, to compare with the town's own data. Set `PUBLICK_REQUEST_LOG=<file>` on any run to log every HTTP request its steps make, one JSON line each: the town, step, host and path (never the query), status or error, size, and whether it was a browser check (`pipeline/request_log.py`).
 
+A network that runs many towns at once can limit how many of them read one vendor at a time, across machines, with
+`PUBLICK_VENDOR_GATE=<command>` (`pipeline/http.py`, `VendorGate`). Before a town step's first request to a vendor
+through the engine's HTTP client (`vendor_client()`), it runs `<command> acquire <vendor> <holder>` and waits for it:
+exit 0 is a turn; anything else, or no answer within 20 minutes, means the vendor is busy, and that request and the
+step's later ones to it fail as `vendor_busy` without waiting again. The step's process lets its turns go with
+`<command> release <vendor> <holder>` when it ends. The holder is unique to the process across machines, and the
+command lets go of one that never released (a step stopped at its timeout) when its lease runs out. A vendor is the
+one the client's politeness knows a request by: the reader's service (`"socrata"`), else the host, as a slug, so a
+town's own server never waits for other towns'. Only a town's steps take turns, never in a dry run. With no command
+set, as when a town runs on its own, nothing waits.
+
 The engine's own tests run from this repository, offline, against saved Gloucester data in `tests/fixtures/`, with whole sites for Manchester, Malden and Wallingford built from their meeting systems' saved pages (`tests/test_sample_towns.py`):
 
 ```sh

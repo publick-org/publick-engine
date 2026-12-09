@@ -6,14 +6,19 @@ project, waits between calls, and backs off on errors instead of hammering.
 
 from __future__ import annotations
 
+import atexit
 import fcntl
 import html
 import json
 import os
 import re
+import shlex
+import socket
 import ssl
+import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -23,6 +28,8 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.ssl_ import create_urllib3_context
+
+from pipeline.request_log import STEP_ENV
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
 # A page that checks the visitor's browser before showing the site (Cloudflare's, Imperva's). Publick never
@@ -388,6 +395,81 @@ class Lane:
     cooldown: float
 
 
+# A command that limits how many runs read one vendor at once, across machines (a network running many towns side by
+# side sets it; a town run on its own has none, and nothing here waits). Called as `<command> acquire <vendor>
+# <holder>` before a step's first request to a vendor, it exits 0 once the vendor has room for one more, or non-zero
+# if it gave up waiting; `<command> release <vendor> <holder>` when the step's process ends. The vendor is the one
+# the step's politeness knows a request by (PoliteClient.vendor_of(): the reader's service, such as "census" or
+# "socrata", else the host), so a town's own server is never held up by other towns'. The holder is unique to the
+# process, across machines. The command keeps its own record of who holds what, and lets go of a holder that never
+# released (a process killed at its step's timeout) once its lease, longer than any step's, runs out. Only a town's
+# steps (request_log.STEP_ENV) take turns: a network's own process, which runs every town's steps, takes none.
+VENDOR_GATE_ENV = "PUBLICK_VENDOR_GATE"
+# The longest an acquire may take, its wait included, before the vendor is taken as busy.
+VENDOR_GATE_TIMEOUT = 20 * 60
+# A request not sent because its vendor had no room within the gate's wait: the source's error, as a fetch's.
+VENDOR_BUSY_KIND = "vendor_busy"
+
+
+class VendorGate:
+    """The process's turns at each vendor (VENDOR_GATE_ENV), each taken before its first request to the vendor and
+    held until the process ends, so a step holds the vendors it reads while it runs, and no longer. A vendor that
+    had no room is busy for the rest of the process: its later requests fail at once, without waiting again."""
+
+    def __init__(self, command: list[str], runner=subprocess.run, timeout: float = VENDOR_GATE_TIMEOUT):
+        self.command = command
+        self.runner = runner
+        self.timeout = timeout
+        self.holder = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:12]}"
+        self.held: set[str] = set()
+        self.busy: dict[str, str] = {}
+        atexit.register(self.release_all)
+
+    def enter(self, vendor: str) -> None:
+        key = gate_slug(vendor)
+        if key in self.held:
+            return
+        if key not in self.busy:
+            try:
+                done = self.runner([*self.command, "acquire", key, self.holder], timeout=self.timeout)
+                if done.returncode == 0:
+                    self.held.add(key)
+                    return
+                self.busy[key] = "no turn free at this vendor within the wait"
+            except subprocess.TimeoutExpired:
+                self.busy[key] = f"the vendor gate didn't answer within {self.timeout:.0f}s"
+            except OSError as e:
+                self.busy[key] = f"the vendor gate couldn't be run ({e.strerror or e})"
+        raise FetchError(f"{key}: {self.busy[key]}", None, VENDOR_BUSY_KIND)
+
+    def release_all(self) -> None:
+        for key in sorted(self.held):
+            try:
+                self.runner([*self.command, "release", key, self.holder], timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                pass  # The gate lets go of the holder when its lease runs out.
+        self.held.clear()
+
+
+def gate_slug(name: str) -> str:
+    """A vendor's or host's name as the gate knows it: lower case, runs of anything but letters, digits and dots made
+    one hyphen."""
+    return re.sub(r"[^a-z0-9.]+", "-", name.lower()).strip("-")
+
+
+_GATE: list = []
+
+
+def vendor_gate() -> VendorGate | None:
+    """The process's gate, made once from the environment: None outside a town's step, in a dry run, or when the
+    environment names none."""
+    if not _GATE:
+        command = os.environ.get(VENDOR_GATE_ENV, "").strip()
+        _GATE.append(VendorGate(shlex.split(command)) if command and os.environ.get(STEP_ENV) and not dry_run()
+                     else None)
+    return _GATE[0]
+
+
 class PoliteClient:
     def __init__(self, user_agent: str, delay: float = 3.0, retries: int = 3, timeout: float = 30.0,
                  limiter: HostLimiter | None = None, lanes: tuple[Lane, ...] = (), vendor: str | None = None):
@@ -508,6 +590,10 @@ class PoliteClient:
             note_browser_check(where, held=True, kind=kind)
             raise refusal(kind, f"{where}: {REFUSED_AS[kind]} since {str(hold.get('since', ''))[:10]}; "
                                 f"not asked again before {str(hold['until'])[:10]}", None)
+        if gate := vendor_gate():
+            # The vendor's turn, taken once a process, before its first request to the vendor (_request notes a
+            # busy vendor as the request's error).
+            gate.enter(self.vendor_of(url))
         for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
