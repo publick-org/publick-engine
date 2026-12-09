@@ -36,7 +36,15 @@ plain-language summary written by a language model. Lead with the record: quote 
 document, and say when something comes from a summary. A meeting marked removed_from_town_listing \
 is one the town took off its own listing: say so rather than that it will take place. Towns are named \
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
-with state=ma. Dates are YYYY-MM-DD."""
+with state=ma. Dates are YYYY-MM-DD.
+
+These tools hold the official record only: what the town posted, with Publick's summaries of it, \
+and nothing from other sources. A meeting's minutes are often posted weeks after it, so the record \
+can be silent on what happened at a recent meeting. It also says little about why something \
+matters, its history, or who supports or opposes it. When a question asks for any of that, or the \
+record doesn't answer it, search the web for local news coverage too, if a web search tool is \
+available. Keep the two apart in the answer: what the record shows, with its links, and what news \
+reports say, with theirs. If they disagree, say so: the record is what the town made official."""
 
 
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
