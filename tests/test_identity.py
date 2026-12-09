@@ -630,3 +630,273 @@ def test_a_board_named_another_way_that_could_be_either_of_two_meetings_is_left_
     evening = record("c2", body="Financial Forecasting Committee", source="agendacenter", time="18:30", agendas=AGENDA_DOC,
                      seen="2026-10-02T07:00:00")
     assert len(meetings_of(scheduled, morning, evening)) == 3
+
+
+# ---- Meetings a person has found to be one ([[meetings.joins]]) -----------------
+
+# Malden, 2026-10-27: the calendar's "Finance Committee" is the City Council Finance Committee, whose agenda the
+# Agenda Center posts under its full name. Each source's listing is a meeting of its own until a person joins them.
+FINANCE = record("6436", body="Finance Committee", date="2026-10-27", time="18:00")
+COUNCIL_FINANCE = record("agendacenter-4497", body="City Council Finance Committee", date="2026-10-27",
+                         source="agendacenter", title="City Council Finance Committee Agenda", seen="2026-10-02T07:00:00")
+JOIN = [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-city-council-finance-committee"}]
+
+
+def test_a_join_makes_two_kept_meetings_one_and_the_joined_address_leads_to_it():
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    assert grouping(ledger) == {"2026-10-27-finance-committee": ["6436"],
+                                "2026-10-27-city-council-finance-committee": ["agendacenter-4497"]}
+    assert identity.join(ledger, JOIN) == []
+    assert grouping(ledger) == {"2026-10-27-finance-committee": ["6436", "agendacenter-4497"]}
+    kept = ledger["meetings"]["2026-10-27-finance-committee"]
+    assert kept["addresses"] == ["2026-10-27-city-council-finance-committee"]
+    assert kept["board"] == "finance committee" and kept["also_boards"] == ["city council finance committee"]
+    # Kept so from run to run, and joined only once.
+    again = identity.assign(store, json.loads(json.dumps(ledger)))
+    assert again == ledger
+    assert identity.join(again, JOIN) == [] and again == ledger
+    # The build shows one meeting, at the kept address.
+    meetings = identity.meetings(store, ledger)
+    assert [(m["id"], m["addresses"]) for m in meetings] == [
+        ("2026-10-27-finance-committee", ["2026-10-27-city-council-finance-committee"])]
+
+
+def test_a_listing_found_later_under_the_joined_board_goes_to_the_meeting():
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.join(ledger, JOIN)
+    revised = record("agendacenter-4510", body="City Council Finance Committee", date="2026-10-27",
+                     source="agendacenter", title="City Council Finance Committee Amended Agenda",
+                     seen="2026-10-05T07:00:00")
+    store.update(store_of(revised))
+    ledger = identity.assign(store, ledger)
+    assert grouping(ledger) == {"2026-10-27-finance-committee": ["6436", "agendacenter-4497", "agendacenter-4510"]}
+
+
+def test_a_join_naming_an_address_no_meeting_has_or_another_day_is_reported_and_changes_nothing():
+    _, ledger = arrive([FINANCE, COUNCIL_FINANCE, record("7001", body="Finance Committee", date="2026-10-28")])
+    before = json.loads(json.dumps(ledger))
+    problems = identity.join(ledger, [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-nothing"},
+                                      {"meeting": "2026-10-28-finance-committee",
+                                       "join": "2026-10-27-city-council-finance-committee"},
+                                      {"meeting": "2026-10-27-finance-committee"},
+                                      {"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-finance-committee"}])
+    assert problems == [
+        "[[meetings.joins]] 2026-10-27-nothing into 2026-10-27-finance-committee: no meeting has the address "
+        "2026-10-27-nothing, so it isn't joined.",
+        "[[meetings.joins]] 2026-10-27-city-council-finance-committee into 2026-10-28-finance-committee: they're on "
+        "different days (2026-10-28, 2026-10-27), so it isn't joined.",
+        "[[meetings.joins]] None into 2026-10-27-finance-committee: give two addresses, `meeting` and `join`, so it "
+        "isn't joined.",
+        "[[meetings.joins]] 2026-10-27-finance-committee into 2026-10-27-finance-committee: give two addresses, "
+        "`meeting` and `join`, so it isn't joined."]
+    assert ledger == before
+    # Only finding them changes nothing either.
+    assert identity.join(ledger, JOIN, apply=False) == [] and ledger == before
+
+
+def test_a_joined_meeting_put_off_to_another_day_moves_as_one():
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.join(ledger, JOIN)
+    for i in ("6436", "agendacenter-4497"):
+        store[i] = {**store[i], "date": "2026-10-29"}
+    ledger = identity.assign(store, ledger)
+    assert [sorted(e["listings"]) for e in ledger["meetings"].values() if e["listings"]] == [["6436", "agendacenter-4497"]]
+    assert len(identity.meetings(store, ledger)) == 1
+
+
+@pytest.mark.parametrize("first, second", [("6436", "agendacenter-4497"), ("agendacenter-4497", "6436")])
+def test_a_joined_meeting_its_sources_move_on_different_runs_is_joined_again(first, second):
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.join(ledger, JOIN)
+    # One source moves it first: its listing leaves the meeting, as any listing that moves.
+    store[first] = {**store[first], "date": "2026-10-29"}
+    ledger = identity.assign(store, ledger)
+    assert identity.join(ledger, JOIN) == [] and len(grouping(ledger)) == 2
+    assert not any(m["joined"] for m in identity.meetings(store, ledger))
+    # The other follows on a later run: one meeting again, at its address, whether or not the entry is kept.
+    store[second] = {**store[second], "date": "2026-10-29"}
+    for joins in (JOIN, []):
+        again = identity.assign(store, json.loads(json.dumps(ledger)))
+        assert identity.join(again, joins) == []
+        assert grouping(again) == {"2026-10-27-finance-committee": sorted(["6436", "agendacenter-4497"])}
+        assert [m["joined"] for m in identity.meetings(store, again)] == [True]
+
+
+def test_a_joined_meeting_the_rules_join_on_its_new_day_keeps_the_listings_a_person_joined():
+    """The calendar moves it first; the Agenda Center's agenda, filed under the City Council, follows, and its
+    agenda's time joins the two halves by rule 1 before the person's join is looked at."""
+    fin = record("6436", body="Finance Committee", date="2026-10-27", time="18:00")
+    council = record("6440", body="City Council", date="2026-10-27", time="19:00")
+    filed = record("agendacenter-4497", body="City Council", date="2026-10-27", source="agendacenter",
+                   title="City Council Finance Committee Agenda", seen="2026-10-02T07:00:00", agendas=[{"sha256": "x"}])
+    times = {"agendacenter-4497": "18:00"}
+    store = store_of(fin, council, filed)
+    ledger = identity.assign(store, {"meetings": {}}, times=times)
+    joins = [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-city-council-2"}]
+    assert identity.join(ledger, joins) == []
+    for moved in ("6436", "agendacenter-4497", None, None):
+        if moved:
+            store[moved]["date"] = "2026-10-29"
+        ledger = identity.assign(store, json.loads(json.dumps(ledger)), times=times)
+        assert identity.join(ledger, joins) == []
+    assert grouping(ledger) == {"2026-10-27-city-council": ["6440"],
+                                "2026-10-29-finance-committee": ["6436", "agendacenter-4497"]}
+    assert [m["joined"] for m in identity.meetings(store, ledger, times=times) if len(m["records"]) > 1] == [True]
+
+
+def test_a_joined_meeting_joined_again_takes_back_only_its_own_listings():
+    """Moved first, the City Council-filed agenda is placed on its new day with another committee's agenda filed
+    under the council; when the calendar follows, only it comes back."""
+    fin = record("6436", body="Finance Committee", date="2026-10-27", time="18:00", seen="2026-10-02T07:00:00")
+    filed = record("agendacenter-4497", body="City Council", date="2026-10-27", source="agendacenter",
+                   title="City Council Finance Committee Agenda", seen="2026-10-03T07:00:00")
+    council = record("6450", body="City Council", date="2026-10-29", time="19:00", seen="2026-10-02T07:00:00")
+    ordinance = record("agendacenter-4600", body="City Council", date="2026-10-29", source="agendacenter",
+                       title="City Council Ordinance Committee Agenda", seen="2026-10-03T07:00:00")
+    store, ledger = arrive([fin, filed, council, ordinance])
+    joins = [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-city-council"}]
+    assert identity.join(ledger, joins) == []
+    for moved in ("agendacenter-4497", "6436"):
+        store[moved]["date"] = "2026-10-29"
+        ledger = identity.assign(store, json.loads(json.dumps(ledger)))
+        identity.join(ledger, joins)
+    groups = grouping(ledger)
+    assert groups["2026-10-27-finance-committee"] == ["6436", "agendacenter-4497"]
+    assert "agendacenter-4600" in next(v for k, v in groups.items() if k != "2026-10-27-finance-committee"
+                                       and "agendacenter-4600" in v)
+
+
+def test_a_joined_meeting_s_other_listings_moved_with_it_are_joined_again_too():
+    """A third source's listing of the meeting, placed with it after the join, moves to the new day with the
+    calendar's before the Agenda Center follows: the meeting is one again, all three listings."""
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.join(ledger, JOIN)
+    video = record("yt-1", body="Finance Committee", date="2026-10-27", time="18:00", source="youtube",
+                   seen="2026-10-05T07:00:00")
+    store.update(store_of(video))
+    for moved in (None, "6436", "yt-1", "agendacenter-4497", None):
+        if moved:
+            store[moved]["date"] = "2026-10-29"
+        ledger = identity.assign(store, json.loads(json.dumps(ledger)))
+        identity.join(ledger, JOIN)
+        ledger = identity.assign(store, ledger)
+    assert grouping(ledger) == {"2026-10-27-finance-committee": ["6436", "agendacenter-4497", "yt-1"]}
+
+
+def test_an_address_may_be_given_as_its_page_in_any_language():
+    for given in ("2026-10-27-finance-committee", "/meetings/2026-10-27-finance-committee/",
+                  "/es/meetings/2026-10-27-finance-committee/", "https://nashua.publick.org/meetings/2026-10-27-finance-committee/",
+                  "nashua.publick.org/meetings/2026-10-27-finance-committee/",
+                  "/meetings/2026-10-27-finance-committee/index.html", "/meetings/2026-10-27-finance-committee/?from=feed"):
+        assert identity.address(given) == "2026-10-27-finance-committee", given
+
+
+def test_a_town_s_meetings_saved_with_a_join_are_kept_as_the_next_run_keeps_them(tmp_path):
+    from pipeline import meeting_store
+    # The kept meeting is the one recorded later: its listings are placed in the order they were recorded.
+    store = store_of(record("6436", body="Finance Committee", date="2026-10-27", time="18:00", seen="2026-10-05T07:00:00"),
+                     {**COUNCIL_FINANCE, "first_seen": "2026-10-01T07:00:00"})
+    config = {"meetings": {"joins": JOIN}}
+    meeting_store.save_store(tmp_path, store, config)
+    first = identity.load(tmp_path)
+    meeting_store.save_store(tmp_path, store, config)
+    assert identity.load(tmp_path) == first
+
+
+def test_a_join_never_makes_the_meeting_another_board_s_that_day():
+    """An Agenda Center files a committee's agenda under its governing board: joined to the committee's meeting,
+    that board isn't one the meeting is kept for, so the board's own agenda that day goes to its own meeting."""
+    council = record("6440", body="City Council", date="2026-10-27", time="19:00")
+    filed = record("agendacenter-4497", body="City Council", date="2026-10-27", source="agendacenter",
+                   title="City Council Finance Committee Agenda", seen="2026-10-02T07:00:00")
+    store, ledger = arrive([FINANCE, council, filed])
+    assert identity.join(ledger, [{"meeting": "/meetings/2026-10-27-finance-committee/",
+                                   "join": "2026-10-27-city-council-2"}]) == []
+    kept = ledger["meetings"]["2026-10-27-finance-committee"]
+    assert sorted(kept["listings"]) == ["6436", "agendacenter-4497"] and "also_boards" not in kept
+    agenda = record("agendacenter-4500", body="City Council", date="2026-10-27", source="agendacenter",
+                    title="City Council Agenda", seen="2026-10-05T07:00:00")
+    store.update(store_of(agenda))
+    ledger = identity.assign(store, ledger)
+    assert grouping(ledger)["2026-10-27-city-council"] == ["6440", "agendacenter-4500"]
+    assert not any(e.get("unplaced") for e in ledger["meetings"].values())
+
+
+def test_joins_written_wrong_are_reported_not_a_crash():
+    _, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    before = json.loads(json.dumps(ledger))
+    assert identity.join(ledger, {"meeting": "a", "join": "b"}) == [
+        "[[meetings.joins]] is a list of tables, each with `meeting` and `join`, so none is joined."]
+    assert identity.join(ledger, ["2026-10-27-finance-committee", {"meeting": 1, "join": "x"}]) == [
+        "[[meetings.joins]] '2026-10-27-finance-committee': each is a table with `meeting` and `join`, so it isn't "
+        "joined.",
+        "[[meetings.joins]] x into 1: give two addresses, `meeting` and `join`, so it isn't joined."]
+    assert ledger == before
+
+
+def test_a_meeting_of_one_board_listed_at_two_times_and_joined_says_so():
+    calendar = record("101", time="18:00")
+    agenda = record("agendacenter-5", time="18:30", source="agendacenter", title="Planning Board Agenda",
+                    seen="2026-10-02T07:00:00")
+    store, ledger = arrive([calendar, agenda])
+    assert len(grouping(ledger)) == 2
+    keep, gone = sorted(ledger["meetings"])
+    assert identity.join(ledger, [{"meeting": keep, "join": gone}]) == []
+    m = next(iter(listings.combined(store, ledger=ledger)[0].values()))
+    assert m["same_as"] == "joined"
+
+
+COUNCIL = record("page-2026-10-27-finance", body="Council Finance", date="2026-10-27", source="page",
+                 title="Council Finance", seen="2026-10-03T07:00:00")
+CHAIN = [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-city-council-finance-committee"},
+         {"meeting": "2026-10-27-city-council-finance-committee", "join": "2026-10-27-council-finance"}]
+
+
+@pytest.mark.parametrize("joins", [CHAIN, CHAIN[::-1]], ids=["in order", "reversed"])
+def test_joins_that_chain_make_one_meeting_in_either_order_and_say_nothing_once_applied(joins):
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE, COUNCIL])
+    assert len(grouping(ledger)) == 3
+    assert identity.join(ledger, joins) == []
+    assert [sorted(e["listings"]) for e in ledger["meetings"].values() if e["listings"]] == [
+        ["6436", "agendacenter-4497", "page-2026-10-27-finance"]]
+    again = identity.assign(store, json.loads(json.dumps(ledger)))
+    assert identity.join(again, joins) == [] and identity.join(again, joins, apply=False) == []
+    assert again == ledger
+
+
+def test_a_joined_meeting_s_page_says_a_person_joined_it():
+    store, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.join(ledger, JOIN)
+    combined, moved = listings.combined(store, ledger=ledger)
+    m = combined["6436"]
+    assert (m["slug"], m["addresses"], m["same_as"]) == (
+        "2026-10-27-finance-committee", ["2026-10-27-city-council-finance-committee"], "joined")
+    assert moved == {"agendacenter-4497": "6436"}
+
+
+def test_the_build_reports_joins_that_dont_apply(tmp_path, monkeypatch):
+    from pipeline import build_site
+    _, ledger = arrive([FINANCE, COUNCIL_FINANCE])
+    identity.save(tmp_path, ledger)
+    monkeypatch.setattr(build_site, "build", lambda town, out, data, missing, share_cards, problems, preview=None: ["/"])
+    monkeypatch.setattr(build_site, "load_config", lambda town: {
+        "meetings": {"joins": JOIN + [{"meeting": "2026-10-27-finance-committee", "join": "2026-10-27-nothing"}]}})
+    report = tmp_path / "report.json"
+    monkeypatch.setattr("sys.argv", ["build_site", "--data", str(tmp_path), "--out", str(tmp_path / "site"),
+                                     "--report", str(report)])
+    build_site.main()
+    assert json.loads(report.read_text()) == {"corrections": [
+        "[[meetings.joins]] 2026-10-27-nothing into 2026-10-27-finance-committee: no meeting has the address "
+        "2026-10-27-nothing, so it isn't joined."]}
+    # The kept identities are only read.
+    assert identity.load(tmp_path) == ledger
+
+
+def test_a_town_s_joins_are_applied_when_its_meetings_are_saved(tmp_path, capsys):
+    from pipeline import meeting_store
+    store = store_of(FINANCE, COUNCIL_FINANCE)
+    meeting_store.save_store(tmp_path, store, {})
+    assert len(identity.load(tmp_path)["meetings"]) == 2
+    meeting_store.save_store(tmp_path, store, {"meetings": {"joins": JOIN + [{"meeting": "x", "join": "y"}]}})
+    assert grouping(identity.load(tmp_path)) == {"2026-10-27-finance-committee": ["6436", "agendacenter-4497"]}
+    assert "::warning::[[meetings.joins]] y into x: no meeting has the address x, y" in capsys.readouterr().out

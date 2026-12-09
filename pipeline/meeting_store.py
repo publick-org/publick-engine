@@ -45,7 +45,8 @@ def save_store(data_dir: Path, store: dict, config: dict) -> None:
     records meetings saves them this way, so a listing is placed once, the day it's first recorded."""
     previous = load_store(data_dir) if identity.load(data_dir) is None else None
     save_json(meetings_dir(data_dir) / "meetings.json", store)
-    identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous)
+    identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous,
+                    config.get("meetings", {}).get("joins", []))
 
 
 def slugify(text: str) -> str:
