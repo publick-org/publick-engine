@@ -287,10 +287,11 @@ def rows(config: dict, data_dir: Path) -> list[tuple[str, str, str]]:
         out.append(("`place.json`", f"The Census Bureau's word for the place (\"{place}\"), for the site's wording",
                     f"[Census TIGERweb](https://tigerweb.geo.census.gov) {PUBLIC_DOMAIN}"))
 
-    bookkeeping = [f"`{p}`" for p in ("meetings/identities.json", "run.json", "checks.json", "words.txt")
+    bookkeeping = [f"`{p}`" for p in ("meetings/identities.json", "run.json", "published.json", "checks.json", "words.txt")
                    if has(p)] + [f"`{p.name}`" for p in sorted(data_dir.glob("summary-*.json"))]
     if bookkeeping:
-        out.append((", ".join(bookkeeping), "Each meeting's identity and page address, the last daily run's record, "
+        out.append((", ".join(bookkeeping), "Each meeting's identity and page address, the last daily run's record "
+                    "(and of the last publish since), "
                     "the checks' results, the summaries' ordinary words (for the translation checks), and the "
                     "summaries' bookkeeping", "Derived"))
     return out
