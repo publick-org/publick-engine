@@ -270,6 +270,17 @@ export function makeStore({ db, tables }) {
       }));
     },
 
+    // Marks an address on a list as one not to email again (it bounced for good, or complained), whatever it was,
+    // and drops its tokens: the signup sends it nothing more, and the digest's sender skips it.
+    suppressSubscriber(list, email) {
+      return db.update({
+        TableName: t.subscribers, Key: { list, email },
+        UpdateExpression: "SET #state = :suppressed REMOVE #token, #unsubscribe, #expires_at",
+        ExpressionAttributeNames: names("state", "token", "unsubscribe", "expires_at"),
+        ExpressionAttributeValues: { ":suppressed": "suppressed" },
+      });
+    },
+
     // A page of a list's confirmed addresses, for the digest's sender: {emails, cursor}, where cursor, if not null,
     // is given back for the next page. A page may hold fewer than `limit`, or none, before the last.
     async confirmedSubscribers(list, { limit = 500, cursor = null } = {}) {

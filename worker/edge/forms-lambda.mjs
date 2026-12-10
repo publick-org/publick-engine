@@ -1,5 +1,7 @@
 // The AWS side of forms.mjs: the forms' Lambda function, a regional one behind its function URL, made from this
-// file and the AWS SDK clients it uses (bundled with it by build.mjs). Its handler is forms-lambda.handler.
+// file and the AWS SDK clients it uses (bundled with it by build.mjs). Its handler is forms-lambda.handler. The same
+// function takes SES's bounce and complaint events from an EventBridge rule (forms-events.mjs): an event from
+// aws.ses, which only a direct invocation can give, as the function URL's requests come as HTTP events.
 //
 // Environment: what forms.mjs reads (ORIGIN_SECRET, SITES_DOMAIN, ALERTS_FROM, ALERTS_HOOK_SECRET,
 // ALERTS_TOKEN_SECRET, DIGEST_FROM, DIGEST_TOKEN_SECRET, optionally SES_CONFIGURATION_SET); the five tables'
@@ -12,6 +14,7 @@
 // dynamodb:GetItem, PutItem, UpdateItem, DeleteItem and Query on the five tables and their indexes; and
 // ses:SendEmail on the sending identities (and the configuration set, if one is named).
 import { makeForms } from "./forms.mjs";
+import { makeEvents } from "./forms-events.mjs";
 import { makeStore, tableNames } from "./forms-store.mjs";
 import { bucketReader } from "./s3.mjs";
 
@@ -35,7 +38,13 @@ async function emailSender(region) {
 }
 
 let forms = null;
+let events = null;
 export async function handler(event) {
+  if (event?.source === "aws.ses" && !event.requestContext) {
+    // Its settings missing: thrown, so EventBridge tries again.
+    events ||= makeEvents({ store: makeStore({ db: await documentClient(), tables: tableNames(process.env) }) });
+    return events(event);
+  }
   if (!forms) {
     const env = process.env;
     try {

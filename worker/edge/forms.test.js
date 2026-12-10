@@ -12,6 +12,7 @@ import { beforeEach, test } from "node:test";
 import { CONFIRMS_PER_DAY, MAX_FOLLOWS, UNCONFIRMED_DAYS } from "../alerts.js";
 import { MAX_FORM_BYTES } from "../digest.js";
 import { digestToken, makeForms, readerToken, recipientRefused, sesInput, sha256 } from "./forms.mjs";
+import { makeEvents, readEvent } from "./forms-events.mjs";
 import { TABLES, epoch, makeStore, tableNames } from "./forms-store.mjs";
 
 // ---- DynamoDB, in memory ------------------------------------------------------
@@ -873,6 +874,79 @@ test("a send reads the manifest as just published, not as kept", async () => {
   assert.notEqual((await followForm({ email: "next@example.org" })).statusCode, 405);
   // ...but a send reads it again.
   assert.equal((await hook()).statusCode, 405);
+});
+
+// ---- SES's bounce and complaint events (forms-events.mjs) ------------------------------------
+
+const tagsOf = (input) => Object.fromEntries((input.EmailTags || []).map((t) => [t.Name, t.Value]));
+
+// An event as EventBridge gives it, for an email with the given SES tags.
+function sesEvent(type, emails, tags, bounceType = "Permanent") {
+  const mail = { messageId: "m1", destination: emails, tags: { "ses:configuration-set": ["publick-sites"],
+    ...Object.fromEntries(Object.entries(tags).map(([k, v]) => [k, [v]])) } };
+  const detail = type === "Bounce"
+    ? { eventType: "Bounce", mail, bounce: { bounceType, bouncedRecipients: emails.map((emailAddress) => ({ emailAddress })) } }
+    : { eventType: "Complaint", mail, complaint: { complainedRecipients: emails.map((emailAddress) => ({ emailAddress })) } };
+  return { source: "aws.ses", "detail-type": type === "Bounce" ? "Email Bounced" : "Email Complaint Received", detail };
+}
+
+test("each email says what it is in its SES tags", async () => {
+  await signUp();
+  await followForm();
+  assert.deepEqual(tagsOf(sent[0]), { kind: "digest-confirm", list: "salem-ma-en" });
+  assert.deepEqual(tagsOf(sent[1]), { kind: "alerts-confirm", town: "salem-ma" });
+  await followAndConfirm("one@example.org", "62");
+  sent = [];
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  await sendAt("2026-11-07T10:00:00Z");
+  assert.ok(sent.length >= 1);
+  for (const input of sent) assert.deepEqual(tagsOf(input), { kind: "alert", town: "salem-ma" });
+  assert.deepEqual(tagsOf(sesInput({ from: "a@b.c", to: "d@e.f", subject: "s", text: "t", html: "h", tags: { list: "salem ma.en!" } })), { list: "salemmaen" });
+});
+
+test("a bounce for good or a complaint stops a reader's alerts, and deletes them", async () => {
+  await followAndConfirm("one@example.org", "62");
+  await followAndConfirm("two@example.org", "62");
+  const events = makeEvents({ store, log: (m) => logged.push(m) });
+  assert.deepEqual(await events(sesEvent("Bounce", ["One@Example.org"], { kind: "alert", town: "salem-ma" }, "Transient")), { done: 0 });
+  assert.equal(follows().filter((f) => f.email === "one@example.org").length, 1);
+  assert.deepEqual(await events(sesEvent("Bounce", ["One@Example.org"], { kind: "alert", town: "salem-ma" })), { done: 1 });
+  assert.deepEqual(follows().map((f) => f.email), ["two@example.org"]);
+  assert.deepEqual(await events(sesEvent("Complaint", ["two@example.org"], { kind: "alerts-confirm", town: "salem-ma" })), { done: 1 });
+  assert.deepEqual(follows(), []);
+  assert.ok(!logged.some((m) => m.toLowerCase().includes("one@") || m.toLowerCase().includes("two@")), logged.join("\n"));
+});
+
+test("a bounce for good or a complaint marks a digest address suppressed on its list, and its signup sends nothing", async () => {
+  await signUp();
+  const events = makeEvents({ store, log: (m) => logged.push(m) });
+  assert.deepEqual(await events(sesEvent("Bounce", ["reader@example.org"], { kind: "digest-confirm", list: "salem-ma-en" })), { done: 1 });
+  const [row] = subscribers();
+  assert.deepEqual([row.state, row.token, row.expires_at], ["suppressed", undefined, undefined]);
+  sent = [];
+  await signUp();
+  assert.equal(sent.length, 0);
+  assert.equal(subscribers()[0].state, "suppressed");
+  // A complaint about an issue, from a confirmed address; and one from an address no longer on the list.
+  await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: "other@example.org", state: "confirmed", unsubscribe: "u" } });
+  await events(sesEvent("Complaint", ["other@example.org", "gone@example.org"], { kind: "digest", list: "salem-ma-en" }));
+  const byEmail = Object.fromEntries(subscribers().map((r) => [r.email, r]));
+  assert.deepEqual([byEmail["other@example.org"].state, byEmail["other@example.org"].unsubscribe], ["suppressed", undefined]);
+  assert.equal(byEmail["gone@example.org"].state, "suppressed");
+  assert.deepEqual((await store.confirmedSubscribers("salem-ma-en")).emails, []);
+});
+
+test("an SES event that isn't the forms' is logged and left, and a failure is tried again", async () => {
+  const events = makeEvents({ store, log: (m) => logged.push(m) });
+  assert.deepEqual(await events(sesEvent("Complaint", ["x@example.org"], {})), { done: 0 });
+  assert.deepEqual(await events(sesEvent("Complaint", ["x@example.org"], { kind: "digest", list: "../other" })), { done: 0 });
+  assert.equal(readEvent({ source: "aws.ses", detail: { eventType: "Delivery", mail: {} } }), null);
+  assert.ok(logged.some((m) => m.includes("without the forms' tags")), logged.join("\n"));
+  const failing = makeEvents({ store: { forget: async () => { throw Object.assign(new Error("down"), { name: "ProvisionedThroughputExceededException" }); } },
+                               log: (m) => logged.push(m) });
+  await assert.rejects(failing(sesEvent("Complaint", ["x@example.org"], { kind: "alert", town: "salem-ma" })));
+  assert.ok(logged.some((m) => m.startsWith("FAILED SES Complaint")), logged.join("\n"));
 });
 
 // ---- The form behaviors' viewer function ------------------------------------------------
