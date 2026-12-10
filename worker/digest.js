@@ -324,6 +324,7 @@ export function newestIssue(feed) {
   // The channel is "<site name>: <the feed's name>".
   const site = unescapeXml(channel[1]).replace(/: [^:]*$/, "");
   return {
+    site,
     subject: `${site}: ${unescapeXml(item[1])}`,
     link: unescapeXml(item[2]),
     due: new Date(item[3]),
@@ -344,11 +345,15 @@ async function listAll(key, path, what, maxPages = 20) {
   return results;
 }
 
-// Where an issue's sending is recorded in DIGEST_STORE: its town and its week (its Monday, from its link),
-// or its due date for a link without one.
-export function sentKey(host, issue) {
+// An issue's week: its Monday, from its link, or its due date for a link without one.
+export function issueWeek(issue) {
   const monday = issue.link.match(/\/digest\/(\d{4}-\d{2}-\d{2})\/?$/);
-  return `sent/${host}/${monday ? monday[1] : issue.due.toISOString().slice(0, 10)}`;
+  return monday ? monday[1] : issue.due.toISOString().slice(0, 10);
+}
+
+// Where an issue's sending is recorded in DIGEST_STORE: its town and its week.
+export function sentKey(host, issue) {
+  return `sent/${host}/${issueWeek(issue)}`;
 }
 
 // A tag's ID in Buttondown, from DIGEST_STORE, or else from Buttondown's tags, listed once a run and stored;

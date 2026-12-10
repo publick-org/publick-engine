@@ -18,7 +18,7 @@
 // that bounced or complained (suppressed), is sent nothing. Every one is answered the same way, so the form never
 // says whether an address is subscribed. An unconfirmed address is deleted after UNCONFIRMED_DAYS.
 //
-// Each digest email (sent by another change) links the subscription's own unsubscribe page and has a one-click
+// Each digest email (digest-sender.mjs) links the subscription's own unsubscribe page and has a one-click
 // unsubscribe (RFC 8058), both by a token made from the list and the address with DIGEST_TOKEN_SECRET
 // (digestToken(), an HMAC, so it's the same in every email): the page posts it to DIGEST_UNSUBSCRIBE_PATH, as a mail
 // app does, ?m=<token>&l=<list>. The subscription is deleted, with its tokens; the answer is the same whether it
@@ -79,7 +79,7 @@ const ALERT_LANGUAGES = ["en"];
 const NUMBER = /^\d{1,6}[A-Z]?$/;
 const STREET = /^[A-Z0-9][A-Z0-9 ]{1,60}$/;
 // A town's site is one name under SITES_DOMAIN: letters, digits and hyphens.
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 // The manifest's entries the forms read: the pages that say a site has a form, the street feeds a follow must
 // name, the mentions alerts are sent from, and the digest's feed, which names the site.
 const KEPT = /^(?:(?:[a-z]{2}\/)?digest\/(?:thanks|confirm)\/index\.html|alerts\/thanks\/index\.html|streets\/feeds\/[^/]+\.xml|streets\/mentions\.json|digest\/feed\.xml)$/;
@@ -160,7 +160,7 @@ export function recipientRefused(error) {
   return /suppression list/i.test(String(error?.message || ""));
 }
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
@@ -194,7 +194,7 @@ const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const notAllowed = () => plain("Method not allowed", 405, { Allow: "GET, HEAD" });
 
 // Runs work(item) for each item, at most `width` at once; the results in the items' order.
-async function pool(items, width, work) {
+export async function pool(items, width, work) {
   const results = new Array(items.length);
   let next = 0;
   async function worker() {

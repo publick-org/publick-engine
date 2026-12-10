@@ -13,10 +13,14 @@
 //   READERS_TABLE      One item a reader who has been sent an alert and still follows something.
 //                      Key: email (S, partition). Attribute: manage (the SHA-256 of the reader's HMAC token).
 //                      Index by_manage: manage (S, partition), keys only.
-//   SENDS_TABLE        Each town's last send. Key: town (S, partition). Attributes: through (ISO time), day.
-//   DELIVERIES_TABLE   Each alert email, recorded before it's sent so none goes twice, and each address's count of
-//                      confirmation emails a day.
-//                      Key: email (S, partition), delivery (S, sort): "alert#<town>#<day>" or "confirm#<day>".
+//   SENDS_TABLE        Each town's last send of alerts. Key: town (S, partition). Attributes: through (ISO time), day.
+//                      And each digest list's send of its newest issue, under "digest#<list>": week (the issue's
+//                      Monday), state (sending, partial or sent), at (ISO time: when it started, or last went on, or
+//                      ended), count (the emails sent).
+//   DELIVERIES_TABLE   Each alert and digest email, recorded before it's sent so none goes twice, and each address's
+//                      count of confirmation emails a day.
+//                      Key: email (S, partition), delivery (S, sort): "alert#<town>#<day>", "digest#<list>#<week>" or
+//                      "confirm#<day>".
 //                      Attributes: count (on "confirm#<day>"), expires_at. TTL: expires_at.
 //   SUBSCRIBERS_TABLE  One item an address on a town's digest list.
 //                      Key: list (S, partition): "<town>-<lang>", "salem-ma-en"; email (S, sort).
@@ -280,6 +284,42 @@ export function makeStore({ db, tables }) {
         ExpressionAttributeValues: { ":suppressed": "suppressed" },
       });
     },
+
+    // ---- The digest's sends ------------------------------------------------------
+
+    digestSend: (list) => get(t.sends, { town: `digest#${list}` }),
+
+    // Starts a list's send of a week's issue: false if this week's is sent, or another send of it went on after
+    // `staleBefore` (an ISO time) and is taken to be going still. A send left partial starts again at once.
+    startDigestSend(list, week, at, staleBefore) {
+      return conditional(db.put({
+        TableName: t.sends, Item: { town: `digest#${list}`, week, state: "sending", at, count: 0 },
+        ConditionExpression: "attribute_not_exists(#town) OR #week <> :week OR #state = :partial "
+          + "OR #state = :sending AND #at < :stale",
+        ExpressionAttributeNames: names("town", "week", "state", "at"),
+        ExpressionAttributeValues: { ":week": week, ":partial": "partial", ":sending": "sending", ":stale": staleBefore },
+      }));
+    },
+
+    // Marks a list's send of a week's issue as going on (sending), stopped with emails to try again (partial), or
+    // done (sent), with the count of emails sent so far: false, and left, if another week's send has taken its place.
+    digestSendIs(list, week, state, at, count) {
+      return conditional(db.update({
+        TableName: t.sends, Key: { town: `digest#${list}` }, UpdateExpression: "SET #state = :state, #at = :at, #count = :count",
+        ConditionExpression: "#week = :week", ExpressionAttributeNames: names("state", "at", "count", "week"),
+        ExpressionAttributeValues: { ":state": state, ":at": at, ":count": count, ":week": week },
+      }));
+    },
+
+    // Records a digest email before it's sent: false if it was already, by an earlier try.
+    recordDigestDelivery(email, list, week, expiresAt) {
+      return conditional(db.put({
+        TableName: t.deliveries, Item: { email, delivery: `digest#${list}#${week}`, expires_at: expiresAt },
+        ConditionExpression: "attribute_not_exists(#email)", ExpressionAttributeNames: names("email"),
+      }));
+    },
+
+    removeDigestDelivery: (email, list, week) => db.delete({ TableName: t.deliveries, Key: { email, delivery: `digest#${list}#${week}` } }),
 
     // A page of a list's confirmed addresses, for the digest's sender: {emails, cursor}, where cursor, if not null,
     // is given back for the next page. A page may hold fewer than `limit`, or none, before the last.
