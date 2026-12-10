@@ -53,7 +53,8 @@
 // service binding to the Worker that serves the sites, which the status page
 // is read through; for the digest, BUTTONDOWN_SEND_KEY, DIGEST_STORE (which lists its towns), and
 // optionally DIGEST_QUEUE, whose consumer is this Worker too (digest.js); and for
-// Search Console, GSC_SERVICE_ACCOUNT_JSON and SEARCH_CONSOLE_SITE (search.js).
+// Search Console, GSC_SERVICE_ACCOUNT_JSON and SEARCH_CONSOLE_SITE (search.js); and STARTS, "off" when another
+// scheduler starts the work (onSchedule).
 
 import { DIGEST_CRON, markReported, sendDigests } from "./digest.js";
 import { submitSitemaps } from "./search.js";
@@ -241,17 +242,28 @@ export async function downSites(env, wait = (ms) => new Promise((done) => setTim
     .filter((s) => s.problem);
 }
 
-function downBody(down, now) {
-  const list = down.map((s) => `- ${s.host}: ${s.problem}`).join("\n");
+// The most sites the "site down" issue lists one by one (each cut to 200 characters), so a list of every site
+// stays within GitHub's 65,536 characters for an issue.
+export const DOWN_LIST_LINES = 200;
+
+function downBody(down, now, how) {
+  const shown = down.slice(0, DOWN_LIST_LINES).map((s) => `- ${s.host}: ${String(s.problem).replace(/\s+/g, " ")}`.slice(0, 200));
+  if (down.length > shown.length) shown.push(`- and ${down.length - shown.length} more`);
+  const list = shown.join("\n");
   return `These Publick sites aren't loading, as of ${now.toISOString().slice(0, 16).replace("T", " ")} UTC ` +
-    "(each tried twice, through the sites Worker):\n\n" + list + "\n\n" +
+    `(each tried twice, ${how}):\n\n` + list + "\n\n" +
     "See the publick-sites Worker's logs on Cloudflare; `python -m pipeline.deploy rollback` restores a site's previous build. The scheduler checks every hour, " +
     "keeps this list up to date, and closes this issue when every site loads again.";
 }
 
 // Opens the "site down" issue when a site doesn't load, updates its list when that changes, and closes it when all load.
 export async function watchSites(env, now = new Date(), wait = undefined) {
-  const down = await downSites(env, wait);
+  return reportDown(env, await downSites(env, wait), now);
+}
+
+// The "site down" issue for the sites found down ([{host, problem}], none when every site loaded): opened, its list
+// updated when that changes, or closed. `how` says in the issue how the sites were loaded.
+export async function reportDown(env, down, now = new Date(), how = "through the sites Worker") {
   const label = encodeURIComponent(DOWN_LABEL);
   const open = await (await ok(await github(env, `/repos/${env.REPOSITORY}/issues?state=open&labels=${label}`),
     "listing issues")).json();
@@ -265,18 +277,20 @@ export async function watchSites(env, now = new Date(), wait = undefined) {
       method: "POST",
       body: JSON.stringify({
         title: down.length === 1 ? `${down[0].host} isn't loading` : `${down.length} Publick sites aren't loading`,
-        body: downBody(down, now),
+        body: downBody(down, now, how),
         labels: [DOWN_LABEL],
         ...(env.ALERT_ASSIGNEE ? { assignees: [env.ALERT_ASSIGNEE] } : {}),
       }),
     }), "opening the issue");
   } else if (down.length) {
     // Still down: the list is updated only when it changes, so the issue isn't rewritten every hour.
-    const listed = (issue) => [...(issue.body || "").matchAll(/^- ([^:\s]+):/gm)].map((m) => m[1]).join(" ");
-    const hosts = down.map((s) => s.host).join(" ");
+    const listed = (issue) => [...(issue.body || "").matchAll(/^- (?:([^:\s]+):|and (\d+) more$)/gm)]
+      .map((m) => m[1] || `+${m[2]}`).join(" ");
+    const more = down.length > DOWN_LIST_LINES ? [`+${down.length - DOWN_LIST_LINES}`] : [];
+    const hosts = [...down.slice(0, DOWN_LIST_LINES).map((s) => s.host), ...more].join(" ");
     for (const issue of open.filter((i) => listed(i) !== hosts)) {
       await ok(await github(env, `/repos/${env.REPOSITORY}/issues/${issue.number}`, {
-        method: "PATCH", body: JSON.stringify({ body: downBody(down, now) }),
+        method: "PATCH", body: JSON.stringify({ body: downBody(down, now, how) }),
       }), "updating the issue");
     }
   } else {
@@ -298,7 +312,19 @@ export async function watchSites(env, now = new Date(), wait = undefined) {
 // a check on the runs, and new sitemaps submitted to Search Console.
 // For a daily run, one failing doesn't stop the others; any failing fails the invocation, so it
 // shows in the Worker's logs.
+//
+// With STARTS "off", for when another scheduler starts the work (such as worker/edge/scheduler-jobs.mjs): this one starts
+// nothing, checks no site and submits no sitemap, and its daily runs' crons only check that the runs haven't
+// stopped (watch). The weekly digest's cron is left as it is.
 export async function onSchedule(controller, env) {
+  // Read leniently ("Off", "false", "no"), so a slip in its spelling doesn't start the work twice.
+  const starts = !["off", "false", "no", "0"].includes(String(env.STARTS ?? "").trim().toLowerCase());
+  if (!starts && controller.cron !== DIGEST_CRON) {
+    if ([RELEASE_CRON, ENGINE_CRON, UPTIME_CRON, env.RECORDINGS_CRON || RECORDINGS_CRON].includes(controller.cron)) {
+      return { skipped: "STARTS is off" };
+    }
+    return watch(env, new Date(controller.scheduledTime));
+  }
   if (controller.cron === RELEASE_CRON) {
     return startWorkflow(env, env.ENGINE_REPOSITORY || "publick-org/publick-engine", env.RELEASE_WORKFLOW || "release.yml");
   }

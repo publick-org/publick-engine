@@ -8,6 +8,9 @@
 //   forms-lambda.mjs  the forms' Lambda package's code (forms-lambda.mjs here, with forms.mjs, forms-store.mjs, the
 //                     Worker's alerts.js and digest.js it reuses, and the SDK clients it uses), for the function
 //                     forms-lambda.handler. The package is this file alone.
+//   scheduler-lambda.mjs  the scheduler's Lambda package's code (scheduler-lambda.mjs here, with scheduler-jobs.mjs,
+//                     the Worker's scheduler.js and search.js it reuses, and the SDK clients it uses), for the function
+//                     scheduler-lambda.handler. The package is this file alone.
 //
 // The SDK is bundled, not taken from Lambda's runtime, so a release runs the versions locked in
 // package-lock.json, and the KeyValueStore client has the SigV4A signer it needs. Run `npm ci --ignore-scripts`
@@ -20,7 +23,7 @@ const here = new URL(".", import.meta.url).pathname;
 const out = resolve(process.argv[2] || resolve(here, "../../dist/edge"));
 await mkdir(out, { recursive: true });
 for (const file of ["viewer.js", "forms-viewer.js"]) await copyFile(resolve(here, file), resolve(out, file));
-for (const file of ["lambda.mjs", "forms-lambda.mjs"]) {
+for (const file of ["lambda.mjs", "forms-lambda.mjs", "scheduler-lambda.mjs"]) {
   await build({
     entryPoints: [resolve(here, file)],
     outfile: resolve(out, file),
@@ -35,4 +38,4 @@ for (const file of ["lambda.mjs", "forms-lambda.mjs"]) {
     logLevel: "warning",
   });
 }
-console.log(`Built viewer.js, lambda.mjs, forms-viewer.js and forms-lambda.mjs in ${out}.`);
+console.log(`Built viewer.js, lambda.mjs, forms-viewer.js, forms-lambda.mjs and scheduler-lambda.mjs in ${out}.`);

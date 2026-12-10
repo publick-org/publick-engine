@@ -146,10 +146,10 @@ jobs:
           # (from before the edge job, or past the artifact's retention) still releases the engine, without them.
           files=()
           edge=""
-          # A run from before the forms' files were built has only the first two: it's released with those.
+          # A run from before the forms' or the scheduler's files were built has only some: it's released with those.
           if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name edge --dir "$RUNNER_TEMP/edge"; then
             built=()
-            for f in viewer.js lambda.mjs forms-viewer.js forms-lambda.mjs; do
+            for f in viewer.js lambda.mjs forms-viewer.js forms-lambda.mjs scheduler-lambda.mjs; do
               if [ -f "$RUNNER_TEMP/edge/$f" ]; then
                 mv "$RUNNER_TEMP/edge/$f" "$RUNNER_TEMP/edge/edge-$f"
                 built+=("edge-$f")

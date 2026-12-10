@@ -51,7 +51,7 @@ jobs:
         run: python -m pytest -n auto
 
       - name: Test Worker
-        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js worker/edge/forms.test.js
+        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js
 
       # Every town's colors in the Publick network (its towns' configs and shared defaults, nothing else) against
       # each pair in site/color-pairs.toml, so a pairing a change adds is checked against every town, not only
@@ -94,7 +94,9 @@ jobs:
               if (typeof lambda[name] !== "function") throw new Error(`dist/edge/lambda.mjs has no ${name}`);
             }
             const forms = await import("./dist/edge/forms-lambda.mjs");
-            if (typeof forms.handler !== "function") throw new Error("dist/edge/forms-lambda.mjs has no handler");'
+            if (typeof forms.handler !== "function") throw new Error("dist/edge/forms-lambda.mjs has no handler");
+            const scheduler = await import("./dist/edge/scheduler-lambda.mjs");
+            if (typeof scheduler.handler !== "function") throw new Error("dist/edge/scheduler-lambda.mjs has no handler");'
           sha256sum dist/edge/*
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
