@@ -29,6 +29,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.ssl_ import create_urllib3_context
 
+from pipeline import robots, web_bot_auth
 from pipeline.request_log import STEP_ENV
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -92,6 +93,15 @@ DRY_RUN_ENV = "PUBLICK_DRY_RUN"
 
 def dry_run() -> bool:
     return bool(os.environ.get(DRY_RUN_ENV))
+
+
+# Set to "off", a client reads no robots.txt and obeys none: for tests whose fake server answers a fixed list of
+# requests (tests/conftest.py). Unset everywhere else.
+ROBOTS_ENV = "PUBLICK_ROBOTS"
+
+
+def robots_on() -> bool:
+    return os.environ.get(ROBOTS_ENV, "").lower() != "off"
 
 
 def is_browser_check(response) -> bool:
@@ -273,6 +283,14 @@ class FetchError(Exception):
 class BrowserCheck(FetchError):
     """The site answered with a browser check (is_browser_check). It isn't asked again: the reader stops, and
     the site is asked to let the project in. Publick never works around one."""
+
+
+# A request not sent because the host's robots.txt disallows it, or couldn't be read (pipeline/robots.py).
+ROBOTS_KIND = "robots"
+
+
+class RobotsDisallowed(FetchError):
+    """A request the host's robots.txt disallows: not sent."""
 
 
 class NetworkBlock(BrowserCheck):
@@ -470,6 +488,24 @@ def vendor_gate() -> VendorGate | None:
     return _GATE[0]
 
 
+class SigningSession(requests.Session):
+    """A session that signs every request it sends, each hop of a redirect included (pipeline/web_bot_auth.py)."""
+
+    def __init__(self, signer: web_bot_auth.Signer):
+        super().__init__()
+        self.signer = signer
+
+    def send(self, request, **kwargs):
+        request.headers.update(self.signer.headers(request.url))
+        return super().send(request, **kwargs)
+
+
+def new_session() -> requests.Session:
+    """A client's session: signing its requests where a signing key is set (web_bot_auth.SIGNING_KEY_ENV)."""
+    signer = web_bot_auth.signer()
+    return SigningSession(signer) if signer else requests.Session()
+
+
 class PoliteClient:
     def __init__(self, user_agent: str, delay: float = 3.0, retries: int = 3, timeout: float = 30.0,
                  limiter: HostLimiter | None = None, lanes: tuple[Lane, ...] = (), vendor: str | None = None):
@@ -478,7 +514,7 @@ class PoliteClient:
         refusals. Without one, they're kept by this client alone. `vendor` names the one service the
         client reads, if it reads one (vendor_client(), vendor_of())."""
         self.vendor = vendor
-        self.session = requests.Session()
+        self.session = new_session()
         self.session.headers["User-Agent"] = user_agent
         mount_extra_certificates(self.session)
         self.delay = delay
@@ -492,6 +528,8 @@ class PoliteClient:
         self.request_count = 0
         self.held = browser_check_hold()
         self._answered: set[str] = set()
+        # Each host's robots.txt, read once (pipeline/robots.py).
+        self._robots: dict[str, robots.Rules] = {}
 
     def _refused_until(self, host: str, lane: Lane) -> float | None:
         if self.limiter:
@@ -507,16 +545,71 @@ class PoliteClient:
         # The host and path only: never the query, which may carry a key.
         return Refused(f"{host}{lane.path}: HTTP {status}", status)
 
-    def _wait(self, host: str, lane: Lane | None) -> None:
+    def _wait(self, host: str, lane: Lane | None, crawl_delay: float | None = None) -> None:
+        """Wait the client's delay since the last request (to the host, with a limiter), or the host's Crawl-delay
+        where that's longer, and the lane's interval."""
+        delay = max(self.delay, crawl_delay or 0.0)
         if self.limiter:
-            self.limiter.wait(host, self.delay, lane.path if lane else None, lane.interval if lane else 0.0)
+            self.limiter.wait(host, delay, lane.path if lane else None, lane.interval if lane else 0.0)
             return
-        ready = max(self._last + self.delay, self._lane_last.get(lane.path, 0.0) + lane.interval if lane else 0.0)
+        ready = max(self._last + delay, self._lane_last.get(lane.path, 0.0) + lane.interval if lane else 0.0)
         wait = ready - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         if lane:
             self._lane_last[lane.path] = time.monotonic()
+
+    def _robots_for(self, url: str, host: str, timeout: float) -> robots.Rules:
+        """The host's robots.txt rules, read on the first request to it: retried as a request is when the server
+        errs or doesn't answer, and taken as disallowing everything if it still can't be read (RFC 9309). A 4xx
+        (no file, or the host refusing it) allows everything."""
+        if host in self._robots:
+            return self._robots[host]
+        where = robots.robots_url(url)
+        rules, problem = None, None
+        for attempt in range(self.retries + 1):
+            if attempt:
+                time.sleep(10 * 3 ** (attempt - 1))
+            self._wait(host, None)
+            self._last = time.monotonic()
+            self.request_count += 1
+            try:
+                response = self.session.get(where, timeout=timeout)
+            except requests.RequestException as e:
+                problem = f"{type(e).__name__}"
+                continue
+            if response.status_code >= 500:
+                problem = f"HTTP {response.status_code}"
+                continue
+            if 400 <= response.status_code < 500:
+                rules = robots.Rules()
+            else:
+                rules = robots.parse(response.text or "")
+            break
+        if rules is None:
+            rules = robots.Rules(unreachable=f"{where} couldn't be read ({problem})")
+        if rules.crawl_delay and rules.crawl_delay > robots.MAX_CRAWL_DELAY:
+            rules.crawl_delay = robots.MAX_CRAWL_DELAY
+        self._robots[host] = rules
+        return rules
+
+    def _obey_robots(self, url: str, host: str, timeout: float) -> float | None:
+        """Check a request against the host's robots.txt before it's sent: RobotsDisallowed if the file disallows
+        it and no exception covers it (pipeline/robots.py EXCEPTIONS). The host's Crawl-delay to wait, if any."""
+        if not robots_on():
+            return None
+        _, path = robots.target(url)
+        exempt = robots.exception_for(host, path)
+        if exempt and exempt.kind == "api":
+            return None
+        rules = self._robots_for(url, host, timeout)
+        if not exempt and not rules.allows(path):
+            parts = urlsplit(url)
+            # The host and path only: never the query, which may carry a key.
+            where = f"{parts.scheme}://{host}{parts.path}"
+            why = rules.unreachable or f"its robots.txt disallows {rules.rule_for(path)}"
+            raise RobotsDisallowed(f"{where}: not read, {why}", None, ROBOTS_KIND)
+        return rules.crawl_delay
 
     def vendor_of(self, url: str) -> str:
         """The service a request to `url` is made to: the client's vendor, for a client of one service, else the
@@ -594,11 +687,14 @@ class PoliteClient:
             # The vendor's turn, taken once a process, before its first request to the vendor (_request notes a
             # busy vendor as the request's error).
             gate.enter(self.vendor_of(url))
+        # An API that reads its own errors (answer_errors) is a service for programs: robots.txt doesn't apply.
+        crawl_delay = None if answer_errors else self._obey_robots(
+            requests.Request("GET", url, params=params).prepare().url if params else url, host, timeout)
         for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
                 time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
-            self._wait(host, lane)
+            self._wait(host, lane, crawl_delay)
             self._last = time.monotonic()
             self.request_count += 1
             try:
