@@ -279,8 +279,8 @@ def test_the_sources_own_row_says_the_site_no_longer_lets_readers_in():
                                    config, {STEP: {"browser_check": FOUND}})
     assert len(rows) == 2 and rows[1]["stale"] is False
     assert rows[0] == {**ROW, "stale": True, "browser_check": FOUND,
-                       "behind": "the school district's website (www.district.example) has not let automated readers "
-                                 "in since December 1, 2026, so new school board documents aren't shown here"}
+                       "behind": "the school district's website (www.district.example, hosted by Finalsite) has blocked "
+                                 "Publick since December 1, 2026, so what it posts may be missing here"}
     # The meetings section's pages say it in their "out of date" note.
     assert absences.section_behind(rows, "meetings") == [rows[0]]
 
@@ -296,8 +296,9 @@ def test_a_source_without_a_row_gets_one():
                                    {"Fetch the city's WordPress meetings": {"browser_check": FOUND}})
     assert rows == [{"label": "Meetings on the city's website", "file": "meetings/wordpress_status.json",
                      "updated_at": None, "max_days": None, "stale": True, "browser_check": FOUND,
-                     "behind": "the website (www.district.example) has not let automated readers in since "
-                               "December 1, 2026, so what it posts isn't updated here"}]
+                     # WordPress is the site's software, not its host, so no operator is named.
+                     "behind": "the website (www.district.example) has blocked Publick since "
+                               "December 1, 2026, so what it posts may be missing here"}]
     # The steps that share the city's files and host get one row, in the meetings section, named by the host.
     rows = browser_checks.annotate([], {}, {"Fetch meetings": {"browser_check": FOUND},
                                             "Fetch minutes": {"browser_check": FOUND}})
@@ -318,4 +319,61 @@ def test_freshness_marks_the_row(tmp_path):
         "failures": 0, "browser_check": FOUND}}))
     rows = freshness.check(config, tmp_path, datetime(2026, 12, 8, 9, tzinfo=timezone.utc))
     drive = next(r for r in rows if r["file"] == "meetings/drive_status.json")
-    assert drive["stale"] and drive["browser_check"] == FOUND and "automated readers" in drive["behind"]
+    assert drive["stale"] and drive["browser_check"] == FOUND and "has blocked Publick" in drive["behind"]
+
+
+# ---- Who blocked Publick, and since when ------------------------------------------------------
+
+def test_the_reason_names_when_publick_last_read_the_source(tmp_path):
+    # The step's own status file is left as it was by a refused run: its last update is the last full read.
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "finalsite_status.json").write_text(json.dumps({"updated_at": "2026-11-30T21:21:10-05:00"}))
+    rows = browser_checks.annotate([ROW], {"finalsite_meetings": {}, "site": {"timezone": "America/New_York"}},
+                                   {STEP: {"browser_check": FOUND}}, data_dir=tmp_path)
+    assert rows[0]["behind"] == ("the school district's website (www.district.example, hosted by Finalsite) has "
+                                 "blocked Publick, which last read it on November 30, 2026, so what it has posted "
+                                 "since then may be missing here")
+
+
+def test_a_listings_last_read_is_its_calendars_last_update(tmp_path):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "status.json").write_text(json.dumps({"calendars": {
+        "Malden Public Schools schedule": {"updated_at": "2026-11-30T21:21:34-05:00"}}}))
+    listings = {"Fetch meetings": {"Malden Public Schools schedule": {
+        "kind": "browser_check", "hosts": ["www.district.example"], "boards": ["School Committee"]}}}
+    config = {"schedule_meetings": {"source_name": "Malden Public Schools", "platform": "Finalsite"},
+              "site": {"timezone": "America/New_York"}}
+    rows = browser_checks.annotate([], config, {"Fetch meetings": {"browser_check": FOUND}}, None, listings, tmp_path)
+    assert rows[0]["behind"] == ("Malden Public Schools schedule (www.district.example, hosted by Finalsite) has "
+                                 "blocked Publick, which last read it on November 30, 2026, so what it has posted "
+                                 "for the School Committee since then may be missing here")
+
+
+def test_a_read_after_the_refusal_doesnt_change_the_date(tmp_path):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "finalsite_status.json").write_text(json.dumps({"updated_at": "2026-12-05T09:00:00+00:00"}))
+    rows = browser_checks.annotate([ROW], {"finalsite_meetings": {}}, {STEP: {"browser_check": FOUND}},
+                                   data_dir=tmp_path)
+    assert "has blocked Publick since December 1, 2026" in rows[0]["behind"]
+
+
+def test_the_host_is_named_from_what_the_engine_last_saw(tmp_path):
+    # The platform last seen on the host (the run record's platforms), for a reader of any site.
+    (tmp_path / "run.json").write_text(json.dumps({"platforms": {"www.district.example": "Finalsite"}}))
+    rows = browser_checks.annotate([], {"page_meetings": {}}, {"Fetch school board documents": {"browser_check": FOUND}},
+                                   data_dir=tmp_path)
+    assert "(www.district.example, hosted by Finalsite) has blocked Publick" in rows[0]["behind"]
+    # A table's own platform = "..." names it too; with nothing known, only the host is named.
+    rows = browser_checks.annotate([], {"page_meetings": {"platform": "Finalsite"}},
+                                   {"Fetch school board documents": {"browser_check": FOUND}})
+    assert "hosted by Finalsite" in rows[0]["behind"]
+    rows = browser_checks.annotate([], {"page_meetings": {}}, {"Fetch school board documents": {"browser_check": FOUND}})
+    assert "(www.district.example) has blocked Publick" in rows[0]["behind"]
+
+
+def test_a_request_for_access_is_said_once_recorded():
+    config = {"finalsite_meetings": {}, "access_requested": {"www.district.example": "2026-01-15"}}
+    rows = browser_checks.annotate([ROW], config, {STEP: {"browser_check": FOUND}})
+    assert rows[0]["behind"].endswith("; Publick has asked for access")
+    other = {"finalsite_meetings": {}, "access_requested": {"www.other.example": "2026-01-15"}}
+    assert "asked for access" not in browser_checks.annotate([ROW], other, {STEP: {"browser_check": FOUND}})[0]["behind"]
