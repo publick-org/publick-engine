@@ -179,8 +179,6 @@ function conditionFailed() {
 
 const HOST = "salem-ma.publick.org";
 const ORIGIN = `https://${HOST}`;
-// ORIGIN as a regular expression's text, its dots escaped.
-const ORIGIN_RE = ORIGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const SECRET = "origin-secret";
 const HOOK = "hook-secret";
 
@@ -269,6 +267,11 @@ const to = (message) => message.Destination.ToAddresses[0];
 const text = (message) => message.Content.Simple.Body.Text.Data;
 const subject = (message) => message.Content.Simple.Subject.Data;
 const header = (message, name) => message.Content.Simple.Headers?.find((h) => h.Name === name)?.Value;
+// The first link with a token in a message's text: its origin and path.
+const linkAt = (message) => {
+  const url = new URL(text(message).match(/https:\/\/\S+\?t=\S+/)[0]);
+  return `${url.origin}${url.pathname}`;
+};
 const linkToken = (message, path) => new URL(text(message).match(new RegExp(`https:\\S+${path}\\S+`))[0]).searchParams.get("t");
 
 function sesError(name, status = 400, message = "refused") {
@@ -309,7 +312,7 @@ test("a follow is kept unconfirmed and the address is asked to confirm", async (
   assert.doesNotMatch(text(sent[0]), /PO Box/);
   // The link's token is stored only as its hash.
   const token = linkToken(sent[0], "confirm");
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/alerts/confirm/\\?t=`));
+  assert.equal(linkAt(sent[0]), `${ORIGIN}/alerts/confirm/`);
   assert.equal(row.token, sha256(token));
   assert.ok(!JSON.stringify(follows()).includes(token));
 });
@@ -654,7 +657,8 @@ test("a new address is kept unconfirmed on its town's list, and asked to confirm
   assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <digest@digest.example.org>');
   assert.equal(subject(sent[0]), "Confirm: the weekly digest of Salem Publick");
   // A link to the confirmation page, whose button posts the token; stored only as its hash.
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/digest/confirm/\\?t=[A-Za-z0-9_-]+\\n`));
+  assert.equal(linkAt(sent[0]), `${ORIGIN}/digest/confirm/`);
+  assert.match(text(sent[0]), /\/digest\/confirm\/\?t=[A-Za-z0-9_-]+\n/);
   const token = linkToken(sent[0], "digest/confirm");
   assert.equal(row.token, sha256(token));
   assert.ok(!JSON.stringify(subscribers()).includes(token));
@@ -749,7 +753,7 @@ test("a signup from another language's page goes on to that language's answer, o
   objects[`sites/${HOST}/current.json`] = JSON.stringify(manifest({ "es/digest/thanks/index.html": { blob: "gracias" } }));
   assert.equal(location(await signUp({ email: "reader@example.org", lang: "es" })), `${ORIGIN}/es/digest/thanks/`);
   assert.equal(subscribers()[0].list, "salem-ma-en");
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/es/digest/confirm/\\?t=`));
+  assert.equal(linkAt(sent[0]), `${ORIGIN}/es/digest/confirm/`);
   assert.equal(location(await signUp({ email: "not an address", lang: "es" })), `${ORIGIN}/es/digest/problem/`);
   for (const lang of ["en", "fr", "../x", ""]) {
     assert.equal(location(await signUp({ email: "reader@example.org", lang })), `${ORIGIN}/digest/thanks/`, lang);
