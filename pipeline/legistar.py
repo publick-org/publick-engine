@@ -26,7 +26,7 @@ import json
 import os
 import re
 from datetime import date, datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from pipeline.civicplus import status_of, without_status
 from pipeline.meeting_names import parse_name
@@ -52,16 +52,42 @@ def site_url(client: str) -> str:
 
 def token(client: str | None) -> str | None:
     """The client's Web API token from LEGISTAR_TOKENS, or None: when it isn't set, isn't a JSON object, or has
-    none for this client."""
+    none for this client. Client names match whatever their case. Under GitHub Actions the token is masked in the
+    job's log before it's returned (the secret's whole value is masked, not each token in it); a value that isn't a
+    JSON object is warned of once, without the value."""
     raw = os.environ.get(TOKENS_ENV, "").strip()
     if not raw or not client:
         return None
     try:
         tokens = json.loads(raw)
     except ValueError:
+        tokens = None
+    if not isinstance(tokens, dict):
+        _warn_once(f"{TOKENS_ENV} is set but isn't a JSON object of tokens by Legistar client name; "
+                   "every city is asked without a token")
         return None
-    value = tokens.get(client) if isinstance(tokens, dict) else None
-    return value.strip() or None if isinstance(value, str) else None
+    wanted = client.strip().lower()
+    value = next((v for k, v in tokens.items() if isinstance(k, str) and k.strip().lower() == wanted), None)
+    value = value.strip() or None if isinstance(value, str) else None
+    if value and os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::add-mask::{value}", flush=True)
+    return value
+
+
+_WARNED: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    """A warning in the job's log (a GitHub Actions annotation), once a process."""
+    if message not in _WARNED:
+        _WARNED.add(message)
+        print(f"::warning::{message}", flush=True)
+
+
+def for_api(api: str, key: str | None) -> str | None:
+    """The token, only when the API asked is Legistar's own (API's host): never sent to another host a town's
+    `api_url` names."""
+    return key if key and urlsplit(api).hostname == urlsplit(API).hostname else None
 
 
 def events_url(api: str, since: date, skip: int = 0, key: str | None = None) -> str:

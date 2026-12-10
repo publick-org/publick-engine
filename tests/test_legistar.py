@@ -242,6 +242,110 @@ def test_the_token_is_never_in_a_recorded_error(config, tmp_path, monkeypatch):
     assert TOKEN not in recorded and "s3cret%2Fkey%2B1" not in recorded
 
 
+def test_a_clients_token_matches_whatever_its_case(monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"SomervilleMA": TOKEN}))
+    assert legistar.token("somervillema") == legistar.token(" SOMERVILLEMA ") == TOKEN
+
+
+def test_under_github_actions_the_token_is_masked_before_its_used(monkeypatch, capsys):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    legistar.token("somervillema")
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert legistar.token("somervillema") == TOKEN
+    assert capsys.readouterr().out == f"::add-mask::{TOKEN}\n"
+    # A client with none masks nothing.
+    assert legistar.token("bostonma") is None
+    assert capsys.readouterr().out == ""
+
+
+def test_a_secret_that_isnt_an_object_is_warned_of_once_without_its_value(monkeypatch, capsys):
+    monkeypatch.setattr(legistar, "_WARNED", set())
+    for raw in ("not json s3cret", '["s3cret"]'):
+        monkeypatch.setenv(legistar.TOKENS_ENV, raw)
+        assert legistar.token("somervillema") is None
+        assert legistar.token("concordnh") is None
+    out = capsys.readouterr().out
+    assert out.count("::warning::") == 1 and legistar.TOKENS_ENV in out and "s3cret" not in out
+    # An object without this client's token is no mistake: nothing to warn of.
+    monkeypatch.setattr(legistar, "_WARNED", set())
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"concordnh": TOKEN}))
+    assert legistar.token("somervillema") is None
+    assert capsys.readouterr().out == ""
+
+
+def test_the_token_goes_only_to_legistars_own_api():
+    assert legistar.for_api(API, TOKEN) == TOKEN
+    assert legistar.for_api("https://webapi.legistar.com/v1/other", TOKEN) == TOKEN
+    assert legistar.for_api("https://legistar.example.org/v1/somervillema", TOKEN) is None
+    assert legistar.for_api("https://webapi.legistar.com.example.org/v1/x", TOKEN) is None
+    assert legistar.for_api(API, None) is None
+
+
+def test_a_town_whose_api_url_is_another_host_is_asked_without_the_token(config, tmp_path, monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+    other = "https://legistar-mirror.example.org/v1/somervillema"
+    config["meetings"]["legistar"]["api_url"] = other
+
+    asked = []
+
+    class Mirror(FakeLegistar):
+        def get(self, url):
+            asked.append(url)
+            return super().get(url.replace(other, API))
+
+    fetch_meetings.run(config, Mirror(), tmp_path, now=BEFORE)
+    assert any(u.startswith(f"{other}/events?") for u in asked)
+    assert not any("token=" in u for u in asked)
+
+
+def test_a_connection_errors_message_is_recorded_without_the_token(config, tmp_path, monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+
+    class Unreachable(FakeLegistar):
+        def get(self, url):
+            # As PoliteClient words a connection error: the address, then requests' own message, which repeats it.
+            path = url.split("webapi.legistar.com", 1)[1]
+            raise http.FetchError(f"{url}: HTTPSConnectionPool(host='webapi.legistar.com', port=443): Max retries "
+                                  f"exceeded with url: {path} (Caused by NewConnectionError())", None, "connection")
+
+    status = fetch_meetings.run(config, Unreachable(), tmp_path, now=BEFORE)
+    assert status["failed_calendars"] == ["Legistar"]
+    recorded = json.dumps(status) + (tmp_path / "meetings" / "status.json").read_text()
+    assert "Max retries" in recorded and recorded.count("[token]") >= 2
+    assert TOKEN not in recorded and "s3cret%2Fkey%2B1" not in recorded
+
+
+def test_an_error_that_isnt_a_fetch_error_is_recorded_without_the_token(config, tmp_path, monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+
+    class Garbled(FakeLegistar):
+        def get(self, url):
+            raise ValueError(f"no JSON from {url}")
+
+    status = fetch_meetings.run(config, Garbled(), tmp_path, now=BEFORE)
+    assert status["failed_calendars"] == ["Legistar"]
+    recorded = json.dumps(status) + (tmp_path / "meetings" / "status.json").read_text()
+    assert "no JSON from" in recorded and "[token]" in recorded
+    assert TOKEN not in recorded and "s3cret%2Fkey%2B1" not in recorded
+
+
+def test_a_new_towns_legistar_is_asked_with_its_token():
+    from pipeline import new_town
+
+    urls = []
+
+    class Client:
+        def get(self, url):
+            urls.append(url)
+            return FakeJSONResponse([])
+
+    new_town.read_legistar(Client(), API, date(2026, 12, 1), key=TOKEN)
+    new_town.read_legistar(Client(), "https://legistar.example.org/v1/x", date(2026, 12, 1), key=TOKEN)
+    assert urls[0].endswith("&token=s3cret%2Fkey%2B1") and "token=" not in urls[1]
+
+
 def test_without_token_takes_out_both_forms():
     text = f"https://x/events?token=s3cret%2Fkey%2B1 and {TOKEN}"
     assert legistar.without_token(text, TOKEN) == "https://x/events?token=[token] and [token]"

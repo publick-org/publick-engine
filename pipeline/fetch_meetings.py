@@ -726,7 +726,7 @@ def legistar_calendar(config: dict) -> Calendar:
     # agendas here and minutes in pipeline.fetch_minutes.
     documents = source.get("documents", True)
     # The city's Web API token, if the network has one (legistar.TOKENS_ENV); never in an error the run keeps.
-    key = legistar.token(settings.get("client"))
+    key = legistar.for_api(api, legistar.token(settings.get("client")))
 
     def events(client, today, store):
         # The first run collects every meeting since `since`; later runs re-read the last

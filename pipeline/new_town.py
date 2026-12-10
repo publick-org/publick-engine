@@ -335,7 +335,7 @@ def find_platform(town: NewTown, client) -> None:
         site["civicclerk"] = {"api_url": api_url, "portal_url": portal_url, "events": events}
         town.found(1, "CivicClerk portal", f"{len(events)} meetings in the last year", portal_url)
     client_name = legistar_name(page, town)
-    events = read_legistar(client, legistar.api_url(client_name), town.today)
+    events = read_legistar(client, legistar.api_url(client_name), town.today, key=legistar.token(client_name))
     if events:
         site["legistar"] = {"client": client_name, "events": events}
         bodies = len({e.get("EventBodyName") for e in events})
@@ -443,12 +443,14 @@ def read_civicclerk(client, api_url: str, today: date, pages: int = 20) -> list[
     return events
 
 
-def read_legistar(client, api: str, today: date, pages: int = 5) -> list[dict]:
-    """The Legistar system's meetings of the last year, or none if the city doesn't publish its API."""
+def read_legistar(client, api: str, today: date, pages: int = 5, key: str | None = None) -> list[dict]:
+    """The Legistar system's meetings of the last year, or none if the city doesn't publish its API; asked with the
+    city's token (key) where the network has one, as the meetings step asks."""
     events = []
+    key = legistar.for_api(api, key)
     for page in range(pages):
         try:
-            data = client.get(legistar.events_url(api, today - timedelta(days=365), page * legistar.PAGE)).json()
+            data = client.get(legistar.events_url(api, today - timedelta(days=365), page * legistar.PAGE, key)).json()
         except (FetchError, ValueError):
             break
         if not isinstance(data, list):

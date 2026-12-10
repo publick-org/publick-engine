@@ -219,6 +219,14 @@ def test_each_key_goes_only_to_its_step(fake_steps, monkeypatch, tmp_path):
     assert env["ANTHROPIC_API_KEY"] == "a" and "BLS_API_KEY" not in env
 
 
+def test_legistar_tokens_go_only_to_the_meetings_step(monkeypatch):
+    monkeypatch.setenv("LEGISTAR_TOKENS", '{"somervillema": "x"}')
+    given = {s.name for s in update.SOURCES if "LEGISTAR_TOKENS" in update.step_env(s)}
+    assert given == {"Fetch meetings"}
+    # Not in a dry run, which reads with no key that isn't needed to read.
+    assert not any("LEGISTAR_TOKENS" in update.step_env(s, dry_run=True) for s in update.SOURCES)
+
+
 def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
     keys = ("ANTHROPIC_API_KEY", "BLS_API_KEY", *update.STORAGE, *update.SITES)
     for k in keys:
