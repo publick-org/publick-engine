@@ -179,6 +179,8 @@ function conditionFailed() {
 
 const HOST = "salem-ma.publick.org";
 const ORIGIN = `https://${HOST}`;
+// ORIGIN as a regular expression's text, its dots escaped.
+const ORIGIN_RE = ORIGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const SECRET = "origin-secret";
 const HOOK = "hook-secret";
 
@@ -307,7 +309,7 @@ test("a follow is kept unconfirmed and the address is asked to confirm", async (
   assert.doesNotMatch(text(sent[0]), /PO Box/);
   // The link's token is stored only as its hash.
   const token = linkToken(sent[0], "confirm");
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/alerts/confirm/\\?t=`));
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/alerts/confirm/\\?t=`));
   assert.equal(row.token, sha256(token));
   assert.ok(!JSON.stringify(follows()).includes(token));
 });
@@ -652,7 +654,7 @@ test("a new address is kept unconfirmed on its town's list, and asked to confirm
   assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <digest@digest.example.org>');
   assert.equal(subject(sent[0]), "Confirm: the weekly digest of Salem Publick");
   // A link to the confirmation page, whose button posts the token; stored only as its hash.
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/digest/confirm/\\?t=[A-Za-z0-9_-]+\\n`));
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/digest/confirm/\\?t=[A-Za-z0-9_-]+\\n`));
   const token = linkToken(sent[0], "digest/confirm");
   assert.equal(row.token, sha256(token));
   assert.ok(!JSON.stringify(subscribers()).includes(token));
@@ -726,7 +728,7 @@ test("an address SES won't send to isn't kept, and one it can't take now is trie
   refuse = () => null;
   assert.equal(location(await signUp()), `${ORIGIN}/digest/thanks/`);
   assert.equal(sent.length, 3);
-  assert.ok(!logged.some((m) => m.includes("example.org")), logged.join("\n"));
+  assert.ok(!logged.some((m) => m.toLowerCase().includes("reader@")), logged.join("\n"));
   assert.ok(logged.some((m) => m.includes("TooManyRequestsException (HTTP 429)")), logged.join("\n"));
 });
 
@@ -747,7 +749,7 @@ test("a signup from another language's page goes on to that language's answer, o
   objects[`sites/${HOST}/current.json`] = JSON.stringify(manifest({ "es/digest/thanks/index.html": { blob: "gracias" } }));
   assert.equal(location(await signUp({ email: "reader@example.org", lang: "es" })), `${ORIGIN}/es/digest/thanks/`);
   assert.equal(subscribers()[0].list, "salem-ma-en");
-  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/es/digest/confirm/\\?t=`));
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN_RE}/es/digest/confirm/\\?t=`));
   assert.equal(location(await signUp({ email: "not an address", lang: "es" })), `${ORIGIN}/es/digest/problem/`);
   for (const lang of ["en", "fr", "../x", ""]) {
     assert.equal(location(await signUp({ email: "reader@example.org", lang })), `${ORIGIN}/digest/thanks/`, lang);
