@@ -167,7 +167,10 @@ def file_url_of(viewer: str) -> str | None:
     if not entry.isdigit() or not repository:
         return None
     portal = f"{parts.scheme}://{parts.netloc}{parts.path[:-len('DocView.aspx')]}"
-    return file_url({"portal_url": portal, "repository": repository}, entry)
+    found = file_url({"portal_url": portal, "repository": repository}, entry)
+    # A WebLink server's database, where the link names one.
+    dbid = query.get("dbid", [""])[0]
+    return f"{found}&{urlencode({'dbid': dbid})}" if dbid else found
 
 
 def page_url(settings: dict) -> str:

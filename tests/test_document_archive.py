@@ -553,3 +553,14 @@ def test_any_other_link_is_downloaded_as_it_is():
                 "https://portal.laserfiche.com/Portal/Browse.aspx?id=1&repo=r-1",
                 "https://portal.laserfiche.com/Portal/DocView.aspx?repo=r-1"):
         assert archive.file_link(url) == url
+
+
+def test_a_laserfiche_link_the_towns_reader_doesnt_download_isnt_asked_for(tmp_path, bucket):
+    viewer = "https://portal.laserfiche.com/Portal/DocView.aspx?id=373817&repo=r-013b6fdc"
+    config = town()
+    config["laserfiche_meetings"] = {"download": False}
+    store = store_of(meeting("1", "2026-03-01", minutes_url=viewer),
+                     meeting("2", "2026-03-02", agenda_url="https://city.example/a2"))
+    summary, client = run(config, {"https://city.example/a2": AGENDA}, store, tmp_path)
+    assert client.asked == ["https://city.example/a2"]
+    assert summary["linked_only"] == 1 and summary["archived"] == 1 and summary["done"]

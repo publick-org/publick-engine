@@ -24,7 +24,9 @@ What's kept, under the town's [storage] prefix:
 
 A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
 (agenda_url, minutes_url) and holds none of that kind in the town's data; a link to a viewer (a Laserfiche
-portal's DocView.aspx) is downloaded from its file's address (FILE_LINKS). A file whose sha256 the town's data
+portal's DocView.aspx) is downloaded from its file's address (FILE_LINKS), unless the town's reader doesn't download
+from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never worked
+around), when it's left linked and not asked for ("linked_only"). A file whose sha256 the town's data
 already holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One
 already in the manifests (another meeting's, or a link under a new address) is listed for its meeting and not
 uploaded again. Newest meetings first, up to max_per_run downloads a run; no download starts after --hours, and the
@@ -263,6 +265,13 @@ def retry_due(failed: dict | None, now: datetime) -> bool:
 FILE_LINKS = (laserfiche.file_url_of,)
 
 
+def linked_only(config: dict, url: str) -> bool:
+    """Whether a link's file is one the town's reader doesn't download, so neither does the archive: a Laserfiche
+    viewer's, where the town's [laserfiche_meetings] says download = false."""
+    return (laserfiche.file_url_of(url) is not None
+            and config.get("laserfiche_meetings", {}).get("download", True) is False)
+
+
 def file_link(url: str) -> str:
     """Where a meeting's link to a document is downloaded from: the file behind a viewer, else the link itself."""
     for of in FILE_LINKS:
@@ -304,13 +313,14 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     def failed_entry(item: dict) -> dict | None:
         return manifests.get(item["meeting"]["date"][:4], {}).get("failed", {}).get(item["key"])
 
-    remaining = [w for w in wanted(store, since, today) if w["key"] not in by_url]
+    found = [w for w in wanted(store, since, today) if w["key"] not in by_url]
+    remaining = [w for w in found if not linked_only(config, w["url"])]
     given_up = sum(1 for w in remaining if (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES)
     # A link that failed and isn't due again (retry_due) waits for a later run.
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
     counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0, "skipped": 0,
               "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
-              "no_text": 0}
+              "no_text": 0, "linked_only": len(found) - len(remaining)}
     errors, changed, written = [], set(), set()
     # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
     refused_hosts, unreachable_hosts = set(), set()
