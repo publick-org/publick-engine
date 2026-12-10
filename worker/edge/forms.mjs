@@ -21,8 +21,8 @@
 // Each digest email (sent by another change) links the subscription's own unsubscribe page and has a one-click
 // unsubscribe (RFC 8058), both by a token made from the list and the address with DIGEST_TOKEN_SECRET
 // (digestToken(), an HMAC, so it's the same in every email): the page posts it to DIGEST_UNSUBSCRIBE_PATH, as a mail
-// app does, ?m=<token>&l=<list>. The subscription is marked unsubscribed and its tokens dropped; the answer is the
-// same whether it was there or not.
+// app does, ?m=<token>&l=<list>. The subscription is deleted, with its tokens; the answer is the same whether it
+// was there or not.
 //
 // Limits: an address gets at most CONFIRMS_PER_DAY confirmation emails a day (UTC), the digest's and the alerts'
 // together, however often forms name it, so the forms can't be used to fill a stranger's inbox. A form's body is
@@ -33,7 +33,10 @@
 // An email SES refuses because its recipient is on the account's suppression list is counted as to an address that
 // can't be sent to again (inactive); any other error, throttling and MessageRejected (the content refused) included,
 // as one to try again later (failed). SES usually takes a suppressed address's email and reports it as a bounce
-// afterwards: those are handled from the account's bounce and complaint events, not here.
+// afterwards: those are handled from SES's bounce and complaint events (forms-events.mjs), not here. So that they
+// can be, each email carries SES tags saying what it was: kind (digest-confirm, alerts-confirm, alert, digest), and
+// the list (the digest's) or the town (the alerts'). The digest's sender must send each issue with the same
+// configuration set and the tags kind "digest" and list.
 //
 // The logs never hold an email address or a token: an error is logged by its name and status, and the few
 // messages that could quote either have them taken out (quiet()).
@@ -127,6 +130,9 @@ function encodeFrom(from) {
 
 // SES's SendEmail input for an email ({from, to, subject, text, html, unsubscribe}): the one-click unsubscribe's
 // headers when it has an unsubscribe link.
+// SES's tags: letters, digits, "_" and "-" only, so anything else in a value is dropped.
+const tagValue = (value) => String(value).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 255);
+
 export function sesInput(email, configurationSet = "") {
   const data = (text) => ({ Data: text, Charset: "UTF-8" });
   return {
@@ -143,6 +149,7 @@ export function sesInput(email, configurationSet = "") {
       },
     },
     ...(configurationSet ? { ConfigurationSetName: configurationSet } : {}),
+    ...(email.tags ? { EmailTags: Object.entries(email.tags).map(([Name, Value]) => ({ Name, Value: tagValue(Value) })) } : {}),
   };
 }
 
@@ -357,7 +364,8 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
                                                expiresAt: epoch(at) + UNCONFIRMED_DAYS * DAY });
     if (!saved) return answer("thanks");
     const name = await digestSiteName(site, host);
-    const message = { ...digestConfirmEmail(name, origin, prefix, email, token), from: sender({ ALERTS_FROM: env.DIGEST_FROM }, name, town) };
+    const message = { ...digestConfirmEmail(name, origin, prefix, email, token), from: sender({ ALERTS_FROM: env.DIGEST_FROM }, name, town),
+                      tags: { kind: "digest-confirm", list } };
     const { failed, inactive } = await deliver([message], `Digest signup on ${host}`);
     // An address SES won't send to can't confirm: its request isn't kept.
     if (inactive.length) await store.removeSubscriber(list, email);
@@ -442,7 +450,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     const name = mentions?.site || host;
     // worker/alerts.js's email, without the footer's postal address.
     const message = { ...confirmEmail({}, name, origin, email, followLabel(kind, key), token),
-                      from: sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town) };
+                      from: sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town), tags: { kind: "alerts-confirm", town } };
     const { failed, inactive } = await deliver([message], `Alerts on ${host}`);
     // An address SES won't send to can't confirm: its follows aren't kept.
     if (inactive.length) {
@@ -546,7 +554,8 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
       const token = await saveReaderToken(email);
       const items = [...found.values()].sort((a, b) => Date.parse(b.mention.posted) - Date.parse(a.mention.posted));
       // worker/alerts.js's email, without the footer's postal address.
-      return { ...alertEmail({}, name, origin, email, items, `${origin}/alerts/manage/?m=${token}`, `${origin}${UNSUBSCRIBE_PATH}?m=${token}`), from };
+      return { ...alertEmail({}, name, origin, email, items, `${origin}/alerts/manage/?m=${token}`, `${origin}${UNSUBSCRIBE_PATH}?m=${token}`), from,
+               tags: { kind: "alert", town } };
     })).filter(Boolean);
     const { failed, inactive } = await deliver(emails, `Alerts for ${town}`);
     // A reader SES won't send to again (a bounce for good, a complaint): their alerts stop, and everything about
