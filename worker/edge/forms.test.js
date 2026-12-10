@@ -635,7 +635,7 @@ test("a bucket or store that fails is a plain 503, and the logs keep no address 
   const answer = await failing(event("/alerts/follow", { body: "email=reader%40example.org&street=MAIN+ST" }));
   assert.equal(answer.statusCode, 503);
   assert.equal(answer.headers["Retry-After"], "60");
-  assert.ok(logged.length);
+  assert.ok(logged.length && logged.every((m) => m.startsWith("FAILED ")), logged.join("\n"));
   assert.ok(!logged.some((m) => m.includes("reader@example.org")), logged.join("\n"));
 });
 
@@ -733,7 +733,7 @@ test("an address SES won't send to isn't kept, and one it can't take now is trie
   assert.equal(location(await signUp()), `${ORIGIN}/digest/thanks/`);
   assert.equal(sent.length, 3);
   assert.ok(!logged.some((m) => m.toLowerCase().includes("reader@")), logged.join("\n"));
-  assert.ok(logged.some((m) => m.includes("TooManyRequestsException (HTTP 429)")), logged.join("\n"));
+  assert.ok(logged.some((m) => m.startsWith("FAILED ") && m.includes("TooManyRequestsException (HTTP 429)")), logged.join("\n"));
 });
 
 test("an address gets at most CONFIRMS_PER_DAY confirmation emails a day, the digest's and the alerts' together", async () => {

@@ -211,6 +211,8 @@ function unescapeXml(text) {
 
 // ---- The handler ----------------------------------------------------------------
 
+// A failure the function answers itself is logged with a line that starts "FAILED", which the infrastructure's
+// alarm counts.
 export function makeForms({ env, store, getObject, sendEmail, now = () => new Date(), log = console.error }) {
   const sites = new Map(); // host -> {site, at, weight}, used longest ago first
   let cachedEntries = 0;
@@ -303,7 +305,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
       }
     });
     // By the error's name alone: SES's message may quote an address, and the logs keep none.
-    for (const [name, count] of errors) log(`${what}: SES answered ${name} for ${count} of ${emails.length} emails`);
+    for (const [name, count] of errors) log(`FAILED ${what}: SES answered ${name} for ${count} of ${emails.length} emails`);
     return { failed, inactive };
   }
 
@@ -554,7 +556,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     if (failed.length) {
       // Taken back, so the next publish today tries them again.
       for (const email of failed) await store.removeDelivery(email, town, today);
-      log(`Alerts for ${town}: ${failed.length} of ${emails.length} emails weren't accepted; tried again on the next publish`);
+      log(`FAILED alerts for ${town}: ${failed.length} of ${emails.length} emails weren't accepted; tried again on the next publish`);
       return json({ ok: false, sent: emails.length - failed.length - inactive.length, failed: failed.length, removed: inactive.length }, 502);
     }
     await store.sent(town, newest, today);
@@ -605,7 +607,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
       return await route(event);
     } catch (error) {
       // The bucket or the store failing: a plain 503, which CloudFront passes on.
-      log(`${event?.rawPath}: ${error?.name || "Error"}: ${quiet(error?.stack || error?.message || error)}`);
+      log(`FAILED ${event?.rawPath}: ${error?.name || "Error"}: ${quiet(error?.stack || error?.message || error)}`);
       return plain("This is temporarily unavailable. Please try again in a minute.", 503, { "Retry-After": "60" });
     }
   };

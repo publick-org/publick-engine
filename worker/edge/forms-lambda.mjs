@@ -47,7 +47,7 @@ export async function handler(event) {
       });
     } catch (error) {
       // Its settings missing: every request is a 503 until they're set, and the log says which.
-      console.error(`The forms' function can't start: ${error.message}`);
+      console.error(`FAILED: the forms' function can't start: ${error.message}`);
       return { statusCode: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
                body: "This is temporarily unavailable. Please try again in a minute." };
     }
