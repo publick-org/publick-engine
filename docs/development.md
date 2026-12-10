@@ -9,6 +9,7 @@ pipeline/                   Python package
   config.py                 Finds the town's repository and loads config/<town>.toml, over a network's shared
                             settings (defaults/network.toml, defaults/states/<st>.toml); show prints the result
   data_readme.py            By hand: the town's data/README.md, each data file with its source and license, from its config
+                            (--intro rewrites only its first paragraph, when a town moves to the town data bucket)
   update.py                 Daily: runs every fetch below for one town, each in its own process (town.yml runs the same list step by step)
   meeting_sources.py        The meeting sources with a [<source>_meetings] table of their own, in the order they rank: each
                             one's update step, config check, listing wording and place in a meeting's listings are read
