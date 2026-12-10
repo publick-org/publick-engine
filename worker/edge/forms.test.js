@@ -1044,7 +1044,7 @@ test("the digest's sender sends a town's issue to its confirmed addresses, once,
   const token = digestToken("digest-secret", "salem-ma-en", "a@example.org");
   assert.ok(html(first).includes(`href="${ORIGIN}/digest/unsubscribe/?m=${token}&amp;l=salem-ma-en"`));
   assert.ok(!html(first).includes("{{"));
-  assert.match(text(first), new RegExp(`Unsubscribe: ${ORIGIN}/digest/unsubscribe/\\?m=${token}&l=salem-ma-en`));
+  assert.ok(text(first).includes(`Unsubscribe: ${ORIGIN}/digest/unsubscribe/?m=${token}&l=salem-ma-en`));
   assert.equal(header(first, "List-Unsubscribe"), `<${ORIGIN}/digest/unsubscribe?m=${token}&l=salem-ma-en>`);
   // Its one-click unsubscribe ends that subscription.
   const oneClick = await handler(event("/digest/unsubscribe", { query: `m=${token}&l=salem-ma-en`, headers: { origin: undefined } }));
