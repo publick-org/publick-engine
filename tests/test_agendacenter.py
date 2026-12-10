@@ -1,7 +1,8 @@
 """Meetings, agendas and minutes from a CivicPlus Agenda Center (Malden's, saved)."""
 
 import copy
-from datetime import datetime
+import re
+from datetime import date, datetime
 
 import pytest
 from conftest import TZ
@@ -21,8 +22,20 @@ COMMITTEES = {"City Council": {
 ALIASES = {"Transportation Commission (formerly Traffic Commission)": "Transportation Commission"}
 
 
+SEARCH_DATES = re.compile(r"startDate=(\d\d)/(\d\d)/(\d{4})&endDate=(\d\d)/(\d\d)/(\d{4})")
+ROW_DATE = re.compile(r'<tr id="row[^"]*" class="catAgendaRow">.*?<a id="(\d\d)(\d\d)(\d{4})-\d+".*?</tr>', re.S)
+
+
+def within(page: str, url: str) -> str:
+    """The page with only the rows of meetings in the search's dates, as the Agenda Center lists them."""
+    m, d, y, m2, d2, y2 = SEARCH_DATES.search(url).groups()
+    start, end = f"{y}{m}{d}", f"{y2}{m2}{d2}"
+    return ROW_DATE.sub(lambda r: r.group(0) if start <= r.group(3) + r.group(1) + r.group(2) <= end else "", page)
+
+
 class FakeAgendaCenter:
-    """Serves the saved search page, and a distinct PDF for every agenda or minutes link."""
+    """Serves the saved search page, with the rows of the search's dates, and a distinct PDF for every
+    agenda or minutes link."""
 
     def __init__(self, page: str = PAGE):
         self.page = page
@@ -32,7 +45,7 @@ class FakeAgendaCenter:
     def get(self, url):
         self.urls.append(url)
         if "/AgendaCenter/Search/" in url:
-            return FakeResponse(self.page.encode())
+            return FakeResponse(within(self.page, url).encode())
         if "/AgendaCenter/ViewFile/" in url:
             return FakeResponse(self.pdf + f"\n% {url}\n".encode())
         raise AssertionError(f"unexpected URL {url}")
@@ -54,6 +67,104 @@ def rows():
 def test_search_url_covers_the_dates():
     url = agendacenter.search_url(BASE, datetime(2026, 8, 1).date(), datetime(2026, 11, 19).date())
     assert url == f"{BASE}/AgendaCenter/Search/?term=&CIDs=all&startDate=08/01/2026&endDate=11/19/2026&dateRange=&dateSelector="
+
+
+def listing(*rows: tuple[str, str, str, str]) -> str:
+    """A made-up search page: (category, number, meeting date as mmddyyyy, title) for each row, each
+    category's rows under its heading, in the order given."""
+    out, heads = [], {}
+    for category, number, day, title in rows:
+        heads.setdefault(category, []).append(
+            f'<tr id="row{number}" class="catAgendaRow"><td><a id="{day}-{number}" '
+            f'href="/AgendaCenter/ViewFile/Agenda/_{day}-{number}">{title}</a></td></tr>')
+    for i, (category, trs) in enumerate(heads.items()):
+        out.append(f'<h2 tabindex="0" role="button" aria-controls="category-panel-{i + 1}">{category}</h2>'
+                   f'<table>{"".join(trs)}</table>')
+    return "".join(out)
+
+
+class MonthlyAgendaCenter(FakeAgendaCenter):
+    """Serves a page for each search's dates (start, end), as given, an empty page for any other search,
+    and a distinct PDF for every agenda or minutes link."""
+
+    def __init__(self, pages: dict):
+        super().__init__()
+        self.pages = {agendacenter.search_url(BASE, *dates): page for dates, page in pages.items()}
+
+    def get(self, url):
+        if "/AgendaCenter/Search/" in url:
+            self.urls.append(url)
+            return FakeResponse(self.pages.get(url, "").encode())
+        return super().get(url)
+
+
+def test_months_cut_a_range_at_each_months_end():
+    assert agendacenter.months(date(2026, 1, 15), date(2026, 3, 2)) == [
+        (date(2026, 1, 15), date(2026, 1, 31)), (date(2026, 2, 1), date(2026, 2, 28)),
+        (date(2026, 3, 1), date(2026, 3, 2))]
+    assert agendacenter.months(date(2026, 12, 10), date(2027, 1, 1)) == [
+        (date(2026, 12, 10), date(2026, 12, 31)), (date(2027, 1, 1), date(2027, 1, 1))]
+    assert agendacenter.months(date(2026, 5, 3), date(2026, 5, 3)) == [(date(2026, 5, 3), date(2026, 5, 3))]
+    assert agendacenter.months(date(2026, 5, 3), date(2026, 5, 2)) == []
+
+
+def test_a_long_range_is_searched_a_month_at_a_time():
+    """A search over a long range leaves rows out (Salem's, Lawrence's), so each month is a search of its own,
+    and the rows are every month's."""
+    client = MonthlyAgendaCenter({
+        (date(2026, 1, 20), date(2026, 1, 31)): listing(("City Council", "101", "01222026", "Agenda")),
+        (date(2026, 2, 1), date(2026, 2, 28)): listing(("City Council", "102", "02122026", "Agenda"),
+                                                       ("Planning Board", "103", "02192026", "Agenda")),
+        (date(2026, 3, 1), date(2026, 3, 31)): "",
+        (date(2026, 4, 1), date(2026, 4, 5)): listing(("City Council", "104", "04022026", "Agenda")),
+    })
+    rows = agendacenter.search(client, BASE, date(2026, 1, 20), date(2026, 4, 5))
+    assert client.urls == list(client.pages)
+    assert [(r["number"], r["category"], r["date"]) for r in rows] == [
+        ("101", "City Council", "2026-01-22"), ("102", "City Council", "2026-02-12"),
+        ("103", "Planning Board", "2026-02-19"), ("104", "City Council", "2026-04-02")]
+
+
+def test_a_row_two_months_list_is_kept_once():
+    """A row two months' searches list (a meeting on the first of a month, listed by the month before's
+    search too) is one row, in the first search's place, as the search of its meeting's month lists it."""
+    client = MonthlyAgendaCenter({
+        (date(2026, 1, 1), date(2026, 1, 31)): listing(("City Council", "201", "01282026", "Agenda"),
+                                                       ("City Council", "202", "02012026", "Agenda")),
+        (date(2026, 2, 1), date(2026, 2, 28)): listing(("City Council", "202", "02012026", "Agenda (revised)"),
+                                                       ("Board of Health", "203", "02092026", "Agenda"),
+                                                       ("Board of Health", "204", "03022026", "Agenda")),
+        (date(2026, 3, 1), date(2026, 3, 31)): listing(("Board of Health", "204", "03022026", "Agenda (revised)"),
+                                                       ("Board of Health", "203", "02092026", "Agenda (later)")),
+    })
+    rows = agendacenter.search(client, BASE, date(2026, 1, 1), date(2026, 3, 31))
+    assert [(r["number"], r["title"]) for r in rows] == [
+        ("201", "Agenda"), ("202", "Agenda (revised)"), ("203", "Agenda"), ("204", "Agenda (revised)")]
+
+
+def test_a_range_in_one_month_is_one_search():
+    client = MonthlyAgendaCenter({(date(2026, 9, 3), date(2026, 9, 28)): PAGE})
+    assert agendacenter.search(client, BASE, date(2026, 9, 3), date(2026, 9, 28)) == rows()
+    assert client.urls == [agendacenter.search_url(BASE, date(2026, 9, 3), date(2026, 9, 28))]
+
+
+def test_the_meetings_every_months_search_lists_are_recorded(malden, tmp_path):
+    """fetch_meetings reads its window (since to days_ahead) a month a search, and records the meetings
+    of every month, each once."""
+    malden["meetings"]["agenda_center"].update(since="2026-07-15", days_ahead=20)
+    client = MonthlyAgendaCenter({
+        (date(2026, 7, 15), date(2026, 7, 31)): listing(("City Council", "301", "07282026", "Agenda")),
+        (date(2026, 8, 1), date(2026, 8, 31)): listing(("City Council", "302", "08112026", "Agenda"),
+                                                       ("City Council", "303", "09012026", "Agenda")),
+        (date(2026, 9, 1), date(2026, 9, 30)): listing(("City Council", "303", "09012026", "Agenda"),
+                                                       ("Planning Board", "304", "09082026", "Agenda")),
+        (date(2026, 10, 1), date(2026, 10, 10)): listing(("City Council", "305", "10062026", "Agenda")),
+    })
+    status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    assert not status["errors"]
+    assert [u for u in client.urls if "/AgendaCenter/Search/" in u] == list(client.pages)
+    assert sorted(m["id"] for m in load_store(tmp_path).values()) == [
+        f"agendacenter-{n}" for n in ("301", "302", "303", "304", "305")]
 
 
 def test_listing_rows():
@@ -295,7 +406,11 @@ def test_fetch_meetings_records_every_board_and_saves_upcoming_agendas(malden, t
     client = FakeAgendaCenter()
     status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
     assert status["new_meetings"] == 15 and not status["errors"]
-    assert client.urls[0] == agendacenter.search_url(BASE, datetime(2026, 8, 1).date(), datetime(2026, 11, 19).date())
+    searches = [u for u in client.urls if "/AgendaCenter/Search/" in u]
+    assert searches == [agendacenter.search_url(BASE, date(2026, 8, 1), date(2026, 8, 31)),
+                        agendacenter.search_url(BASE, date(2026, 9, 1), date(2026, 9, 30)),
+                        agendacenter.search_url(BASE, date(2026, 10, 1), date(2026, 10, 31)),
+                        agendacenter.search_url(BASE, date(2026, 11, 1), date(2026, 11, 19))]
     store = load_store(tmp_path)
     for m in store.values():
         assert bool(m.get("agendas")) == (m["date"] >= "2026-09-20"), m["id"]

@@ -2,10 +2,13 @@
 agendas and minutes instead of (or as well as) on the city calendar.
 
 Malden posts every board there. The Agenda Center's search page lists every
-board's agendas for a date range in one request, grouped by board (the
-Agenda Center's categories), one row per meeting: the meeting date, when the
-agenda was posted, its title, and links to the agenda and (once posted) the
-minutes. There are no times or places; those are only in the agenda itself.
+board's agendas for a date range, grouped by board (the Agenda Center's
+categories), one row per meeting: the meeting date, when the agenda was
+posted, its title, and links to the agenda and (once posted) the minutes.
+There are no times or places; those are only in the agenda itself. A search
+over a long range leaves out most of a busy category's rows (Salem's, over
+thirteen months, listed one City Council meeting of 95), so a range is read
+one calendar month at a time (search()).
 
 Row titles are typed by each board's clerk ("Agenda for PCAC Meeting
 9/16/2026", "CANCELLED: CASC 8/12/26 agenda"), so the board comes from the
@@ -29,7 +32,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from pipeline import identity
 from pipeline.civicplus import town_meeting
@@ -52,6 +55,37 @@ def search_url(base_url: str, start: date, end: date) -> str:
     """Every board's agendas for meetings from start to end."""
     return (f"{base_url.rstrip('/')}/AgendaCenter/Search/?term=&CIDs=all&startDate={start:%m/%d/%Y}"
             f"&endDate={end:%m/%d/%Y}&dateRange=&dateSelector=")
+
+
+def months(start: date, end: date) -> list[tuple[date, date]]:
+    """start to end, cut at the end of each calendar month: (start, its month's last day), ..., (the first
+    of end's month, end). One range, for start and end in one month; none, for end before start."""
+    out = []
+    while start <= end:
+        following = (start.replace(day=1) + timedelta(days=32)).replace(day=1)
+        out.append((start, min(end, following - timedelta(days=1))))
+        start = following
+    return out
+
+
+def search(client, base_url: str, start: date, end: date) -> list[dict]:
+    """Every row (parse_listing()) of meetings from start to end, read with one search a calendar month
+    (months()): a search over a long range leaves rows out. A row that two months' searches list, by its
+    agenda number, is kept once: as the search of its meeting's month lists it, else as the first does."""
+    rows, at, own = [], {}, set()
+    for first, last in months(start, end):
+        for row in parse_listing(client.get(search_url(base_url, first, last)).text, base_url):
+            number, in_month = row["number"], first.isoformat() <= row["date"] <= last.isoformat()
+            if number not in at:
+                at[number] = len(rows)
+                rows.append(row)
+            elif in_month and number not in own:
+                rows[at[number]] = row
+            else:
+                continue
+            if in_month:
+                own.add(number)
+    return rows
 
 
 def text(fragment: str) -> str:

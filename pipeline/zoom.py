@@ -47,9 +47,9 @@ an Agenda Center's media cell, a CivicClerk event. A live meeting's link
 A CivicPlus site's Agenda Center can link each meeting's recording in its
 row's media cell (Bangor's, Winooski's, South Burlington's): the row's date,
 its category (the board) and its agenda's title name the meeting, read as the
-engine reads the Agenda Center's agendas (pipeline/agendacenter.py), with one
-request a run, the search for every board's meetings since the run's first
-day. The recording is posted with the Agenda Center's listing of its meeting
+engine reads the Agenda Center's agendas (pipeline/agendacenter.py), with its
+search for every board's meetings since the run's first day, one request a
+calendar month. The recording is posted with the Agenda Center's listing of its meeting
 (agendacenter-<number>), so where the town's meetings are read from the
 Agenda Center too it's matched to that listing.
 
@@ -376,8 +376,14 @@ def parse_agenda_center(page: str, source: dict, base_url: str) -> list[dict]:
     with the Agenda Center's listing of its meeting ("listing", agendacenter-<number>), which a town whose
     meetings are read from the Agenda Center ([meetings.agenda_center]) lists, so it's matched to that one.
     Several in one row are the meeting's parts, in the row's order."""
+    return agenda_center_recordings(agendacenter.parse_listing(page, base_url), source)
+
+
+def agenda_center_recordings(rows: list[dict], source: dict) -> list[dict]:
+    """The Zoom recordings an Agenda Center's rows (agendacenter.parse_listing()) link in their media cells
+    (parse_agenda_center())."""
     out, seen = [], set()
-    for row in agendacenter.parse_listing(page, base_url):
+    for row in rows:
         title = agenda_center_title(row, source.get("aliases") or {})
         board = recordings.board_for_title(title, source["boards"])
         links = [link for link in dict.fromkeys(filter(None, (share_link(m) for m in row["media"])))
@@ -446,13 +452,14 @@ def find(client, source: dict, since: str, timezone: str, today: date | None = N
     or after since. A line whose date doesn't read is given only
     where the dated lines either side of it on the page are of meetings on or after since: on a page listed
     newest first, it's reported while it's among the meetings the run reads, not on every run after. An
-    Agenda Center is read with one request, its search for every board's meetings from since to today."""
+    Agenda Center is read with its search for every board's meetings from since to today, one search a
+    calendar month (agendacenter.search())."""
     if from_meetings(source):
         return linked(source, meetings or {}, since)
     today = today or date.today()
     if base := agenda_center(source):
-        page = client.get(agendacenter.search_url(base, date.fromisoformat(since), today)).text
-        return [item for item in parse_agenda_center(page, source, base) if item["date"] >= since]
+        rows = agendacenter.search(client, base, date.fromisoformat(since), today)
+        return [item for item in agenda_center_recordings(rows, source) if item["date"] >= since]
     out = []
     for page in pages(source):
         found = parse(client.get(page).text, source, near=today)
