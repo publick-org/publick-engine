@@ -93,6 +93,18 @@ function parseSecret(text, what) {
   }
 }
 
+// What failed in submitting sitemaps (search.js), from fixed words and the HTTP status only.
+export function sitemapFailure(error) {
+  const text = String(error?.message || "");
+  const found = /HTTP (\d{3})/.exec(text);
+  const status = found ? ` (HTTP ${Number.parseInt(found[1], 10)})` : "";
+  if (text.startsWith("getting a Google access token")) return `Google refused the access token${status}`;
+  if (text.startsWith("listing Search Console's sitemaps")) return `Search Console didn't list its sitemaps${status}`;
+  if (text.startsWith("submitting ")) return `Search Console refused a sitemap${status}`;
+  if (/sitemap\.xml: HTTP/.test(text)) return `the network's sitemap index didn't load${status}`;
+  return `${error?.name || "Error"} in reading the key, or signing with it`;
+}
+
 // Why a site didn't answer UPTIME_PATH as it should, or null if it did.
 // (robots.txt goes through the same manifest and bucket reads as any page, but a page's own file missing isn't seen.)
 export async function hostProblem(host, path = UPTIME_PATH) {
@@ -182,7 +194,7 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
       try {
         parseSecret(gsc, "the Search Console key");
       } catch (error) {
-        log(`FAILED: ${error.message}: sitemaps aren't submitted`);
+        log("FAILED: the Search Console key isn't valid JSON: sitemaps aren't submitted");
         gsc = "";
       }
     }
@@ -229,8 +241,11 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
       const { submitted = [], skipped } = await submitSitemaps(work, now());
       log(skipped ? `Sitemaps: ${skipped}` : `Sitemaps submitted: ${submitted.length ? submitted.join(", ") : "none new"}`);
     } catch (error) {
-      log(`FAILED: submitting sitemaps to Search Console: ${error.message}`);
-      throw error;
+      // Its message isn't logged or thrown: an error in reading or signing with the service account's key could
+      // quote part of the key. The step and the HTTP status are enough to start from.
+      const reason = sitemapFailure(error);
+      log(`FAILED: submitting sitemaps to Search Console: ${reason}`);
+      throw new Error(`submitting sitemaps to Search Console: ${reason}`);
     }
     return { job, started };
   }

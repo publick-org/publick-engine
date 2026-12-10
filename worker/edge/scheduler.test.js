@@ -5,7 +5,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { DOWN_LABEL } from "../scheduler.js";
 import {
-  QUEUE_BATCH, STALE_MINUTES, UPTIME_BATCH, githubToken, hostProblem, makeMarks, makeScheduler,
+  QUEUE_BATCH, STALE_MINUTES, UPTIME_BATCH, githubToken, hostProblem, makeMarks, makeScheduler, sitemapFailure,
 } from "./scheduler-jobs.mjs";
 
 const AT = "2026-12-11T09:05:00Z";
@@ -183,8 +183,8 @@ test("sitemaps failing fail the invocation but keep the claim: the try again sub
   const db = fakeDb();
   const s = scheduler({ db, secrets: { github: "token", searchConsole: '{"token_uri": "https://oauth2.example/token"}' } });
   sites["publick.org/sitemap.xml"] = [503, "down"];
-  await assert.rejects(s.run({ job: "daily", at: AT }));
-  assert.match(s.lines.at(-1), /^FAILED: submitting sitemaps/);
+  await assert.rejects(s.run({ job: "daily", at: AT }), /^Error: submitting sitemaps to Search Console: the network's sitemap index didn't load \(HTTP 503\)$/);
+  assert.equal(s.lines.at(-1), "FAILED: submitting sitemaps to Search Console: the network's sitemap index didn't load (HTTP 503)");
   const again = scheduler({ db });
   assert.deepEqual(await again.run({ job: "daily", at: AT }), { job: "daily", started: false });
   assert.match(again.lines.at(-1), /^Sitemaps: /);
@@ -341,4 +341,13 @@ test("a GitHub App's key makes an installation token, kept until near its end", 
   assert.equal(calls.length, 1);
   routes["POST /app/installations/456/access_tokens"] = [201, { token: "ghs_next", expires_at: "2026-12-11T11:00:00Z" }];
   assert.equal(await githubToken(key, new Date("2026-12-11T09:56:00Z")), "ghs_next");
+});
+
+test("a sitemaps failure is told by its step and status, never by its message", () => {
+  assert.equal(sitemapFailure(new Error("getting a Google access token: HTTP 400 {\"error\":\"invalid_grant\"}")),
+    "Google refused the access token (HTTP 400)");
+  assert.equal(sitemapFailure(new Error("listing Search Console's sitemaps: HTTP 403 nope")), "Search Console didn't list its sitemaps (HTTP 403)");
+  assert.equal(sitemapFailure(new Error("submitting https://a.publick.org/sitemap.xml: HTTP 500 x")), "Search Console refused a sitemap (HTTP 500)");
+  const leak = sitemapFailure(Object.assign(new Error("bad key MIIEvSECRET"), { name: "DataError" }));
+  assert.equal(leak, "DataError in reading the key, or signing with it");
 });
