@@ -146,11 +146,17 @@ jobs:
           # (from before the edge job, or past the artifact's retention) still releases the engine, without them.
           files=()
           edge=""
+          # A run from before the forms' files were built has only the first two: it's released with those.
           if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name edge --dir "$RUNNER_TEMP/edge"; then
-            mv "$RUNNER_TEMP/edge/viewer.js" "$RUNNER_TEMP/edge/edge-viewer.js"
-            mv "$RUNNER_TEMP/edge/lambda.mjs" "$RUNNER_TEMP/edge/edge-lambda.mjs"
-            files=("$RUNNER_TEMP/edge/edge-viewer.js" "$RUNNER_TEMP/edge/edge-lambda.mjs")
-            edge=$(cd "$RUNNER_TEMP/edge" && for f in edge-viewer.js edge-lambda.mjs; do
+            built=()
+            for f in viewer.js lambda.mjs forms-viewer.js forms-lambda.mjs; do
+              if [ -f "$RUNNER_TEMP/edge/$f" ]; then
+                mv "$RUNNER_TEMP/edge/$f" "$RUNNER_TEMP/edge/edge-$f"
+                built+=("edge-$f")
+                files+=("$RUNNER_TEMP/edge/edge-$f")
+              fi
+            done
+            edge=$(cd "$RUNNER_TEMP/edge" && for f in "${built[@]}"; do
                      echo "Attaches $f with sha256 $(sha256sum "$f" | cut -d" " -f1)."
                    done)
           else

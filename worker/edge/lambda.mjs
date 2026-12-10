@@ -15,6 +15,7 @@
 import { readFileSync } from "node:fs";
 
 import { makeHandler } from "./origin.mjs";
+import { bucketReader } from "./s3.mjs";
 import { makeUpdater } from "./updater.mjs";
 
 function packaged() {
@@ -23,21 +24,6 @@ function packaged() {
   } catch {
     return {};
   }
-}
-
-async function bucketReader(bucket, region) {
-  if (!bucket || !region) throw new Error("the sites bucket and its region are needed");
-  const { S3Client, GetObjectCommand } = await import("@aws-sdk/client-s3");
-  const s3 = new S3Client({ region });
-  return async (key) => {
-    try {
-      const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-      return await object.Body.transformToString();
-    } catch (error) {
-      if (error.name === "NoSuchKey" || error.$metadata?.httpStatusCode === 404) return null;
-      throw error;
-    }
-  };
 }
 
 let origin = null;

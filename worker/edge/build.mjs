@@ -1,9 +1,13 @@
 // Builds the edge's release files into the folder given (dist/edge by default):
 //
-//   viewer.js   the CloudFront Function, as it is: CloudFront runs one file with no imports.
-//   lambda.mjs  the Lambda package's code (lambda.mjs here, with origin.mjs, updater.mjs, ../sites.js and the
-//               AWS SDK clients it uses, in one file), for both functions: lambda.originRequest and
-//               lambda.updateStore. The package is this file and, for Lambda@Edge, its config.json.
+//   viewer.js         the sites' CloudFront Function, as it is: CloudFront runs one file with no imports.
+//   lambda.mjs        the Lambda package's code (lambda.mjs here, with origin.mjs, updater.mjs, ../sites.js and the
+//                     AWS SDK clients it uses, in one file), for both functions: lambda.originRequest and
+//                     lambda.updateStore. The package is this file and, for Lambda@Edge, its config.json.
+//   forms-viewer.js   the form behaviors' CloudFront Function, as it is.
+//   forms-lambda.mjs  the forms' Lambda package's code (forms-lambda.mjs here, with forms.mjs, forms-store.mjs, the
+//                     Worker's alerts.js and digest.js it reuses, and the SDK clients it uses), for the function
+//                     forms-lambda.handler. The package is this file alone.
 //
 // The SDK is bundled, not taken from Lambda's runtime, so a release runs the versions locked in
 // package-lock.json, and the KeyValueStore client has the SigV4A signer it needs. Run `npm ci --ignore-scripts`
@@ -15,18 +19,20 @@ import { build } from "esbuild";
 const here = new URL(".", import.meta.url).pathname;
 const out = resolve(process.argv[2] || resolve(here, "../../dist/edge"));
 await mkdir(out, { recursive: true });
-await copyFile(resolve(here, "viewer.js"), resolve(out, "viewer.js"));
-await build({
-  entryPoints: [resolve(here, "lambda.mjs")],
-  outfile: resolve(out, "lambda.mjs"),
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "esm",
-  minify: true,
-  legalComments: "eof",
-  // Some of the SDK's packages are CommonJS and require Node's own modules.
-  banner: { js: "import { createRequire as __publickRequire } from 'node:module'; const require = __publickRequire(import.meta.url);" },
-  logLevel: "warning",
-});
-console.log(`Built viewer.js and lambda.mjs in ${out}.`);
+for (const file of ["viewer.js", "forms-viewer.js"]) await copyFile(resolve(here, file), resolve(out, file));
+for (const file of ["lambda.mjs", "forms-lambda.mjs"]) {
+  await build({
+    entryPoints: [resolve(here, file)],
+    outfile: resolve(out, file),
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    minify: true,
+    legalComments: "eof",
+    // Some of the SDK's packages are CommonJS and require Node's own modules.
+    banner: { js: "import { createRequire as __publickRequire } from 'node:module'; const require = __publickRequire(import.meta.url);" },
+    logLevel: "warning",
+  });
+}
+console.log(`Built viewer.js, lambda.mjs, forms-viewer.js and forms-lambda.mjs in ${out}.`);
