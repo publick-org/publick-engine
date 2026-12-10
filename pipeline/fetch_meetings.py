@@ -619,16 +619,15 @@ def agenda_center_calendar(config: dict) -> Calendar:
     filed_by_title: list[str] = []
 
     def events(client, today, store):
-        # Every run lists every meeting since `since`, still one request: a board can
-        # post its minutes months after the meeting (Lawrence's), and a meeting is
-        # only known to have minutes from this listing. A town may limit later runs
-        # to the last recheck_days days.
+        # Every run lists every meeting since `since`, one search a calendar month
+        # (agendacenter.search()): a board can post its minutes months after the
+        # meeting (Lawrence's), and a meeting is only known to have minutes from this
+        # listing. A town may limit later runs to the last recheck_days days.
         start = date.fromisoformat(settings["since"])
         if "recheck_days" in settings and any(m.get("source") == "agendacenter" for m in store.values()):
             start = max(start, today - timedelta(days=settings["recheck_days"]))
         end = today + timedelta(days=settings.get("days_ahead", 60))
-        page = client.get(agendacenter.search_url(settings["base_url"], start, end))
-        rows = agendacenter.parse_listing(page.text, settings["base_url"])
+        rows = agendacenter.search(client, settings["base_url"], start, end)
         # The boards the town's other sources list each day, the calendars' read this run among them: a row
         # whose title names one of its category's board's committees listed that day is filed under it, so
         # the two listings are one meeting (agendacenter.body_for).
