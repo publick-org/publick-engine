@@ -46,9 +46,14 @@
 // string, its first `bytes` only if given, or null if there is none), SES (sendEmail(input): SendEmail with that
 // input), the clock and the log. forms-lambda.mjs gives it AWS's.
 //
+// Notices: with NOTIFY_TO set, a reader's first confirmation of a digest subscription or of a follow is told to that
+// address in a short email (notice()): the reader's address, the site, and the list's confirmed count or the
+// address followed. It's sent after the confirmation is kept, from DIGEST_FROM or ALERTS_FROM, and a notice that
+// fails is logged and never fails the confirmation. Unset, none is sent.
+//
 // Environment: ORIGIN_SECRET (a secret), SITES_DOMAIN ("publick.org"), ALERTS_FROM, ALERTS_HOOK_SECRET and
 // ALERTS_TOKEN_SECRET (as worker/alerts.js has them), DIGEST_FROM and DIGEST_TOKEN_SECRET (a secret), and
-// optionally SES_CONFIGURATION_SET (the configuration set each email is sent with).
+// optionally SES_CONFIGURATION_SET (the configuration set each email is sent with) and NOTIFY_TO (above).
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import {
@@ -315,6 +320,19 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     return { failed, inactive };
   }
 
+  // Tells NOTIFY_TO, if it's set, of a reader's confirmation: one email, its subject and text from make() (which may
+  // read the store or the bucket). Nothing it does fails the confirmation: an error is logged by its name alone.
+  async function notice(what, from, make) {
+    if (!env.NOTIFY_TO || !from) return;
+    try {
+      const { subject, text } = await make();
+      await sendEmail(sesInput({ from, to: env.NOTIFY_TO, subject, text, html: `<pre>${escapeHtml(text)}</pre>` },
+                               env.SES_CONFIGURATION_SET));
+    } catch (error) {
+      log(`${what}: the notice wasn't sent: ${error?.name || "Error"} (HTTP ${error?.$metadata?.httpStatusCode ?? "none"})`);
+    }
+  }
+
   // The form a page of the site posted: its fields, or null if it didn't come from the site's own pages, isn't
   // URL-encoded, or is longer than MAX_FORM_BYTES.
   function formOf(request, origin) {
@@ -371,8 +389,8 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     return answer(failed.length || inactive.length ? "problem" : "thanks");
   }
 
-  // The confirmation page's button: {ok, list}.
-  async function confirmSubscription(request, origin) {
+  // The confirmation page's button: {ok, list}. The first time a subscription is confirmed, a notice.
+  async function confirmSubscription(request, host, origin, site) {
     const token = formOf(request, origin)?.get("t");
     if (!token) return json({ ok: false }, 400);
     if (!env.DIGEST_TOKEN_SECRET) {
@@ -383,8 +401,14 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     const item = await store.subscriberByToken(sha256(token));
     if (!item || !live(item, at) || !["unconfirmed", "confirmed"].includes(item.state)) return json({ ok: false }, 404);
     const unsubscribe = sha256(digestToken(env.DIGEST_TOKEN_SECRET, item.list, item.email));
-    if (!(await store.confirmSubscriber(item.list, item.email, sha256(token), unsubscribe, at.toISOString()))) {
-      return json({ ok: false }, 404);
+    const confirmed = await store.confirmSubscriber(item.list, item.email, sha256(token), unsubscribe, at.toISOString());
+    if (!confirmed) return json({ ok: false }, 404);
+    if (confirmed.first) {
+      await notice(`Digest confirmation on ${host}`, env.DIGEST_FROM && sender({ ALERTS_FROM: env.DIGEST_FROM }, "Publick", townOf(host)), async () => {
+        const [name, count] = await Promise.all([digestSiteName(site, host), store.confirmedCount(item.list)]);
+        const subject = `New digest subscriber: ${item.email}, ${name} (${count} confirmed)`;
+        return { subject, text: `${subject}\n\nList: ${item.list}\nSite: ${origin}` };
+      });
     }
     return json({ ok: true, list: item.list });
   }
@@ -458,13 +482,22 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     return answer(failed.length || inactive.length ? "problem" : "thanks");
   }
 
-  async function confirmFollow(request, origin) {
+  // A follow's confirmation: the first time, a notice.
+  async function confirmFollow(request, host, origin, site) {
     const token = formOf(request, origin)?.get("t");
     if (!token) return json({ ok: false }, 400);
     const at = now();
     const row = await store.followByToken(sha256(token));
     if (!row || !live(row, at)) return json({ ok: false }, 404);
-    if (!(await store.confirmFollow(row.email, row.follow, sha256(token), at.toISOString()))) return json({ ok: false }, 404);
+    const confirmed = await store.confirmFollow(row.email, row.follow, sha256(token), at.toISOString());
+    if (!confirmed) return json({ ok: false }, 404);
+    if (confirmed.first) {
+      await notice(`Alerts confirmation on ${host}`, env.ALERTS_FROM && sender({ ALERTS_FROM: env.ALERTS_FROM }, "Publick", row.town), async () => {
+        const mentions = await readMentions(site, host).catch(() => null);
+        const subject = `New alert follower: ${row.email}, ${mentions?.site || host}, ${followLabel(row.kind, row.key)}`;
+        return { subject, text: `${subject}\n\nTown: ${row.town}\nSite: ${origin}` };
+      });
+    }
     return json({ ok: true, key: row.key, name: followLabel(row.kind, row.key) });
   }
 
@@ -577,10 +610,10 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
   // always taken).
   const ROUTES = {
     [SIGNUP_PATH]: { page: DIGEST_PAGE, also: DIGEST_CONFIRM_PAGE, run: (r, host, origin, site) => subscribe(r, host, origin, site) },
-    [DIGEST_CONFIRM_PATH]: { page: DIGEST_PAGE, run: (r, host, origin) => confirmSubscription(r, origin) },
+    [DIGEST_CONFIRM_PATH]: { page: DIGEST_PAGE, run: (r, host, origin, site) => confirmSubscription(r, host, origin, site) },
     [DIGEST_UNSUBSCRIBE_PATH]: { page: null, run: (r) => unsubscribeDigest(r) },
     [FOLLOW_PATH]: { page: ALERTS_PAGE, run: (r, host, origin, site) => follow(r, host, origin, site) },
-    [CONFIRM_PATH]: { page: ALERTS_PAGE, run: (r, host, origin) => confirmFollow(r, origin) },
+    [CONFIRM_PATH]: { page: ALERTS_PAGE, run: (r, host, origin, site) => confirmFollow(r, host, origin, site) },
     [MANAGE_PATH]: { page: ALERTS_PAGE, run: (r, host, origin) => manage(r, origin) },
     [UNSUBSCRIBE_PATH]: { page: null, run: (r) => unsubscribeAlerts(r) },
     [SEND_PATH]: { page: ALERTS_PAGE, fresh: true, run: (r, host, origin, site) => send(r, host, origin, site) },
