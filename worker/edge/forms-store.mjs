@@ -20,7 +20,8 @@
 //                      Attributes: count (on "confirm#<day>"), expires_at. TTL: expires_at.
 //   SUBSCRIBERS_TABLE  One item an address on a town's digest list.
 //                      Key: list (S, partition): "<town>-<lang>", "salem-ma-en"; email (S, sort).
-//                      Attributes: state (unconfirmed, confirmed, unsubscribed or suppressed), token (the SHA-256 of
+//                      Attributes: state (unconfirmed, confirmed or suppressed;
+//                      an unsubscribe deletes the item), token (the SHA-256 of
 //                      the confirmation token), unsubscribe (the SHA-256 of the subscription's unsubscribe token,
 //                      once confirmed), created_at and confirmed_at (ISO times), expires_at (only while unconfirmed).
 //                      Index by_token: token (S, partition), projecting all.
@@ -258,15 +259,14 @@ export function makeStore({ db, tables }) {
 
     subscriberByUnsubscribe: (unsubscribe) => byIndex(t.subscribers, "by_unsubscribe", "unsubscribe", unsubscribe),
 
-    // Marks a subscription unsubscribed, and drops its tokens, so neither link does anything again. One that's
-    // suppressed stays so.
+    // Deletes a subscription, with both its tokens, so neither link does anything again and the address isn't
+    // kept. One that's suppressed stays so.
     unsubscribeSubscriber(list, email) {
-      return conditional(db.update({
+      return conditional(db.delete({
         TableName: t.subscribers, Key: { list, email },
-        UpdateExpression: "SET #state = :unsubscribed REMOVE #token, #unsubscribe, #expires_at",
         ConditionExpression: "#state = :confirmed OR #state = :unconfirmed",
-        ExpressionAttributeNames: names("state", "token", "unsubscribe", "expires_at"),
-        ExpressionAttributeValues: { ":unsubscribed": "unsubscribed", ":confirmed": "confirmed", ":unconfirmed": "unconfirmed" },
+        ExpressionAttributeNames: names("state"),
+        ExpressionAttributeValues: { ":confirmed": "confirmed", ":unconfirmed": "unconfirmed" },
       }));
     },
 

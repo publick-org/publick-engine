@@ -79,8 +79,10 @@ const STREET = /^[A-Z0-9][A-Z0-9 ]{1,60}$/;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 // The manifest's entries the forms read: the pages that say a site has a form, the street feeds a follow must
 // name, the mentions alerts are sent from, and the digest's feed, which names the site.
-const KEPT = /^(?:(?:[a-z]{2}\/)?digest\/thanks\/index\.html|alerts\/thanks\/index\.html|streets\/feeds\/[^/]+\.xml|streets\/mentions\.json|digest\/feed\.xml)$/;
+const KEPT = /^(?:(?:[a-z]{2}\/)?digest\/(?:thanks|confirm)\/index\.html|alerts\/thanks\/index\.html|streets\/feeds\/[^/]+\.xml|streets\/mentions\.json|digest\/feed\.xml)$/;
 const DIGEST_PAGE = "digest/thanks/index.html";
+// The page a digest confirmation link opens: a site built before it was added takes no signups, so no link 404s.
+const DIGEST_CONFIRM_PAGE = "digest/confirm/index.html";
 const DIGEST_FEED = "digest/feed.xml";
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -230,10 +232,11 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
 
   // What the forms read of a site's manifest: its format, domain, where its files are, and the entries in KEPT;
   // null for a hostname with no site. If the bucket can't be read, the site as read before is used.
-  async function siteOf(host) {
+  // fresh: read the bucket even if a recent read is kept (a send, which must see the build just published).
+  async function siteOf(host, { fresh = false } = {}) {
     const at = now().getTime();
     const cached = sites.get(host);
-    if (cached && at - cached.at < MANIFEST_TTL_MS && at >= cached.at) {
+    if (!fresh && cached && at - cached.at < MANIFEST_TTL_MS && at >= cached.at) {
       sites.delete(host);
       sites.set(host, cached);
       return cached.site;
@@ -563,14 +566,14 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
   // Each path, with the page a site must have for it (none: any site, or none at all, as an unsubscribe is
   // always taken).
   const ROUTES = {
-    [SIGNUP_PATH]: { page: DIGEST_PAGE, run: (r, host, origin, site) => subscribe(r, host, origin, site) },
+    [SIGNUP_PATH]: { page: DIGEST_PAGE, also: DIGEST_CONFIRM_PAGE, run: (r, host, origin, site) => subscribe(r, host, origin, site) },
     [DIGEST_CONFIRM_PATH]: { page: DIGEST_PAGE, run: (r, host, origin) => confirmSubscription(r, origin) },
     [DIGEST_UNSUBSCRIBE_PATH]: { page: null, run: (r) => unsubscribeDigest(r) },
     [FOLLOW_PATH]: { page: ALERTS_PAGE, run: (r, host, origin, site) => follow(r, host, origin, site) },
     [CONFIRM_PATH]: { page: ALERTS_PAGE, run: (r, host, origin) => confirmFollow(r, origin) },
     [MANAGE_PATH]: { page: ALERTS_PAGE, run: (r, host, origin) => manage(r, origin) },
     [UNSUBSCRIBE_PATH]: { page: null, run: (r) => unsubscribeAlerts(r) },
-    [SEND_PATH]: { page: ALERTS_PAGE, run: (r, host, origin, site) => send(r, host, origin, site) },
+    [SEND_PATH]: { page: ALERTS_PAGE, fresh: true, run: (r, host, origin, site) => send(r, host, origin, site) },
   };
 
   async function route(event) {
@@ -588,9 +591,9 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     if (!known) return plain("Not found", 404);
     let site = null;
     if (known.page) {
-      site = await siteOf(host);
+      site = await siteOf(host, { fresh: Boolean(known.fresh) });
       // As the Worker answers a POST to a site without the form: it takes none there.
-      if (!site?.files[known.page]) return notAllowed();
+      if (!site?.files[known.page] || (known.also && !site.files[known.also])) return notAllowed();
     }
     const body = event.body ? Buffer.from(event.body, event.isBase64Encoded ? "base64" : "utf8") : Buffer.alloc(0);
     const request = { headers, body, query: new URLSearchParams(event.rawQueryString || "") };

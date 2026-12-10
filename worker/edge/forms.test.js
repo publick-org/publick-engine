@@ -199,6 +199,7 @@ function manifest(extra = {}) {
       "index.html": { blob: "home" },
       "alerts/thanks/index.html": { blob: "thanks" },
       "digest/thanks/index.html": { blob: "digest-thanks" },
+      "digest/confirm/index.html": { blob: "digest-confirm" },
       "digest/feed.xml": { blob: "feed" },
       "streets/feeds/main-st.xml": { blob: "feed-main" },
       "streets/feeds/high-st.xml": { blob: "feed-high" },
@@ -560,6 +561,11 @@ test("a site without alerts doesn't take their posts", async () => {
   assert.equal(answer.statusCode, 405);
   assert.equal((await post("/digest/subscribe", { email: "reader@example.org" })).statusCode, 405);
   assert.equal(follows().length, 0);
+  // A site built before the digest's confirm page: its confirmation link would be a 404, so it takes no signup.
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: { "digest/thanks/index.html": { blob: "digest-thanks" } } });
+  handler = lambda();
+  assert.equal((await post("/digest/subscribe", { email: "reader@example.org" })).statusCode, 405);
+  assert.equal(subscribers().length, 0);
   // Nor does a hostname with no site.
   delete objects[`sites/${HOST}/current.json`];
   handler = lambda();
@@ -680,7 +686,7 @@ test("an address that unsubscribed, or never confirmed, is asked to confirm agai
   // Unsubscribed, then signed up again.
   const unsubscribe = digestToken("digest-secret", "salem-ma-en", "reader@example.org");
   await handler(event("/digest/unsubscribe", { query: `m=${unsubscribe}&l=salem-ma-en`, body: "List-Unsubscribe=One-Click", headers: { origin: undefined } }));
-  assert.equal(subscribers()[0].state, "unsubscribed");
+  assert.deepEqual(subscribers(), []);
   now = new Date("2026-11-06T12:00:00Z");
   await signUp();
   assert.equal(sent.length, 3);
@@ -790,11 +796,7 @@ test("a digest's one-click unsubscribe, with no Origin, ends that subscription a
   assert.deepEqual(subscribers().map((s) => s.state), ["confirmed", "confirmed"]);
   const answer = await oneClick(`m=${token}&l=salem-ma-en`);
   assert.deepEqual([answer.statusCode, answer.body], [200, "Unsubscribed."]);
-  const byEmail = Object.fromEntries(subscribers().map((s) => [s.email, s]));
-  assert.equal(byEmail["reader@example.org"].state, "unsubscribed");
-  assert.equal(byEmail["reader@example.org"].token, undefined);
-  assert.equal(byEmail["reader@example.org"].unsubscribe, undefined);
-  assert.equal(byEmail["other@example.org"].state, "confirmed");
+  assert.deepEqual(subscribers().map((s) => [s.email, s.state]), [["other@example.org", "confirmed"]]);
   // Again, and from the unsubscribe page's form: the same answer.
   assert.equal((await post("/digest/unsubscribe", { m: token, l: "salem-ma-en" })).statusCode, 200);
   assert.equal((await oneClick("")).statusCode, 404);
@@ -803,7 +805,7 @@ test("a digest's one-click unsubscribe, with no Origin, ends that subscription a
   handler = lambda();
   const other = digestToken("digest-secret", "salem-ma-en", "other@example.org");
   assert.equal((await oneClick(`m=${other}&l=salem-ma-en`)).statusCode, 200);
-  assert.equal(subscribers().find((s) => s.email === "other@example.org").state, "unsubscribed");
+  assert.deepEqual(subscribers(), []);
 });
 
 test("the digest's sender reads a list's confirmed addresses by pages", async () => {
@@ -856,6 +858,15 @@ test("a manifest is read again within a minute of a publish", async () => {
   objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: {} });
   now = new Date(now.getTime() + 60_000);
   assert.equal((await followForm({ email: "next@example.org" })).statusCode, 405);
+});
+
+test("a send reads the manifest as just published, not as kept", async () => {
+  assert.notEqual((await followForm()).statusCode, 405);
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: {} });
+  // Kept for a form, within the minute...
+  assert.notEqual((await followForm({ email: "next@example.org" })).statusCode, 405);
+  // ...but a send reads it again.
+  assert.equal((await hook()).statusCode, 405);
 });
 
 // ---- The form behaviors' viewer function ------------------------------------------------
