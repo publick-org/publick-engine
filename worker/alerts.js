@@ -172,14 +172,14 @@ function footer(env, manage) {
 
 export function confirmEmail(env, site, origin, email, label, token) {
   const link = `${origin}/alerts/confirm/?t=${token}`;
-  const text = `Someone, we hope you, asked to follow ${label} on ${site}: an email when a new agenda or minutes line names it.\n\n`
-    + `To start, confirm here: ${link}\n\nIf it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.`
+  const text = `Confirm your email to get an alert from ${site} when a new agenda or minutes names ${label}.\n\n`
+    + `Confirm my alerts: ${link}\n\nDidn't sign up? Ignore this email and you won't get anything from us.`
     + (env.ALERTS_MAILING_ADDRESS ? `\n\nPublick · ${env.ALERTS_MAILING_ADDRESS}` : "");
-  const html = `<p>Someone, we hope you, asked to follow <strong>${escapeHtml(label)}</strong> on ${escapeHtml(site)}: an email when a new agenda or minutes line names it.</p>`
-    + `<p><a href="${escapeHtml(link)}">Confirm to start</a></p>`
-    + `<p style="font-size:13px;color:#545c65">If it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.`
+  const html = `<p>Confirm your email to get an alert from ${escapeHtml(site)} when a new agenda or minutes names <strong>${escapeHtml(label)}</strong>.</p>`
+    + `<p><a href="${escapeHtml(link)}">Confirm my alerts</a></p>`
+    + `<p style="font-size:13px;color:#545c65">Didn't sign up? Ignore this email and you won't get anything from us.`
     + (env.ALERTS_MAILING_ADDRESS ? `<br>Publick · ${escapeHtml(env.ALERTS_MAILING_ADDRESS)}` : "") + "</p>";
-  return { to: email, from: site, town: townOf(new URL(origin).hostname), subject: `Confirm: follow ${label}`, text, html };
+  return { to: email, from: site, town: townOf(new URL(origin).hostname), subject: `Confirm your alerts for ${label}`, text, html };
 }
 
 // An address's key's street: "62 MAIN ST" -> "MAIN ST" (a house number has no space).

@@ -305,7 +305,7 @@ test("a follow is kept unconfirmed and the address is asked to confirm", async (
   assert.equal(row.expires_at, epoch(now) + UNCONFIRMED_DAYS * 86_400);
   assert.equal(sent.length, 1);
   assert.equal(to(sent[0]), "reader@example.org");
-  assert.equal(subject(sent[0]), "Confirm: follow 62 Main St");
+  assert.equal(subject(sent[0]), "Confirm your alerts for 62 Main St");
   // From the site's name, from mentions.json.
   assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <alerts@alerts.example.org>');
   // No configuration set unless one is named, and no postal address.
@@ -532,7 +532,7 @@ test("a follow without a house number is the whole street's, exactly that street
   await followForm({ email: "street@example.org", number: "" });
   const [row] = follows();
   assert.deepEqual([row.kind, row.key], ["street", "MAIN ST"]);
-  assert.equal(subject(sent[0]), "Confirm: follow Main St");
+  assert.equal(subject(sent[0]), "Confirm your alerts for Main St");
   const confirmed = body(await post("/alerts/confirm", { t: linkToken(sent[0], "confirm") }));
   assert.equal(confirmed.name, "Main St");
   // Following both the street and an address on it: each line once.
@@ -656,10 +656,12 @@ test("a new address is kept unconfirmed on its town's list, and asked to confirm
   assert.equal(to(sent[0]), "reader@example.org");
   // From the site's name, from the digest's feed, at DIGEST_FROM.
   assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <digest@digest.example.org>');
-  assert.equal(subject(sent[0]), "Confirm: the weekly digest of Salem Publick");
+  assert.equal(subject(sent[0]), "Confirm your Salem Publick weekly digest");
   // A link to the confirmation page, whose button posts the token; stored only as its hash.
   assert.equal(linkAt(sent[0]), `${ORIGIN}/digest/confirm/`);
   assert.match(text(sent[0]), /\/digest\/confirm\/\?t=[A-Za-z0-9_-]+\n/);
+  assert.match(text(sent[0]), /^Confirm your email to get the Salem Publick weekly digest every Sunday/);
+  assert.match(text(sent[0]), /Didn't sign up\? Ignore this email and you won't get anything from us\.$/);
   const token = linkToken(sent[0], "digest/confirm");
   assert.equal(row.token, sha256(token));
   assert.ok(!JSON.stringify(subscribers()).includes(token));
