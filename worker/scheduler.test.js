@@ -373,9 +373,8 @@ test("a town no one has signed up for yet sends nothing", async () => {
   assert.ok(!calls.some((c) => c.method === "POST"));
 });
 
-test("an issue without an unsubscribe link, or a mailing address, isn't sent", async () => {
-  for (const [body, error] of [[BODY.replace("{{ unsubscribe_url }}", "#"), /no unsubscribe link/],
-                               [BODY.replace("PO Box 1, Gloucester, MA 01930", "[mailing address]"), /no mailing address/]]) {
+test("an issue without an unsubscribe link isn't sent", async () => {
+  for (const [body, error] of [[BODY.replace("{{ unsubscribe_url }}", "#"), /no unsubscribe link/]]) {
     withButtondown({ "GET /tags": [200, TAGS], "POST /emails": [201, {}] });
     const feeds = { "https://gloucester-ma.publick.org/digest/feed.xml": [200, digestFeed("Gloucester Publick",
       "Week of October 5, 2026", "https://gloucester-ma.publick.org/digest/2026-10-05/", DUE, body)] };

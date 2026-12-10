@@ -73,12 +73,10 @@ export const TEST_PREFIX = "[Test] ";
 // Buttondown's email template: "naked", none at all. Its others end each email with the issue's
 // number, counted across every town, and a link to subscribe on Buttondown's own page, where a
 // signup gets no town's tag and so is never sent an issue. The issue's own footer (the engine's
-// digest_email.html) has the unsubscribe link and postal address in their place.
+// digest_email.html) has the unsubscribe link in their place.
 export const TEMPLATE = "naked";
 // Buttondown's tag for each reader's own unsubscribe link: without it an email has none.
 export const UNSUBSCRIBE_TAG = "{{ unsubscribe_url }}";
-// The footer's postal address until it's filled in (MAILING_ADDRESS, the engine's pipeline/digest.py).
-export const ADDRESS_PLACEHOLDER = "[mailing address]";
 // A test's draft is deleted by the next test made this long after it, by when it's sent.
 const TEST_KEEP_MINUTES = 10;
 // Subscribers Buttondown won't send to, or who asked not to be added again: left as they are.
@@ -401,9 +399,6 @@ export async function sendTown(env, host, now, cache) {
   if (late > window) {
     throw new Error(`this week's issue ("${issue.subject}") wasn't sent within ${SEND_WINDOW_HOURS} hours of its time, ` +
       "so it isn't sent: it came late (the town's Saturday and Sunday builds were late or failed), or each try failed");
-  }
-  if (issue.body.includes(ADDRESS_PLACEHOLDER)) {
-    throw new Error("the issue's footer has no mailing address yet (MAILING_ADDRESS in the engine's pipeline/digest.py)");
   }
   const monday = issue.link.match(/\/digest\/(\d{4}-\d{2}-\d{2})\/?$/);
   const email = {
