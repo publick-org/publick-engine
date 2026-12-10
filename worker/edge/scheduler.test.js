@@ -71,7 +71,7 @@ beforeEach(() => {
   globalThis.fetch = async (url, init = {}) => {
     const method = init.method || "GET";
     calls.push({ url, method, body: init.body ? JSON.parse(init.body) : null, headers: init.headers });
-    if (url.startsWith("https://api.github.com")) {
+    if (new URL(url).host === "api.github.com") {
       const path = url.replace("https://api.github.com", "").split("?")[0];
       const [status, body] = routes[`${method} ${path}`] || [200, []];
       return new Response(status === 204 ? null : JSON.stringify(body), { status });
@@ -181,14 +181,23 @@ test("a daily run's start, and new sitemaps skipped without Search Console's key
 
 test("sitemaps failing fail the invocation but keep the claim: the try again submits them without starting the run twice", async () => {
   const db = fakeDb();
-  const s = scheduler({ db, secrets: { github: "token", searchConsole: "{not json" } });
-  sites["publick.org/sitemap.xml"] = [200, sitemap([])];
+  const s = scheduler({ db, secrets: { github: "token", searchConsole: '{"token_uri": "https://oauth2.example/token"}' } });
+  sites["publick.org/sitemap.xml"] = [503, "down"];
   await assert.rejects(s.run({ job: "daily", at: AT }));
   assert.match(s.lines.at(-1), /^FAILED: submitting sitemaps/);
   const again = scheduler({ db });
   assert.deepEqual(await again.run({ job: "daily", at: AT }), { job: "daily", started: false });
   assert.match(again.lines.at(-1), /^Sitemaps: /);
   assert.equal(dispatches().length, 1);
+});
+
+test("a malformed key is logged without its contents, and the run still starts", async () => {
+  const s = scheduler({ secrets: { github: "token", searchConsole: '{"private_key": "SECRET' } });
+  await s.run({ job: "daily", at: AT });
+  assert.equal(dispatches().length, 1);
+  assert.ok(s.lines.some((l) => l === "FAILED: the Search Console key isn't valid JSON: sitemaps aren't submitted"));
+  assert.ok(!s.lines.join("\n").includes("SECRET"));
+  await assert.rejects(githubToken('{"app_id": 1, "private_key": "SECRET'), (e) => !e.message.includes("SECRET"));
 });
 
 test("live, a schedule's invocation without its time is refused", async () => {
@@ -251,7 +260,7 @@ test("each batch is checked on its own; the one that completes the run writes th
   sites["d.publick.org"] = () => (++tries === 1 ? [500, ""] : ROBOTS); // down once, then up: not reported
   const first = await scheduler({ db, now }).check({ run, batch: 0, total: 2, hosts: ["a.publick.org", "b.publick.org"] });
   assert.deepEqual(first, { batch: 0, down: [{ host: "b.publick.org", problem: "HTTP 503" }] });
-  assert.equal(calls.filter((c) => c.url.startsWith("https://api.github.com")).length, 0);
+  assert.equal(calls.filter((c) => new URL(c.url).host === "api.github.com").length, 0);
 
   const s = scheduler({ db, now });
   const { down } = await s.check({ run, batch: 1, total: 2, hosts: ["c.publick.org", "d.publick.org"] });
@@ -282,7 +291,7 @@ test("dry: the check logs what's down and writes no issue", async () => {
   const result = await s.check({ run: "2026-12-11T09:50:00.000Z", batch: 0, total: 1, hosts: ["a.publick.org"] });
   assert.equal(result.dry, true);
   assert.match(s.lines.at(-1), /down: a\.publick\.org \(HTTP 404\)/);
-  assert.equal(calls.filter((c) => c.url.startsWith("https://api.github.com")).length, 0);
+  assert.equal(calls.filter((c) => new URL(c.url).host === "api.github.com").length, 0);
   assert.equal(s.asked.secrets, 0);
 });
 

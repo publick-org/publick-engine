@@ -63,7 +63,7 @@ let cachedAppToken = null;
 export async function githubToken(value, now = new Date()) {
   const text = (value || "").trim();
   if (!text.startsWith("{")) return text;
-  const app = JSON.parse(text);
+  const app = parseSecret(text, "the GitHub App's key");
   if (cachedAppToken && cachedAppToken.key === text && cachedAppToken.until > now.getTime()) return cachedAppToken.token;
   const iat = Math.floor(now.getTime() / 1000) - 60;
   const encode = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -82,6 +82,15 @@ export async function githubToken(value, now = new Date()) {
   const { token, expires_at: expires } = await response.json();
   cachedAppToken = { key: text, token, until: new Date(expires).getTime() - 5 * 60_000 };
   return token;
+}
+
+// A secret's JSON, or an error that doesn't quote it (JSON.parse's own message shows part of its input).
+function parseSecret(text, what) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what} isn't valid JSON`);
+  }
 }
 
 // Why a site didn't answer UPTIME_PATH as it should, or null if it did.
@@ -166,7 +175,18 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
   async function workEnv() {
     const { github, searchConsole } = await secrets();
     if (!github) throw new Error("the scheduler's GitHub token isn't set");
-    return { ...env, SITES: sites, GITHUB_TOKEN: await githubToken(github, now()), GSC_SERVICE_ACCOUNT_JSON: searchConsole || "" };
+    // Checked here, so a malformed key's error doesn't quote it in the log (search.js parses it again). A malformed
+    // one is logged as a failure and left out: sitemaps aren't submitted, and the starts go on.
+    let gsc = searchConsole || "";
+    if (gsc) {
+      try {
+        parseSecret(gsc, "the Search Console key");
+      } catch (error) {
+        log(`FAILED: ${error.message}: sitemaps aren't submitted`);
+        gsc = "";
+      }
+    }
+    return { ...env, SITES: sites, GITHUB_TOKEN: await githubToken(github, now()), GSC_SERVICE_ACCOUNT_JSON: gsc };
   }
 
   const engineRepository = env.ENGINE_REPOSITORY || "publick-org/publick-engine";
