@@ -51,7 +51,7 @@ jobs:
         run: python -m pytest -n auto
 
       - name: Test Worker
-        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js
+        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js worker/edge/documents.test.js
 
       # Every town's colors in the Publick network (its towns' configs and shared defaults, nothing else) against
       # each pair in site/color-pairs.toml, so a pairing a change adds is checked against every town, not only
@@ -90,7 +90,7 @@ jobs:
           node worker/edge/build.mjs dist/edge
           node --input-type=module -e '
             const lambda = await import("./dist/edge/lambda.mjs");
-            for (const name of ["originRequest", "updateStore"]) {
+            for (const name of ["originRequest", "updateStore", "documentsResponse"]) {
               if (typeof lambda[name] !== "function") throw new Error(`dist/edge/lambda.mjs has no ${name}`);
             }
             const forms = await import("./dist/edge/forms-lambda.mjs");

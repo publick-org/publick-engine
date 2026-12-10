@@ -1,9 +1,10 @@
 // Builds the edge's release files into the folder given (dist/edge by default):
 //
 //   viewer.js         the sites' CloudFront Function, as it is: CloudFront runs one file with no imports.
-//   lambda.mjs        the Lambda package's code (lambda.mjs here, with origin.mjs, updater.mjs, ../sites.js and the
-//                     AWS SDK clients it uses, in one file), for both functions: lambda.originRequest and
-//                     lambda.updateStore. The package is this file and, for Lambda@Edge, its config.json.
+//   lambda.mjs        the Lambda package's code (lambda.mjs here, with origin.mjs, updater.mjs, documents.mjs,
+//                     ../sites.js and the AWS SDK clients it uses, in one file), for three functions:
+//                     lambda.originRequest, lambda.updateStore and lambda.documentsResponse. The package is this
+//                     file and, for Lambda@Edge, its config.json.
 //   forms-viewer.js   the form behaviors' CloudFront Function, as it is.
 //   forms-lambda.mjs  the forms' Lambda package's code (forms-lambda.mjs here, with forms.mjs, forms-store.mjs, the
 //                     Worker's alerts.js and digest.js it reuses, and the SDK clients it uses), for the function

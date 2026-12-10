@@ -6,6 +6,9 @@
 //                         {"bucket": the sites bucket, "region": its region}.
 //   lambda.updateStore    the store's updater, on the queue of the bucket's current.json notices, with the
 //                         environment variables SITES_BUCKET, SITES_REGION and KVS_ARN (the store's ARN).
+//   lambda.documentsResponse  the documents host's Lambda@Edge function, on origin response (documents.mjs): its
+//                         config.json is {"bucket": the sites bucket, "region": its region, "host": the documents'
+//                         hostname}, and it needs s3:GetObject on the bucket's files/<host>/*.
 //
 // The origin function needs s3:GetObject on the bucket's builds and blobs. The updater needs it on each site's
 // current.json, and ListBucket on the bucket, without a prefix condition (S3 checks it for a missing key with no
@@ -14,6 +17,7 @@
 // with SigV4A, which @aws-sdk/signature-v4a adds to the SDK.
 import { readFileSync } from "node:fs";
 
+import { makeDocumentsHandler } from "./documents.mjs";
 import { makeHandler } from "./origin.mjs";
 import { bucketReader } from "./s3.mjs";
 import { makeUpdater } from "./updater.mjs";
@@ -33,6 +37,15 @@ export async function originRequest(event) {
     origin = makeHandler({ getObject: await bucketReader(config.bucket, config.region) });
   }
   return origin(event);
+}
+
+let documents = null;
+export async function documentsResponse(event) {
+  if (!documents) {
+    const config = packaged();
+    documents = makeDocumentsHandler({ getObject: await bucketReader(config.bucket, config.region), host: config.host });
+  }
+  return documents(event);
 }
 
 async function keyValueStore(arn) {

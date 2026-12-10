@@ -1237,11 +1237,11 @@ def config_text(town: NewTown, short: bool = False) -> Config:
 
     config_meetings(c, town, governing, fetch_since, short)
 
-    st = shared(town, "storage", "endpoint", "bucket", "public_url")
+    st = shared(town, "storage", "endpoint", "region", "bucket", "public_url")
     c.table("storage", "Agenda and minutes PDFs live in the network's documents bucket, not in git (see "
             "pipeline/documents.py). Keys: STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY.", **st, prefix=town.folder)
     if not st and not c.inherited.get("storage"):
-        c.fill_in(5, "the bucket's endpoint, bucket and public_url, as every town's.")
+        c.fill_in(5, "the bucket's endpoint (or region, on Amazon S3), bucket and public_url, as every town's.")
     sm = shared(town, "summaries", "model", "effort", "max_per_run", "input_price", "output_price", "long_prompt_tokens",
                 "long_input_price", "long_output_price", "max_cost_per_run")
     c.table("summaries", "Plain-English agenda text and previews, and decisions from minutes, written by a language "
