@@ -23,7 +23,8 @@ What's kept, under the town's [storage] prefix:
   as the run goes, so a job stopped partway keeps what it saved.
 
 A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
-(agenda_url, minutes_url) and holds none of that kind in the town's data. A file whose sha256 the town's data
+(agenda_url, minutes_url) and holds none of that kind in the town's data; a link to a viewer (a Laserfiche
+portal's DocView.aspx) is downloaded from its file's address (FILE_LINKS). A file whose sha256 the town's data
 already holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One
 already in the manifests (another meeting's, or a link under a new address) is listed for its meeting and not
 uploaded again. Newest meetings first, up to max_per_run downloads a run; no download starts after --hours, and the
@@ -71,7 +72,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pipeline import meeting_sources, pdftext, wordfile
+from pipeline import laserfiche, meeting_sources, pdftext, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -257,6 +258,20 @@ def retry_due(failed: dict | None, now: datetime) -> bool:
     return (now - last).total_seconds() >= RETRY_HOURS * 3600
 
 
+# A meeting's link that opens a viewer rather than the file (a Laserfiche portal's DocView.aspx, as a daily run links
+# it): each gives the file's address for a link of its form, else None. The manifest keeps the meeting's link.
+FILE_LINKS = (laserfiche.file_url_of,)
+
+
+def file_link(url: str) -> str:
+    """Where a meeting's link to a document is downloaded from: the file behind a viewer, else the link itself."""
+    for of in FILE_LINKS:
+        found = of(url)
+        if found:
+            return found
+    return url
+
+
 @functools.cache
 def reader_vendor(source: str | None) -> str | None:
     """The vendor the meeting source's reader names (Reader.vendor), or None for a source without one of its own."""
@@ -346,7 +361,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                       "archived_at": stamp}
             downloads += 1
             try:
-                content, converted = wordfile.as_pdf(client.get(item["url"]).content, item["url"])
+                url = file_link(item["url"])
+                content, converted = wordfile.as_pdf(client.get(url).content, url)
             except FetchError as e:
                 if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) == VENDOR_BUSY_KIND:
                     # The host refused the reader: not asked again this run, and the link isn't charged a try.

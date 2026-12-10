@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from pipeline import dates
 from pipeline.linkpage import links_in
@@ -154,6 +154,20 @@ def file_url(settings: dict, entry_id: str) -> str:
     """An entry's file, as the portal gives it for download."""
     return (f"{settings['portal_url'].rstrip('/')}/ElectronicFile.aspx?"
             f"{urlencode({'docid': entry_id, 'repo': settings['repository']})}")
+
+
+def file_url_of(viewer: str) -> str | None:
+    """An entry's file from its viewer's address (DocView.aspx?id=<entry>&repo=<repository>, on a portal or a
+    WebLink server), which is how a meeting links it; None for any other address."""
+    parts = urlsplit(viewer)
+    if not parts.path.lower().endswith("/docview.aspx"):
+        return None
+    query = parse_qs(parts.query)
+    entry, repository = query.get("id", [""])[0], query.get("repo", [""])[0]
+    if not entry.isdigit() or not repository:
+        return None
+    portal = f"{parts.scheme}://{parts.netloc}{parts.path[:-len('DocView.aspx')]}"
+    return file_url({"portal_url": portal, "repository": repository}, entry)
 
 
 def page_url(settings: dict) -> str:
