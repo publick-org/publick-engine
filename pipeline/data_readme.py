@@ -1,6 +1,6 @@
 """A town's data/README.md: each file in its data folder, what it holds, and where it comes from, on what terms.
 
-    python -m pipeline.data_readme [--town <town>] [--force]
+    python -m pipeline.data_readme [--town <town>] [--force | --intro]
 
 A town's data folder is public, and its README is the record of each file's source and license. It's written
 from the town's config and the files its data folder has: a row for each kind of file that's there, its source
@@ -8,7 +8,10 @@ named and linked as the config gives it (the meetings' calendars and portals, th
 Census place), and the state's figures from the sources each state package reads (STATE_SOURCES). Run it
 when a town is added, and again when its sources change.
 
-An existing README is left as it is, since one written by hand may say more; --force writes it again.
+An existing README is left as it is, since one written by hand may say more; --force writes it again. A town
+kept in the town data bucket alone ([town_data] mode = "store") has only README.md and static/ in its folder until
+a pull fills it, so its README is written only from a folder a pull finished in. --intro rewrites only the first
+paragraph, which says where the records are kept, and needs no pull: run it when a town moves to the bucket.
 """
 
 from __future__ import annotations
@@ -303,9 +306,15 @@ def capitalized(s: str) -> str:
     return s[:i] + s[i:i + 1].upper() + s[i + 1:]
 
 
+def in_store(config: dict) -> bool:
+    """Whether the town is kept in the town data bucket alone ([town_data] mode = "store")."""
+    section = config.get("town_data")
+    return isinstance(section, dict) and section.get("mode") == "store"
+
+
 def intro(config: dict) -> str:
-    """Where the records are kept: in git, or (a town whose [town_data] mode is "store") in the town data bucket."""
-    if (config.get("town_data") or {}).get("mode") == "store":
+    """Where the records are kept: in git, or (a town kept in the town data bucket alone) in the bucket."""
+    if in_store(config):
         return ("Collected by the site's daily run, and kept in the network's town data bucket rather than in git: "
                 "only this file\nand `static/` are in the repository. Records are never deleted; changes over time "
                 "are kept in each record.")
@@ -333,11 +342,38 @@ the license in the repository's `LICENSE`; each source keeps its own terms.
 
 
 def write(config: dict, data_dir: Path, force: bool = False) -> Path | None:
-    """Write the README, unless one is there and force isn't set. Returns its path, or None if left as it was."""
+    """Write the README, unless one is there and force isn't set. Returns its path, or None if left as it was.
+
+    A town kept in the bucket alone is written only from a folder a pull finished in: without one, the folder has
+    none of the files the table is made from."""
     path = data_dir / FILE
     if path.exists() and not force:
         return None
+    if in_store(config):
+        from pipeline import town_data
+        if town_data.read_mark(data_dir) is None:
+            raise SystemExit(f"{data_dir} has no finished pull, and the town is kept in the town data bucket alone: "
+                             "pull it first (python -m pipeline.town_data pull), or rewrite only the first paragraph "
+                             "with --intro")
     path.write_text(text(config, data_dir), encoding="utf-8")
+    return path
+
+
+def rewrite_intro(config: dict, data_dir: Path) -> Path | None:
+    """Rewrite the README's first paragraph, which says where the records are kept, and leave the rest as it is.
+    Returns its path, or None if it was already right."""
+    path = data_dir / FILE
+    if not path.exists():
+        raise SystemExit(f"{path} isn't there: write it first")
+    old = path.read_text(encoding="utf-8")
+    head, sep, rest = old.partition("\n\n")
+    if not sep or not head.startswith("# "):
+        raise SystemExit(f"{path} doesn't start with a heading and a paragraph")
+    _, sep, after = rest.partition("\n\n")
+    new = f"{head}\n\n{intro(config)}\n\n{after}" if sep else f"{head}\n\n{intro(config)}\n"
+    if new == old:
+        return None
+    path.write_text(new, encoding="utf-8")
     return path
 
 
@@ -345,9 +381,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--town", default=DEFAULT_TOWN)
     parser.add_argument("--data", type=Path, default=DATA_DIR)
-    parser.add_argument("--force", action="store_true", help="write it again, even if the folder has one")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--force", action="store_true", help="write it again, even if the folder has one")
+    which.add_argument("--intro", action="store_true",
+                       help="rewrite only the first paragraph, which says where the records are kept")
     args = parser.parse_args()
-    path = write(load_config(args.town), args.data, force=args.force)
+    config = load_config(args.town)
+    if args.intro:
+        path = rewrite_intro(config, args.data)
+        print(f"Rewrote the first paragraph of {path}" if path else f"{args.data / FILE} says it already.")
+        return 0
+    path = write(config, args.data, force=args.force)
     print(f"Wrote {path}" if path else f"{args.data / FILE} is there already; --force writes it again.")
     return 0
 
