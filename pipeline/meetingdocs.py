@@ -42,13 +42,13 @@ the first that names it does; one that a listing leaves out or can't name, a lat
 
 A listing with fallback = true posts boards another of the town's sources already lists (a city's
 Legistar): its meetings rank below every other source's, so their links stay the other source's, and
-its agenda or minutes are kept only for a meeting no other listing has one for
+its agenda or minutes are the meeting's only where posted after every other listing's of the kind
 (pipeline/listings.py combine()). A board known only from such a listing isn't named as a school
 district's source.
 
-With a default `body`, a title that names a committee or commission other than that body, and that
-`bodies` doesn't name, is reported, not filed under the default (names_another()): a new committee is
-added to `bodies`, not shown as the default board's meeting.
+With a default `body`, a title `bodies` doesn't name that is named for another body (names_another())
+is reported, not filed under the default: a new committee is added to `bodies`, not shown as the
+default board's meeting.
 
 This module has the parts that need no network or storage; the run is
 pipeline/fetch_meetingdocs_meetings.py.
@@ -275,14 +275,22 @@ def pick_documents(docs: list[dict], settings: dict) -> dict:
     return picked
 
 
-# Words that name a board of their own in a title: a committee, subcommittee or commission.
-NAMES_A_BOARD = re.compile(r"\b(?:sub)?committee\b|\bcommission\b", re.I)
+# Words that name a body of its own in a title ("Zoning Board of Appeals", "Council on Aging", "Housing Authority").
+BODY_WORDS = ("subcommittee", "committee", "commission", "board", "council", "authority", "task force", "trustees")
+# Where a title turns to its subject ("Public Hearing on ...", "Hearing Regarding ...", "Public Hearing: ..."): a
+# body named after it is what the meeting is about, not who holds it.
+SUBJECT = re.compile(r"\b(?:on|regarding|about|concerning|re)\b|:", re.I)
 
 
 def names_another(title: str, default: str) -> bool:
-    """Whether a title names a committee or commission besides the listing's default body ("Committee of the
-    Whole" under "City Council"), so it's reported rather than filed under the default."""
-    return bool(NAMES_A_BOARD.search(re.sub(re.escape(default), " ", title, flags=re.I)))
+    """Whether a title is named for a body besides the listing's default one ("Committee of the Whole" or "Zoning
+    Board of Appeals" under "City Council"), so it's reported rather than filed under the default: a body word
+    (BODY_WORDS, less the default's own words) before the title turns to its subject (SUBJECT). "City Council hearing
+    on Conservation Commission appointments" is the council's."""
+    own = set(default.lower().split())
+    words = [w for w in BODY_WORDS if not set(w.split()) & own]
+    head = SUBJECT.split(re.sub(re.escape(default), " ", title, flags=re.I), maxsplit=1)[0]
+    return bool(words) and bool(re.search(r"\b(?:" + "|".join(w.replace(" ", r"\s+") for w in words) + r")\b", head, re.I))
 
 
 def to_meetings(events: list[dict], settings: dict) -> tuple[list[dict], list[str]]:

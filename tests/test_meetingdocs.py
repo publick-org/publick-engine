@@ -231,13 +231,26 @@ def test_check_fallback_is_true_or_false():
     ("Public Hearing: Setting Tax Levy Percentages for FY2027", "City Council"),
     ("City Council Caucus Meeting", "City Council"),
     ("Finance Committee Meeting", "Finance Committee"),
-    # A committee bodies doesn't name is reported, not filed as the default's.
+    # A body bodies doesn't name is reported, not filed as the default's.
     ("Committee of the Whole", None),
     ("City Council Special Committee on Charter Review", None),
     ("Historic Preservation Commission Hearing", None),
     ("School Committee Joint School Building Facilities and Maintenance Subcommittee", None),
+    ("Zoning Board of Appeals", None),
+    ("Housing Authority Meeting", None),
+    ("Climate Task Force", None),
+    ("Library Trustees", None),
+    ("City Council Joint Meeting with the Planning Board", None),
+    # A hearing about another body is the default's: the body is its subject.
+    ("City Council hearing on Conservation Commission appointments", "City Council"),
+    ("Public Hearing Regarding the Use and Implementation of Body Worn Cameras by the Somerville Police Department",
+     "City Council"),
+    ("Public Hearing: Capital Investment Plan", "City Council"),
+    ("Public Hearing about the Zoning Board's fees", "City Council"),
+    # The default's own words aren't another body's: "Council" under the City Council.
+    ("Council on Aging", "City Council"),
 ])
-def test_a_default_body_takes_no_title_that_names_another_committee(title, board):
+def test_a_default_body_takes_no_title_named_for_another_body(title, board):
     event = {"id": "x", "title": title, "date": "2026-10-19", "documents": []}
     found, unrecognized = meetingdocs.to_meetings([event], COUNCIL)
     assert [m["body"] for m in found] == ([board] if board else [])
@@ -314,6 +327,28 @@ def test_an_event_the_first_listing_doesnt_name_is_the_next_ones(config, tmp_pat
     assert "fallback" not in store["meetingdocs-2026-10-19-school-committee-rules-management-subcommittee-meeting"]
 
 
+def test_a_listing_made_a_fallback_marks_all_its_meetings_read_or_not(config, tmp_path):
+    config["meetingdocs_meetings"]["listings"] = [COUNCIL]
+    fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
+    council = {k for k, m in load(tmp_path).items() if m.get("listing_url") == COUNCIL_PAGE}
+    assert council and not any(m.get("fallback") for m in load(tmp_path).values())
+    # Made a fallback on a run whose council listing shows none of them (past max_pages, or no longer listed).
+    config["meetingdocs_meetings"]["listings"] = [{**COUNCIL, "fallback": True}]
+    fetch_meetingdocs_meetings.run(config, FakeCity(council=["", ""]), tmp_path, now=NOW)
+    store = load(tmp_path)
+    assert {k for k, m in store.items() if m.get("fallback")} == council
+    # And no longer one.
+    config["meetingdocs_meetings"]["listings"] = [COUNCIL]
+    fetch_meetingdocs_meetings.run(config, FakeCity(council=["", ""]), tmp_path, now=NOW)
+    assert not any(m.get("fallback") for m in load(tmp_path).values())
+    # A meeting recorded before records named their listing is the first listing's: never the council's fallback.
+    store = load(tmp_path)
+    old = next(k for k, m in store.items() if m["source"] == "meetingdocs" and k not in council)
+    store[old].pop("listing_url")
+    fetch_meetingdocs_meetings.mark_fallbacks(store, {**SETTINGS, "listings": [{**COUNCIL, "fallback": True}]})
+    assert "fallback" not in store[old]
+
+
 def test_a_title_is_reported_only_if_no_listing_names_it(config, tmp_path):
     # Two listings of the same events: the first can't name its regular meetings, the second names them, but
     # not the advisory committee, which neither names.
@@ -322,6 +357,15 @@ def test_a_title_is_reported_only_if_no_listing_names_it(config, tmp_path):
     status = fetch_meetingdocs_meetings.run(config, FakeCity(council=pages()), tmp_path, now=NOW)
     assert status["unrecognized"] == ["School Committee Student Assignment Advisory Committee"]
     assert load(tmp_path)["meetingdocs-2026-10-19-school-committee-regular-meeting"]["body"] == "City Council"
+
+
+@pytest.mark.parametrize("title, reported", [("Council on Aging", True), ("Committee of the Whole Meeting", False)])
+def test_the_body_words_are_less_the_default_bodys_own(title, reported):
+    # Under the School Committee, "Council" is another body's word, and "Committee" its own.
+    event = {"id": "x", "title": title, "date": "2026-10-19", "documents": []}
+    found, unrecognized = meetingdocs.to_meetings([event], {**SETTINGS, "bodies": {}, "body": "School Committee"})
+    assert unrecognized == ([title] if reported else [])
+    assert [m["body"] for m in found] == ([] if reported else ["School Committee"])
 
 
 def test_a_second_run_downloads_nothing_new(config, tmp_path):

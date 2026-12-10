@@ -1119,3 +1119,35 @@ def test_a_meeting_only_a_fallback_listing_has_is_marked_so():
     _, only = legistar_and_fallback()
     meetings, _ = listings.combined(store_of(only))
     assert meetings[only["id"]]["fallback"] is True
+
+
+def test_a_revision_the_fallback_listing_posts_after_the_citys_agenda_is_the_agenda():
+    """Legistar saved the agenda before it could no longer be read; the city's page has it too, then a revision."""
+    legistar = [doc("leg", fetched_at="2026-12-03T08:00:00-05:00")]
+    city = [doc("city1", posted="2026-12-02T16:00", fetched_at="2026-12-04T07:00:00-05:00"),
+            doc("city2", posted="2026-12-05T10:14", fetched_at="2026-12-06T07:00:00-05:00")]
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback(legistar_agendas=legistar, fallback_agendas=city)))
+    m = next(iter(meetings.values()))
+    # The first is Legistar's agenda posted again, hidden; the revision since is shown, as the latest.
+    assert [d["sha256"] for d in m["agendas"]] == ["leg", "city2"]
+    # Without a posted time, when it was first saved.
+    city = [doc("city1", fetched_at="2026-12-02T07:00:00-05:00"), doc("city2", fetched_at="2026-12-06T07:00:00-05:00")]
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback(legistar_agendas=legistar, fallback_agendas=city)))
+    assert [d["sha256"] for d in next(iter(meetings.values()))["agendas"]] == ["leg", "city2"]
+
+
+def test_a_hidden_fallback_documents_change_isnt_the_meetings():
+    legistar, city = legistar_and_fallback(legistar_agendas=[doc("leg", fetched_at="2026-12-03T08:00:00-05:00")],
+                                           fallback_agendas=[doc("city1", posted="2026-12-01T16:00"),
+                                                             doc("city2", posted="2026-12-02T09:00")])
+    city["history"] = [{"at": "2026-12-02T09:30:00-05:00", "field": "agenda", "old": "city1", "new": "city2"},
+                       {"at": "2026-12-02T09:30:00-05:00", "field": "start_time", "old": "18:00", "new": "18:30"}]
+    meetings, _ = listings.combined(store_of(legistar, city))
+    m = next(iter(meetings.values()))
+    assert [d["sha256"] for d in m["agendas"]] == ["leg"]
+    # "Agenda revised" for a revision not shown is left out; the listing's other changes stay.
+    assert [h["field"] for h in m["history"]] == ["start_time"]
+    # Once shown (posted after Legistar's), its change is the meeting's.
+    city["agendas"][1]["posted"] = "2026-12-04T09:00"
+    meetings, _ = listings.combined(store_of(legistar, city))
+    assert [h["field"] for h in next(iter(meetings.values()))["history"]] == ["agenda", "start_time"]

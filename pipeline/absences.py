@@ -50,10 +50,23 @@ def sources(m: dict) -> list[str]:
     return list(dict.fromkeys([m.get("source", "calendar"), *(x.get("source", "calendar") for x in m.get("listings", []))]))
 
 
+def listings_in(m: dict, source: str) -> list[dict]:
+    """A meeting's listings in a source, in pipeline/listings.py's order; the meeting itself, for one shown from
+    a single listing."""
+    return [x for x in m.get("listings", []) if x.get("source", "calendar") == source] or [m]
+
+
 def listing_in(m: dict, source: str) -> dict:
-    """A meeting's listing in a source: of a meeting shown from more than one listing, the first in
-    that source (pipeline/listings.py orders them), which has its own address and name; else the meeting."""
-    return next((x for x in m.get("listings", []) if x.get("source", "calendar") == source), m)
+    """A meeting's listing in a source, which has its own address and name: the first that isn't a fallback
+    listing's (pipeline/listings.py), else the first."""
+    found = listings_in(m, source)
+    return next((x for x in found if not x.get("fallback")), found[0])
+
+
+def fallback_in(m: dict, source: str) -> bool:
+    """Whether a meeting is in a source only from fallback listings (a city events page beside its Legistar): one
+    the board's own listing in the same source also lists isn't."""
+    return all(x.get("fallback") for x in listings_in(m, source))
 
 
 def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
@@ -89,7 +102,7 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
         return None
 
     def order(source: str) -> int:
-        return len(MINUTES_ORDER) if listing_in(m, source).get("fallback") else MINUTES_ORDER.index(source)
+        return len(MINUTES_ORDER) if fallback_in(m, source) else MINUTES_ORDER.index(source)
 
     covering = [f for f in found if f[1] <= m["date"]]
     if covering:

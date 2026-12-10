@@ -91,6 +91,12 @@ def posted(m: dict) -> tuple:
     return (LISTING_ORDER.index(source) if source in LISTING_ORDER else len(LISTING_ORDER)), number(m)
 
 
+def when(doc: dict) -> str:
+    """When a document was posted, as its listing says, else when it was first saved: for which of two listings'
+    documents is newer (combine())."""
+    return str(doc.get("posted") or doc.get("fetched_at") or "")
+
+
 def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", "calendar")) -> dict:
     """One meeting from its records (primary first). listing_of names where a record is listed,
     for its history's sentences ("Removed from the city calendar")."""
@@ -114,21 +120,25 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     rank = {m["id"]: i for i, m in enumerate(newest)}
     for field in ("agendas", "minutes"):
         docs, seen = [], set()
-        # A fallback listing's agenda or minutes are the meeting's only where no other listing has any: beside
-        # another listing's (its Legistar agenda), its own file of the same would be a second agenda to show and
-        # summarize.
-        others = any(m.get(field) for m in records if not m.get("fallback"))
+        # A fallback listing's agenda or minutes are the meeting's only where they're newer than every other
+        # listing's of the kind (when()): beside another listing's (its Legistar agenda), its own file of
+        # the same would be a second agenda to show and summarize, but a revision posted since is the agenda.
+        others = max((when(d) for m in records if not m.get("fallback") for d in m.get(field, [])), default=None)
         for m in newest:
-            if others and m.get("fallback"):
-                continue
             for d in m.get(field, []):
+                if m.get("fallback") and others is not None and when(d) <= others:
+                    continue
                 if d["sha256"] not in seen:
                     seen.add(d["sha256"])
                     # An agenda typed into a calendar page (from_page) comes before any file of it, whichever
                     # listing has each: the file is the meeting's agenda (fetch_meetings.save_page_agenda).
                     docs.append((not d.get("from_page"), d.get("fetched_at", ""), rank[m["id"]], len(docs), d))
         out[field] = [d for *_, d in sorted(docs, key=lambda t: t[:4])]
-    out["history"] = sorted(({**h, "listing": listing_of(m)} for m in records for h in m.get("history", [])),
+    # A fallback listing's change to a document the meeting doesn't show ("Agenda revised") isn't the meeting's.
+    shown = {d.get("id") for field in ("agendas", "minutes") for d in out[field]}
+    out["history"] = sorted(({**h, "listing": listing_of(m)} for m in records for h in m.get("history", [])
+                             if not (m.get("fallback") and h.get("field") in ("agenda", "minutes")
+                                     and h.get("new") not in shown)),
                             key=lambda h: h["at"])
     # A cancellation on any listing stands: a city that cancels a meeting in one place
     # often leaves it as it was in another.

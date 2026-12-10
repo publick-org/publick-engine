@@ -117,6 +117,12 @@ def test_a_fallback_listings_minutes_come_after_the_citys():
     # The School Committee's own listing on the same page still comes first.
     m = meeting(source="legistar", listings=[EVENTS_LISTING, LEGISTAR_LISTING])
     assert absences.minutes_source(SOMERVILLE, m) == ("meetingdocs", "2026-07-01")
+    # A joint meeting the School Committee's own listing has too, on the same page: the board's own source, first,
+    # and the note links its listing, not the fallback's.
+    school = {**EVENTS_LISTING, "id": "meetingdocs-2026-08-01-school", "source_url": "https://www.somervillema.gov/events/school"}
+    m = meeting(source="legistar", listings=[{**EVENTS_LISTING, "fallback": True}, school, LEGISTAR_LISTING])
+    assert absences.minutes_source(SOMERVILLE, m) == ("meetingdocs", "2026-07-01")
+    assert absences.minutes_gap(SOMERVILLE, m, TODAY)["url"] == "https://www.somervillema.gov/events/school"
     # A meeting only the fallback listing has gets its minutes there.
     m = meeting(source="meetingdocs", fallback=True, source_url=EVENTS_LISTING["source_url"])
     assert absences.minutes_source(SOMERVILLE, m) == ("meetingdocs", "2026-07-01")
