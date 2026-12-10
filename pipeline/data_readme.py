@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -366,11 +367,13 @@ def rewrite_intro(config: dict, data_dir: Path) -> Path | None:
     if not path.exists():
         raise SystemExit(f"{path} isn't there: write it first")
     old = path.read_text(encoding="utf-8")
-    head, sep, rest = old.partition("\n\n")
-    if not sep or not head.startswith("# "):
-        raise SystemExit(f"{path} doesn't start with a heading and a paragraph")
-    _, sep, after = rest.partition("\n\n")
-    new = f"{head}\n\n{intro(config)}\n\n{after}" if sep else f"{head}\n\n{intro(config)}\n"
+    # Blocks are split at blank lines, a line of spaces too, as Markdown splits them.
+    blocks = re.split(r"\n[ \t]*\n", old, maxsplit=2)
+    if len(blocks) < 2 or not blocks[0].startswith("# ") or "\n" in blocks[0] \
+            or not blocks[1].strip() or blocks[1].lstrip().startswith(("|", "#", "<!--", "-", "*")):
+        raise SystemExit(f"{path} doesn't start with a heading and a paragraph that says where the records are "
+                         "kept; it's left as it is")
+    new = f"{blocks[0]}\n\n{intro(config)}\n" + (f"\n{blocks[2]}" if len(blocks) > 2 else "")
     if new == old:
         return None
     path.write_text(new, encoding="utf-8")

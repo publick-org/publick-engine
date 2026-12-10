@@ -99,7 +99,6 @@ def test_capitalized():
     assert data_readme.capitalized("the Internet Archive") == "The Internet Archive"
 
 
-
 STORE_INTRO = ("Collected by the site's daily run, and kept in the network's town data bucket rather than in git: only "
                "this file\nand `static/` are in the repository. Records are never deleted; changes over time are kept "
                "in each record.")
@@ -148,3 +147,42 @@ def test_intro_rewrites_only_the_first_paragraph(tmp_path):
     after = path.read_text(encoding="utf-8")
     assert after == before.replace(GIT_INTRO, STORE_INTRO)
     assert data_readme.rewrite_intro(config, data) is None
+
+
+def test_intro_rewrites_an_older_hand_written_paragraph(tmp_path):
+    config = load_config("gloucester")
+    config["town_data"] = {"mode": "store"}
+    data = data_folder(tmp_path)
+    rest = "| Path | Contents | Source and license |\n|---|---|---|\n| a | b | c |\n\nA note.\n"
+    (data / data_readme.FILE).write_text(
+        "# Data\n\nCollected daily by the network's workflow.\nRecords are never deleted; changes over time are kept in\n"
+        f"each record and in git history.\n  \n{rest}", encoding="utf-8")
+    data_readme.rewrite_intro(config, data)
+    assert (data / data_readme.FILE).read_text(encoding="utf-8") == f"# Data\n\n{STORE_INTRO}\n\n{rest}"
+
+
+def test_intro_leaves_a_readme_whose_first_block_isnt_a_paragraph(tmp_path):
+    config = load_config("gloucester")
+    config["town_data"] = {"mode": "store"}
+    data = data_folder(tmp_path)
+    path = data / data_readme.FILE
+    for text in ("# Data\n\n| Path | Contents |\n|---|---|\n| a | b |\n\nA note.\n", "# Data\n", "Data\n\nA paragraph.\n",
+                 "# Data\nA line.\n\nA paragraph.\n", "# Data\n\n<!-- A comment. -->\n"):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(SystemExit, match="left as it is"):
+            data_readme.rewrite_intro(config, data)
+        assert path.read_text(encoding="utf-8") == text
+    path.unlink()
+    with pytest.raises(SystemExit, match="isn't there"):
+        data_readme.rewrite_intro(config, data)
+
+
+def test_force_refuses_a_store_town_without_a_pull(tmp_path):
+    config = load_config("gloucester")
+    data = data_folder(tmp_path, "meetings/meetings.json")
+    path = data_readme.write(config, data)
+    before = path.read_text(encoding="utf-8")
+    config["town_data"] = {"mode": "store"}
+    with pytest.raises(SystemExit, match="no finished pull"):
+        data_readme.write(config, data, force=True)
+    assert path.read_text(encoding="utf-8") == before
