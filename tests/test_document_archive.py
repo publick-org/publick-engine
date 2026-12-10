@@ -519,3 +519,13 @@ def test_a_town_without_its_meetings_is_an_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["document_archive", "--data", str(tmp_path)])
     assert archive.main() == 1
     assert "No meetings/meetings.json" in capsys.readouterr().out
+
+
+def test_hosts_held_back_wait_and_leave_the_town_not_done(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://files.vendor.example/a1"),
+                     meeting("2", "2026-02-02", agenda_url="https://city.example/a2"))
+    storage = archive.ArchiveStore(documents.open_documents(town(), tmp_path))
+    client = Client({"https://city.example/a2": AGENDA})
+    summary = archive.run(town(), client, store, storage, NOW, 200, skip_hosts=("vendor.example",))
+    assert client.asked == ["https://city.example/a2"] and summary["skipped"] == 1 and not summary["done"]
+    assert archive.skipped("vendor.example", ("vendor.example",)) and not archive.skipped("notvendor.example", ("vendor.example",))

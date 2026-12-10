@@ -44,10 +44,12 @@ archive. A dry run (PUBLICK_DRY_RUN) starts from no manifests and keeps what it 
 meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run never reads. It takes no vendor's turn
 (pipeline/http.py VendorGate): a turn is held until the process ends, and a run of hours would keep the town's daily
 steps from the vendor. Its requests are spaced as its client spaces a host's, and how many towns are archived at
-once is the scheduler's to keep small.
+once is the scheduler's to keep small. So a vendor the network limits (a limit for the gate) would be read around
+its limit: until the archive takes a turn a request, a network that sets one passes the vendor's hosts in
+--skip-hosts, whose links wait (the summary's "skipped") and leave the town not done.
 
 Usage:
-    python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H]
+    python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-hosts a.example,...]
 """
 
 from __future__ import annotations
@@ -250,8 +252,13 @@ def retry_due(failed: dict | None, now: datetime) -> bool:
     return (now - last).total_seconds() >= RETRY_HOURS * 3600
 
 
+def skipped(host: str, skip_hosts: tuple[str, ...]) -> bool:
+    """Whether a host is one of skip_hosts, or under one (files.vendor.example under vendor.example)."""
+    return any(host == h or host.endswith("." + h) for h in skip_hosts)
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
-        deadline: float | None = None) -> dict:
+        deadline: float | None = None, skip_hosts: tuple[str, ...] = ()) -> dict:
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
@@ -272,7 +279,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     given_up = sum(1 for w in remaining if (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES)
     # A link that failed and isn't due again (retry_due) waits for a later run.
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
-    counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0,
+    counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0, "skipped": 0,
               "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
               "no_text": 0}
     errors, changed, written = [], set(), set()
@@ -308,7 +315,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 break
             if unsaved >= SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
                 save()
-            host = urlsplit(item["url"]).hostname or ""
+            host = (urlsplit(item["url"]).hostname or "").lower()
+            if skipped(host, skip_hosts):
+                counts["skipped"] += 1
+                continue
             if host in refused_hosts:
                 counts["refused"] += 1
                 continue
@@ -395,6 +405,7 @@ def main() -> int:
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--max-documents", type=int, default=None, help="documents downloaded at most (default: the table's max_per_run)")
     parser.add_argument("--hours", type=float, default=None, help="start no download after this many hours")
+    parser.add_argument("--skip-hosts", default="", help="hosts (and their subdomains) not asked, comma-separated")
     args = parser.parse_args()
     config = load_config(args.town)
     if not configured(config, TABLE):
@@ -416,7 +427,9 @@ def main() -> int:
     now = datetime.now(ZoneInfo(config["site"]["timezone"]))
     deadline = clock() + args.hours * 3600 if args.hours else None
     try:
-        summary = run(config, client, load_store(args.data), ArchiveStore(storage), now, max_documents, deadline)
+        skip_hosts = tuple(h.strip().lower() for h in args.skip_hosts.split(",") if h.strip())
+        summary = run(config, client, load_store(args.data), ArchiveStore(storage), now, max_documents, deadline,
+                      skip_hosts)
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
