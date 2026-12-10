@@ -536,3 +536,31 @@ def test_a_links_vendor_is_its_readers_or_its_host():
     assert archive.vendor_of({"source": "page"}, "https://Docs.District.example/a.pdf") == "docs.district.example"
     assert archive.vendor_of({"source": "agendacenter"}, "https://city.example/a") == "city.example"
     assert archive.vendor_of({}, "https://city.example/a") == "city.example"
+
+
+def test_a_link_to_a_laserfiche_viewer_is_downloaded_from_its_file(tmp_path, bucket):
+    viewer = "https://portal.laserfiche.com/Portal/DocView.aspx?id=373817&repo=r-013b6fdc"
+    file = "https://portal.laserfiche.com/Portal/ElectronicFile.aspx?docid=373817&repo=r-013b6fdc"
+    store = store_of(meeting("1", "2026-03-01", agenda_url=viewer))
+    summary, client = run(town(), {file: AGENDA}, store, tmp_path)
+    assert client.asked == [file] and summary["archived"] == 1
+    # Listed under the meeting's own link, the town's address for it.
+    assert bucket.manifest("2026")["documents"][f"1|agenda|{viewer}"]["source_url"] == viewer
+
+
+def test_any_other_link_is_downloaded_as_it_is():
+    for url in ("https://city.example/AgendaCenter/ViewFile/Agenda/_03052026-3827",
+                "https://portal.laserfiche.com/Portal/Browse.aspx?id=1&repo=r-1",
+                "https://portal.laserfiche.com/Portal/DocView.aspx?repo=r-1"):
+        assert archive.file_link(url) == url
+
+
+def test_a_laserfiche_link_the_towns_reader_doesnt_download_isnt_asked_for(tmp_path, bucket):
+    viewer = "https://portal.laserfiche.com/Portal/DocView.aspx?id=373817&repo=r-013b6fdc"
+    config = town()
+    config["laserfiche_meetings"] = {"download": False}
+    store = store_of(meeting("1", "2026-03-01", minutes_url=viewer),
+                     meeting("2", "2026-03-02", agenda_url="https://city.example/a2"))
+    summary, client = run(config, {"https://city.example/a2": AGENDA}, store, tmp_path)
+    assert client.asked == ["https://city.example/a2"]
+    assert summary["linked_only"] == 1 and summary["archived"] == 1 and summary["done"]

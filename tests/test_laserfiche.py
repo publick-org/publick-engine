@@ -560,3 +560,15 @@ def test_site_links_the_minutes_on_the_portal(rockport_site):
     assert "A copy of the agenda wasn't saved here. It is on the town's records portal" in linked
     waiting = read(rockport_site, "meetings/2026-11-17-select-board")
     assert "Minutes haven't been posted on the town's records portal yet" in waiting
+
+
+def test_an_entrys_file_from_its_viewers_address():
+    assert laserfiche.file_url_of("https://portal.laserfiche.com/Portal/DocView.aspx?id=373817&repo=r-013b6fdc") == \
+        "https://portal.laserfiche.com/Portal/ElectronicFile.aspx?docid=373817&repo=r-013b6fdc"
+    assert laserfiche.file_url_of("https://records.town.example/WebLink/DocView.aspx?id=12&dbid=0&repo=Town") == \
+        "https://records.town.example/WebLink/ElectronicFile.aspx?docid=12&repo=Town&dbid=0"
+    for other in ("https://portal.laserfiche.com/Portal/Browse.aspx?id=1&repo=r-1",
+                  "https://portal.laserfiche.com/Portal/DocView.aspx?id=x&repo=r-1",
+                  "https://portal.laserfiche.com/Portal/DocView.aspx?id=1",
+                  "https://city.example/a.pdf"):
+        assert laserfiche.file_url_of(other) is None
