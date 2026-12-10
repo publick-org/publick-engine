@@ -9,11 +9,20 @@
 // SITES_BUCKET with SITES_REGION, its region. The tables and SES are in the function's own region (AWS_REGION),
 // or SES in SES_REGION if that's set.
 //
+// The digest's function is made from the same file, with the handler forms-lambda.digest (digest-sender.mjs): its
+// schedule's events (from aws.events) plan a run, its queue's messages (SQS records, one to an invocation) each send
+// a town, and an event {digestTest: {host, to}}, invoked by hand, sends a test. Its environment is the forms', with
+// DIGEST_SEND, optionally DIGEST_SEND_RATE, and DIGEST_QUEUE_URL, its queue; ORIGIN_SECRET and the alerts' aren't read.
+// It needs s3:ListBucket and s3:GetObject as the forms do, dynamodb:GetItem, PutItem, UpdateItem, DeleteItem and
+// Query on the subscribers, sends and deliveries tables, ses:SendEmail as the forms do, and sqs:SendMessage on
+// its queue (with what its event source mapping needs to receive from it).
+//
 // The function needs s3:GetObject on the bucket's sites/*/current.json and the build files (blobs/* and
 // sites/*/blobs/*), and ListBucket on the bucket, so a hostname with no site is a 404 and not a 403;
 // dynamodb:GetItem, PutItem, UpdateItem, DeleteItem and Query on the five tables and their indexes; and
 // ses:SendEmail on the sending identities (and the configuration set, if one is named).
 import { makeForms } from "./forms.mjs";
+import { makeDigestSender } from "./digest-sender.mjs";
 import { makeEvents } from "./forms-events.mjs";
 import { makeStore, tableNames } from "./forms-store.mjs";
 import { bucketReader } from "./s3.mjs";
@@ -62,4 +71,63 @@ export async function handler(event) {
     }
   }
   return forms(event);
+}
+
+// The hostnames with a folder in the sites bucket (sites/<host>/), every page of them.
+async function hostLister(bucket, region) {
+  if (!bucket || !region) throw new Error("the sites bucket and its region are needed");
+  const { S3Client, ListObjectsV2Command } = await import("@aws-sdk/client-s3");
+  const s3 = new S3Client({ region });
+  return async () => {
+    const hosts = [];
+    let token;
+    do {
+      const out = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: "sites/", Delimiter: "/", ...(token ? { ContinuationToken: token } : {}) }));
+      for (const { Prefix } of out.CommonPrefixes || []) hosts.push(Prefix.slice("sites/".length, -1));
+      token = out.IsTruncated ? out.NextContinuationToken : undefined;
+    } while (token);
+    return hosts;
+  };
+}
+
+// Puts messages on the digest's queue, one request for up to ten; throws if any isn't taken.
+async function queueSender(url) {
+  if (!url) throw new Error("DIGEST_QUEUE_URL isn't set");
+  const { SQSClient, SendMessageBatchCommand } = await import("@aws-sdk/client-sqs");
+  const sqs = new SQSClient({});
+  return async (bodies) => {
+    const out = await sqs.send(new SendMessageBatchCommand({
+      QueueUrl: url, Entries: bodies.map((body, i) => ({ Id: String(i), MessageBody: JSON.stringify(body) })),
+    }));
+    if (out.Failed?.length) throw new Error(`${out.Failed.length} of ${bodies.length} messages weren't taken: ${out.Failed[0].Code}`);
+  };
+}
+
+let digestSender = null;
+export async function digest(event, context) {
+  const env = process.env;
+  if (!digestSender) {
+    try {
+      digestSender = makeDigestSender({
+        env,
+        store: makeStore({ db: await documentClient(), tables: tableNames(env) }),
+        getObject: await bucketReader(env.SITES_BUCKET, env.SITES_REGION || env.AWS_REGION),
+        listHosts: await hostLister(env.SITES_BUCKET, env.SITES_REGION || env.AWS_REGION),
+        sendEmail: await emailSender(env.SES_REGION),
+        enqueue: await queueSender(env.DIGEST_QUEUE_URL),
+      });
+    } catch (error) {
+      console.error(`FAILED: the digest's function can't start: ${error.message}`);
+      throw error;
+    }
+  }
+  const remaining = () => context?.getRemainingTimeInMillis?.() ?? Infinity;
+  if (event?.digestTest) return digestSender.test(event.digestTest);
+  if (Array.isArray(event?.Records)) {
+    const results = [];
+    for (const record of event.Records) results.push(await digestSender.sendTown(JSON.parse(record.body), remaining));
+    return results;
+  }
+  if (event?.source === "aws.events") return digestSender.plan(new Date(event.time || Date.now()));
+  throw new Error("the digest's function takes its schedule's events, its queue's messages, or a test");
 }
