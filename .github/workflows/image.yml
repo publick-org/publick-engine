@@ -94,10 +94,10 @@ jobs:
           PY
             test -s /tmp/cards/share/meetings/check.png
             python - <<PY
-          from pipeline import document_archive, wordfile
+          from pipeline import document_archive, pdftext, wordfile
           assert document_archive.ocr_available()
-          text = document_archive.ocr(wordfile.text_pdf(["The Board of Health met on Tuesday."], "Check"))
-          assert "Board of Health" in (text or ""), text
+          text, read, pages = document_archive.ocr(pdftext.read(wordfile.text_pdf(["The Board of Health met."], "Check")))
+          assert "Board of Health" in (text or "") and read == pages == 1, (text, read, pages)
           PY
             python -m pipeline.network run --help > /dev/null
             echo "Engine $PUBLICK_ENGINE_VERSION ($PUBLICK_IMAGE_FLAVOR), running as $(id -un)"'

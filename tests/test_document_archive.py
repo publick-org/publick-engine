@@ -3,16 +3,16 @@
 import copy
 import io
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from test_wordfile import MINUTES
 
 from pipeline import document_archive as archive
-from pipeline import documents, wordfile
+from pipeline import documents, pdftext, wordfile
 from pipeline.config import load_config
-from pipeline.http import FetchError
+from pipeline.http import BrowserCheck, FetchError, NetworkBlock
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 PREFIX = "gloucester"
@@ -72,6 +72,8 @@ class Client:
         self.asked.append(url)
         if url not in self.files:
             raise FetchError(f"{url}: 404")
+        if isinstance(self.files[url], Exception):
+            raise self.files[url]
         return Response(self.files[url])
 
 
@@ -106,11 +108,15 @@ def store_of(*meetings) -> dict:
     return {m["id"]: m for m in meetings}
 
 
-def run(config, files, store, tmp_path, max_documents=200, deadline=None):
+def run(config, files, store, tmp_path, max_documents=200, deadline=None, now=NOW):
     storage = documents.open_documents(config, tmp_path)
     client = Client(files)
-    summary = archive.run(config, client, store, archive.ArchiveStore(storage), NOW, max_documents, deadline)
+    summary = archive.run(config, client, store, archive.ArchiveStore(storage), now, max_documents, deadline)
     return summary, client
+
+
+def days(n: int) -> datetime:
+    return NOW + timedelta(days=n)
 
 
 def test_wanted_is_past_meetings_from_since_with_a_link_and_no_document():
@@ -208,18 +214,31 @@ def test_a_word_file_is_kept_as_a_pdf(tmp_path, bucket):
 def test_a_failed_link_is_tried_again_up_to_max_tries(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/gone"))
     for attempt in range(1, archive.MAX_TRIES + 1):
-        summary, client = run(town(), {}, store, tmp_path)
+        summary, client = run(town(), {}, store, tmp_path, now=days(attempt))
         assert client.asked == ["https://city.example/gone"] and summary["failed"] == 1
         failed = bucket.manifest("2026")["failed"]["1|agenda|https://city.example/gone"]
         assert failed["tries"] == attempt and "404" in failed["error"]
-    summary, client = run(town(), {}, store, tmp_path)
-    assert client.asked == [] and summary["wanted"] == 0
+        assert summary["done"] is (attempt == archive.MAX_TRIES)
+    summary, client = run(town(), {}, store, tmp_path, now=days(9))
+    assert client.asked == [] and summary["wanted"] == 0 and summary["given_up"] == 1 and summary["done"]
+
+
+def test_a_failed_link_waits_before_its_next_try(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/gone"))
+    run(town(), {}, store, tmp_path)
+    # A run soon after (a backfill run again and again) doesn't spend the link's tries on a site down for the day.
+    summary, client = run(town(), {}, store, tmp_path, now=NOW + timedelta(hours=1))
+    assert client.asked == [] and summary["retry_later"] == 1 and not summary["done"]
+    assert bucket.manifest("2026")["failed"]["1|agenda|https://city.example/gone"]["tries"] == 1
+    summary, client = run(town(), {}, store, tmp_path, now=NOW + timedelta(hours=archive.RETRY_HOURS))
+    assert client.asked == ["https://city.example/gone"]
 
 
 def test_a_link_that_works_later_is_archived_and_no_longer_failed(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     run(town(), {}, store, tmp_path)
-    run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    summary, _ = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path, now=days(1))
+    assert summary["done"]
     manifest = bucket.manifest("2026")
     assert manifest["failed"] == {} and "1|agenda|https://city.example/a1" in manifest["documents"]
 
@@ -248,19 +267,118 @@ def test_stops_at_max_documents_newest_first(tmp_path, bucket):
     assert client.asked == ["https://city.example/a3", "https://city.example/a2"]
 
 
-def test_stops_at_the_deadline(tmp_path, bucket):
+def test_stops_at_a_deadline_already_past(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path, deadline=0.0)
     assert client.asked == [] and summary["waiting"] == 1 and summary["manifests_written"] == []
 
 
-def test_a_bucket_that_refuses_writes_stops_the_run(tmp_path, bucket):
+def test_a_bucket_that_refuses_a_file_stops_the_run_and_keeps_what_it_saved(tmp_path, bucket):
+    third = text_pdf("Conservation Commission minutes: the wetlands hearing on Lincoln Street, continued.")
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"),
-                     meeting("2", "2026-02-02", agenda_url="https://city.example/a2"))
-    bucket.fail_puts = True
-    summary, client = run(town(), {"https://city.example/a1": AGENDA, "https://city.example/a2": OTHER}, store, tmp_path)
-    assert client.asked == ["https://city.example/a1"] and summary["waiting"] == 2
-    assert "could not save archive/pdf" in summary["errors"][0] and summary["manifests_written"] == []
+                     meeting("2", "2026-02-02", agenda_url="https://city.example/a2"),
+                     meeting("3", "2026-01-05", agenda_url="https://city.example/a3"))
+    original = bucket.put_object
+
+    def put_object(**kw):
+        # The second document's PDF is refused; the bucket takes everything else.
+        if kw["Key"].endswith(f"{archive.sha256(OTHER)}.pdf"):
+            raise RuntimeError("bucket unavailable")
+        return original(**kw)
+
+    bucket.put_object = put_object
+    files = {"https://city.example/a1": AGENDA, "https://city.example/a2": OTHER, "https://city.example/a3": third}
+    summary, client = run(town(), files, store, tmp_path)
+    assert client.asked == ["https://city.example/a1", "https://city.example/a2"] and summary["waiting"] == 2
+    assert "could not save archive/pdf" in summary["errors"][0] and summary["manifests_written"] == ["2026"]
+    assert list(bucket.manifest("2026")["documents"]) == ["1|agenda|https://city.example/a1"]
+
+
+def test_manifests_are_saved_as_the_run_goes(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "SAVE_EVERY", 2)
+    files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 6)}
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 6)))
+    saved = []
+    original = bucket.put_object
+
+    def put_object(**kw):
+        if "/manifests/" in kw["Key"]:
+            saved.append(len(json.loads(kw["Body"])["documents"]))
+        return original(**kw)
+
+    bucket.put_object = put_object
+    run(town(), files, store, tmp_path)
+    assert saved == [2, 4, 5]
+
+
+def test_a_job_stopped_partway_keeps_what_it_saved(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "SAVE_EVERY", 2)
+    files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 6)}
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 6)))
+    stopping = Client(files)
+    real_get = stopping.get
+
+    def get(url):
+        if url.endswith("a2"):
+            raise KeyboardInterrupt  # the job's instance taken away mid-run
+        return real_get(url)
+
+    stopping.get = get
+    with pytest.raises(KeyboardInterrupt):
+        archive.run(town(), stopping, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 200)
+    summary, client = run(town(), files, store, tmp_path)
+    assert client.asked == ["https://city.example/a3", "https://city.example/a2", "https://city.example/a1"]
+    assert summary["done"]
+
+
+def test_a_host_that_refuses_the_reader_isnt_asked_again_in_the_run(tmp_path, bucket):
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://blocked.example/a{i}") for i in range(1, 4)),
+                     meeting("9", "2026-01-15", agenda_url="https://city.example/a9"))
+    files = {f"https://blocked.example/a{i}": NetworkBlock("blocked", 403, "network_block") for i in range(1, 4)}
+    files["https://city.example/a9"] = AGENDA
+    summary, client = run(town(), files, store, tmp_path)
+    assert client.asked == ["https://blocked.example/a3", "https://city.example/a9"]
+    assert summary["refused"] == 3 and summary["archived"] == 1 and not summary["done"]
+    # No try is charged: the next run asks again.
+    assert bucket.manifest("2026")["failed"] == {}
+    summary, client = run(town(), {"https://blocked.example/a3": BrowserCheck("check", 403)}, store, tmp_path)
+    assert client.asked == ["https://blocked.example/a3"]
+
+
+def test_a_file_that_breaks_its_conversion_is_a_failed_try_not_the_end_of_the_run(tmp_path, bucket, monkeypatch):
+    def broken(content):
+        raise ValueError("a font the PDF writer can't take")
+
+    monkeypatch.setattr(wordfile, "to_pdf", broken)
+    store = store_of(meeting("1", "2026-07-15", minutes_url="https://city.example/m.docx"),
+                     meeting("2", "2026-07-01", agenda_url="https://city.example/a2"))
+    summary, _ = run(town(), {"https://city.example/m.docx": MINUTES, "https://city.example/a2": AGENDA}, store, tmp_path)
+    assert summary["failed"] == 1 and summary["archived"] == 1
+    failed = bucket.manifest("2026")["failed"]["1|minutes|https://city.example/m.docx"]
+    assert failed["tries"] == 1 and failed["error"].startswith("ValueError:")
+
+
+def test_stops_at_the_deadline_partway(tmp_path, bucket, monkeypatch):
+    files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 4)}
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 4)))
+    clock = iter([0.0, 0.0] + [100.0] * 50)
+    monkeypatch.setattr(archive.time, "monotonic", lambda: next(clock))
+    summary, client = run(town(), files, store, tmp_path, deadline=50.0)
+    assert client.asked == ["https://city.example/a3"] and summary["waiting"] == 2 and not summary["done"]
+    assert list(bucket.manifest("2026")["documents"]) == ["3|agenda|https://city.example/a3"]
+
+
+def test_a_real_run_never_reads_a_dry_runs_manifest(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    leftover = tmp_path / "meetings" / "archive" / "manifests" / "2026.json"
+    leftover.parent.mkdir(parents=True)
+    fake = archive.new_manifest("gloucester", "2026")
+    fake["documents"]["9|agenda|https://city.example/a9"] = {"sha256": "x", "pdf": "pdf/never-uploaded.pdf"}
+    leftover.write_text(json.dumps(fake))
+    bucket.objects[f"{PREFIX}/archive/manifests/2026.json"] = {"body": json.dumps(
+        archive.new_manifest("gloucester", "2026")).encode()}
+    run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    assert list(bucket.manifest("2026")["documents"]) == ["1|agenda|https://city.example/a1"]
 
 
 def test_manifests_are_listed_page_by_page(tmp_path, bucket):
@@ -274,11 +392,11 @@ def test_manifests_are_listed_page_by_page(tmp_path, bucket):
 
 def test_a_scan_is_read_by_tesseract_where_there_is_one(tmp_path, bucket, monkeypatch):
     scan = wordfile.text_pdf([""], "Scanner")
-    monkeypatch.setattr(archive, "ocr", lambda content: "Minutes of the Board of Health, read from the scan.")
+    monkeypatch.setattr(archive, "ocr", lambda pdf: ("Minutes of the Board of Health, read from the scan.", 1, 1))
     store = store_of(meeting("1", "2026-03-02", minutes_url="https://city.example/m1"))
     summary, _ = run(town(), {"https://city.example/m1": scan}, store, tmp_path)
     record = bucket.manifest("2026")["documents"]["1|minutes|https://city.example/m1"]
-    assert summary["ocr"] == 1 and record["text_from"] == "ocr"
+    assert summary["ocr"] == 1 and record["text_from"] == "ocr" and "ocr_pages" not in record
     assert bucket.objects[f"{PREFIX}/archive/{record['text']}"]["body"].startswith(b"Minutes of the Board")
 
 
@@ -290,17 +408,41 @@ def test_a_scan_without_tesseract_is_kept_without_text(tmp_path, bucket):
     assert summary["no_text"] == 1 and record["text"] is None and record["pdf"]
 
 
-def test_ocr_reads_a_rendered_page(monkeypatch):
+def test_a_scan_read_only_in_part_says_how_much(tmp_path, bucket, monkeypatch):
+    scan = wordfile.text_pdf([""], "Scanner")
+    monkeypatch.setattr(archive, "ocr", lambda pdf: ("The first pages of the minutes.", 12, 40))
+    store = store_of(meeting("1", "2026-03-02", minutes_url="https://city.example/m1"))
+    run(town(), {"https://city.example/m1": scan}, store, tmp_path)
+    assert bucket.manifest("2026")["documents"]["1|minutes|https://city.example/m1"]["ocr_pages"] == [12, 40]
+
+
+def test_ocr_reads_a_rendered_page_and_stops_at_its_time(monkeypatch):
     monkeypatch.undo()
     if not archive.ocr_available():
         pytest.skip("no Tesseract here")
-    text = archive.ocr(text_pdf("The Board of Health met on Tuesday."))
-    assert "Board of Health" in text
+    pdf = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday."] * 2, "Test"))
+    text, read, pages = archive.ocr(pdf)
+    assert "Board of Health" in text and read == pages == 1
+    two = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 60] * 3, "Test"))
+    assert archive.page_count(two) > 1
+    assert archive.ocr(two, seconds=0) == (None, 0, archive.page_count(two))
 
 
 def test_a_dry_run_keeps_what_it_would_save_in_the_data_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLICK_DRY_RUN", "1")
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     summary, _ = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    sha = archive.sha256(AGENDA)
     assert summary["archived"] == 1
-    assert (tmp_path / "meetings" / "archive" / "manifests" / "2026.json").exists()
+    kept = tmp_path / "meetings" / "archive"
+    manifest = json.loads((kept / "manifests" / "2026.json").read_text())
+    assert manifest["documents"]["1|agenda|https://city.example/a1"]["pdf"] == f"pdf/{sha}.pdf"
+    assert (kept / "pdf" / f"{sha}.pdf").read_bytes() == AGENDA and (kept / "text" / f"{sha}.txt").exists()
+
+
+def test_a_town_without_its_meetings_is_an_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(archive, "load_config", lambda town: town_config)
+    town_config = town()
+    monkeypatch.setattr("sys.argv", ["document_archive", "--data", str(tmp_path)])
+    assert archive.main() == 1
+    assert "No meetings/meetings.json" in capsys.readouterr().out
