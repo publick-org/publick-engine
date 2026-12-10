@@ -129,7 +129,7 @@ class FakeDynamo {
       }
     }
     table.items.set(id, item);
-    return {};
+    return input.ReturnValues === "ALL_OLD" && old ? { Attributes: structuredClone(old) } : {};
   }
 
   async query(input) {
@@ -159,6 +159,7 @@ class FakeDynamo {
       last = pick(items.at(-1), [...table.key, ...(index ? index.key : [])]);
     }
     items = items.filter((item) => this.holds(input, input.FilterExpression, item));
+    if (input.Select === "COUNT") return { Count: items.length, ...(last ? { LastEvaluatedKey: last } : {}) };
     if (index && index.project !== "ALL") items = items.map((item) => pick(item, [...table.key, ...index.key, ...index.project]));
     if (input.ProjectionExpression) {
       items = items.map((item) => pick(item, input.ProjectionExpression.split(/,\s*/).map((a) => this.attribute(input, a))));
@@ -831,6 +832,110 @@ test("the digest's sender reads a list's confirmed addresses by pages", async ()
     cursor = page.cursor;
   } while (cursor);
   assert.deepEqual(emails, ["r0@example.org", "r1@example.org", "r2@example.org", "r4@example.org", "r5@example.org", "r6@example.org"]);
+});
+
+// ---- Notices of confirmations -----------------------------------------------------
+
+const NOTIFY = "notices@example.net";
+const notices = () => sent.filter((message) => to(message) === NOTIFY);
+
+test("with NOTIFY_TO set, a digest subscription's first confirmation is told there, with the list's count", async () => {
+  env.NOTIFY_TO = NOTIFY;
+  // Another town's list isn't counted.
+  await db.put({ TableName: "subscribers", Item: { list: "gloucester-ma-en", email: "else@example.org", state: "confirmed" } });
+  await signUp();
+  // Nothing at the form's post: only once the reader confirms.
+  assert.equal(notices().length, 0);
+  assert.equal(body(await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") })).ok, true);
+  assert.equal(notices().length, 1);
+  const [notice] = notices();
+  assert.equal(subject(notice), "New digest subscriber: reader@example.org, Salem Publick (1 confirmed)");
+  assert.match(text(notice), /List: salem-ma-en\nSite: https:\/\/salem-ma\.publick\.org$/);
+  assert.equal(notice.FromEmailAddress, '"Publick" <digest@digest.example.org>');
+  assert.equal(header(notice, "List-Unsubscribe"), undefined);
+  // Confirming again tells nothing more.
+  await post("/digest/confirm", { t: linkToken(sent.find((m) => to(m) === "reader@example.org"), "digest/confirm") });
+  assert.equal(notices().length, 1);
+  // The next address counts both; one still unconfirmed isn't counted.
+  await signUp({ email: "waiting@example.org" });
+  await signUp({ email: "other@example.org" });
+  await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") });
+  assert.equal(subject(notices()[1]), "New digest subscriber: other@example.org, Salem Publick (2 confirmed)");
+});
+
+test("with NOTIFY_TO set, a follow's first confirmation is told there, with the address followed", async () => {
+  env.NOTIFY_TO = NOTIFY;
+  mentionsJson = MENTIONS([]);
+  await followForm();
+  assert.equal(notices().length, 0);
+  const token = linkToken(sent.at(-1), "confirm");
+  assert.equal((await post("/alerts/confirm", { t: token })).statusCode, 200);
+  assert.equal(notices().length, 1);
+  assert.equal(subject(notices()[0]), "New alert follower: reader@example.org, Salem Publick, 62 Main St");
+  assert.match(text(notices()[0]), /Town: salem-ma\nSite: https:\/\/salem-ma\.publick\.org$/);
+  assert.equal(notices()[0].FromEmailAddress, '"Publick" <alerts@alerts.example.org>');
+  await post("/alerts/confirm", { t: token });
+  assert.equal(notices().length, 1);
+});
+
+test("two confirmations at once tell of it once, whatever the index read before them said", async () => {
+  env.NOTIFY_TO = NOTIFY;
+  await signUp();
+  const digestToken_ = linkToken(sent.at(-1), "digest/confirm");
+  await followForm();
+  const followToken = linkToken(sent.at(-1), "confirm");
+  // Both requests read the row as unconfirmed (an index read is eventually consistent) before either updates it.
+  const [a, b] = await Promise.all([post("/digest/confirm", { t: digestToken_ }), post("/digest/confirm", { t: digestToken_ })]);
+  const [c, d] = await Promise.all([post("/alerts/confirm", { t: followToken }), post("/alerts/confirm", { t: followToken })]);
+  assert.deepEqual([a, b, c, d].map((answer) => answer.statusCode), [200, 200, 200, 200]);
+  assert.deepEqual(notices().map(subject), [
+    "New digest subscriber: reader@example.org, Salem Publick (1 confirmed)",
+    "New alert follower: reader@example.org, Salem Publick, 62 Main St",
+  ]);
+});
+
+test("a list's count is read by pages", async () => {
+  for (let i = 0; i < 7; i++) await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: `r${i}@example.org`, state: i % 2 ? "unconfirmed" : "confirmed" } });
+  const query = db.query.bind(db);
+  db.query = (input) => query({ ...input, Limit: 2 });
+  assert.equal(await store.confirmedCount("salem-ma-en"), 4);
+  assert.equal(db.calls.filter(([op]) => op === "query").length, 4);
+  assert.ok(db.calls.every(([op, input]) => op !== "query" || input.ConsistentRead));
+});
+
+test("without NOTIFY_TO, a confirmation tells no one", async () => {
+  await signUp();
+  await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") });
+  await followAndConfirm("reader@example.org");
+  assert.deepEqual(sent.map(to), ["reader@example.org", "reader@example.org"]);
+  assert.equal(db.calls.filter(([op, input]) => op === "query" && input.Select === "COUNT").length, 0);
+});
+
+test("a notice SES won't take, or a count that fails, never fails the confirmation, and the logs keep no address", async () => {
+  env.NOTIFY_TO = NOTIFY;
+  refuse = (input) => (input.Destination.ToAddresses[0] === NOTIFY ? sesError("TooManyRequestsException", 429, `throttled for ${NOTIFY}`) : null);
+  await signUp();
+  assert.deepEqual(body(await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") })), { ok: true, list: "salem-ma-en" });
+  assert.equal(subscribers()[0].state, "confirmed");
+  await followForm();
+  assert.equal((await post("/alerts/confirm", { t: linkToken(sent.at(-1), "confirm") })).statusCode, 200);
+  assert.ok(follows()[0].confirmed_at);
+  assert.deepEqual(logged, [
+    "Digest confirmation on salem-ma.publick.org: the notice wasn't sent: TooManyRequestsException (HTTP 429)",
+    "Alerts confirmation on salem-ma.publick.org: the notice wasn't sent: TooManyRequestsException (HTTP 429)",
+  ]);
+  // The store failing to count: the same.
+  refuse = () => null;
+  logged = [];
+  const query = db.query.bind(db);
+  db.query = async (input) => {
+    if (input.Select === "COUNT") throw sesError("ProvisionedThroughputExceededException", 400);
+    return query(input);
+  };
+  await signUp({ email: "other@example.org" });
+  assert.equal(body(await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") })).ok, true);
+  assert.deepEqual(logged, ["Digest confirmation on salem-ma.publick.org: the notice wasn't sent: ProvisionedThroughputExceededException (HTTP 400)"]);
+  assert.ok(!logged.join("\n").includes("@"));
 });
 
 test("a digest token is the list's and the address's alone", () => {

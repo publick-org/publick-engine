@@ -93,6 +93,17 @@ export function makeStore({ db, tables }) {
     }
   }
 
+  // An update's or delete's item as it was before it (ReturnValues ALL_OLD), {} if there was none; null if its
+  // condition didn't hold.
+  async function before(call) {
+    try {
+      return (await call).Attributes || {};
+    } catch (error) {
+      if (error?.name === "ConditionalCheckFailedException") return null;
+      throw error;
+    }
+  }
+
   // Every page of a query's items.
   async function all(input) {
     const items = [];
@@ -146,15 +157,17 @@ export function makeStore({ db, tables }) {
 
     followByToken: (token) => byIndex(t.follows, "by_token", "token", token),
 
-    // Confirms the follow, if its token is still the one given: true if it's confirmed now (or was already).
-    confirmFollow(email, follow, token, confirmedAt) {
-      return conditional(db.update({
+    // Confirms the follow, if its token is still the one given: false if it isn't, else {first}, whether this
+    // confirmed it (rather than one before it), decided by the update itself, so two at once can't both be first.
+    async confirmFollow(email, follow, token, confirmedAt) {
+      const old = await before(db.update({
         TableName: t.follows, Key: { email, follow },
         UpdateExpression: "SET #confirmed_at = if_not_exists(#confirmed_at, :now) REMOVE #expires_at",
         ConditionExpression: "#token = :token",
         ExpressionAttributeNames: names("confirmed_at", "expires_at", "token"),
-        ExpressionAttributeValues: { ":now": confirmedAt, ":token": token },
+        ExpressionAttributeValues: { ":now": confirmedAt, ":token": token }, ReturnValues: "ALL_OLD",
       }));
+      return old && { first: !old.confirmed_at };
     },
 
     removeFollow: (email, follow) => db.delete({ TableName: t.follows, Key: { email, follow } }),
@@ -248,9 +261,10 @@ export function makeStore({ db, tables }) {
     subscriberByToken: (token) => byIndex(t.subscribers, "by_token", "token", token),
 
     // Confirms a subscription, if its token is still the one given and it's unconfirmed (or confirmed already),
-    // and keeps the hash of its unsubscribe token: true if it's confirmed now.
-    confirmSubscriber(list, email, token, unsubscribe, confirmedAt) {
-      return conditional(db.update({
+    // and keeps the hash of its unsubscribe token: false if it can't be, else {first}, whether this confirmed it
+    // (rather than one before it), decided by the update itself, so two at once can't both be first.
+    async confirmSubscriber(list, email, token, unsubscribe, confirmedAt) {
+      const old = await before(db.update({
         TableName: t.subscribers, Key: { list, email },
         UpdateExpression: "SET #state = :confirmed, #confirmed_at = if_not_exists(#confirmed_at, :now), "
           + "#unsubscribe = :unsubscribe REMOVE #expires_at",
@@ -258,7 +272,25 @@ export function makeStore({ db, tables }) {
         ExpressionAttributeNames: names("state", "confirmed_at", "unsubscribe", "expires_at", "token"),
         ExpressionAttributeValues: { ":confirmed": "confirmed", ":unconfirmed": "unconfirmed", ":now": confirmedAt,
                                      ":unsubscribe": unsubscribe, ":token": token },
+        ReturnValues: "ALL_OLD",
       }));
+      return old && { first: old.state === "unconfirmed" };
+    },
+
+    // How many addresses have confirmed a list: DynamoDB's count, which reads the list's items (one query a page),
+    // consistently, so a confirmation just kept is counted.
+    async confirmedCount(list) {
+      let count = 0, start;
+      do {
+        const out = await db.query({
+          TableName: t.subscribers, KeyConditionExpression: "#list = :list", FilterExpression: "#state = :confirmed",
+          Select: "COUNT", ConsistentRead: true, ExpressionAttributeNames: names("list", "state"),
+          ExpressionAttributeValues: { ":list": list, ":confirmed": "confirmed" }, ...(start ? { ExclusiveStartKey: start } : {}),
+        });
+        count += out.Count || 0;
+        start = out.LastEvaluatedKey;
+      } while (start);
+      return count;
     },
 
     subscriberByUnsubscribe: (unsubscribe) => byIndex(t.subscribers, "by_unsubscribe", "unsubscribe", unsubscribe),
