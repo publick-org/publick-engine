@@ -1,8 +1,7 @@
 """Parsers for Legistar, the legislative system some city councils post their agendas and minutes in.
 
 Somerville posts its City Council and the council's standing committees there.
-Legistar's public web API (`webapi.legistar.com/v1/<client>`, OData, no key needed
-where the city publishes it) lists each meeting with its body, date, time, place,
+Legistar's public web API (`webapi.legistar.com/v1/<client>`, OData) lists each meeting with its body, date, time, place,
 and the agenda and minutes files the system makes from the clerk's records, up to
 1,000 meetings to a request.
 
@@ -13,10 +12,18 @@ Meeting", "Joint meeting with the Planning Board", or the online meeting's link.
 A revised agenda or the minutes once adopted are published again, often at the same
 address; each file's id names its publication time, so a new publication is a new
 file and the change is recorded.
+
+A city's API can be asked with a token (`?token=`), which the city's Legistar can issue for reading its public
+data. The network keeps every city's in one secret, LEGISTAR_TOKENS: a JSON object by client name
+(`{"somervillema": "..."}`), given to the meetings step alone (pipeline/update.py). A client with no token there
+is asked without one, as before. A token is a key: it's never written into a record, a log or an error
+(without_token()).
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from datetime import date, datetime
 from urllib.parse import quote
@@ -29,6 +36,8 @@ API = "https://webapi.legistar.com/v1"
 PAGE = 1000
 # Characters an OData query keeps as they are.
 SAFE = "$=&',"
+# The network's tokens for the Web API, a JSON object by client name (the module's docstring).
+TOKENS_ENV = "LEGISTAR_TOKENS"
 
 
 def api_url(client: str) -> str:
@@ -41,12 +50,36 @@ def site_url(client: str) -> str:
     return f"https://{client}.legistar.com/Calendar.aspx"
 
 
-def events_url(api: str, since: date, skip: int = 0) -> str:
-    """A page of meetings on or after a date, oldest first."""
+def token(client: str | None) -> str | None:
+    """The client's Web API token from LEGISTAR_TOKENS, or None: when it isn't set, isn't a JSON object, or has
+    none for this client."""
+    raw = os.environ.get(TOKENS_ENV, "").strip()
+    if not raw or not client:
+        return None
+    try:
+        tokens = json.loads(raw)
+    except ValueError:
+        return None
+    value = tokens.get(client) if isinstance(tokens, dict) else None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def events_url(api: str, since: date, skip: int = 0, key: str | None = None) -> str:
+    """A page of meetings on or after a date, oldest first; with key, asked with that token."""
     query = f"$filter=EventDate ge datetime'{since.isoformat()}'&$orderby=EventDate,EventId&$top={PAGE}"
     if skip:
         query += f"&$skip={skip}"
-    return f"{api.rstrip('/')}/events?{quote(query, safe=SAFE)}"
+    url = f"{api.rstrip('/')}/events?{quote(query, safe=SAFE)}"
+    return f"{url}&token={quote(key, safe='')}" if key else url
+
+
+def without_token(text: str, key: str | None) -> str:
+    """Text (an error, which may quote the address asked) with the token taken out, as it was sent and as given."""
+    if not key:
+        return text
+    for form in {quote(key, safe=""), key}:
+        text = text.replace(form, "[token]")
+    return text
 
 
 def clock(text: str | None) -> str | None:

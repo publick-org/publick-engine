@@ -725,6 +725,8 @@ def legistar_calendar(config: dict) -> Calendar:
     # A town that collects documents ([meetings] documents, default true) saves
     # agendas here and minutes in pipeline.fetch_minutes.
     documents = source.get("documents", True)
+    # The city's Web API token, if the network has one (legistar.TOKENS_ENV); never in an error the run keeps.
+    key = legistar.token(settings.get("client"))
 
     def events(client, today, store):
         # The first run collects every meeting since `since`; later runs re-read the last
@@ -734,7 +736,12 @@ def legistar_calendar(config: dict) -> Calendar:
             since = max(since, today - timedelta(days=settings.get("recheck_days", 60)))
         found = []
         for page in range(settings.get("max_pages", 20)):
-            data = client.get(legistar.events_url(api, since, page * legistar.PAGE)).json()
+            try:
+                data = client.get(legistar.events_url(api, since, page * legistar.PAGE, key)).json()
+            except Exception as e:
+                if key and e.args and isinstance(e.args[0], str):
+                    e.args = (legistar.without_token(e.args[0], key), *e.args[1:])
+                raise
             found += legistar.parse_events(data, source.get("boards", []), source.get("aliases", {}), documents)
             if len(data) < legistar.PAGE:
                 break

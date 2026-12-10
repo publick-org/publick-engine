@@ -9,7 +9,7 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeJSONResponse, FakeResponse
 
-from pipeline import absences, build_site, fetch_meetings, fetch_minutes, legistar, listings
+from pipeline import absences, build_site, fetch_meetings, fetch_minutes, http, legistar, listings
 from pipeline.config import load_config
 
 API = "https://webapi.legistar.com/v1/somervillema"
@@ -182,6 +182,70 @@ def test_pages_until_one_isnt_full(config, tmp_path, monkeypatch):
     # The fake serves every event to each request: a full page, so the next is read, up to max_pages.
     assert sum("/events?" in u for u in client.urls) == 20
     assert client.urls[1].endswith("&$skip=10")
+
+
+# ---- A city's Web API token (LEGISTAR_TOKENS) ----------------------------------
+
+TOKEN = "s3cret/key+1"
+
+
+def test_token_is_the_clients_from_the_networks_tokens(monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": f" {TOKEN} ", "concordnh": ""}))
+    assert legistar.token("somervillema") == TOKEN
+    # A client with none, or an empty one, is asked without one.
+    assert legistar.token("concordnh") is None
+    assert legistar.token("bostonma") is None
+    for raw in ("", "not json", '["a list"]', '{"somervillema": 5}'):
+        monkeypatch.setenv(legistar.TOKENS_ENV, raw)
+        assert legistar.token("somervillema") is None
+    monkeypatch.delenv(legistar.TOKENS_ENV)
+    assert legistar.token("somervillema") is None
+
+
+def test_url_with_a_token():
+    url = legistar.events_url(API, date(2026, 1, 1), 1000, TOKEN)
+    # The token is the query's last parameter, encoded, after the paging.
+    assert url.endswith("&$skip=1000&token=s3cret%2Fkey%2B1")
+    assert legistar.events_url(API, date(2026, 1, 1), 1000) == url.removesuffix("&token=s3cret%2Fkey%2B1")
+
+
+def test_run_asks_with_the_token_when_the_network_has_one(config, tmp_path, monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+    client = FakeLegistar()
+    status = fetch_meetings.run(config, client, tmp_path, now=BEFORE)
+    assert status["errors"] == []
+    events = [u for u in client.urls if "/events?" in u]
+    assert events and all(u.endswith("&token=s3cret%2Fkey%2B1") for u in events)
+    # Only the API is asked with it, never the files it links to.
+    assert not any("token=" in u for u in client.urls if "/events?" not in u)
+
+
+def test_run_asks_without_a_token_otherwise(config, tmp_path, monkeypatch):
+    monkeypatch.delenv(legistar.TOKENS_ENV, raising=False)
+    client = FakeLegistar()
+    fetch_meetings.run(config, client, tmp_path, now=BEFORE)
+    assert not any("token=" in u for u in client.urls)
+
+
+def test_the_token_is_never_in_a_recorded_error(config, tmp_path, monkeypatch):
+    monkeypatch.setenv(legistar.TOKENS_ENV, json.dumps({"somervillema": TOKEN}))
+
+    class Refusing(FakeLegistar):
+        def get(self, url):
+            # As PoliteClient words it: the address asked, query and all.
+            raise http.FetchError(f"{url}: HTTP 403", 403)
+
+    status = fetch_meetings.run(config, Refusing(), tmp_path, now=BEFORE)
+    assert status["failed_calendars"] == ["Legistar"]
+    recorded = json.dumps(status) + (tmp_path / "meetings" / "status.json").read_text()
+    assert "HTTP 403" in recorded and "[token]" in recorded
+    assert TOKEN not in recorded and "s3cret%2Fkey%2B1" not in recorded
+
+
+def test_without_token_takes_out_both_forms():
+    text = f"https://x/events?token=s3cret%2Fkey%2B1 and {TOKEN}"
+    assert legistar.without_token(text, TOKEN) == "https://x/events?token=[token] and [token]"
+    assert legistar.without_token(text, None) == text
 
 
 def test_only_to_days_ahead(config, tmp_path):

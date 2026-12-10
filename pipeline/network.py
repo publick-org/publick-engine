@@ -507,7 +507,7 @@ def town_env(root: Path, name: str) -> dict:
 # build, and the checks get none.
 PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
-FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
+FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "LEGISTAR_TOKENS", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
               *PRIVATE_KEYS, *BUDGET_KEYS)
 PUBLISH_KEYS = SITES_SETTINGS
 # A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.

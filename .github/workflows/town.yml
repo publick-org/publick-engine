@@ -54,6 +54,7 @@ jobs:
         continue-on-error: true
         run: python -m pipeline.fetch_meetings --town "$TOWN"
         env:
+          LEGISTAR_TOKENS: ${{ secrets.LEGISTAR_TOKENS }}
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
 

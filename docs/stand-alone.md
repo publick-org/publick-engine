@@ -102,6 +102,7 @@ Set these under the repository's **Settings → Secrets and variables → Action
 - `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` (needed with `[storage]`): an R2 API token for the documents bucket. See [Document storage](storage.md#document-storage).
 - `SITES_ENDPOINT`, `SITES_BUCKET`, `SITES_ACCESS_KEY_ID`, `SITES_SECRET_ACCESS_KEY` (needed to publish to the sites bucket), and `SITES_REGION` on Amazon S3: see [Serving many sites from one bucket](network.md#serving-many-sites-from-one-bucket).
 - `BLS_API_KEY` (optional): free key from bls.gov/developers for the unemployment rate. Without it the job uses BLS's keyless limit, then falls back to the bulk data file.
+- `LEGISTAR_TOKENS` (optional): for a town whose meetings are read from Legistar (`[meetings.legistar]`) and whose city's Web API asks for a token: a JSON object of tokens by Legistar client name, such as `{"somervillema": "..."}`. A city with none is read without one.
 - `PRIVATE_ENDPOINT`, `PRIVATE_BUCKET`, `PRIVATE_ACCESS_KEY_ID`, `PRIVATE_SECRET_ACCESS_KEY` (optional), and the variable `PRIVATE_REGION` on Amazon S3: the private store, where the summaries' costs are kept out of git. A network sets `SUMMARY_BUDGET` and `SUMMARY_BUDGET_MONTH` too. See [Cost records](storage.md#cost-records).
 
 A network served by the Workers also sets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (to deploy them), and for the weekly digest `BUTTONDOWN_SUBSCRIBE_KEY` and `BUTTONDOWN_SEND_KEY` (see [The email](site.md#the-email)).

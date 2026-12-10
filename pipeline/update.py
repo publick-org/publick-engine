@@ -94,7 +94,9 @@ COSTS = (*cost_log.PRIVATE_KEYS, *cost_log.BUDGET_KEYS)
 SITES = (*SITES_SETTINGS, *MIRROR_SETTINGS)
 
 SOURCES = [
-    Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
+    # LEGISTAR_TOKENS: a city's Legistar Web API token, for the meetings it lists (pipeline/legistar.py).
+    Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=(*STORAGE, "LEGISTAR_TOKENS"),
+           table="meetings", dry_run=True),
     # Minutes from the Archive Center ([archive]), or linked from Agenda Center, CivicClerk, Legistar, PrimeGov and file list
     # meetings ([meetings]); the step does nothing for a town with none of them.
     Source("Fetch minutes", "pipeline.fetch_minutes", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
