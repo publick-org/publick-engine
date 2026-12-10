@@ -3,6 +3,8 @@
 import copy
 import io
 import json
+import subprocess
+from pathlib import Path
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -12,7 +14,7 @@ from test_wordfile import MINUTES
 from pipeline import document_archive as archive
 from pipeline import documents, pdftext, wordfile
 from pipeline.config import load_config
-from pipeline.http import BrowserCheck, FetchError, NetworkBlock
+from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError, NetworkBlock, Refused
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 PREFIX = "gloucester"
@@ -228,7 +230,8 @@ def test_a_failed_link_waits_before_its_next_try(tmp_path, bucket):
     run(town(), {}, store, tmp_path)
     # A run soon after (a backfill run again and again) doesn't spend the link's tries on a site down for the day.
     summary, client = run(town(), {}, store, tmp_path, now=NOW + timedelta(hours=1))
-    assert client.asked == [] and summary["retry_later"] == 1 and not summary["done"]
+    assert client.asked == [] and summary["retry_later"] == 1 and not summary["done"] and not summary["more_now"]
+    assert summary["next_retry_at"] == (NOW + timedelta(hours=archive.RETRY_HOURS)).isoformat(timespec="seconds")
     assert bucket.manifest("2026")["failed"]["1|agenda|https://city.example/gone"]["tries"] == 1
     summary, client = run(town(), {}, store, tmp_path, now=NOW + timedelta(hours=archive.RETRY_HOURS))
     assert client.asked == ["https://city.example/gone"]
@@ -326,8 +329,10 @@ def test_a_job_stopped_partway_keeps_what_it_saved(tmp_path, bucket, monkeypatch
     stopping.get = get
     with pytest.raises(KeyboardInterrupt):
         archive.run(town(), stopping, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 200)
+    # What it archived before it stopped is saved as it stops, the last two since the last save included.
+    assert len(bucket.manifest("2026")["documents"]) == 3
     summary, client = run(town(), files, store, tmp_path)
-    assert client.asked == ["https://city.example/a3", "https://city.example/a2", "https://city.example/a1"]
+    assert client.asked == ["https://city.example/a2", "https://city.example/a1"]
     assert summary["done"]
 
 
@@ -343,6 +348,22 @@ def test_a_host_that_refuses_the_reader_isnt_asked_again_in_the_run(tmp_path, bu
     assert bucket.manifest("2026")["failed"] == {}
     summary, client = run(town(), {"https://blocked.example/a3": BrowserCheck("check", 403)}, store, tmp_path)
     assert client.asked == ["https://blocked.example/a3"]
+
+
+@pytest.mark.parametrize("refusal", [Refused("lane refused", 403), FetchError("no turn", None, VENDOR_BUSY_KIND)])
+def test_a_refused_lane_or_a_busy_vendor_costs_no_try(tmp_path, bucket, refusal):
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://busy.example/a{i}") for i in range(1, 4)))
+    summary, client = run(town(), {f"https://busy.example/a{i}": refusal for i in range(1, 4)}, store, tmp_path)
+    assert client.asked == ["https://busy.example/a3"] and summary["refused"] == 3
+    assert summary["manifests_written"] == [] and not summary["done"]
+
+
+def test_a_host_that_cant_be_reached_costs_one_link_a_try(tmp_path, bucket):
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://down.example/a{i}") for i in range(1, 4)))
+    files = {f"https://down.example/a{i}": FetchError("timed out", None, "timeout") for i in range(1, 4)}
+    summary, client = run(town(), files, store, tmp_path)
+    assert client.asked == ["https://down.example/a3"] and summary["failed"] == 1 and summary["unreachable"] == 2
+    assert list(bucket.manifest("2026")["failed"]) == ["3|agenda|https://down.example/a3"]
 
 
 def test_a_file_that_breaks_its_conversion_is_a_failed_try_not_the_end_of_the_run(tmp_path, bucket, monkeypatch):
@@ -361,10 +382,20 @@ def test_a_file_that_breaks_its_conversion_is_a_failed_try_not_the_end_of_the_ru
 def test_stops_at_the_deadline_partway(tmp_path, bucket, monkeypatch):
     files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 4)}
     store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 4)))
-    clock = iter([0.0, 0.0] + [100.0] * 50)
-    monkeypatch.setattr(archive.time, "monotonic", lambda: next(clock))
-    summary, client = run(town(), files, store, tmp_path, deadline=50.0)
-    assert client.asked == ["https://city.example/a3"] and summary["waiting"] == 2 and not summary["done"]
+    times = {"now": 0.0}
+    monkeypatch.setattr(archive, "clock", lambda: times["now"])
+    storage = archive.ArchiveStore(documents.open_documents(town(), tmp_path))
+    client = Client(files)
+    real_get = client.get
+
+    def slow_get(url):
+        times["now"] += 100.0  # each download takes a while
+        return real_get(url)
+
+    client.get = slow_get
+    summary = archive.run(town(), client, store, storage, NOW, 200, deadline=50.0)
+    assert client.asked == ["https://city.example/a3"] and summary["waiting"] == 2
+    assert summary["more_now"] and not summary["done"]
     assert list(bucket.manifest("2026")["documents"]) == ["3|agenda|https://city.example/a3"]
 
 
@@ -423,9 +454,51 @@ def test_ocr_reads_a_rendered_page_and_stops_at_its_time(monkeypatch):
     pdf = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday."] * 2, "Test"))
     text, read, pages = archive.ocr(pdf)
     assert "Board of Health" in text and read == pages == 1
-    two = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 60] * 3, "Test"))
-    assert archive.page_count(two) > 1
-    assert archive.ocr(two, seconds=0) == (None, 0, archive.page_count(two))
+    long = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 60] * 3, "Test"))
+    total = archive.page_count(long)
+    assert total > 1
+    assert archive.ocr(long, seconds=0) == (None, 0, total)
+
+
+def test_ocr_stops_at_its_time_and_gives_the_pdfs_pages(monkeypatch):
+    long = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 60] * 3, "Test"))
+    total = archive.page_count(long)
+    monkeypatch.setattr(archive, "OCR_PAGES", 2)
+    monkeypatch.setattr(archive, "ocr_available", lambda: True)
+    times = {"now": 0.0}
+    monkeypatch.setattr(archive, "clock", lambda: times["now"])
+
+    def fake_run(command, **kwargs):
+        if command[0] == "pdftoppm":
+            Path(command[-1] + ".png").write_bytes(b"png")
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        times["now"] += 200.0  # each page takes 200 s of the 300 s
+        return subprocess.CompletedProcess(command, 0, b"Page text", b"")
+
+    monkeypatch.setattr(archive.subprocess, "run", fake_run)
+    assert archive.ocr(long) == ("Page text\n\nPage text", 2, total)
+    times["now"] = 0.0
+    assert archive.ocr(long, seconds=150) == ("Page text", 1, total)
+
+
+def test_ocr_passes_over_a_page_tesseract_cant_read(monkeypatch):
+    long = pdftext.read(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 60] * 3, "Test"))
+    monkeypatch.setattr(archive, "ocr_available", lambda: True)
+    pages = iter(["bad", "Second page"])
+
+    def fake_run(command, **kwargs):
+        if command[0] == "pdftoppm":
+            Path(command[-1] + ".png").write_bytes(b"png")
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        text = next(pages)
+        if text == "bad":
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0, text.encode(), b"")
+
+    monkeypatch.setattr(archive, "OCR_PAGES", 2)
+    monkeypatch.setattr(archive.subprocess, "run", fake_run)
+    text, read, total = archive.ocr(long)
+    assert text == "Second page" and read == 1
 
 
 def test_a_dry_run_keeps_what_it_would_save_in_the_data_folder(tmp_path, monkeypatch):

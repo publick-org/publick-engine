@@ -15,7 +15,8 @@ What's kept, under the town's [storage] prefix:
 - archive/pdf/<sha256>.pdf: each file once, named for its content, so it's never written over;
 - archive/text/<sha256>.txt: its text, laid out as pipeline/pdftext.py lays out a supported style, else the PDF's
   text layer, else (a scan) Tesseract's reading of its pages where the machine has Tesseract and pdftoppm, up to
-  OCR_PAGES pages and OCR_SECONDS a document (ocr_pages records how many of its pages were read, when not all);
+  OCR_PAGES pages and OCR_SECONDS a document (ocr_pages records the pages read and the PDF's pages, when not all;
+  a reading cut short is kept as it is);
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
   town's address for the file, its sha256, and its PDF and text above; and the addresses that couldn't be read,
   with their tries. Only a year with a change is written again, every SAVE_EVERY documents and SAVE_SECONDS
@@ -25,10 +26,14 @@ A document is archived for a past meeting (from `since` to yesterday, not cancel
 (agenda_url, minutes_url) and holds none of that kind in the town's data. A file whose sha256 the town's data
 already holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One
 already in the manifests (another meeting's, or a link under a new address) is listed for its meeting and not
-uploaded again. Newest meetings first, up to max_per_run a run; no download starts after --hours, and the document
-being read then takes at most OCR_SECONDS more. What's left is the next run's: the summary's "done" says whether
-anything is. A link that fails is tried again on a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A
-host that answers with a browser check or a network block isn't asked again in the run, and that isn't a try.
+uploaded again. Newest meetings first, up to max_per_run downloads a run; no download starts after --hours, and the
+document being read then takes its download's retries and at most OCR_SECONDS of OCR more. What's left is the next
+run's. The summary's "more_now" says a run now would have more to do; "done" that nothing is left but links given
+up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is tried again on a
+later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a browser check, a
+network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that costs no try: such
+a town isn't done until the host lets the reader in. A host that times out or can't be reached costs the link asked
+a try, and isn't asked again in the run.
 
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
@@ -36,8 +41,10 @@ kind that isn't read (an old .doc, an image) isn't tried again; anything else th
 The manifests are read with the bucket's keys, from the bucket itself: a town without [storage], or a run without
 the keys, archives nothing, and a town whose data has no meetings.json is an error, not a town with nothing to
 archive. A dry run (PUBLICK_DRY_RUN) starts from no manifests and keeps what it would save under the data folder's
-meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run never reads. Requests take the vendor's
-turn (pipeline/http.py, PUBLICK_VENDOR_GATE) as a town's steps do.
+meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run never reads. It takes no vendor's turn
+(pipeline/http.py VendorGate): a turn is held until the process ends, and a run of hours would keep the town's daily
+steps from the vendor. Its requests are spaced as its client spaces a host's, and how many towns are archived at
+once is the scheduler's to keep small.
 
 Usage:
     python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H]
@@ -53,7 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -61,9 +68,8 @@ from zoneinfo import ZoneInfo
 from pipeline import pdftext, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
-from pipeline.http import BrowserCheck, FetchError, dry_run, vendor_client
+from pipeline.http import VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, vendor_client
 from pipeline.meeting_store import load_store, meetings_dir, sha256
-from pipeline.request_log import STEP_ENV
 
 TABLE = "document_archive"
 FOLDER = "archive"
@@ -137,6 +143,11 @@ class ArchiveStore:
         return f"text/{sha}.txt"
 
 
+def clock() -> float:
+    """The run's clock (time.monotonic), its own so a test can set it."""
+    return time.monotonic()
+
+
 def new_manifest(town: str, year: str) -> dict:
     return {"format": FORMAT, "version": VERSION, "town": town, "year": year, "documents": {}, "failed": {}}
 
@@ -176,16 +187,18 @@ def page_count(pdf: pdftext.Pdf) -> int:
 
 def ocr(pdf: pdftext.Pdf, seconds: float = OCR_SECONDS) -> tuple[str | None, int, int]:
     """Tesseract's reading of the PDF's pages, a page at a time, up to OCR_PAGES and for `seconds` in all: (its text
-    or None, the pages read, the pages to read). None without Tesseract, or where no page could be read."""
-    pages = min(page_count(pdf), OCR_PAGES)
+    or None, the pages read, the PDF's pages). A page Tesseract can't read is passed over; one that takes too long
+    ends the reading. None without Tesseract, or where no page could be read."""
+    total = page_count(pdf)
+    pages = min(total, OCR_PAGES)
     if not ocr_available() or not pages:
-        return None, 0, pages
-    ends, texts, read = time.monotonic() + seconds, [], 0
+        return None, 0, total
+    ends, texts, read = clock() + seconds, [], 0
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "file.pdf"
         source.write_bytes(pdf.data)
         for number in range(1, pages + 1):
-            left = ends - time.monotonic()
+            left = ends - clock()
             if left <= 0:
                 break
             image = Path(folder) / f"page-{number}"
@@ -193,13 +206,16 @@ def ocr(pdf: pdftext.Pdf, seconds: float = OCR_SECONDS) -> tuple[str | None, int
                 subprocess.run(["pdftoppm", "-r", str(OCR_DPI), "-f", str(number), "-l", str(number), "-singlefile",
                                 "-png", str(source), str(image)], check=True, capture_output=True, timeout=left)
                 done = subprocess.run(["tesseract", f"{image}.png", "stdout"], check=True, capture_output=True,
-                                      timeout=max(ends - time.monotonic(), 1))
+                                      timeout=max(ends - clock(), 1))
+            except subprocess.CalledProcessError:
+                continue
             except (subprocess.SubprocessError, OSError):
                 break
+            finally:
+                Path(f"{image}.png").unlink(missing_ok=True)
             texts.append(done.stdout.decode("utf-8", "replace").strip())
             read += 1
-            Path(f"{image}.png").unlink(missing_ok=True)
-    return "\n\n".join(t for t in texts if t).strip() or None, read, pages
+    return "\n\n".join(t for t in texts if t).strip() or None, read, total
 
 
 def text_of(content: bytes) -> tuple[str | None, str | None, list[int] | None]:
@@ -248,16 +264,21 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             if doc.get("pdf"):
                 by_sha.setdefault(doc["sha256"], doc)
     held = held_files(store)
+
+    def failed_entry(item: dict) -> dict | None:
+        return manifests.get(item["meeting"]["date"][:4], {}).get("failed", {}).get(item["key"])
+
     remaining = [w for w in wanted(store, since, today) if w["key"] not in by_url]
-    # A link that failed and isn't due again (retry_due) waits; one tried MAX_TRIES times is given up.
-    given_up = sum(1 for w in remaining
-                   if manifests.get(w["meeting"]["date"][:4], {}).get("failed", {}).get(w["key"], {}).get("tries", 0) >= MAX_TRIES)
-    todo = [w for w in remaining
-            if retry_due(manifests.get(w["meeting"]["date"][:4], {}).get("failed", {}).get(w["key"]), now)]
-    counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "waiting": 0,
-              "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0, "no_text": 0}
-    errors, changed, written, refused_hosts = [], set(), set(), set()
-    saved_at, unsaved, downloads = time.monotonic(), 0, 0
+    given_up = sum(1 for w in remaining if (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES)
+    # A link that failed and isn't due again (retry_due) waits for a later run.
+    todo = [w for w in remaining if retry_due(failed_entry(w), now)]
+    counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0,
+              "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
+              "no_text": 0}
+    errors, changed, written = [], set(), set()
+    # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
+    refused_hosts, unreachable_hosts = set(), set()
+    saved_at, unsaved, downloads = clock(), 0, 0
 
     def save() -> None:
         nonlocal saved_at, unsaved
@@ -266,77 +287,105 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             archive.write_manifest(year, manifests[year])
             written.add(year)
         changed.clear()
-        saved_at, unsaved = time.monotonic(), 0
+        saved_at, unsaved = clock(), 0
 
-    for i, item in enumerate(todo):
-        if downloads >= max_documents or (deadline is not None and time.monotonic() > deadline):
-            counts["waiting"] = len(todo) - i
-            break
-        if unsaved >= SAVE_EVERY or (unsaved and time.monotonic() - saved_at > SAVE_SECONDS):
-            save()
-        host = urlsplit(item["url"]).hostname or ""
-        if host in refused_hosts:
-            counts["refused"] += 1
-            continue
-        meeting, year = item["meeting"], item["meeting"]["date"][:4]
-        manifest = manifests.setdefault(year, new_manifest(town, year))
-        record = {"kind": item["kind"], "meeting": meeting["id"], "date": meeting["date"], "board": meeting.get("body"),
-                  "title": meeting.get("title"), "source_url": item["url"], "archived_at": stamp}
-        downloads += 1
-        try:
-            content, converted = wordfile.as_pdf(client.get(item["url"]).content, item["url"])
-        except BrowserCheck as e:
-            # The site refused the reader: it isn't asked again this run, and the link isn't charged a try.
-            refused_hosts.add(host)
-            counts["refused"] += 1
-            errors.append(f"{item['url']}: {e}")
-            continue
-        except Exception as e:  # a FetchError, or a file that broke its conversion
-            failed = manifest["failed"].setdefault(item["key"], {"tries": 0})
-            # The same address gives the same file of a kind that isn't read: it isn't tried again.
-            tries = MAX_TRIES if isinstance(e, wordfile.Unreadable) else failed["tries"] + 1
-            error = str(e) if isinstance(e, FetchError) else f"{type(e).__name__}: {e}"
-            failed.update(tries=tries, error=error[:300], at=stamp, meeting=meeting["id"], kind=item["kind"])
-            counts["failed"] += 1
-            errors.append(f"{item['url']}: {error}")
-            changed.add(year)
-            unsaved += 1
-            continue
-        sha = sha256(content)
-        record.update(sha256=sha, bytes=len(content), **({"converted_from": converted} if converted else {}))
-        if sha in held:
-            record["held"] = held[sha]
-            counts["held"] += 1
-        elif sha in by_sha:
-            record.update({k: by_sha[sha].get(k) for k in ("pdf", "text", "text_from", "ocr_pages") if k in by_sha[sha]})
-            counts["already_archived"] += 1
-        else:
-            text, how, pages = text_of(content)
-            try:
-                record["pdf"] = archive.put_pdf(sha, content)
-                record["text"] = archive.put_text(sha, text) if text else None
-            except FetchError as e:
-                # The bucket refused a write: nothing more is saved this run, and what's archived so far is recorded.
-                errors.append(str(e))
+    def fail(item: dict, manifest: dict, e: Exception) -> None:
+        nonlocal unsaved
+        failed = manifest["failed"].setdefault(item["key"], {"tries": 0})
+        # The same address gives the same file of a kind that isn't read: it isn't tried again.
+        tries = MAX_TRIES if isinstance(e, wordfile.Unreadable) else failed["tries"] + 1
+        error = str(e) if isinstance(e, FetchError) else f"{type(e).__name__}: {e}"
+        failed.update(tries=tries, error=error[:300], at=stamp, meeting=item["meeting"]["id"], kind=item["kind"])
+        counts["failed"] += 1
+        errors.append(f"{item['url']}: {error}")
+        changed.add(item["meeting"]["date"][:4])
+        unsaved += 1
+
+    try:
+        for i, item in enumerate(todo):
+            if downloads >= max_documents or (deadline is not None and clock() > deadline):
                 counts["waiting"] = len(todo) - i
                 break
-            record["text_from"] = how
-            if pages:
-                record["ocr_pages"] = pages
-            counts["ocr"] += how == "ocr"
-            counts["no_text"] += text is None
-            by_sha[sha] = record
-            counts["archived"] += 1
-        manifest["documents"][item["key"]] = record
-        manifest["failed"].pop(item["key"], None)
-        by_url[item["key"]] = record
-        changed.add(year)
-        unsaved += 1
+            if unsaved >= SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
+                save()
+            host = urlsplit(item["url"]).hostname or ""
+            if host in refused_hosts:
+                counts["refused"] += 1
+                continue
+            if host in unreachable_hosts:
+                counts["unreachable"] += 1
+                continue
+            meeting, year = item["meeting"], item["meeting"]["date"][:4]
+            manifest = manifests.setdefault(year, new_manifest(town, year))
+            record = {"kind": item["kind"], "meeting": meeting["id"], "date": meeting["date"],
+                      "board": meeting.get("body"), "title": meeting.get("title"), "source_url": item["url"],
+                      "archived_at": stamp}
+            downloads += 1
+            try:
+                content, converted = wordfile.as_pdf(client.get(item["url"]).content, item["url"])
+            except FetchError as e:
+                if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) == VENDOR_BUSY_KIND:
+                    # The host refused the reader: not asked again this run, and the link isn't charged a try.
+                    refused_hosts.add(host)
+                    counts["refused"] += 1
+                    errors.append(f"{item['url']}: {e}")
+                    continue
+                if getattr(e, "kind", None) in ("timeout", "connection"):
+                    # A host that can't be reached isn't asked for its other links this run.
+                    unreachable_hosts.add(host)
+                fail(item, manifest, e)
+                continue
+            except Exception as e:  # a file that broke its conversion
+                fail(item, manifest, e)
+                continue
+            sha = sha256(content)
+            record.update(sha256=sha, bytes=len(content), **({"converted_from": converted} if converted else {}))
+            if sha in held:
+                record["held"] = held[sha]
+                counts["held"] += 1
+            elif sha in by_sha:
+                record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages")
+                               if k in by_sha[sha]})
+                counts["already_archived"] += 1
+            else:
+                text, how, pages = text_of(content)
+                try:
+                    record["pdf"] = archive.put_pdf(sha, content)
+                    record["text"] = archive.put_text(sha, text) if text else None
+                except FetchError as e:
+                    # The bucket refused a write: nothing more is saved this run, and what's archived so far is
+                    # recorded.
+                    errors.append(str(e))
+                    counts["waiting"] = len(todo) - i
+                    break
+                record["text_from"] = how
+                if pages:
+                    record["ocr_pages"] = pages
+                counts["ocr"] += how == "ocr"
+                counts["no_text"] += text is None
+                by_sha[sha] = record
+                counts["archived"] += 1
+            manifest["documents"][item["key"]] = record
+            manifest["failed"].pop(item["key"], None)
+            by_url[item["key"]] = record
+            changed.add(year)
+            unsaved += 1
+    except BaseException:
+        # Stopped partway (an error, the job's signal): what was archived since the last save is saved, if it can be.
+        try:
+            save()
+        except Exception as e:
+            print(f"::warning::The archive's manifests could not be saved as the run stopped: {e}", file=sys.stderr)
+        raise
     save()
-    # Done: every document wanted is archived, or its link given up.
-    done = all(w["key"] in by_url or manifests.get(w["meeting"]["date"][:4], {}).get("failed", {})
-               .get(w["key"], {}).get("tries", 0) >= MAX_TRIES for w in remaining)
-    return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts, "done": done,
+    left = [w for w in remaining if w["key"] not in by_url and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES]
+    due = [failed_entry(w) for w in left if failed_entry(w) and not retry_due(failed_entry(w), now)]
+    later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
+                default=None)
+    return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
+            # A run now would have documents to download: what this run's cap, deadline or bucket left.
+            "more_now": bool(counts["waiting"]),
+            "done": not left, "next_retry_at": later.isoformat(timespec="seconds") if later else None,
             "manifests_written": sorted(written), "ocr_available": ocr_available(), "errors": errors}
 
 
@@ -361,11 +410,11 @@ def main() -> int:
         print(f"::error::[{TABLE}] needs the town's [storage] bucket: the archive is kept there, not in the data folder.")
         return 1
     max_documents = args.max_documents if args.max_documents is not None else config[TABLE].get("max_per_run", MAX_PER_RUN)
-    # Requests take the vendor's turn (pipeline/http.py vendor_gate), as a town's steps' do.
-    os.environ.setdefault(STEP_ENV, TABLE)
+    # No vendor's turn, even where the job's environment names a gate (above).
+    os.environ.pop(VENDOR_GATE_ENV, None)
     client = vendor_client(None, config["site"]["user_agent"], settings=config.get("meetings", {}), delay=3.0)
     now = datetime.now(ZoneInfo(config["site"]["timezone"]))
-    deadline = time.monotonic() + args.hours * 3600 if args.hours else None
+    deadline = clock() + args.hours * 3600 if args.hours else None
     try:
         summary = run(config, client, load_store(args.data), ArchiveStore(storage), now, max_documents, deadline)
     except FetchError as e:
