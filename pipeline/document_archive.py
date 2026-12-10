@@ -45,16 +45,20 @@ meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run neve
 (pipeline/http.py VendorGate): a turn is held until the process ends, and a run of hours would keep the town's daily
 steps from the vendor. Its requests are spaced as its client spaces a host's, and how many towns are archived at
 once is the scheduler's to keep small. So a vendor the network limits (a limit for the gate) would be read around
-its limit: until the archive takes a turn a request, a network that sets one passes the vendor's hosts in
---skip-hosts, whose links wait (the summary's "skipped") and leave the town not done.
+its limit: until the archive takes a turn a request, a network that sets one passes the vendor's name in
+--skip-vendors, whose links wait (the summary's "skipped") and leave the town not done. A link's vendor is the
+gate's name for it: its meeting's reader's (pipeline/meeting_reader.py Reader.vendor, "boardbook"), or, for a
+reader of any site, the link's host, as pipeline/http.py vendor_of() names it.
 
 Usage:
-    python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-hosts a.example,...]
+    python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-vendors boardbook,a.example,...]
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib
 import json
 import os
 import shutil
@@ -67,10 +71,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pipeline import pdftext, wordfile
+from pipeline import meeting_sources, pdftext, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
-from pipeline.http import VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, vendor_client
+from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
+                           vendor_client)
 from pipeline.meeting_store import load_store, meetings_dir, sha256
 
 TABLE = "document_archive"
@@ -252,13 +257,22 @@ def retry_due(failed: dict | None, now: datetime) -> bool:
     return (now - last).total_seconds() >= RETRY_HOURS * 3600
 
 
-def skipped(host: str, skip_hosts: tuple[str, ...]) -> bool:
-    """Whether a host is one of skip_hosts, or under one (files.vendor.example under vendor.example)."""
-    return any(host == h or host.endswith("." + h) for h in skip_hosts)
+@functools.cache
+def reader_vendor(source: str | None) -> str | None:
+    """The vendor the meeting source's reader names (Reader.vendor), or None for a source without one of its own."""
+    found = meeting_sources.BY_SOURCE.get(source or "")
+    if not found or not found.module:
+        return None
+    return importlib.import_module(found.module).READER.vendor
+
+
+def vendor_of(meeting: dict, url: str) -> str:
+    """The gate's name for the vendor a link is read from: its meeting's reader's, else the link's host."""
+    return gate_slug(reader_vendor(meeting.get("source")) or (urlsplit(url).hostname or "").lower())
 
 
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
-        deadline: float | None = None, skip_hosts: tuple[str, ...] = ()) -> dict:
+        deadline: float | None = None, skip_vendors: tuple[str, ...] = ()) -> dict:
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
@@ -316,7 +330,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             if unsaved >= SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
                 save()
             host = (urlsplit(item["url"]).hostname or "").lower()
-            if skipped(host, skip_hosts):
+            if skip_vendors and vendor_of(item["meeting"], item["url"]) in skip_vendors:
                 counts["skipped"] += 1
                 continue
             if host in refused_hosts:
@@ -405,7 +419,7 @@ def main() -> int:
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--max-documents", type=int, default=None, help="documents downloaded at most (default: the table's max_per_run)")
     parser.add_argument("--hours", type=float, default=None, help="start no download after this many hours")
-    parser.add_argument("--skip-hosts", default="", help="hosts (and their subdomains) not asked, comma-separated")
+    parser.add_argument("--skip-vendors", default="", help="vendors not asked, by the gate's names, comma-separated")
     args = parser.parse_args()
     config = load_config(args.town)
     if not configured(config, TABLE):
@@ -427,9 +441,9 @@ def main() -> int:
     now = datetime.now(ZoneInfo(config["site"]["timezone"]))
     deadline = clock() + args.hours * 3600 if args.hours else None
     try:
-        skip_hosts = tuple(h.strip().lower() for h in args.skip_hosts.split(",") if h.strip())
+        skip_vendors = tuple(gate_slug(v) for v in args.skip_vendors.split(",") if v.strip())
         summary = run(config, client, load_store(args.data), ArchiveStore(storage), now, max_documents, deadline,
-                      skip_hosts)
+                      skip_vendors)
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
