@@ -23,7 +23,8 @@
 // towns' documents bucket) is passed through to the bucket as asked, and a
 // saved agenda or minutes there gets a Link header naming its meeting's page
 // as its canonical address (documentPage()), so search engines list the page,
-// with its summary, rather than the PDF. A rollback leaves the list as the
+// with its summary, rather than the PDF; a file of a town's archive
+// (ARCHIVE_PATH) gets X-Robots-Tag: noindex instead. A rollback leaves the list as the
 // latest publish wrote it: a page it names that the older build lacks is a
 // 404, which search engines take as no canonical.
 //
@@ -211,7 +212,18 @@ export async function documentPage(env, host, pathname, now = Date.now(), ctx = 
 
 // A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
 // canonical address. Finding the page never stops the file being served, nor holds it up for long.
+// A town's document archive, /<prefix>/archive/ and anything under it (pipeline/document_archive.py): its files
+// have no meeting page, so they're kept out of search engines instead; the record is the town's own address.
+export const ARCHIVE_PATH = /^\/[^/]+\/archive\//;
+
 async function serveDocument(request, env, ctx, url) {
+  if (ARCHIVE_PATH.test(url.pathname)) {
+    const response = await fetch(request);
+    if (!(response.ok || response.status === 304)) return response;
+    const answer = new Response(response.body, response);
+    answer.headers.set("X-Robots-Tag", "noindex");
+    return answer;
+  }
   let lookup = Promise.resolve(null);
   if (request.method === "GET" || request.method === "HEAD") {
     let timer;

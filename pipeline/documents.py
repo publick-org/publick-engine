@@ -63,7 +63,8 @@ from pipeline.http import FetchError, dry_run
 FOLDERS = ("agendas", "minutes")
 # What each kind of file is served as: the documents are PDFs; a meeting's recording is kept as its audio
 # and its transcript (pipeline/recordings.py).
-CONTENT_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".ogg": "audio/ogg"}
+CONTENT_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".ogg": "audio/ogg",
+                 ".json": "application/json"}
 # A saved file never changes: a changed agenda is a new document with a new id.
 CACHE_CONTROL = "public, max-age=31536000, immutable"
 
@@ -77,7 +78,7 @@ class LocalDocuments:
     def local_path(self, folder: str, name: str) -> Path:
         return self.root / folder / name
 
-    def put(self, folder: str, name: str, content: bytes) -> None:
+    def put(self, folder: str, name: str, content: bytes, cache_control: str = CACHE_CONTROL) -> None:
         path = self.local_path(folder, name)
         write_atomic(path, content)
 
@@ -108,10 +109,12 @@ class BucketDocuments(LocalDocuments):
     def key(self, folder: str, name: str) -> str:
         return f"{self.prefix}/{folder}/{name}"
 
-    def put(self, folder: str, name: str, content: bytes) -> None:
+    def put(self, folder: str, name: str, content: bytes, cache_control: str = CACHE_CONTROL) -> None:
+        """Save a file. A document never changes (CACHE_CONTROL); a file that does (an index of others) gives
+        its own cache_control."""
         try:
             self.client.put_object(Bucket=self.bucket, Key=self.key(folder, name), Body=content,
-                                   ContentType=content_type(name), CacheControl=CACHE_CONTROL)
+                                   ContentType=content_type(name), CacheControl=cache_control)
         except Exception as e:  # botocore errors; the caller moves on to the next document
             raise FetchError(f"storage: could not save {folder}/{name}: {e}") from e
 
@@ -145,7 +148,7 @@ class DryRunDocuments(BucketDocuments):
     def client(self):
         raise FetchError("storage: a dry run doesn't use the bucket's keys")
 
-    def put(self, folder: str, name: str, content: bytes) -> None:
+    def put(self, folder: str, name: str, content: bytes, cache_control: str = CACHE_CONTROL) -> None:
         LocalDocuments.put(self, folder, name, content)
 
     def get(self, folder: str, name: str) -> bytes:

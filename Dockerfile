@@ -7,7 +7,8 @@
 #   daily                     a town's whole run (pipeline.network run: fetch, build, checks, publish): what
 #                             requirements-dev.txt locks by hash (requirements.txt's, with pytest and Playwright for the
 #                             site's checks), Playwright's headless Chromium with the system packages and fonts it
-#                             needs (its share cards and the site's browser checks), and git. No Whisper or ffmpeg.
+#                             needs (its share cards and the site's browser checks), git, and Tesseract and pdftoppm
+#                             (pipeline.document_archive reads scanned documents with them). No Whisper or ffmpeg.
 #
 #   git checkout v1.126.0
 #   docker build --build-arg ENGINE_VERSION=v1.126.0 -t publick-engine:v1.126.0 .
@@ -78,6 +79,11 @@ RUN apt-get update \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH"
+
+# Tesseract (English) and pdftoppm (poppler-utils) read a scanned document's pages (pipeline/document_archive.py).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
 
 FROM ${FLAVOR}-dependencies AS engine
 
