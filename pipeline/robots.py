@@ -122,7 +122,8 @@ class Rules:
 
     @classmethod
     def from_json(cls, data: dict) -> Rules:
-        return cls([(bool(a), str(p)) for a, p in data.get("rules", [])], data.get("crawl_delay"),
+        delay = data.get("crawl_delay")
+        return cls([(bool(a), str(p)) for a, p in data.get("rules", [])], float(delay) if delay is not None else None,
                    data.get("unreachable"), data.get("failure"), data.get("status"), bool(data.get("own")))
 
 

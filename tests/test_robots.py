@@ -294,3 +294,58 @@ def test_each_hop_of_a_redirect_is_checked_against_its_own_hosts_robots_txt(monk
         c.get("https://www.city.gov/doc")
     assert "https://files.vendor.com/robots.txt" in sent
     assert "https://files.vendor.com/private/doc.pdf" not in sent
+
+
+def test_a_body_that_breaks_off_is_an_unanswered_read_and_every_answer_is_closed(monkeypatch):
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    c = PoliteClient("test", delay=0)
+    closed = []
+
+    def broken(size):
+        raise requests.exceptions.ChunkedEncodingError("cut off")
+        yield b""
+
+    def get(url, timeout, **kwargs):
+        if url.endswith("/robots.txt"):
+            status = 503 if "down." in url else 200
+            return SimpleNamespace(status_code=status, headers={}, iter_content=broken,
+                                   close=lambda: closed.append(url))
+        return SimpleNamespace(status_code=200, text="ok", headers={}, content=b"ok")
+    c.session = SimpleNamespace(get=get)
+    with pytest.raises(http.FetchError) as e:
+        c.get("https://cut.example.gov/a")
+    assert e.value.kind == "connection" and not isinstance(e.value, RobotsDisallowed)
+    with pytest.raises(http.FetchError):
+        c.get("https://down.example.gov/a")
+    assert closed.count("https://cut.example.gov/robots.txt") == c.retries + 1
+    assert closed.count("https://down.example.gov/robots.txt") == c.retries + 1
+
+
+def test_a_failed_read_again_keeps_the_good_copy_and_doesnt_overwrite_the_machines(monkeypatch, tmp_path):
+    limiter = http.HostLimiter(tmp_path)
+    c, _, _ = server({"www.example.gov": (200, CIVICPLUS)}, monkeypatch)
+    c.limiter = limiter
+    c.get("https://www.example.gov/a")
+    key = "https://www.example.gov"
+    read, rules = limiter.robots(key)
+    limiter.keep_robots(key, read - robots.KEEP - 1, rules)
+    c, _, _ = server({"www.example.gov": (503, "")}, monkeypatch)
+    c.limiter = limiter
+    with pytest.raises(RobotsDisallowed):
+        c.get("https://www.example.gov/admin/")  # Still the good copy's rules, not "couldn't be read".
+    assert c.get("https://www.example.gov/a").status_code == 200
+    assert not limiter.robots(key)[1].unreachable
+
+
+def test_a_bad_kept_file_is_read_again(monkeypatch, tmp_path):
+    limiter = http.HostLimiter(tmp_path)
+    path = limiter._robots_file("https://www.example.gov")
+    path.parent.mkdir(parents=True)
+    path.write_text('{"read": 1e12, "rules": []}')
+    assert limiter.robots("https://www.example.gov") is None
+
+
+def test_a_request_after_this_ones_isnt_checked_as_its_later_hop(monkeypatch):
+    c, _, _ = server({"www.example.gov": (200, "")}, monkeypatch)
+    c.get("https://www.example.gov/a")
+    assert c._sending is None

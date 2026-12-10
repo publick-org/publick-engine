@@ -209,7 +209,7 @@ class HostLimiter:
         try:
             data = json.loads(self._robots_file(key).read_text(encoding="utf-8"))
             return float(data["read"]), robots.Rules.from_json(data["rules"])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
     def keep_robots(self, key: str, read: float, rules: robots.Rules) -> None:
@@ -283,18 +283,13 @@ def mount_extra_certificates(session: requests.Session) -> None:
 
 
 def robots_text(response) -> str:
-    """A robots.txt's text, read no further than robots.MAX_BYTES of it, whatever its size."""
+    """A robots.txt's text, read no further than robots.MAX_BYTES of it, whatever its size. The caller closes it."""
     chunks, size = [], 0
-    try:
-        for chunk in response.iter_content(64 * 1024):
-            chunks.append(chunk)
-            size += len(chunk)
-            if size >= robots.MAX_BYTES:
-                break
-    finally:
-        close = getattr(response, "close", None)
-        if close:
-            close()
+    for chunk in response.iter_content(64 * 1024):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size >= robots.MAX_BYTES:
+            break
     return robots.decode(b"".join(chunks))
 
 
@@ -613,9 +608,8 @@ class PoliteClient:
         server errs, asks to wait (429) or doesn't answer, and taken as disallowing everything if it still can't be
         read (RFC 9309). A 4xx (no file, or the host refusing it), or too many redirects, allows everything."""
         key = robots.key(url)
-        kept = self._robots.get(key) or (self.limiter.robots(key) if self.limiter else None)
-        if kept and time.time() - kept[0] < (robots.KEEP_UNREACHABLE if kept[1].unreachable else robots.KEEP):
-            self._robots[key] = kept
+        kept = self._fresh_robots(key)
+        if kept:
             return kept[1]
         where = robots.robots_url(url)
         rules, problem, kind, status, asked = None, None, None, None, None
@@ -625,6 +619,9 @@ class PoliteClient:
                 if attempt:
                     time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
                 self._wait(host, None)
+                # Another process may have read it while this one waited its turn.
+                if kept := self._fresh_robots(key):
+                    return kept[1]
                 self._last = time.monotonic()
                 self.request_count += 1
                 try:
@@ -636,17 +633,33 @@ class PoliteClient:
                     problem, status, asked = type(e).__name__, None, None
                     kind = "timeout" if isinstance(e, requests.Timeout) else "connection"
                     continue
-                if response.status_code >= 500 or response.status_code == 429:
-                    problem, kind, status = f"HTTP {response.status_code}", "http", response.status_code
-                    asked = retry_after(response.headers.get("Retry-After", ""))
-                    if asked and self.limiter:
-                        self.limiter.hold(host, asked)
+                try:
+                    if response.status_code >= 500 or response.status_code == 429:
+                        problem, kind, status = f"HTTP {response.status_code}", "http", response.status_code
+                        asked = retry_after(response.headers.get("Retry-After", ""))
+                        if asked and self.limiter:
+                            self.limiter.hold(host, asked)
+                        continue
+                    rules = robots.Rules() if response.status_code >= 400 else robots.parse(robots_text(response))
+                    break
+                except requests.RequestException as e:
+                    # The body broke off (a dropped connection, a read timeout): as a request that got no answer.
+                    problem, status, asked = type(e).__name__, None, None
+                    kind = "timeout" if isinstance(e, requests.Timeout) else "connection"
                     continue
-                rules = robots.Rules() if response.status_code >= 400 else robots.parse(robots_text(response))
-                break
+                finally:
+                    close = getattr(response, "close", None)
+                    if close:
+                        close()
         finally:
             self._reading_robots = False
         if rules is None:
+            stale = self._robots.get(key) or (self.limiter.robots(key) if self.limiter else None)
+            if stale and not stale[1].unreachable:
+                # RFC 9309 lets a crawler keep its last copy while the file can't be read: kept by this process
+                # for KEEP_UNREACHABLE, never written over the machine's good copy.
+                self._robots[key] = (time.time() - robots.KEEP + robots.KEEP_UNREACHABLE, stale[1])
+                return stale[1]
             rules = robots.Rules(unreachable=f"{where} couldn't be read ({problem})", failure=kind, status=status)
         if rules.crawl_delay and rules.crawl_delay > robots.MAX_CRAWL_DELAY:
             rules.crawl_delay = robots.MAX_CRAWL_DELAY
@@ -655,6 +668,16 @@ class PoliteClient:
         if self.limiter:
             self.limiter.keep_robots(key, *kept)
         return rules
+
+    def _fresh_robots(self, key: str) -> tuple[float, robots.Rules] | None:
+        """The robots.txt kept for a scheme and host, this client's or the machine's, while it's fresh (robots.KEEP,
+        or KEEP_UNREACHABLE for one that couldn't be read): the newer of the two."""
+        found = [k for k in (self._robots.get(key), self.limiter.robots(key) if self.limiter else None) if k]
+        for read, rules in sorted(found, key=lambda k: k[0], reverse=True):
+            if time.time() - read < (robots.KEEP_UNREACHABLE if rules.unreachable else robots.KEEP):
+                self._robots[key] = (read, rules)
+                return read, rules
+        return None
 
     def _obey_robots(self, url: str, host: str, timeout: float) -> float | None:
         """Check a request against the host's robots.txt before it's sent: RobotsDisallowed if the file disallows
@@ -745,7 +768,6 @@ class PoliteClient:
     def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
               headers: dict | None = None, timeout: float | None = None,
               retries: int | None = None, answer_errors: bool = False) -> requests.Response:
-        last_error, asked = None, None
         timeout = self.timeout if timeout is None else timeout
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -773,6 +795,16 @@ class PoliteClient:
         # Later hops of a redirect are checked as they're sent (_before_hop); a call made for a program's API
         # (answer_errors) isn't checked at any hop.
         self._sending = None if answer_errors else (requests.Request("GET", first).prepare().url, host.lower(), timeout)
+        try:
+            return self._send_checked(url, body, method, follow, params, headers, timeout, retries, answer_errors,
+                                      host, parts, lane, crawl_delay)
+        finally:
+            # Only this request's later hops are checked as its own (_before_hop).
+            self._sending = None
+
+    def _send_checked(self, url, body, method, follow, params, headers, timeout, retries, answer_errors,
+                      host, parts, lane, crawl_delay) -> requests.Response:
+        last_error, asked = None, None
         for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
