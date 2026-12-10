@@ -329,6 +329,7 @@ The engine's own tests run from this repository, offline, against saved Gloucest
 ruff check .                                                # the lint CI runs first (ruff.toml)
 python -m pytest
 node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js   # the Workers' tests (Node 22)
+node --test worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js   # the edge's and the AWS scheduler's
 ```
 
 The fact check (`pipeline/factcheck.py`) is also replayed on real summaries. `evals/factcheck/sample.json.gz` holds 45 summaries from each town of the network (316 decisions and agenda items: agendas and minutes, every meeting platform, each prompt version, scans checked against their transcription, and summaries the check passed, failed, and found weak), each with its PDF's page text as `factcheck.pages()` reads it and the words a run gives the check, but not the PDF. `evals/factcheck/expected.json` is what the check made of each: its result, its problems, and what the site shows of the headline, the summary, and each decision or item. `tests/test_factcheck_replay.py` checks every summary again and fails on any whose result changed, saying which decision or item is now shown or hidden, and why. When the change is intended, accept it, and commit the new `expected.json` with it, so the diff shows what it does:

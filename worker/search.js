@@ -43,8 +43,14 @@ export async function assertion(account, now = new Date()) {
   return `${unsigned}.${base64url(signature)}`;
 }
 
-async function ok(response, what) {
-  if (!response.ok) throw new Error(`${what}: HTTP ${response.status} ${await response.text()}`);
+// A failed request's error carries `step` (which request: "token", "list", "submit" or "index") and `status` (its
+// HTTP status), so a caller can say what failed without its message.
+function failed(message, step, status) {
+  return Object.assign(new Error(message), { step, status });
+}
+
+async function ok(response, what, step) {
+  if (!response.ok) throw failed(`${what}: HTTP ${response.status} ${await response.text()}`, step, response.status);
   return response;
 }
 
@@ -56,7 +62,7 @@ export async function accessToken(account, now = new Date()) {
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion: await assertion(account, now),
     }),
-  }), "getting a Google access token");
+  }), "getting a Google access token", "token");
   return (await response.json()).access_token;
 }
 
@@ -64,7 +70,7 @@ export async function accessToken(account, now = new Date()) {
 export async function networkSitemaps(env) {
   const index = env.SITEMAP_URL || "https://publick.org/sitemap.xml";
   const response = await env.SITES.fetch(index);
-  if (!response.ok) throw new Error(`${index}: HTTP ${response.status}`);
+  if (!response.ok) throw failed(`${index}: HTTP ${response.status}`, "index", response.status);
   const listed = [...(await response.text()).matchAll(/<loc>\s*(https:\/\/[^<\s]+)\s*<\/loc>/g)].map((m) => m[1]);
   return [index, ...new Set(listed.filter((url) => url !== index))];
 }
@@ -76,11 +82,11 @@ export async function submitSitemaps(env, now = new Date()) {
   const token = await accessToken(JSON.parse(env.GSC_SERVICE_ACCOUNT_JSON), now);
   const site = `${SEARCH_CONSOLE}/sites/${encodeURIComponent(env.SEARCH_CONSOLE_SITE || DEFAULT_SITE)}/sitemaps`;
   const headers = { Authorization: `Bearer ${token}` };
-  const known = new Set(((await (await ok(await fetch(site, { headers }), "listing Search Console's sitemaps"))
+  const known = new Set(((await (await ok(await fetch(site, { headers }), "listing Search Console's sitemaps", "list"))
     .json()).sitemap || []).map((s) => s.path));
   const submitted = [];
   for (const url of sitemaps.filter((u) => !known.has(u))) {
-    await ok(await fetch(`${site}/${encodeURIComponent(url)}`, { method: "PUT", headers }), `submitting ${url}`);
+    await ok(await fetch(`${site}/${encodeURIComponent(url)}`, { method: "PUT", headers }), `submitting ${url}`, "submit");
     submitted.push(url);
   }
   return { submitted };
