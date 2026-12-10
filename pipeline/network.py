@@ -508,7 +508,7 @@ def town_env(root: Path, name: str) -> dict:
 PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
 FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
-              *PRIVATE_KEYS, *BUDGET_KEYS)
+              "STORAGE_SESSION_TOKEN", "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS)
 PUBLISH_KEYS = SITES_SETTINGS
 # A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.
 MIRROR_KEYS = MIRROR_SETTINGS
@@ -645,7 +645,8 @@ def batch_id(path: Path) -> str | None:
         return None
 # The keys collecting it needs: the model's, the document bucket's, to read each document again, and the
 # private store's and the budget's, for its costs.
-COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", *PRIVATE_KEYS, *BUDGET_KEYS)
+COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", "STORAGE_SESSION_TOKEN",
+                "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS)
 
 
 def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None,

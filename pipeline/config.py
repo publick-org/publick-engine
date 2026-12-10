@@ -104,7 +104,7 @@ LAYER_KEYS = {
              "languages": [str]},
     "town": {"state": str},
     "analytics": {"goatcounter": str, "public_stats": str},
-    "storage": {"endpoint": str, "bucket": str, "public_url": str},
+    "storage": {"endpoint": str, "region": str, "bucket": str, "public_url": str},
     "summaries": {"model": str, "effort": EFFORT, "input_price": NUMBER, "output_price": NUMBER,
                   "long_prompt_tokens": int, "long_input_price": NUMBER, "long_output_price": NUMBER,
                   "max_per_run": int, "max_cost_per_run": NUMBER, "translation_model": str,

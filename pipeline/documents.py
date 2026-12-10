@@ -16,6 +16,23 @@ each PDF (its text, summary and SHA-256 hash).
 
 The keys come from the STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY
 environment variables. Building the site needs no keys, only public_url.
+
+A bucket on Amazon S3 is named by its region instead of an endpoint:
+
+  [storage]
+  region = "us-east-2"
+  bucket = "<bucket name>"
+  public_url = "https://files.example.org"
+
+It takes the same keys (with STORAGE_SESSION_TOKEN, for a role's), or, with
+STORAGE_CREDENTIALS=default, the job's own AWS credentials (boto3's: AWS_*
+variables, a web identity token, a container's or instance's role), which are
+then used even where the keys are set too. An endpoint's store always takes
+its keys, whatever STORAGE_CREDENTIALS says, so a job can be given both while
+its towns move from one bucket to the other. Layers merge key by key: a town that
+moves to S3 alone, under a network whose [storage] names an endpoint, sets
+endpoint = "" in its own table.
+
 Setting DOCUMENTS_LOCAL=1 keeps PDFs under data/meetings even for a town with
 a bucket: the tests do this, and so can a local run without keys. A dry run
 (pipeline.update --dry-run) reads the bucket from its public address and keeps
@@ -154,16 +171,45 @@ def content_type(name: str) -> str:
     return CONTENT_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
 
 
+def credentials(settings: dict) -> str | None:
+    """How the bucket's client signs in: "keys" (STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY), "default"
+    (the job's own AWS credentials, for a bucket on Amazon S3 with STORAGE_CREDENTIALS=default), or None when it
+    can't: then only the bucket's public address can be read."""
+    chosen = os.environ.get("STORAGE_CREDENTIALS") or None
+    if chosen not in (None, "default"):
+        raise FetchError(f"storage: STORAGE_CREDENTIALS is {chosen!r}: it may only be \"default\"")
+    if chosen and not settings.get("endpoint"):
+        return "default"
+    if os.environ.get("STORAGE_ACCESS_KEY_ID") and os.environ.get("STORAGE_SECRET_ACCESS_KEY"):
+        return "keys"
+    return None
+
+
 def make_client(settings: dict):
+    """The bucket's client: an S3-compatible store's at its endpoint, with its keys, in the region "auto"; or
+    Amazon S3's in [storage] region, with the keys or the job's own
+    credentials (credentials())."""
     if dry_run():
         raise FetchError("storage: a dry run doesn't use the bucket's keys")
-    key_id, secret = os.environ.get("STORAGE_ACCESS_KEY_ID"), os.environ.get("STORAGE_SECRET_ACCESS_KEY")
-    if not key_id or not secret:
-        raise FetchError("storage: STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY must be set")
+    endpoint, region = settings.get("endpoint") or None, settings.get("region") or None
+    if not endpoint and (not region or region == "auto"):
+        raise FetchError("storage: [storage] needs an endpoint for an S3-compatible store, or the bucket's region "
+                         "for Amazon S3")
+    how = credentials(settings)
+    if how is None:
+        raise FetchError("storage: STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY must be set"
+                         + ("" if endpoint else ", or STORAGE_CREDENTIALS=default"))
     import boto3
 
-    return boto3.client("s3", endpoint_url=settings["endpoint"], aws_access_key_id=key_id,
-                        aws_secret_access_key=secret, region_name=settings.get("region", "auto"))
+    options = {}
+    if how == "keys":
+        options = {"aws_access_key_id": os.environ["STORAGE_ACCESS_KEY_ID"],
+                   "aws_secret_access_key": os.environ["STORAGE_SECRET_ACCESS_KEY"]}
+        if os.environ.get("STORAGE_SESSION_TOKEN"):
+            # A role's keys for this job, as GitHub's OIDC gives them.
+            options["aws_session_token"] = os.environ["STORAGE_SESSION_TOKEN"]
+    # An endpoint's store is signed for "auto" (R2's), whatever region a layer below set for Amazon's.
+    return boto3.client("s3", endpoint_url=endpoint, region_name="auto" if endpoint else region, **options)
 
 
 def open_documents(config: dict, data_dir: Path) -> LocalDocuments:
