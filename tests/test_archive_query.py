@@ -203,3 +203,64 @@ def test_server_has_the_archive_tools():
             assert "OCR" in text.structured_content["note"]
 
     asyncio.run(run())
+
+
+def test_a_text_that_cant_be_read_leaves_the_search_standing():
+    reader = ArchiveReader()
+    reader.urls[FILES + f"archive/text/{OCR_SHA}.txt"] = mq.ReadError("timed out")
+    original = reader.fetch
+
+    def fetch(url):
+        body = reader.urls.get(url)
+        if isinstance(body, Exception):
+            raise body
+        return original(url)
+
+    reader.fetch = fetch
+    got = make(reader).search("gloucester-ma", text="septic")
+    assert [d["document"] for d in got["documents"]] == [TEXT_SHA]
+    assert got["not_searched"]["documents"] == 1 and "couldn't be read" in got["not_searched"]["why"]
+
+
+def test_a_word_file_is_marked_as_converted():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["m-2026-02-03|agenda|y"]["converted_from"] = "docx"
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    got = make(reader).text("gloucester-ma", TEXT_SHA)
+    assert got["converted_from"] == "docx" and "Word file" in got["note"]
+
+
+def test_a_listing_with_text_is_given_before_a_held_one():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["a-first|minutes|q"] = entry(TEXT_SHA, "2026-04-01", "Board of Health", "minutes",
+                                                       held="minutes/1-abc.pdf")
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    got = make(reader).text("gloucester-ma", TEXT_SHA)
+    assert got["text"].startswith("Septic") and len(got["listed_for"]) == 2
+
+
+def test_a_bucket_without_a_prefix():
+    reader = ArchiveReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"][0]["minutes"]["saved_copy_url"] = "https://files.example.org/minutes/1-abc.pdf"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    assert make(reader).search("gloucester-ma")["archive"] == "https://files.example.org/archive/"
+
+
+def test_site_reader_asks_again_for_a_towns_file_that_was_missing():
+    class Session:
+        headers = {}
+        calls = []
+
+        def get(self, url, timeout):
+            self.calls.append(url)
+            return type("Response", (), {"status_code": 404, "content": b""})()
+
+    reader = mq.SiteReader(session=Session())
+    town = mq.Town("salem-ma", "https://salem-ma.publick.org/")
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            reader.read(town, mq.MEETINGS_PATH)
+    assert len(Session.calls) == 2

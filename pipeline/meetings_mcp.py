@@ -50,7 +50,7 @@ available. Keep the two apart in the answer: what the record shows, with its lin
 reports say, with theirs. If they disagree, say so: the record is what the town made official.
 
 A town's document archive holds more of its agendas and minutes than its site shows: past meetings' \
-documents the site never saved, with no summary. search_documents searches their text, and \
+documents beyond what the site saved, with no summary. search_documents searches their text, and \
 get_document_text gives one document's text, which is the town's own document as read from the PDF, \
 not a summary. Quote it as the town's and link the record or the archive copy. When the answer says \
 the text was read by OCR, say so too: OCR can misread words and figures."""
@@ -117,7 +117,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="Search a town's document archive", annotations=READ_ONLY,
                  description="The agendas and minutes in a town's document archive, newest first, which holds "
-                             "past meetings' documents its site never saved: narrowed by any of words in their "
+                             "past meetings' documents beyond what its site saved: narrowed by any of words in their "
                              "text (text), the board (board), kind (agenda or minutes) and dates (date_from, "
                              "date_to, YYYY-MM-DD). Each has the town's address for it (record), the archive's "
                              "copy, its meeting's page where the site has one, and how its text was read "

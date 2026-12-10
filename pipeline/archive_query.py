@@ -73,8 +73,8 @@ class Archive:
                 if parts.scheme != "https" or not parts.hostname or parts.hostname == site_host:
                     continue
                 folders = parts.path.strip("/").split("/")
-                if len(folders) >= 3:  # <prefix...>/<folder>/<file>
-                    return f"https://{parts.netloc}/{'/'.join(folders[:-2])}/archive/"
+                if len(folders) >= 2:  # [<prefix...>/]<folder>/<file>
+                    return f"https://{parts.netloc}/" + "".join(f + "/" for f in folders[:-2]) + "archive/"
         raise QueryError(f"{town.slug} has no document archive: its site keeps no saved documents in a bucket.")
 
     def fetch(self, url: str) -> bytes | None:
@@ -113,27 +113,45 @@ class Archive:
             years = [y for y in years if y <= date_to[:4]]
         found = []
         for manifest in self.manifests(base, years):
-            for key, entry in sorted((manifest.get("documents") or {}).items()):
+            documents = manifest.get("documents") or {}
+            if not isinstance(documents, dict):
+                raise QueryError("The archive's manifest is in a format this server doesn't read.")
+            for key, entry in sorted(documents.items()):
                 if isinstance(entry, dict) and entry.get("sha256"):
                     found.append(entry)
         return place, export, base, found
 
     # What an answer says of a document.
 
-    def describe(self, entry: dict, base: str, pages: dict[str, str]) -> dict:
+    def describe(self, entry: dict, base: str, pages: dict[str, str], saved: dict[str, str]) -> dict:
         held = entry.get("held")
         copy = entry.get("pdf")
+        if held:
+            # The site's own copy, as its export gives it (in the bucket, or in the site itself).
+            copy_url = saved.get(entry["sha256"]) or base.removesuffix("archive/") + held
+        else:
+            copy_url = base + copy if copy else None
         return {
             "document": entry["sha256"], "date": entry.get("date"), "board": entry.get("board"),
             "title": entry.get("title"), "kind": entry.get("kind"), "meeting": entry.get("meeting"),
             "meeting_page": pages.get(entry.get("meeting")),
             "record": entry.get("source_url"),
-            "archive_copy": (base.removesuffix("archive/") + held) if held else (base + copy if copy else None),
+            "archive_copy": copy_url,
             "text_read_by": read_by(entry),
             **({"ocr_pages": {"read": entry["ocr_pages"][0], "of": entry["ocr_pages"][1]}}
                if entry.get("ocr_pages") else {}),
             **({"held_by_site": True} if held else {}),
+            # A Word file is kept as a PDF Publick made of its text: the town's own file is the record.
+            **({"converted_from": entry["converted_from"]} if entry.get("converted_from") else {}),
         }
+
+    @staticmethod
+    def site_files(export: dict) -> tuple[dict[str, str], dict[str, str]]:
+        """The meetings' pages by id, and the site's saved copies by sha256."""
+        pages = {m.get("id"): m.get("url") for m in export.get("meetings", [])}
+        saved = {d["sha256"]: d["saved_copy_url"] for m in export.get("meetings", []) for kind in KINDS
+                 if (d := m.get(kind) or {}).get("sha256") and d.get("saved_copy_url")}
+        return pages, saved
 
     # The questions.
 
@@ -145,7 +163,7 @@ class Archive:
         if kind and kind not in KINDS:
             raise QueryError(f"kind is agenda or minutes, not {kind!r}.")
         place, export, base, entries = self.documents(town, start, end)
-        pages = {m.get("id"): m.get("url") for m in export.get("meetings", [])}
+        pages, saved = self.site_files(export)
         words, board_words = _words(text), _words(board)
         candidates = []
         for e in entries:
@@ -166,19 +184,28 @@ class Archive:
             searched = readable[:MAX_TEXTS_PER_SEARCH]
 
             def one(e: dict):
-                body = self.fetch(base + e["text"])
+                try:
+                    body = self.fetch(base + e["text"])
+                except ReadError:
+                    body = None
                 return e, body.decode("utf-8", "replace") if body is not None else None
 
-            found, snippets = [], {}
+            found, snippets, unread = [], {}, 0
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 for e, body in pool.map(one, searched):
-                    if body is not None and _has_all(words, e.get("board"), e.get("title"), body):
+                    if body is None:
+                        unread += 1
+                    elif _has_all(words, e.get("board"), e.get("title"), body):
                         found.append(e)
                         snippets[id(e)] = _snippet(body, words)
+            why = []
             if len(readable) > len(searched):
-                out["not_searched"] = {"documents": len(readable) - len(searched),
-                                       "why": f"one search reads the newest {MAX_TEXTS_PER_SEARCH} documents' "
-                                              "text: narrow the dates or the board to search the rest"}
+                why.append(f"one search reads the newest {MAX_TEXTS_PER_SEARCH} documents' text: narrow the dates "
+                           "or the board to search the rest")
+            if unread:
+                why.append(f"{unread} documents' text couldn't be read just now")
+            if why:
+                out["not_searched"] = {"documents": len(readable) - len(searched) + unread, "why": "; ".join(why)}
             without = len(candidates) - len(readable)
             if without:
                 out["without_archive_text"] = {
@@ -187,7 +214,7 @@ class Archive:
                            "whose text couldn't be read"}
         results = []
         for e in found[:limit]:
-            d = self.describe(e, base, pages)
+            d = self.describe(e, base, pages, saved)
             if words and id(e) in snippets:
                 d["snippet"] = snippets[id(e)]
             results.append(d)
@@ -207,12 +234,14 @@ class Archive:
         listed = [e for e in entries if e["sha256"] == sha]
         if not listed:
             raise QueryError(f"No document {sha} in {place.slug}'s archive: search_documents gives them.")
-        pages = {m.get("id"): m.get("url") for m in export.get("meetings", [])}
-        first = self.describe(listed[0], base, pages)
+        # A listing with the archive's text first, then one the site holds.
+        listed.sort(key=lambda e: (not e.get("text"), not e.get("held")))
+        pages, saved = self.site_files(export)
+        first = self.describe(listed[0], base, pages, saved)
         out = {"town": place.slug, **first,
                # The same file can be linked by more than one meeting (a packet posted twice, say).
                "listed_for": [{k: d[k] for k in ("meeting", "date", "board", "kind", "meeting_page", "record")}
-                              for d in (self.describe(e, base, pages) for e in listed)]}
+                              for d in (self.describe(e, base, pages, saved) for e in listed)]}
         entry = listed[0]
         if entry.get("held"):
             out["same_as"] = [{"meeting": m.get("id"), "meeting_page": m.get("url"), "kind": kind}
@@ -231,6 +260,9 @@ class Archive:
         max_chars = max(1000, min(int(max_chars), MAX_CHARS))
         part = whole[offset:offset + max_chars]
         note = OCR_NOTE if entry.get("text_from") == "ocr" else TEXT_NOTE
+        if entry.get("converted_from"):
+            note += (" The town posted it as a Word file: the archive's copy is a PDF Publick made of its text, "
+                     "and the town's own file is the record.")
         if entry.get("ocr_pages"):
             read, total = entry["ocr_pages"]
             note += f" OCR read only {read} of the PDF's {total} pages: the rest is in the PDF alone."

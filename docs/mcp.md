@@ -44,17 +44,19 @@ link beyond what its site saved, with their text. `search_documents` and `get_do
   year with none is no error. A missing file is kept as missing for the reader's ten minutes.
 - **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
   dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
-  those it didn't read under `not_searched`. A file the site already holds (`held`) has no text in the
+  those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
+  so a search doesn't push the towns' files out of the reader's. A file the site already holds (`held`) has no text in the
   archive, nor has a scan that couldn't be read: those are counted under `without_archive_text`, and
   search by board and dates still lists them.
-- **A document** is named by its sha256. Its text comes 30,000 characters at a time (up to 100,000,
-  `next_offset` for the next part). A held file points to the site's copy and the meeting it's saved for
-  (`same_as`), whose summary `get_meeting` gives.
+- **A document** is named by its sha256. Its text comes 30,000 characters at a time (`max_chars` from
+  1,000 to 100,000, `next_offset` for the next part). A held file points to the site's copy, as the
+  export gives it, and the meeting it's saved for (`same_as`), whose summary `get_meeting` gives.
 
 Each document carries the town's address for it (`record`), the archive's copy (`archive_copy`), its
 meeting's page where the site lists the meeting, and `text_read_by`: `text extraction` (the PDF's text,
-laid out by `pipeline/pdftext.py` or as its text layer has it) or `OCR` (a scan, with `ocr_pages` when OCR
-read only some of its pages). The text is labeled as the town's own document, not a summary, and text
+laid out by `pipeline/pdftext.py` or as its text layer has it), `OCR` (a scan, with `ocr_pages` when OCR
+read only some of its pages), or null where the archive has no text. A Word file the town posted is
+marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
 read by OCR says so and that it may misread words and figures.
 
 ## Scope
@@ -107,7 +109,7 @@ Over Streamable HTTP, on this machine: `python -m pipeline.meetings_mcp --http -
 `pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list
 (`towns()`), a town's file (`read()`), the decisions of a list of towns (`decisions()`), and a file at a
 public address the town's files give (`fetch()`, the archive's). `SiteReader` reads the live sites over
-HTTPS and keeps each file for ten minutes, and a missing one as missing. Another reader (the sites'
+HTTPS and keeps each file for ten minutes, and an archive file that's missing as missing. Another reader (the sites'
 bucket, for one) gives the same four methods.
 
 `SiteReader.decisions()` reads each town's `decisions.csv`, eight at a time; a town with a year of
