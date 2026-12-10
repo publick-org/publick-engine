@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import requests
 
@@ -135,6 +135,10 @@ class Reader(Protocol):
     def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
         """Each of the towns' decisions, as decisions.csv's rows, and the towns that couldn't be read."""
 
+    def fetch(self, url: str) -> bytes:
+        """A file at a public address a town's files give (its document archive's, pipeline/archive_query.py);
+        FileNotFoundError when there's none, ReadError when it can't be read."""
+
 
 class ReadError(QueryError):
     """A file that couldn't be read or understood: the site down, or an answer that isn't the file."""
@@ -165,6 +169,9 @@ class _Cache:
                 self._items.popitem(last=False)
 
 
+_MISSING = object()
+
+
 class SiteReader:
     """Reads the towns' published files from their sites, and the town list from the network's
     sitemap index."""
@@ -183,6 +190,8 @@ class SiteReader:
 
     def _get(self, url: str) -> bytes:
         cached = self._cache.get(url)
+        if cached is _MISSING:
+            raise FileNotFoundError(url)
         if cached is not None:
             return cached
         try:
@@ -190,6 +199,8 @@ class SiteReader:
         except requests.RequestException as error:
             raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
         if response.status_code == 404:
+            # A file that isn't there (a year with no archive manifest) isn't asked for again while it's kept.
+            self._cache.put(url, _MISSING)
             raise FileNotFoundError(url)
         if response.status_code >= 400:
             raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
@@ -211,6 +222,11 @@ class SiteReader:
 
     def read(self, town: Town, path: str) -> bytes:
         return self._get(town.site.rstrip("/") + path)
+
+    def fetch(self, url: str) -> bytes:
+        if urlsplit(url).scheme != "https":
+            raise ReadError(f"{url} isn't an https address.")
+        return self._get(url)
 
     def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
         if len(towns) > self.max_towns:

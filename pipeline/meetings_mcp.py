@@ -3,7 +3,9 @@
 It lets an AI assistant answer questions about the meetings of the towns Publick covers: what's coming
 up, what a board has done on a subject, what was decided across a state. Every tool only reads what the
 sites already publish, and every answer carries the meeting's page and the town's own document, which
-is the record; summaries are labeled as a model's.
+is the record; summaries are labeled as a model's. Two tools read a town's document archive
+(pipeline/archive_query.py): the agendas and minutes its listings link beyond what its site saved, with their
+text as read from the PDF, from the town's files host.
 
 A server answers about every town, one state's towns, or one town (meetings_query.Scope):
 
@@ -25,6 +27,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from pipeline.archive_query import Archive
 from pipeline.meetings_query import NETWORK, Meetings, QueryError, Reader, Scope, SiteReader
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -44,11 +47,18 @@ can be silent on what happened at a recent meeting. It also says little about wh
 matters, its history, or who supports or opposes it. When a question asks for any of that, or the \
 record doesn't answer it, search the web for local news coverage too, if a web search tool is \
 available. Keep the two apart in the answer: what the record shows, with its links, and what news \
-reports say, with theirs. If they disagree, say so: the record is what the town made official."""
+reports say, with theirs. If they disagree, say so: the record is what the town made official.
+
+A town's document archive holds more of its agendas and minutes than its site shows: past meetings' \
+documents the site never saved, with no summary. search_documents searches their text, and \
+get_document_text gives one document's text, which is the town's own document as read from the PDF, \
+not a summary. Quote it as the town's and link the record or the archive copy. When the answer says \
+the text was read by OCR, say so too: OCR can misread words and figures."""
 
 
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
     meetings = Meetings(reader or SiteReader(network), scope)
+    archive = Archive(meetings)
     one_town = scope.town is not None
     town_help = (f"Always {scope.town}; may be left out." if one_town
                  else "The town, as its site names it: gloucester-ma.")
@@ -104,6 +114,29 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                                kind: str | None = None, date_from: str | None = None,
                                date_to: str | None = None, limit: int = 25) -> dict[str, Any]:
         return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
+
+    @server.tool(title="Search a town's document archive", annotations=READ_ONLY,
+                 description="The agendas and minutes in a town's document archive, newest first, which holds "
+                             "past meetings' documents its site never saved: narrowed by any of words in their "
+                             "text (text), the board (board), kind (agenda or minutes) and dates (date_from, "
+                             "date_to, YYYY-MM-DD). Each has the town's address for it (record), the archive's "
+                             "copy, its meeting's page where the site has one, and how its text was read "
+                             "(text extraction or OCR); a word search gives a snippet. "
+                             f"get_document_text gives the whole text. {town_help}")
+    async def search_documents(town: str | None = None, text: str | None = None, board: str | None = None,
+                               kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
+                               limit: int = 20) -> dict[str, Any]:
+        return await answer(archive.search, town, text, board, kind, date_from, date_to, limit)
+
+    @server.tool(title="One archived document's text", annotations=READ_ONLY,
+                 description="The text of one document in a town's archive: the town's own agenda or minutes "
+                             "as read from the PDF (by text extraction, or by OCR for a scan, which it says), not "
+                             "a summary, with the town's address for it and the archive's copy. document: its "
+                             "sha256, as search_documents gives it. A long text comes a part at a time "
+                             f"(offset, max_chars up to 100000; next_offset for the next part). {town_help}")
+    async def get_document_text(document: str, town: str | None = None, offset: int = 0,
+                                max_chars: int = 30000) -> dict[str, Any]:
+        return await answer(archive.text, town, document, offset, max_chars)
 
     return server
 
