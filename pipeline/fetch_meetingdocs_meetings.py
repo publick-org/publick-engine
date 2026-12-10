@@ -5,7 +5,13 @@ Somerville's School Committee posts its agendas, minutes and recordings on the c
 alongside the town's under data/meetings/, as posted by [meetingdocs_meetings] source_name:
 the boards are named in its bodies and body.
 
-Each run reads the listing from `since` on, a page at a time, newest first, until a page
+A town may read several listings, one a department (meetingdocs.listings()): each is read in turn.
+An event two of them show is kept as the first that names it does; one a listing leaves out or can't
+name, a later listing may name, and a title is reported only if no listing names it. Each meeting
+keeps the listing that named it, and each run marks the meetings of a listing with fallback = true so,
+read that run or not (mark_fallbacks(); meetingdocs.py, pipeline/listings.py).
+
+Each run reads each listing from `since` on, a page at a time, newest first, until a page
 reaches back past `since` or is the last (at most max_pages, default 10), and keeps meetings
 to days_ahead (default 90) days ahead. A meeting's agenda and minutes are saved when first
 posted, and again, as a new version with the change in the meeting's history, when a newer
@@ -90,6 +96,22 @@ def update_document(client, meeting: dict, kind: str, picked: dict, storage, set
     counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
 
 
+def mark_fallbacks(store: dict, settings: dict) -> None:
+    """Mark each of the source's meetings a fallback listing's or not, as the config says now: every one, read this
+    run or not (one past max_pages, or no longer listed), so a listing made a fallback, or no longer one, is so for
+    all its meetings at once. A meeting recorded before records named their listing is the table's own first
+    listing's."""
+    found = meetingdocs.listings(settings)
+    fallback = {listing["page_url"]: bool(listing.get("fallback")) for listing in found}
+    for meeting in store.values():
+        if meeting.get("source") != meetingdocs.SOURCE:
+            continue
+        if fallback.get(meeting.get("listing_url") or found[0]["page_url"], False):
+            meeting["fallback"] = True
+        else:
+            meeting.pop("fallback", None)
+
+
 def read_listing(client, settings: dict, since: str) -> list[dict]:
     """Every event the listing has from `since` on, newest first."""
     events = []
@@ -110,10 +132,22 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
 
-    events = [e for e in read_listing(client, settings, since) if since <= e["date"] <= until]
-    # One event can be on two pages as the listing moves between requests.
-    events = list({e["id"]: e for e in events}.values())
-    found, unrecognized = meetingdocs.to_meetings(events, settings)
+    events, found, unnamed = {}, {}, {}
+    for listing in meetingdocs.listings(settings):
+        # One event can be on two pages as the listing moves between requests, or in two listings (a joint
+        # meeting of two departments): kept as the first listing that names it does. One an earlier listing
+        # left out (exclude_pattern) or couldn't name is this one's to name.
+        read_now = {e["id"]: e for e in read_listing(client, listing, since) if since <= e["date"] <= until}
+        for key, e in read_now.items():
+            events.setdefault(key, e)
+        candidates = [e for key, e in read_now.items() if key not in found]
+        mapped, missed = meetingdocs.to_meetings(candidates, listing)
+        for item in mapped:
+            found[item["id"]] = {**item, "listing_url": listing["page_url"]}
+        unnamed.update({e["id"]: e["title"] for e in candidates if e["title"] in missed})
+    # Titles no listing names: one another listing named isn't missing a board.
+    unrecognized = [title for key, title in unnamed.items() if key not in found]
+    events, found = list(events.values()), list(found.values())
 
     created, listed = 0, {}
     for item in found:
@@ -127,8 +161,12 @@ def read(job: Run) -> dict:
         fields.update(item.get("video") or {})
         merge(meeting, {**fields, "title": title_for(item["body"], item["special"]), "posted_title": item["title"],
                         "documents_url": item["url"], "listed": True}, stamp, track=True)
+        # Which listing named it, not a change the city made: kept with no history.
+        meeting["listing_url"] = item["listing_url"]
         meeting["last_seen"] = stamp
         listed[meeting["id"]] = item
+
+    mark_fallbacks(store, settings)
 
     errors, counts = [], {"added": 0, "changed": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()

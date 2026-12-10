@@ -99,8 +99,18 @@
   {% endif %}
   {% endif %}
   {% if config.meetingdocs_meetings is defined %}
+  {% set md = config.meetingdocs_meetings %}
+  {# Each listing the town reads (pipeline/meetingdocs.py listings()): the table's own page_url first, then its listings. #}
+  {% for listing in [md] + (md.get("listings") or []) %}
+  {% if listing.get("fallback") %}
+  {# A listing of boards the city's other systems list (pipeline/listings.py): read for what they don't have. #}
+  {# Translators: %(board)s is a board's name, such as "City Council". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=listing.get("body") or (listing.bodies.values() | list)[0], url=listing.page_url, since=md.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes the city's other listings don't have:</strong> the city's <a href="{{ url }}">events calendar</a>, from {{ since }} on.{% endtrans %}</li>
+  {% else %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(since)s is a month, such as "January 2024". #}
-  <li>{% trans board=config.meetingdocs_meetings.get("body") or (config.meetingdocs_meetings.bodies.values() | list)[0], url=config.meetingdocs_meetings.page_url, since=config.meetingdocs_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">events calendar</a>, where they're posted, from {{ since }} on.{% endtrans %}</li>
+  <li>{% trans board=listing.get("body") or (listing.bodies.values() | list)[0], url=listing.page_url, since=md.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">events calendar</a>, where they're posted, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% endfor %}
   {% endif %}
   {% if config.proudcity_meetings is defined %}
   {# Translators: %(since)s is a month, such as "January 2024". #}

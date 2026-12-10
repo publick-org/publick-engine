@@ -40,6 +40,10 @@ DOCUMENT_SOURCES = ("agendacenter", *meeting_sources.DOCUMENTS, "archive")
 LISTING_ORDER = ("calendar", *meeting_sources.DATES_ONLY, "agendacenter", "civicclerk", "legistar", "primegov", "filelist", "archive",
                  *meeting_sources.DOCUMENTS)
 STATUS_ORDER = ("cancelled", "postponed", "rescheduled")
+# Where a fallback listing ranks (a listing that posts boards another of the town's sources lists, such as a city
+# events page beside its Legistar: [meetingdocs_meetings] fallback): below every source of documents, above those
+# that only date a meeting.
+FALLBACK_RANK = LISTING_ORDER.index("agendacenter") - 0.5
 
 
 # Why records are one meeting, as the meeting page and `python -m pipeline.listings` say it.
@@ -79,9 +83,18 @@ def number(m: dict) -> tuple:
 
 
 def posted(m: dict) -> tuple:
-    """A listing's place in LISTING_ORDER, by its source, then in the order its source posted it."""
+    """A listing's place in LISTING_ORDER, by its source (a fallback listing's at FALLBACK_RANK), then in the
+    order its source posted it."""
     source = m.get("source", "calendar")
+    if m.get("fallback"):
+        return FALLBACK_RANK, number(m)
     return (LISTING_ORDER.index(source) if source in LISTING_ORDER else len(LISTING_ORDER)), number(m)
+
+
+def when(doc: dict) -> str:
+    """When a document was posted, as its listing says, else when it was first saved: for which of two listings'
+    documents is newer (combine())."""
+    return str(doc.get("posted") or doc.get("fetched_at") or "")
 
 
 def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", "calendar")) -> dict:
@@ -107,15 +120,25 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     rank = {m["id"]: i for i, m in enumerate(newest)}
     for field in ("agendas", "minutes"):
         docs, seen = [], set()
+        # A fallback listing's agenda or minutes are the meeting's only where they're newer than every other
+        # listing's of the kind (when()): beside another listing's (its Legistar agenda), its own file of
+        # the same would be a second agenda to show and summarize, but a revision posted since is the agenda.
+        others = max((when(d) for m in records if not m.get("fallback") for d in m.get(field, [])), default=None)
         for m in newest:
             for d in m.get(field, []):
+                if m.get("fallback") and others is not None and when(d) <= others:
+                    continue
                 if d["sha256"] not in seen:
                     seen.add(d["sha256"])
                     # An agenda typed into a calendar page (from_page) comes before any file of it, whichever
                     # listing has each: the file is the meeting's agenda (fetch_meetings.save_page_agenda).
                     docs.append((not d.get("from_page"), d.get("fetched_at", ""), rank[m["id"]], len(docs), d))
         out[field] = [d for *_, d in sorted(docs, key=lambda t: t[:4])]
-    out["history"] = sorted(({**h, "listing": listing_of(m)} for m in records for h in m.get("history", [])),
+    # A fallback listing's change to a document the meeting doesn't show ("Agenda revised") isn't the meeting's.
+    shown = {d.get("id") for field in ("agendas", "minutes") for d in out[field]}
+    out["history"] = sorted(({**h, "listing": listing_of(m)} for m in records for h in m.get("history", [])
+                             if not (m.get("fallback") and h.get("field") in ("agenda", "minutes")
+                                     and h.get("new") not in shown)),
                             key=lambda h: h["at"])
     # A cancellation on any listing stands: a city that cancels a meeting in one place
     # often leaves it as it was in another.
@@ -131,8 +154,14 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     out["source_url"] = placed[0].get("source_url")
     out["listings"] = [{"id": m["id"], "source": m.get("source", "calendar"), "source_url": m.get("source_url"),
                         "title": m.get("posted_title") or m.get("title"), "status": m.get("status", "scheduled"),
-                        "source_name": m.get("source_name"), "listed": m.get("listed", True), "slug": m["slug"]}
+                        "source_name": m.get("source_name"), "listed": m.get("listed", True), "slug": m["slug"],
+                        **({"fallback": True} if m.get("fallback") else {})}
                        for m in newest]
+    # Known only from fallback listings, or from another too (whose source then names it).
+    if all(m.get("fallback") for m in records):
+        out["fallback"] = True
+    else:
+        out.pop("fallback", None)
     out["same_as"] = why
     return out
 
