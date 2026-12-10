@@ -1053,7 +1053,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             failed.append(calendar.name)
             note_failed_source(calendar.table or "", calendar.name, e)
             if isinstance(e, BrowserCheck):
-                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "boards": boards_listed(
+                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "table": calendar.table,
+                                          "boards": boards_listed(
                     store, calendar.owns, today, config.get("meetings", {}).get("governing_body"))}
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a

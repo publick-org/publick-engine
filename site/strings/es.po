@@ -11490,18 +11490,22 @@ msgstr "{weekday}, {day} de {month} de {year}"
 #: pipeline/browser_checks.py
 #, python-brace-format
 msgid ""
-"{what} ({where}) has blocked Publick since {date}, so what it posts for the {boards} may be "
-"missing here"
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" for the {boards} may be missing here"
 msgstr ""
-"{what} ({where}) ha bloqueado a Publick desde el {date}, así que puede faltar aquí lo que publica"
-" para {boards}"
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica para {boards}"
 
 #. why a source is behind. {what} is a website, such as "the school district's website",
 #. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
 #: pipeline/browser_checks.py
 #, python-brace-format
-msgid "{what} ({where}) has blocked Publick since {date}, so what it posts may be missing here"
-msgstr "{what} ({where}) ha bloqueado a Publick desde el {date}, así que puede faltar aquí lo que publica"
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica"
 
 #. why a source is behind. {what} is a website, such as "the school district's website",
 #. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
@@ -11509,11 +11513,11 @@ msgstr "{what} ({where}) ha bloqueado a Publick desde el {date}, así que puede 
 #: pipeline/browser_checks.py
 #, python-brace-format
 msgid ""
-"{what} ({where}) has blocked Publick since {date}; school board documents come from the {listing}"
-" instead"
+"{what} ({where}) has blocked automated readers, including Publick, since {date}; school board "
+"documents come from the {listing} instead"
 msgstr ""
-"{what} ({where}) ha bloqueado a Publick desde el {date}; los documentos de la junta escolar "
-"vienen del {listing}"
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date};"
+" los documentos de la junta escolar vienen del {listing}"
 
 #. why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
 #. its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
@@ -11521,22 +11525,22 @@ msgstr ""
 #: pipeline/browser_checks.py
 #, python-brace-format
 msgid ""
-"{what} ({where}) has blocked Publick, which last read it on {date}, so what it has posted for the"
-" {boards} since then may be missing here"
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted for the {boards} since then may be missing here"
 msgstr ""
-"{what} ({where}) ha bloqueado a Publick, que lo leyó por última vez el {date}, así que puede "
-"faltar aquí lo que ha publicado para {boards} desde entonces"
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado para {boards} desde entonces"
 
 #. why a source is behind. {what} is a website, such as "the school district's website",
 #. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
 #: pipeline/browser_checks.py
 #, python-brace-format
 msgid ""
-"{what} ({where}) has blocked Publick, which last read it on {date}, so what it has posted since "
-"then may be missing here"
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted since then may be missing here"
 msgstr ""
-"{what} ({where}) ha bloqueado a Publick, que lo leyó por última vez el {date}, así que puede "
-"faltar aquí lo que ha publicado desde entonces"
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado desde entonces"
 
 #. why a source is behind. {what} is a website, such as "the school district's website",
 #. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
@@ -11544,11 +11548,11 @@ msgstr ""
 #: pipeline/browser_checks.py
 #, python-brace-format
 msgid ""
-"{what} ({where}) has blocked Publick, which last read it on {date}; school board documents come "
-"from the {listing} instead"
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}; "
+"school board documents come from the {listing} instead"
 msgstr ""
-"{what} ({where}) ha bloqueado a Publick, que lo leyó por última vez el {date}; los documentos de "
-"la junta escolar vienen del {listing}"
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}; los documentos de la junta escolar vienen del {listing}"
 
 #: pipeline/states/ct/schools.py pipeline/states/ma/schools.py pipeline/states/ri/schools.py
 #: pipeline/states/vt/schools.py

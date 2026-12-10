@@ -18,7 +18,7 @@ recorded as what it is:
   their host was held back; and error_kind "browser_check", which the daily
   alert groups by (pipeline/alerts.py).
 - The freshness row of the step's source (pipeline/freshness.py): "browser_check",
-  the same fields, and a "behind" that says who has blocked Publick (the site's
+  the same fields, and a "behind" that says who has blocked automated readers, Publick included (the site's
   host, and its operator where the platform is known: platform_of), since when
   (or, where it's earlier, when Publick last read the source, from the step's
   own status file: last_read), what may be missing, and where the school board's
@@ -50,7 +50,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+import re
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
@@ -237,11 +238,6 @@ def boards_text(boards: list[str]) -> str:
     return named[0] if named else ""
 
 
-# Who runs a platform's sites, where that isn't the platform's own name: a refusal says who blocked Publick.
-OPERATORS = {"Legistar": "Granicus", "CivicClerk": "CivicPlus", "Google Drive": "Google"}
-# Platforms that are software a site runs, not a service that hosts it: whoever refused is the site's own host,
-# so no operator is named.
-SOFTWARE = {"WordPress"}
 # Hosts that are a platform's own service, whichever town reads them (the end of the host name).
 SERVICE_HOSTS = {"legistar.com": "Legistar", "civicclerk.com": "CivicClerk", "primegov.com": "PrimeGov",
                  "finalsite.com": "Finalsite", "finalsite.net": "Finalsite"}
@@ -256,48 +252,76 @@ def read_json(path: Path) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str], listing: str | None = None) -> str | None:
-    """The platform a refused source is on, from what the engine already knows: the town's table naming it
-    (platform = "..."), the reader's own platform, the platform last seen on the host (the run record's
-    platforms, pipeline/platforms.py), or a host that is a platform's own service. None when nothing says."""
-    tables = []
-    if listing:
-        if listing in meeting_sources.CITY_READERS.values():
-            return listing
-        tables = [t for t in meeting_sources.TABLES
-                  if isinstance(config.get(t), dict) and config[t].get("source_name")
-                  and listing.startswith(config[t]["source_name"])]
+def table_platform(config: dict, table: str | None) -> str | None:
+    """The platform a source table names (platform = "..."), else its reader's: a [meetings] reader's
+    ("meetings.legistar") or a source's ("finalsite_meetings")."""
+    if not table:
+        return None
+    if table.startswith("meetings."):
+        name = table.split(".", 1)[1]
+        settings = (config.get("meetings") or {}).get(name)
+        default = meeting_sources.CITY_READERS.get(name)
     else:
-        for source in meeting_sources.READERS:
-            if source.step == step:
-                tables = [source.table]
-                if source.platform and not (config.get(source.table) or {}).get("platform"):
-                    return source.platform
-    for table in tables:
-        named = (config.get(table) or {}).get("platform")
-        if named:
-            return str(named)
+        settings = config.get(table)
+        source = next((s for s in meeting_sources.SOURCES if s.table == table), None)
+        default = source.platform if source else None
+    named = settings.get("platform") if isinstance(settings, dict) else None
+    return str(named).strip() if isinstance(named, str) and named.strip() else default
+
+
+def listing_tables(config: dict, listing: str) -> list[str]:
+    """The tables a refused listing may be read from, for a run status from before its listings named their table:
+    a city reader's listing (CITY_LISTINGS) by the [meetings] tables the town has, or a source whose source_name
+    is the listing's name (a school calendar, "... schedule")."""
+    meetings = config.get("meetings") or {}
+    if listing in meeting_sources.CITY_LISTINGS:
+        return [f"meetings.{t}" for t in meeting_sources.CITY_LISTINGS[listing] if t in meetings]
+    return [t for t in meeting_sources.TABLES if isinstance(config.get(t), dict)
+            and listing in (config[t].get("source_name"), f"{config[t].get('source_name')} schedule")]
+
+
+def host_platform(seen: dict | None, host: str) -> str | None:
+    """The platform a host was last seen on (the run record's platforms), or whose own service it is."""
+    if isinstance(seen, dict) and seen.get(host):
+        return str(seen[host])
+    return next((name for end, name in SERVICE_HOSTS.items() if host == end or host.endswith("." + end)), None)
+
+
+def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str], listing: str | None = None,
+                table: str | None = None) -> str | None:
+    """The platform a refused source is on, from what the engine already knows: for a single host, the table
+    the source is read by naming it (platform = "...") or its reader's own, else the platform last seen on the host
+    (the run record's platforms, pipeline/platforms.py) or a host that is a platform's own service. For several
+    hosts, only a platform every one of them was seen on: one host's platform isn't another's. None when nothing
+    says."""
     seen = read_json(Path(data_dir) / "run.json").get("platforms") if data_dir else None
-    for host in hosts:
-        if isinstance(seen, dict) and seen.get(host):
-            return str(seen[host])
-        for end, name in SERVICE_HOSTS.items():
-            if host == end or host.endswith("." + end):
-                return name
-    return None
+    if len(hosts) > 1:
+        found = {host_platform(seen, h) for h in hosts}
+        return found.pop() if len(found) == 1 and None not in found else None
+    if listing:
+        tables = [table] if table else listing_tables(config, listing)
+    else:
+        tables = [s.table for s in meeting_sources.READERS if s.step == step]
+    named = {table_platform(config, t) for t in tables} - {None}
+    if len(named) == 1:
+        return named.pop()
+    return host_platform(seen, hosts[0]) if hosts else None
 
 
 def where_text(host: str, platform: str | None) -> str:
-    """The refused site, and who hosts it where that's known: "www.example.org, hosted by Finalsite"."""
-    if not platform or platform in SOFTWARE:
+    """The refused site, and who hosts it where that's known: "www.example.org, hosted by Finalsite". Software a
+    town runs itself (meeting_sources.operator()) names no host."""
+    operator = meeting_sources.operator(platform)
+    if not operator:
         return host
     # Translators: a website and the company that hosts it, such as "webapi.legistar.com, hosted by Granicus".
-    return _("{host}, hosted by {operator}").format(host=host, operator=OPERATORS.get(platform, platform))
+    return _("{host}, hosted by {operator}").format(host=host, operator=operator)
 
 
-def last_read(data_dir: Path | None, step: str, listing: str | None = None) -> datetime | None:
+def last_read(data_dir: Path | None, step: str, listing: str | None = None, checks: dict | None = None) -> datetime | None:
     """When the refused source was last read in full: its listing's last update in the meetings status (calendars),
-    or the step's own status file's (STEP_FILES), which a run that was refused leaves as it was. None if unknown."""
+    or the step's own status file's (STEP_FILES), which a run that was refused leaves as it was; for a step whose
+    file is shared (it ends in "/"), when the step last succeeded (checks.json's last_ok). None if unknown."""
     if not data_dir:
         return None
     stamp = None
@@ -308,55 +332,116 @@ def last_read(data_dir: Path | None, step: str, listing: str | None = None) -> d
         file = STEP_FILES.get(step)
         if file and not file.endswith("/"):
             stamp = read_json(Path(data_dir) / file).get("updated_at")
+        else:
+            entry = (checks if checks is not None else load_checks(data_dir)).get(step)
+            stamp = entry.get("last_ok") if isinstance(entry, dict) else None
     try:
         return datetime.fromisoformat(stamp) if isinstance(stamp, str) else None
     except ValueError:
         return None
 
 
+def zone(config: dict):
+    """The town's time zone, for a time written without one."""
+    name = (config.get("site") or {}).get("timezone")
+    try:
+        return ZoneInfo(name) if name else timezone.utc
+    except (KeyError, ValueError):
+        return timezone.utc
+
+
+def aware(config: dict, when: datetime) -> datetime:
+    """A time with a zone: one written without is taken as the town's."""
+    return when if when.tzinfo is not None else when.replace(tzinfo=zone(config))
+
+
 def local_date(config: dict, when: datetime) -> str:
     """A time's day, in the town's own time zone."""
-    zone = (config.get("site") or {}).get("timezone")
-    if zone and when.tzinfo is not None:
-        when = when.astimezone(ZoneInfo(zone))
-    return plain_date(when.date())
+    return plain_date(aware(config, when).astimezone(zone(config)).date())
 
 
-def asked(config: dict, hosts: list[str]) -> bool:
-    """Whether the town's config records a request for access to one of these hosts ([access_requested])."""
+HOSTNAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def request_date(value) -> date | None:
+    """The day an [access_requested] entry says access was asked for: a TOML date or an ISO date string."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def check(config: dict) -> None:
+    """Stop an [access_requested] that can't say what it means, as the config is loaded: each key a host (quoted,
+    so its dots don't make a table: "www.district.example" = "2026-01-15") and each value the day access was asked
+    for."""
+    requested = config.get("access_requested")
+    if requested is None:
+        return
+    where = f"[access_requested] in config/{config.get('slug', '')}.toml"
+    if not isinstance(requested, dict):
+        raise SystemExit(f"{where}: a table of hosts and the day access was asked for each.")
+    for host, value in requested.items():
+        if isinstance(value, dict):
+            raise SystemExit(f"{where}: {host} is a table. Quote the host, so its dots stay part of its name: "
+                             f'"{host}.{next(iter(value), "...")}" = "2026-01-15".')
+        if not HOSTNAME.match(str(host).lower()):
+            raise SystemExit(f"{where}: {host!r} isn't a host name, such as \"www.district.example\".")
+        if request_date(value) is None:
+            raise SystemExit(f"{where}: {host} = {value!r} isn't a date, such as \"2026-01-15\".")
+
+
+def asked(config: dict, hosts: list[str], start: datetime | None = None) -> bool:
+    """Whether the town's config records a request for access to one of these hosts ([access_requested]) made on or
+    after the day the refusal began (start, in the town's time zone): an older request was for an earlier refusal,
+    and isn't this one's."""
     requested = config.get("access_requested") or {}
-    return isinstance(requested, dict) and any(h in requested for h in hosts)
+    if not isinstance(requested, dict):
+        return False
+    began = aware(config, start).astimezone(zone(config)).date() if start else None
+    for host in hosts:
+        day = request_date(requested.get(host))
+        if day and (began is None or day >= began):
+            return True
+    return False
 
 
 def blocked_text(config: dict, found: dict, hosts: list[str], what: str, where: str, read: datetime | None,
                  boards: list[str] | None = None, other: str | None = None) -> str:
-    """Why a refused source is behind, in a reader's words: who blocked Publick, since when (or when Publick last
+    """Why a refused source is behind, in a reader's words: who blocked automated readers, Publick included, since when (or when Publick last
     read it, where that's earlier than the refusal it recorded), what may be missing, and whether access has been
     asked for. what is the refused site: a listing ("Legistar"), a school source ("the school district's website")
     or "the website"; other, where a school board's documents come from instead."""
     shown = boards_text(boards or [])
-    since = datetime.fromisoformat(found["since"])
-    if read is not None and since.tzinfo is not None and read.tzinfo is None:
-        read = None
+    # Both with a zone (one written without is the town's), so they compare whichever was written how.
+    since = aware(config, datetime.fromisoformat(found["since"]))
+    read = aware(config, read) if read is not None else None
+    start = read if read is not None and read < since else since
     if read is not None and read < since:
         date = local_date(config, read)
         if other:
             # Translators: why a source is behind. {what} is a website, such as "the school district's website",
             # {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
             # {listing} where the documents come from instead, such as "school district's meeting portal".
-            text = _("{what} ({where}) has blocked Publick, which last read it on {date}; school board documents "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}; school board documents "
                      "come from the {listing} instead").format(what=what, where=where, date=date, listing=_(other))
         elif shown:
             # Translators: why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
             # its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
             # the boards it lists, such as "City Council and Planning Board".
-            text = _("{what} ({where}) has blocked Publick, which last read it on {date}, so what it has posted "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, so what it has posted "
                      "for the {boards} since then may be missing here").format(what=what, where=where, date=date,
                                                                               boards=shown)
         else:
             # Translators: why a source is behind. {what} is a website, such as "the school district's website",
             # {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
-            text = _("{what} ({where}) has blocked Publick, which last read it on {date}, so what it has posted "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, so what it has posted "
                      "since then may be missing here").format(what=what, where=where, date=date)
     else:
         date = local_date(config, since)
@@ -364,20 +449,20 @@ def blocked_text(config: dict, found: dict, hosts: list[str], what: str, where: 
             # Translators: why a source is behind. {what} is a website, such as "the school district's website",
             # {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
             # {listing} where the documents come from instead, such as "school district's meeting portal".
-            text = _("{what} ({where}) has blocked Publick since {date}; school board documents come from the "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, since {date}; school board documents come from the "
                      "{listing} instead").format(what=what, where=where, date=date, listing=_(other))
         elif shown:
             # Translators: why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
             # its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
             # the boards it lists, such as "City Council and Planning Board".
-            text = _("{what} ({where}) has blocked Publick since {date}, so what it posts for the {boards} may be "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts for the {boards} may be "
                      "missing here").format(what=what, where=where, date=date, boards=shown)
         else:
             # Translators: why a source is behind. {what} is a website, such as "the school district's website",
             # {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
-            text = _("{what} ({where}) has blocked Publick since {date}, so what it posts may be missing "
+            text = _("{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts may be missing "
                      "here").format(what=what, where=where, date=date)
-    if asked(config, hosts):
+    if asked(config, hosts, start):
         # Translators: added to why a source is behind, once Publick has asked the site for access.
         text += "; " + _("Publick has asked for access")
     return text
@@ -385,20 +470,20 @@ def blocked_text(config: dict, found: dict, hosts: list[str], what: str, where: 
 
 def listing_reason(field: str, host: str, since: str, listing: str, boards: list[str], config: dict | None = None,
                    found: dict | None = None, data_dir: Path | None = None, step: str = "Fetch meetings",
-                   hosts: list[str] | None = None) -> str:
+                   hosts: list[str] | None = None, table: str | None = None) -> str:
     """Why a listing a step reads is behind (one of a source's several: Legistar among the city's calendars), and
     the boards whose documents it would have kept current. field and since are kept for callers that pass them;
     the date said is the refusal's (found) or when the listing was last read."""
     config = config or {}
     hosts = hosts or [h for h in host.split(", ") if h]
     found = found or {"since": since}
-    where = where_text(host, platform_of(config, data_dir, step, hosts, listing))
+    where = where_text(host, platform_of(config, data_dir, step, hosts, listing, table))
     return blocked_text(config, found, hosts, _(listing), where, last_read(data_dir, step, listing), boards)
 
 
 def reason(config: dict, step: str, found: dict, blocked: set[str], field: str = FIELD,
            listings: dict | None = None, data_dir: Path | None = None) -> str:
-    """What the freshness row says: that the site has blocked Publick (a browser check or a network block), who
+    """What the freshness row says: that the site has blocked automated readers, Publick included (a browser check or a network block), who
     hosts it where that's known, since when, and what that means for what's shown: for a step that names the
     listings refused (listings: {listing: {"kind", "boards"}}, refused_listings()), each listing and its boards."""
     hosts = list(found.get("hosts", []))
@@ -406,7 +491,7 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
     if listings:
         return "; ".join(listing_reason(field, ", ".join(r.get("hosts") or []) or host, found["since"], name,
                                         list(r.get("boards") or []), config, found, data_dir, step,
-                                        list(r.get("hosts") or []) or hosts)
+                                        list(r.get("hosts") or []) or hosts, r.get("table"))
                          for name, r in sorted(listings.items()))
     where = where_text(host, platform_of(config, data_dir, step, hosts))
     read = last_read(data_dir, step)
