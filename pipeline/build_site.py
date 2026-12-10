@@ -2815,7 +2815,6 @@ def digest_pages(pages: LanguagePages) -> list[dict]:
         issue["email"] = pages.env.get_template("digest_email.html").render(**pages.common, issue=issue, ref=digest.EMAIL_REF,
                                                                             palette=contrast.email_palette(config), shown=digest.EMAIL_MEETINGS,
                                                                             shown_decisions=digest.EMAIL_DECISIONS,
-                                                                            mailing_address=digest.MAILING_ADDRESS,
                                                                             unsubscribe=digest.UNSUBSCRIBE_TAG)
     pages.render("digest_index.html", "/digest/", lastmod=issues[0]["lastmod"] if issues else None, issues=issues)
     return issues

@@ -137,8 +137,8 @@ def test_digest_feed(site_dir):
     # Buttondown's tag for each reader's unsubscribe link (worker/digest.js sends it without Buttondown's
     # template, which would add its own), as the signup form promises.
     assert site_links and set(links) - set(site_links) == {"https://gloucester-ma.gov", digest.UNSUBSCRIBE_TAG}
-    # The postal address the law on commercial email asks for.
-    assert f"Publick · {digest.MAILING_ADDRESS}</p>" in body
+    # No postal address in the footer.
+    assert "Publick · " not in body
     # Each of the site's says it's from the email, for the page counts (count.js).
     assert all(link.endswith("?ref=digest-email") for link in site_links)
     # Styled inline, in the town's own colors, as email apps drop a stylesheet; headed with the site's name.
@@ -498,7 +498,6 @@ def test_an_email_that_cant_be_sent_is_caught(with_new_minutes, monkeypatch):
     check = lambda b: digest.email_problems(b, base, with_new_minutes)
     assert check(body.replace(digest.UNSUBSCRIBE_TAG, "#")) == [f"it has no unsubscribe link ({digest.UNSUBSCRIBE_TAG})",
                                                                  "a link that isn't in full: #"]
-    assert check(body.replace(digest.MAILING_ADDRESS, "")) == ["it has no postal address (MAILING_ADDRESS)"]
     gone = body.replace(f"{base}/meetings/2026-08-25-city-council/", f"{base}/meetings/2026-08-25-gone/")
     assert check(gone) and all(p.startswith("a link to a page the site doesn't have: ") for p in check(gone))
     assert check(body.replace(f"{base}/digest/2026-10-05/?ref=digest-email", f"{base}/digest/2026-10-05/?ref=digest-email#nowhere")) == \
