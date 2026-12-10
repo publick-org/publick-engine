@@ -1095,7 +1095,7 @@ test("an email SES doesn't take is tried again by the next run, and an address i
   })[to(input)] || null;
   const first = await digestSender.sendTown(run());
   assert.equal(first.done, "failed");
-  assert.ok(logged.some((m) => /^FAILED Digest salem-ma\.publick\.org: 1 emails .* weren't sent \(1 were\)/.test(m)));
+  assert.ok(logged.some((m) => /^FAILED Digest salem-ma\.publick\.org: ".*" was sent to 1; of the rest, 1 weren't sent: the next run tries them again$/.test(m)));
   assert.ok(!logged.join("\n").includes("@example.org"));
   assert.equal((await store.subscriber("salem-ma-en", "c@example.org")).state, "suppressed");
   assert.equal((await store.digestSend("salem-ma-en")).state, "partial");
@@ -1112,17 +1112,46 @@ test("a send that runs short of time puts the rest on the queue, and the rest is
   digestSetUp();
   const emails = Array.from({ length: 250 }, (_, n) => `r${String(n).padStart(3, "0")}@example.org`);
   await subscribe(...emails);
-  let pages = 0;
-  const result = await digestSender.sendTown(run(), () => (pages++ < 1 ? RESERVE_MS * 2 : RESERVE_MS - 1));
+  const result = await digestSender.sendTown(run(), () => (sent.length < 130 ? RESERVE_MS * 2 : RESERVE_MS - 1));
   assert.equal(result.done, "continued");
-  assert.equal(sent.length, 100);
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0].week, "2026-12-07");
+  assert.equal(sent.length, 130);
+  // The queue's message names the town and week alone: where the send got to is kept in its record, not an address.
+  assert.deepEqual(queued, [{ host: HOST, at: run().at, week: "2026-12-07" }]);
+  assert.equal((await store.digestSend("salem-ma-en")).cursor, "r129@example.org");
   // Another run's message meanwhile leaves the send to its queue.
   assert.equal((await digestSender.sendTown(run())).done, "in_progress");
   const rest = await digestSender.sendTown(queued[0]);
   assert.deepEqual([rest.done, rest.count], ["sent", 250]);
   assert.deepEqual(sent.map(to).sort(), emails);
+  // The same message again, delivered twice, finds the send done, and leaves it so.
+  assert.equal((await digestSender.sendTown(queued[0])).done, "superseded");
+  assert.equal((await store.digestSend("salem-ma-en")).state, "sent");
+  assert.equal(sent.length, 250);
+});
+
+test("an email SES never answered may have gone, so it isn't sent again", async () => {
+  digestSetUp();
+  await subscribe("a@example.org", "b@example.org");
+  refuse = (input) => (to(input) === "b@example.org" ? Object.assign(new Error("socket hang up"), { name: "TimeoutError" }) : null);
+  assert.equal((await digestSender.sendTown(run())).done, "failed");
+  assert.ok(logged.some((m) => m.startsWith("FAILED") && m.includes("1 had no answer from SES and may have gone")));
+  sent = [];
+  refuse = () => null;
+  now = new Date(now.getTime() + 3600_000);
+  assert.equal((await digestSender.sendTown(run())).done, "already_sent");
+  assert.equal(sent.length, 0);
+});
+
+test("a subscription without its unsubscribe token's hash gets it before it's sent, so its link works", async () => {
+  digestSetUp();
+  await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: "moved@example.org", state: "confirmed" } });
+  await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: "x", state: "confirmed" } });
+  const result = await digestSender.sendTown(run());
+  assert.deepEqual([result.done, result.count, result.invalid], ["sent", 1, 1]);
+  const token = digestToken("digest-secret", "salem-ma-en", "moved@example.org");
+  assert.equal((await store.subscriber("salem-ma-en", "moved@example.org")).unsubscribe, sha256(token));
+  await handler(event("/digest/unsubscribe", { query: `m=${token}&l=salem-ma-en`, headers: { origin: undefined } }));
+  assert.equal(await store.subscriber("salem-ma-en", "moved@example.org"), null);
 });
 
 test("a week skipped, or an issue not sent in its window, is a failure, said once", async () => {
@@ -1144,10 +1173,19 @@ test("a week skipped, or an issue not sent in its window, is a failure, said onc
   assert.equal((await digestSender.sendTown(run())).done, "not_due");
 });
 
+test("a list no one is on isn't a failure in the hour after its window", async () => {
+  digestSetUp();
+  now = new Date(DUE.getTime() + 6 * 3600_000 + 35 * 60_000);
+  assert.equal((await digestSender.sendTown(run())).done, "no_subscribers");
+  assert.ok(!logged.some((m) => m.startsWith("FAILED")));
+});
+
 test("a message long after its run, or for a hostname that isn't a site, sends nothing", async () => {
   digestSetUp();
   await subscribe("a@example.org");
-  assert.equal((await digestSender.sendTown(run(new Date(now.getTime() - 50 * 60_000)))).done, "stale");
+  // A message that waited on the queue: a failure, so a queue behind is seen.
+  assert.equal((await digestSender.sendTown(run(new Date(now.getTime() - 50 * 60_000)))).done, "failed");
+  assert.ok(logged.some((m) => m.startsWith("FAILED") && m.includes("waited 50 minutes on the queue")));
   assert.equal((await digestSender.sendTown({ host: "evil.example.org", at: now.toISOString() })).done, "not_a_site");
   objects[`sites/${HOST}/current.json`] = JSON.stringify(manifest({ "digest/feed.xml": undefined }));
   assert.equal((await digestSender.sendTown(run())).done, "no_digest");

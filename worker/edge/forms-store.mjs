@@ -16,7 +16,7 @@
 //   SENDS_TABLE        Each town's last send of alerts. Key: town (S, partition). Attributes: through (ISO time), day.
 //                      And each digest list's send of its newest issue, under "digest#<list>": week (the issue's
 //                      Monday), state (sending, partial or sent), at (ISO time: when it started, or last went on, or
-//                      ended), count (the emails sent).
+//                      ended), count and failed (the emails sent, and not), cursor (the address a send stopped after).
 //   DELIVERIES_TABLE   Each alert and digest email, recorded before it's sent so none goes twice, and each address's
 //                      count of confirmation emails a day.
 //                      Key: email (S, partition), delivery (S, sort): "alert#<town>#<day>", "digest#<list>#<week>" or
@@ -302,12 +302,27 @@ export function makeStore({ db, tables }) {
     },
 
     // Marks a list's send of a week's issue as going on (sending), stopped with emails to try again (partial), or
-    // done (sent), with the count of emails sent so far: false, and left, if another week's send has taken its place.
-    digestSendIs(list, week, state, at, count) {
+    // done (sent), with its counts so far and where in the list it got to (cursor: the list's key it stopped after,
+    // kept here and not on the queue, or null): false, and left, if another week's send has taken its place, or
+    // this one is sent already.
+    digestSendIs(list, week, state, at, { count = 0, failed = 0, cursor = null } = {}) {
       return conditional(db.update({
-        TableName: t.sends, Key: { town: `digest#${list}` }, UpdateExpression: "SET #state = :state, #at = :at, #count = :count",
-        ConditionExpression: "#week = :week", ExpressionAttributeNames: names("state", "at", "count", "week"),
-        ExpressionAttributeValues: { ":state": state, ":at": at, ":count": count, ":week": week },
+        TableName: t.sends, Key: { town: `digest#${list}` },
+        UpdateExpression: `SET #state = :state, #at = :at, #count = :count, #failed = :failed${cursor ? ", #cursor = :cursor" : " REMOVE #cursor"}`,
+        ConditionExpression: "#week = :week AND #state <> :sent",
+        ExpressionAttributeNames: names("state", "at", "count", "failed", "cursor", "week"),
+        ExpressionAttributeValues: { ":state": state, ":at": at, ":count": count, ":failed": failed, ":week": week, ":sent": "sent",
+                                     ...(cursor ? { ":cursor": cursor } : {}) },
+      }));
+    },
+
+    // Keeps the hash of a confirmed subscription's unsubscribe token, for one confirmed before it had one (an
+    // address moved from another provider) or with a token from another secret.
+    setUnsubscribe(list, email, unsubscribe) {
+      return conditional(db.update({
+        TableName: t.subscribers, Key: { list, email }, UpdateExpression: "SET #unsubscribe = :unsubscribe",
+        ConditionExpression: "#state = :confirmed", ExpressionAttributeNames: names("unsubscribe", "state"),
+        ExpressionAttributeValues: { ":unsubscribe": unsubscribe, ":confirmed": "confirmed" },
       }));
     },
 
@@ -321,16 +336,18 @@ export function makeStore({ db, tables }) {
 
     removeDigestDelivery: (email, list, week) => db.delete({ TableName: t.deliveries, Key: { email, delivery: `digest#${list}#${week}` } }),
 
-    // A page of a list's confirmed addresses, for the digest's sender: {emails, cursor}, where cursor, if not null,
-    // is given back for the next page. A page may hold fewer than `limit`, or none, before the last.
+    // A page of a list's confirmed addresses, for the digest's sender: {emails, subscribers, cursor}, subscribers
+    // being each one's {email, unsubscribe}, and cursor, if not null, the address to give back for the next page. A
+    // page may hold fewer than `limit`, or none, before the last.
     async confirmedSubscribers(list, { limit = 500, cursor = null } = {}) {
       const out = await db.query({
         TableName: t.subscribers, KeyConditionExpression: "#list = :list", FilterExpression: "#state = :confirmed",
-        ProjectionExpression: "#email", ExpressionAttributeNames: names("list", "state", "email"),
+        ProjectionExpression: "#email, #unsubscribe", ExpressionAttributeNames: names("list", "state", "email", "unsubscribe"),
         ExpressionAttributeValues: { ":list": list, ":confirmed": "confirmed" }, Limit: limit,
-        ...(cursor ? { ExclusiveStartKey: cursor } : {}),
+        ...(cursor ? { ExclusiveStartKey: { list, email: cursor } } : {}),
       });
-      return { emails: (out.Items || []).map((item) => item.email), cursor: out.LastEvaluatedKey || null };
+      const subscribers = (out.Items || []).map((item) => ({ email: item.email, unsubscribe: item.unsubscribe || null }));
+      return { emails: subscribers.map((item) => item.email), subscribers, cursor: out.LastEvaluatedKey?.email || null };
     },
   };
 }
