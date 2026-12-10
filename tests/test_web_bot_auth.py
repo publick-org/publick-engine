@@ -58,7 +58,7 @@ def test_no_key_no_signing(monkeypatch):
     monkeypatch.delenv(web_bot_auth.SIGNING_KEY_ENV, raising=False)
     monkeypatch.setattr(web_bot_auth, "_SIGNER", [])
     assert web_bot_auth.signer() is None
-    assert type(http.PoliteClient("test").session) is requests.Session
+    assert http.PoliteClient("test").session.signer is None
 
 
 def test_with_a_key_every_request_and_redirect_hop_is_signed(monkeypatch):

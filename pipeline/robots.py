@@ -5,16 +5,21 @@ its error. The host's Crawl-delay, where it gives one, is the least time between
 longer than the client's own delay. Rules are read as RFC 9309 says, with Google's reading of the parts it leaves
 open:
 
-- The group for Publick's product token (PRODUCT_TOKEN, matched case-insensitively against each group's
-  user-agent lines) if the file has one, else the group for `*`. Groups that name the same agent are merged.
-- The longest matching rule wins; between an allow and a disallow of the same length, allow. `*` matches any run
-  of characters and a final `$` the end of the path. Rules match the path with its query.
-- A robots.txt that answers 4xx (none, or the host refuses it) allows everything. One that answers 5xx, or
-  doesn't answer, after the client's retries, disallows everything for the run, and says so in the error.
+- The group for Publick's product token (PRODUCT_TOKEN: a user-agent line whose product token, before any "/", is
+  it, case-insensitively) if the file has one, else the group for `*`. Groups that name the same agent are merged.
+  Lines other than user-agent, allow, disallow and crawl-delay (a sitemap) are skipped without closing a group, and
+  a byte-order mark is ignored.
+- The longest matching rule wins (by its length with escapes decoded); between an allow and a disallow of the same
+  length, allow. `*` matches any run of characters and a final `$` the end of the path; an escaped `%2A` or `%24` is
+  the character itself. Rules match the path with its query.
+- A robots.txt that answers 4xx (none, or the host refuses it), or redirects more than the client follows, allows
+  everything. One that answers 5xx or 429, or doesn't answer, after the client's retries, disallows everything for
+  the run: the request fails with that answer's own kind of error (http, timeout or connection), as it would have.
 - At most MAX_BYTES of the file are read.
 
-A file is read once a process and kept for the run; a run's processes don't share it (a fresh runner has nothing to
-share, and one request a host per step is cheap).
+A file read is kept for a day (KEEP), one that couldn't be read for an hour (KEEP_UNREACHABLE), by the client and,
+with a HostLimiter, in its directory for every process on the machine, by scheme and host, so towns on one platform
+read its file once.
 
 EXCEPTIONS are kept in one place, by platform rather than by town, so a new town on the same platform is covered
 without a change here: a host (or host suffix) and a path prefix, with why. Two kinds:
@@ -37,6 +42,9 @@ PRODUCT_TOKEN = "publick"
 MAX_BYTES = 500 * 1024
 # The longest Crawl-delay obeyed, in seconds: past this a host's step would run for hours. A longer one is noted.
 MAX_CRAWL_DELAY = 60.0
+# How long a file read is kept (RFC 9309 allows a day), and an answer that couldn't be read.
+KEEP = 24 * 3600.0
+KEEP_UNREACHABLE = 3600.0
 
 
 @dataclass(frozen=True)
@@ -53,7 +61,8 @@ class Exempt:
             host_ok = host.endswith(self.host)
         else:
             host_ok = host == self.host
-        return host_ok and path.startswith(self.path)
+        # A path on any host is a platform's (IIS serves it in any case): compared without case.
+        return host_ok and (path.lower().startswith(self.path.lower()) if not self.host else path.startswith(self.path))
 
 
 EXCEPTIONS = (
@@ -87,6 +96,9 @@ class Rules:
     rules: list[tuple[bool, str]] = field(default_factory=list)  # (allow, pattern)
     crawl_delay: float | None = None
     unreachable: str | None = None  # why everything is disallowed: the robots.txt couldn't be read
+    failure: str | None = None  # and the kind of error that was (http, timeout or connection)
+    status: int | None = None  # its HTTP status, if it answered
+    own: bool = False  # the rules are from a group that names Publick, not `*`'s
 
     def allows(self, path: str) -> bool:
         if self.unreachable:
@@ -94,21 +106,31 @@ class Rules:
         best: tuple[int, bool] | None = None
         for allow, pattern in self.rules:
             if matches(pattern, path):
-                rank = (len(pattern), allow)
+                rank = (len(normalise(pattern)), allow)
                 if best is None or rank > best:
                     best = rank
         return True if best is None else best[1]
 
     def rule_for(self, path: str) -> str | None:
         """The rule that disallows a path, for its error."""
-        found = [(len(p), p) for allow, p in self.rules if not allow and matches(p, path)]
+        found = [(len(normalise(p)), p) for allow, p in self.rules if not allow and matches(p, path)]
         return max(found)[1] if found else None
+
+    def to_json(self) -> dict:
+        return {"rules": [[a, p] for a, p in self.rules], "crawl_delay": self.crawl_delay,
+                "unreachable": self.unreachable, "failure": self.failure, "status": self.status, "own": self.own}
+
+    @classmethod
+    def from_json(cls, data: dict) -> Rules:
+        return cls([(bool(a), str(p)) for a, p in data.get("rules", [])], data.get("crawl_delay"),
+                   data.get("unreachable"), data.get("failure"), data.get("status"), bool(data.get("own")))
 
 
 def _pattern(pattern: str) -> re.Pattern:
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    return re.compile(".*".join(re.escape(part) for part in normalise(body).split("*")) + ("$" if anchored else ""))
+    # Split on the wildcards first, so an escaped one (%2A) is the character itself.
+    return re.compile(".*".join(re.escape(normalise(part)) for part in body.split("*")) + ("$" if anchored else ""))
 
 
 _compiled: dict[str, re.Pattern] = {}
@@ -129,7 +151,7 @@ def parse(text: str, token: str = PRODUCT_TOKEN) -> Rules:
     """The rules of a robots.txt for `token`'s group, or `*`'s when it has none."""
     groups: list[tuple[list[str], list[tuple[bool, str]], list[float]]] = []
     agents_open = False
-    for raw in text[:MAX_BYTES].splitlines():
+    for raw in text[:MAX_BYTES].lstrip("\ufeff").splitlines():
         line = raw.split("#", 1)[0].strip()
         if ":" not in line:
             continue
@@ -140,6 +162,9 @@ def parse(text: str, token: str = PRODUCT_TOKEN) -> Rules:
                 groups.append(([], [], []))
                 agents_open = True
             groups[-1][0].append(value.lower())
+            continue
+        if key not in ("allow", "disallow", "crawl-delay"):
+            # Another record (a sitemap, or one this reader doesn't know) neither belongs to a group nor ends one.
             continue
         agents_open = False
         if not groups:
@@ -153,16 +178,32 @@ def parse(text: str, token: str = PRODUCT_TOKEN) -> Rules:
                 groups[-1][2].append(float(value))
             except ValueError:
                 pass
-    own = [g for g in groups if any(a != "*" and a in token.lower() for a in g[0])]
+    own = [g for g in groups if any(product(a) == token.lower() for a in g[0])]
     chosen = own or [g for g in groups if "*" in g[0]]
     delays = [d for g in chosen for d in g[2] if d > 0]
-    return Rules([r for g in chosen for r in g[1]], max(delays) if delays else None)
+    return Rules([r for g in chosen for r in g[1]], max(delays) if delays else None, own=bool(own))
+
+
+def product(agent: str) -> str:
+    """A user-agent line's product token: "publick" of "Publick/1.0"."""
+    return agent.split("/", 1)[0].strip().lower()
+
+
+def decode(content: bytes) -> str:
+    """A robots.txt's text: UTF-8 (RFC 9309), its byte-order mark dropped, a byte that isn't UTF-8 replaced."""
+    return content[:MAX_BYTES].decode("utf-8-sig", errors="replace")
 
 
 def target(url: str) -> tuple[str, str]:
     """A URL's host and the path, with its query, that rules are matched against."""
     parts = urlsplit(url)
     return (parts.hostname or "").lower(), (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+
+def key(url: str) -> str:
+    """Which robots.txt a URL is under: its scheme and host, with any port (RFC 9309)."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.lower()}"
 
 
 def robots_url(url: str) -> str:

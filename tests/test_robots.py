@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from pipeline import http, robots
 from pipeline.http import PoliteClient, RobotsDisallowed
@@ -35,6 +36,12 @@ def robots_on(monkeypatch):
     monkeypatch.setenv(http.ROBOTS_ENV, "on")
 
 
+def robots_answer(status, text, headers=None):
+    body = text.encode() if isinstance(text, str) else text
+    return SimpleNamespace(status_code=status, headers=headers or {},
+                           iter_content=lambda size: (body[i:i + size] for i in range(0, len(body), size)))
+
+
 def server(files, monkeypatch, pages=None):
     """A client whose server answers robots.txt from `files` ({host: (status, text)}, or an exception to raise),
     and any other page 200; the addresses asked and the sleeps taken."""
@@ -49,7 +56,7 @@ def server(files, monkeypatch, pages=None):
             answer = files[host]
             if isinstance(answer, Exception):
                 raise answer
-            return SimpleNamespace(status_code=answer[0], text=answer[1], headers={})
+            return robots_answer(*answer)
         return SimpleNamespace(status_code=200, text="ok", headers={}, content=b"ok")
     c.session = SimpleNamespace(get=get)
     return c, asked, slept
@@ -111,16 +118,67 @@ def test_a_missing_or_refused_file_allows_everything(monkeypatch):
     assert c.get("https://b.example.org/x").status_code == 200
 
 
-def test_an_unreadable_file_disallows_everything_after_retries(monkeypatch):
+def test_an_unreadable_file_disallows_everything_after_retries_as_the_hosts_own_error(monkeypatch):
     c, asked, slept = server({"www.example.gov": (503, "")}, monkeypatch)
-    with pytest.raises(RobotsDisallowed) as e:
+    with pytest.raises(http.FetchError) as e:
         c.get("https://www.example.gov/meetings")
-    assert "couldn't be read (HTTP 503)" in str(e.value)
+    # A host that's down fails as it would have, not as a robots refusal, so an outage is still one in the alerts.
+    assert "couldn't be read (HTTP 503)" in str(e.value) and e.value.kind == "http" and e.value.status == 503
+    assert not isinstance(e.value, RobotsDisallowed)
     assert asked.count("https://www.example.gov/robots.txt") == c.retries + 1 and 10 in slept
-    import requests
     c, _, _ = server({"www.example.gov": requests.ConnectionError("down")}, monkeypatch)
-    with pytest.raises(RobotsDisallowed):
+    with pytest.raises(http.FetchError) as e:
         c.get("https://www.example.gov/meetings")
+    assert e.value.kind == "connection"
+    c, _, _ = server({"www.example.gov": requests.Timeout("slow")}, monkeypatch)
+    with pytest.raises(http.FetchError) as e:
+        c.get("https://www.example.gov/meetings")
+    assert e.value.kind == "timeout"
+
+
+def test_a_429_is_waited_and_retried_not_taken_as_allowing(monkeypatch):
+    c, asked, slept = server({"www.example.gov": (429, "", {"Retry-After": "120"})}, monkeypatch)
+    with pytest.raises(http.FetchError) as e:
+        c.get("https://www.example.gov/meetings")
+    assert e.value.status == 429 and 120 in slept
+    assert asked.count("https://www.example.gov/robots.txt") == c.retries + 1
+
+
+def test_too_many_redirects_allows_everything(monkeypatch):
+    c, _, _ = server({"www.example.gov": requests.TooManyRedirects("loop")}, monkeypatch)
+    assert c.get("https://www.example.gov/meetings").status_code == 200
+
+
+def test_a_byte_order_mark_and_a_long_file(monkeypatch):
+    assert not robots.parse("\ufeffUser-agent: *\nDisallow: /").allows("/x")
+    assert not robots.parse(robots.decode(b"\xef\xbb\xbfUser-agent: *\nDisallow: /")).allows("/x")
+    big = b"User-agent: *\nDisallow: /a\n" + b"#" * (2 * robots.MAX_BYTES) + b"\nDisallow: /b\n"
+    c, _, _ = server({"www.example.gov": (200, big)}, monkeypatch)
+    with pytest.raises(RobotsDisallowed):
+        c.get("https://www.example.gov/a")
+    # Past MAX_BYTES, not read.
+    assert c.get("https://www.example.gov/b").status_code == 200
+
+
+def test_only_publicks_own_product_token_names_its_group():
+    star = "User-agent: *\nDisallow: /private\n\n"
+    # An empty line, or a fragment of the name, isn't Publick's group.
+    for other in ("User-agent:\nAllow: /\n", "User-agent: p\nAllow: /\n", "User-agent: lick\nAllow: /\n"):
+        assert not robots.parse(star + other).allows("/private")
+    own = robots.parse(star + "User-agent: Publick/1.0\nDisallow: /mine\n")
+    assert own.own and own.allows("/private") and not own.allows("/mine")
+
+
+def test_a_sitemap_line_doesnt_end_a_group():
+    rules = robots.parse("User-agent: *\nSitemap: https://x.gov/s.xml\nUser-agent: other\nDisallow: /x\n")
+    assert not rules.allows("/x")
+
+
+def test_escaped_wildcards_are_characters_and_length_is_decoded():
+    assert not robots.matches("/a%2Ab", "/aXXb") and robots.matches("/a%2Ab", "/a*b")
+    assert robots.matches("/a%24", "/a$b")
+    # "/~x" and "/%7Ex" are the same length: allow wins the tie.
+    assert robots.parse("User-agent: *\nDisallow: /%7Ex\nAllow: /~x\n").allows("/~x")
 
 
 def test_a_documented_api_isnt_held_to_robots_txt(monkeypatch):
@@ -128,6 +186,18 @@ def test_a_documented_api_isnt_held_to_robots_txt(monkeypatch):
     assert c.get("https://seeclickfix.com/open311/v2/77/requests.json").status_code == 200
     # Not even read: neither its rules nor its Crawl-delay apply.
     assert asked == ["https://seeclickfix.com/open311/v2/77/requests.json"] and slept == []
+
+
+def test_a_linked_source_never_overrides_a_group_that_names_publick(monkeypatch):
+    c, _, _ = server({"portland.community.highbond.com": (200, "User-agent: publick\nDisallow: /\n")}, monkeypatch)
+    with pytest.raises(RobotsDisallowed):
+        c.get("https://portland.community.highbond.com/Services/MeetingsService.svc/meetings")
+
+
+def test_a_platforms_path_on_any_host_matches_in_any_case():
+    assert robots.exception_for("www.city.gov", "/portals/0/agenda.pdf")
+    assert robots.exception_for("www.city.gov", "/Portals/0/agenda.pdf")
+    assert robots.exception_for("www.city.gov", "/portalsx") is None
 
 
 def test_a_linked_source_keeps_the_crawl_delay(monkeypatch):
@@ -168,4 +238,59 @@ def test_off_reads_no_robots_txt(monkeypatch):
 def test_a_very_long_crawl_delay_is_capped(monkeypatch):
     c, _, _ = server({"slow.example.org": (200, "User-agent: *\nCrawl-delay: 3600\n")}, monkeypatch)
     c.get("https://slow.example.org/a")
-    assert c._robots["slow.example.org"].crawl_delay == robots.MAX_CRAWL_DELAY
+    assert c._robots["https://slow.example.org"][1].crawl_delay == robots.MAX_CRAWL_DELAY
+
+
+def test_a_file_read_is_kept_for_the_machines_other_processes(monkeypatch, tmp_path):
+    limiter = http.HostLimiter(tmp_path)
+    reads = []
+    for _ in range(2):
+        c, asked, _ = server({"www.example.gov": (200, CIVICPLUS)}, monkeypatch)
+        c.limiter = limiter
+        c.get("https://www.example.gov/a")
+        reads += [u for u in asked if u.endswith("/robots.txt")]
+    assert reads == ["https://www.example.gov/robots.txt"]
+    # Another scheme or port is another file.
+    assert robots.key("http://www.example.gov/a") != robots.key("https://www.example.gov/a")
+    assert robots.key("https://www.example.gov:8443/a") == "https://www.example.gov:8443"
+
+
+def test_a_file_kept_too_long_is_read_again(monkeypatch, tmp_path):
+    c, asked, _ = server({"www.example.gov": (503, "")}, monkeypatch)
+    c.retries = 0
+    with pytest.raises(http.FetchError):
+        c.get("https://www.example.gov/a")
+    read, rules = c._robots["https://www.example.gov"]
+    c._robots["https://www.example.gov"] = (read - robots.KEEP_UNREACHABLE - 1, rules)
+    with pytest.raises(http.FetchError):
+        c.get("https://www.example.gov/a")
+    assert asked.count("https://www.example.gov/robots.txt") == 2
+
+
+def respond(request, status, body=b"", headers=None):
+    r = requests.Response()
+    r.status_code, r.url, r.request, r._content, r._content_consumed = status, request.url, request, body, True
+    r.headers.update(headers or {})
+    r.raw = SimpleNamespace(release_conn=lambda: None, close=lambda: None)
+    return r
+
+
+def test_each_hop_of_a_redirect_is_checked_against_its_own_hosts_robots_txt(monkeypatch):
+    """Through a real session: a link that redirects to another host's disallowed path isn't followed there."""
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(request.url)
+        if request.url.endswith("/robots.txt"):
+            text = b"User-agent: *\nDisallow: /private/\n" if "files." in request.url else b""
+            return respond(request, 200, text)
+        if request.url == "https://www.city.gov/doc":
+            return respond(request, 301, headers={"Location": "https://files.vendor.com/private/doc.pdf"})
+        return respond(request, 200, b"pdf")
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    c = PoliteClient("test", delay=0)
+    with pytest.raises(RobotsDisallowed):
+        c.get("https://www.city.gov/doc")
+    assert "https://files.vendor.com/robots.txt" in sent
+    assert "https://files.vendor.com/private/doc.pdf" not in sent

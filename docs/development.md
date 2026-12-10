@@ -298,22 +298,30 @@ one the client's politeness knows a request by: the reader's service (`"socrata"
 town's own server never waits for other towns'. Only a town's steps take turns, never in a dry run. With no command
 set, as when a town runs on its own, nothing waits.
 
-The client (`PoliteClient`) reads each host's `robots.txt` before its first request there, once per client, and
-follows it (`pipeline/robots.py`): the group for the `publick` token if there is one, else `*`, by RFC 9309. A request
-it disallows isn't sent: it fails as a `robots` error naming the address (without its query) and why. A `robots.txt`
-that's missing (4xx) allows everything; one that errors (5xx) or can't be reached after the client's retries disallows
-the host for that run. The client waits the longer of its own delay and the host's `Crawl-delay`, capped at a minute.
-`robots.EXCEPTIONS` names the few reads exempt, each with its reason: APIs and feeds published for programs skip both
-the rules and `Crawl-delay`; services and documents a portal's own public page loads or links skip the rules but still
-wait. The exceptions are listed at publick.org/bot/. `PUBLICK_ROBOTS=off` turns this off (the tests do, apart from
-`tests/test_robots.py`).
+The client (`PoliteClient`) reads the `robots.txt` of each scheme and host it asks before its first request there,
+and follows it (`pipeline/robots.py`): the group for the `publick` product token if there is one, else `*`, by RFC
+9309. Each hop of a redirect is checked against its own host's file. A request it disallows isn't sent: it fails as a
+`robots` error naming the address (without its query) and the rule, which the daily alert counts as a source failing.
+A `robots.txt` that's missing (4xx), or redirects too many times, allows everything; one that errs (5xx), asks to
+wait (429) or doesn't answer after the client's retries disallows the host, and the request fails with that answer's
+own kind of error (`http`, `timeout`, `connection`), so an outage still reads as one. A file read is kept for a day
+(an unreadable answer for an hour), and with a `HostLimiter`, in its directory, for every process on the machine, so
+towns that share a platform read its file once a day per machine. The client waits the longer of its own delay and
+the host's `Crawl-delay`, capped at a minute; like the delay, that holds across the processes of one machine (the
+`HostLimiter`), not across machines, where `PUBLICK_VENDOR_GATE` limits how many towns read a vendor at once.
+`robots.EXCEPTIONS` names the few reads exempt, each with its reason: APIs and feeds published for programs skip
+both the rules and `Crawl-delay`; services and documents a portal's own public page loads or links skip the rules
+of a file's `*` group, never a group that names Publick, but still wait. The exceptions are listed at
+publick.org/bot/. `PUBLICK_ROBOTS=off` turns this off (the tests do, apart from `tests/test_robots.py`).
 
-With `PUBLICK_SIGNING_KEY` set to an Ed25519 private key (PEM), every request the client sends is signed with Web Bot
+With `PUBLICK_SIGNING_KEY` set to an Ed25519 private key (PEM), every request `PoliteClient` sends, each hop of a
+redirect included, is signed with Web Bot
 Auth (`pipeline/web_bot_auth.py`): a `Signature-Agent` header naming `https://publick.org` (or
 `PUBLICK_SIGNATURE_AGENT`), and `Signature-Input` and `Signature` over the request's authority and that header,
 valid for a minute. With no key, requests aren't signed. `python -m pipeline.web_bot_auth keygen` makes a key;
 `python -m pipeline.web_bot_auth directory` prints the key directory that the agent's origin serves at
-`/.well-known/http-message-signatures-directory`, with the headers that sign it.
+`/.well-known/http-message-signatures-directory`, with the headers that sign it; that signature lasts `--days` (a
+day unless given), so the directory is made again before it runs out.
 
 The engine's own tests run from this repository, offline, against saved Gloucester data in `tests/fixtures/`, with whole sites for Manchester, Malden and Wallingford built from their meeting systems' saved pages (`tests/test_sample_towns.py`):
 
