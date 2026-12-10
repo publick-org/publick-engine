@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import requests
 
@@ -135,6 +135,10 @@ class Reader(Protocol):
     def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
         """Each of the towns' decisions, as decisions.csv's rows, and the towns that couldn't be read."""
 
+    def fetch(self, url: str) -> bytes:
+        """A file at a public address a town's files give (its document archive's, pipeline/archive_query.py);
+        FileNotFoundError when there's none, ReadError when it can't be read."""
+
 
 class ReadError(QueryError):
     """A file that couldn't be read or understood: the site down, or an answer that isn't the file."""
@@ -165,13 +169,16 @@ class _Cache:
                 self._items.popitem(last=False)
 
 
+_MISSING = object()
+
+
 class SiteReader:
     """Reads the towns' published files from their sites, and the town list from the network's
     sitemap index."""
 
     def __init__(self, network: str = NETWORK, ttl: float = 600, cache_size: int = 256,
                  session: requests.Session | None = None, timeout: float = 30,
-                 max_towns: int = MAX_TOWNS_PER_SEARCH):
+                 max_towns: int = MAX_TOWNS_PER_SEARCH, fetch_cache_size: int = 64):
         self.network = network.rstrip("/")
         self.network_host = urlparse(self.network).hostname or ""
         self.scheme = urlparse(self.network).scheme or "https"
@@ -180,9 +187,14 @@ class SiteReader:
         self.timeout = timeout
         self.max_towns = max_towns
         self._cache = _Cache(ttl, cache_size)
+        # The archive's files have a cache of their own, so a search's texts don't push the towns' files out.
+        self._fetched = _Cache(ttl, fetch_cache_size)
 
-    def _get(self, url: str) -> bytes:
-        cached = self._cache.get(url)
+    def _get(self, url: str, cache: _Cache | None = None, keep_missing: bool = False) -> bytes:
+        cache = cache or self._cache
+        cached = cache.get(url)
+        if cached is _MISSING:
+            raise FileNotFoundError(url)
         if cached is not None:
             return cached
         try:
@@ -190,10 +202,12 @@ class SiteReader:
         except requests.RequestException as error:
             raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
         if response.status_code == 404:
+            if keep_missing:
+                cache.put(url, _MISSING)
             raise FileNotFoundError(url)
         if response.status_code >= 400:
             raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
-        self._cache.put(url, response.content)
+        cache.put(url, response.content)
         return response.content
 
     def towns(self) -> list[Town]:
@@ -211,6 +225,12 @@ class SiteReader:
 
     def read(self, town: Town, path: str) -> bytes:
         return self._get(town.site.rstrip("/") + path)
+
+    def fetch(self, url: str) -> bytes:
+        if urlsplit(url).scheme != "https":
+            raise ReadError(f"{url} isn't an https address.")
+        # A file that isn't there (a year with no archive manifest) isn't asked for again while it's kept.
+        return self._get(url, self._fetched, keep_missing=True)
 
     def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
         if len(towns) > self.max_towns:

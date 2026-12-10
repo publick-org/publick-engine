@@ -253,7 +253,8 @@ def test_server_tools_are_read_only_and_scoped():
             assert "official record only" in client.instructions and "news" in client.instructions
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
-                                               "get_meeting", "search_decisions"}
+                                               "get_meeting", "search_decisions", "search_documents",
+                                               "get_document_text"}
             assert all(t.title and t.annotations.read_only_hint for t in tools)
             assert all(len(t.name) <= 64 for t in tools)
             listed = await client.call_tool("list_towns", {})

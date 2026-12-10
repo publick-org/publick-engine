@@ -7,7 +7,8 @@ on Gloucester's agendas this week", "what has the Planning Board decided about s
 towns' own documents.
 
 It reads only what each site already publishes ([Open data](site.md#open-data)):
-`/data/meetings.json` and `/meetings/data/decisions.csv`. It makes no model calls and keeps nothing
+`/data/meetings.json` and `/meetings/data/decisions.csv`, and, for two tools, the town's document archive
+on its files host (below). It makes no model calls and keeps nothing
 about the questions it is asked. The towns come from the network's sitemap index
 (`https://publick.org/sitemap.xml`), so a town is covered from its first build.
 
@@ -20,11 +21,43 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions, board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town |
+| `search_documents(town, text?, board?, kind?, date_from?, date_to?)` | The agendas and minutes in a town's [document archive](storage.md#the-document-archive), newest first, by words in their text, board, kind and dates |
+| `get_document_text(town, document, offset?, max_chars?)` | One archived document's text, as read from the PDF, with the town's address for it and the archive's copy |
 
 Every tool is marked read-only. Each answer carries the meeting's page, the town's document (the
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
 server's instructions ask the client to quote and cite the record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
+
+## The document archive
+
+A town's [document archive](storage.md#the-document-archive) keeps the agendas and minutes its listings
+link beyond what its site saved, with their text. `search_documents` and `get_document_text`
+(`pipeline/archive_query.py`) read it from the files host over HTTPS, as anyone can, with no keys:
+
+- **Where it is** comes from the town's own export: each saved copy there is at
+  `<public_url>/<prefix>/<folder>/<file>`, so the archive is `<public_url>/<prefix>/archive/`. No list of
+  towns or prefixes is kept, and a town is covered once it has a saved copy in a bucket and its archive
+  has run. A town whose copies are in its site has no archive.
+- **Which years** are the years of the town's meetings in the export (and the dates asked for): each is
+  `archive/manifests/<year>.json` (`"format": "publick-archive"`, version 1, `ARCHIVE_VERSIONS`), and a
+  year with none is no error. A missing file is kept as missing for the reader's ten minutes.
+- **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
+  dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
+  those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
+  so a search doesn't push the towns' files out of the reader's. A file the site already holds (`held`) has no text in the
+  archive, nor has a scan that couldn't be read: those are counted under `without_archive_text`, and
+  search by board and dates still lists them.
+- **A document** is named by its sha256. Its text comes 30,000 characters at a time (`max_chars` from
+  1,000 to 100,000, `next_offset` for the next part). A held file points to the site's copy, as the
+  export gives it, and the meeting it's saved for (`same_as`), whose summary `get_meeting` gives.
+
+Each document carries the town's address for it (`record`), the archive's copy (`archive_copy`), its
+meeting's page where the site lists the meeting, and `text_read_by`: `text extraction` (the PDF's text,
+laid out by `pipeline/pdftext.py` or as its text layer has it), `OCR` (a scan, with `ocr_pages` when OCR
+read only some of its pages), or null where the archive has no text. A Word file the town posted is
+marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
+read by OCR says so and that it may misread words and figures.
 
 ## Scope
 
@@ -74,9 +107,10 @@ Over Streamable HTTP, on this machine: `python -m pipeline.meetings_mcp --http -
 ## How it reads
 
 `pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list
-(`towns()`), a town's file (`read()`), and the decisions of a list of towns (`decisions()`).
-`SiteReader` reads the live sites over HTTPS and keeps each file for ten minutes. Another reader (the
-sites' bucket, for one) gives the same three methods.
+(`towns()`), a town's file (`read()`), the decisions of a list of towns (`decisions()`), and a file at a
+public address the town's files give (`fetch()`, the archive's). `SiteReader` reads the live sites over
+HTTPS and keeps each file for ten minutes, and an archive file that's missing as missing. Another reader (the sites'
+bucket, for one) gives the same four methods.
 
 `SiteReader.decisions()` reads each town's `decisions.csv`, eight at a time; a town with a year of
 minutes has about 200 KB. It refuses a search over more than `max_towns` towns at once
@@ -93,4 +127,5 @@ version moves up, add it there once the queries read it.
 ## Tests
 
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
-can't be read, and the server through the MCP SDK's in-process client.
+can't be read, and the server through the MCP SDK's in-process client. `tests/test_archive_query.py` runs the
+archive's tools against a made-up town's archive.
