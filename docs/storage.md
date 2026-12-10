@@ -33,6 +33,24 @@ The files remain in the repository's git history. Shrinking the history means re
 
 **Search engines.** A saved PDF found in a search takes the reader to the file, not the meeting's page with its summary. Sites served by the network's Worker (`worker/sites.js`) can name each PDF's meeting page as its canonical address, in a `Link` header, so search engines list the page instead: each build lists its town's saved PDFs and their pages (`document-pages.json`), which `pipeline/deploy.py` stores in the sites bucket under `files/<host>/<prefix>.json` when it publishes the town's own site (not a preview), for a bucket at the root of its address and a `prefix` of one part, and the Worker adds the header for a hostname in its `FILES_HOSTS` variable (or, for a bucket on S3, the edge function `worker/edge/documents.mjs`), passing every request there through to the bucket. To turn it on, set `FILES_HOSTS` (e.g. `files.example.org`) in the Worker's `[vars]`, deploy it, and then route the bucket's hostname to the Worker (**Workers Routes**). Previews list none.
 
+## The document archive
+
+A daily run saves a meeting's agenda in the days before it and its minutes as they're posted, from its readers' `since` on. The listings link many more: the agendas of meetings that had passed before a reader first saw them, and documents from before `since`. `python -m pipeline.document_archive` keeps a copy of those in the town's `[storage]` bucket, under `<prefix>/archive/`, with each one's text, for readers of the record such as the [meetings MCP server](mcp.md). The build, the summaries and the site never read it, and it writes nothing in the town's `data/` folder.
+
+```toml
+[document_archive]
+since = "2026-01-01"   # the first meeting date kept
+max_per_run = 200      # documents downloaded a run (default 200)
+```
+
+It takes each past meeting from `since` to yesterday, not cancelled, that links an agenda or minutes (`agenda_url`, `minutes_url`) and holds none of that kind, newest first, up to `max_per_run` a run and until `--hours` after it starts: what's left is the next run's, so running it again until nothing is left is the whole backfill. Under the prefix:
+
+- `archive/pdf/<sha256>.pdf`: each file once, named for its content, so it's never written over. A Word file (.docx) is kept as a PDF of its text, as the daily run keeps it.
+- `archive/text/<sha256>.txt`: its text, laid out as `pipeline/pdftext.py` lays out a supported style, else the PDF's text layer, else, for a scan, Tesseract's reading of its first 60 pages where the machine has `tesseract` and `pdftoppm` (the daily image has both).
+- `archive/manifests/<year>.json`: the documents of that year's meetings (`"format": "publick-archive"`), keyed by meeting, kind and address, each with its meeting's id, board, title and date, its kind, the town's address for it, its sha256, its PDF and text above, and how the text was read; and under `failed`, the addresses that couldn't be read and their tries. A file the town's data already holds is listed with the town's own copy (`"held": "agendas/<id>.pdf"`) and not uploaded again. Only a year that changed is written again, served for five minutes at a time rather than a year.
+
+A link that fails is tried again on later runs, three times in all; a file of a kind that isn't read (an old Word .doc, an image) isn't tried again. Its credentials need `s3:ListBucket`, to find the manifests, and `s3:GetObject` and `s3:PutObject` under `<prefix>/archive/`; it never deletes. A dry run starts from no manifests and keeps what it would save under `data/meetings/archive/` in its copy of the town's folder.
+
 ## Town data in a bucket
 
 A town's `data/` folder is its own, in git or wherever the town keeps it, and that's how one town runs on its own: nothing here is needed. A network that runs many towns can keep each town's data in a bucket instead of committing it daily (`pipeline/town_data.py`), with the same S3 API documents use, so S3, R2 or MinIO all serve it:

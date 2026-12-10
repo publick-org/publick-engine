@@ -1,7 +1,8 @@
 # Builds the engine's container image (Dockerfile), in both its flavors, when a pull request, or a push to main,
 # changes it or what it installs, and checks each with no network, as a job running it would: the recordings image's
 # dependencies install by hash, ffmpeg is there, and Whisper's model loads and transcribes; the daily image builds the
-# starter town and runs the site's checks on it, the browser's included, and draws a share card with the browser.
+# starter town and runs the site's checks on it, the browser's included, draws a share card with the browser, and
+# reads a page of a PDF with Tesseract.
 # Nothing is pushed anywhere.
 name: Image
 
@@ -92,5 +93,11 @@ jobs:
           share_cards.write({"check": card}, Path("/tmp/cards"), share_cards.page_html(c, Path("/engine/starter/static")))
           PY
             test -s /tmp/cards/share/meetings/check.png
+            python - <<PY
+          from pipeline import document_archive, wordfile
+          assert document_archive.ocr_available()
+          text = document_archive.ocr(wordfile.text_pdf(["The Board of Health met on Tuesday."], "Check"))
+          assert "Board of Health" in (text or ""), text
+          PY
             python -m pipeline.network run --help > /dev/null
             echo "Engine $PUBLICK_ENGINE_VERSION ($PUBLICK_IMAGE_FLAVOR), running as $(id -un)"'
