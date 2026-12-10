@@ -52,6 +52,23 @@ test("a saved PDF names its meeting's page as its canonical address", async () =
   assert.equal(response.headers.etag[0].value, '"e"');
 });
 
+test("a town's archive is kept out of search engines, and no list is read for it", async () => {
+  const { reads, getObject } = reader();
+  const handler = makeDocumentsHandler({ getObject, host: HOST });
+  for (const uri of ["/t-ma/archive/pdf/ab12.pdf", "/t-ma/archive/text/ab12.txt", "/t-ma/archive/manifests/2026.json"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await handler(event(uri, { method }));
+      assert.deepEqual(response.headers["x-robots-tag"], [{ key: "X-Robots-Tag", value: "noindex" }], uri);
+      assert.equal(link(response), null);
+    }
+  }
+  assert.deepEqual(reads, []);
+  // A missing file is passed on as the bucket gave it; a folder named archive elsewhere isn't the archive.
+  assert.equal((await handler(event("/t-ma/archive/pdf/none.pdf", { status: 404 }))).headers["x-robots-tag"], undefined);
+  const saved = await handler(event("/t-ma/minutes/archive/a.pdf"));
+  assert.equal(saved.headers["x-robots-tag"], undefined);
+});
+
 test("HEAD, a range and an unchanged file name the page too; a missing file doesn't", async () => {
   const handler = makeDocumentsHandler({ ...reader(), host: HOST });
   for (const [status, method] of [[206, "GET"], [304, "GET"], [200, "HEAD"]]) {

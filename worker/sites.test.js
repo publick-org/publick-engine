@@ -589,6 +589,24 @@ test("a saved PDF names its meeting's page as its canonical address", async () =
   });
 });
 
+test("a town's archive is kept out of search engines, and no list is read for it", async () => {
+  const e = filesEnv();
+  for (const path of ["/t-ma/archive/pdf/ab12.pdf", "/t-ma/archive/manifests/2026.json"]) {
+    await withOrigin(pdf(), async (asked) => {
+      const response = await worker.fetch(new Request(`https://files.publick.org${path}`), e);
+      assert.equal(response.headers.get("X-Robots-Tag"), "noindex");
+      assert.equal(response.headers.get("Link"), null);
+      assert.equal(await response.text(), "%PDF");
+      assert.equal(asked.length, 1);
+    });
+  }
+  assert.deepEqual(e.SITES.reads, []);
+  await withOrigin(new Response("Not found", { status: 404 }), async () => {
+    const response = await worker.fetch(new Request("https://files.publick.org/t-ma/archive/pdf/none.pdf"), e);
+    assert.equal(response.headers.get("X-Robots-Tag"), null);
+  });
+});
+
 test("HEAD, a range and an unchanged file name the page too; a missing file doesn't", async () => {
   const e = filesEnv();
   const url = "https://files.publick.org/t-ma/minutes/a%20b.pdf";
