@@ -33,11 +33,28 @@ def pages() -> list[str]:
     return [(FIXTURES / f"meetingdocs_page{n}.html").read_text() for n in (0, 1)]
 
 
+COUNCIL_PAGE = "https://www.somervillema.gov/meetingdocs?title_1=City+Council"
+COUNCIL = {"page_url": COUNCIL_PAGE, "body": "City Council",
+           "bodies": {"Finance Committee": "Finance Committee"}}
+
+
+def council_pages() -> list[str]:
+    """The City Council's listing: the School Committee's pages as another department's, each event its own (its
+    page's path names the council), but for one shown in both listings (a joint meeting)."""
+    joint = "/events/2026/10/19/school-committee-regular-meeting"
+    return [page.replace("school-committee", "city-council").replace("School Committee", "City Council")
+            .replace(joint.replace("school-committee", "city-council"), joint)
+            .replace("City Council Rules Management", "City Council Finance Committee")
+            for page in pages()]
+
+
 class FakeCity:
     """Serves the listing's two pages, and each document: a Word file for a .docx, else a PDF."""
 
-    def __init__(self, listing: list[str] | None = None):
+    def __init__(self, listing: list[str] | None = None, council: list[str] | None = None):
         self.listing = pages() if listing is None else listing
+        # The City Council's listing (title_1=City+Council), for a town that reads two departments.
+        self.council = council_pages() if council is None else council
         self.pdf = (FIXTURES / "legistar_minutes.pdf").read_bytes()
         self.urls = []
         self.request_count = 0
@@ -45,6 +62,8 @@ class FakeCity:
     def get(self, url):
         self.urls.append(url)
         self.request_count += 1
+        if url.startswith(COUNCIL_PAGE):
+            return FakeResponse(self.council[1 if url.endswith("&page=1") else 0].encode())
         if url.startswith("https://www.somervillema.gov/meetingdocs?"):
             return FakeResponse(self.listing[1 if url.endswith("&page=1") else 0].encode())
         if url.endswith(".docx"):
@@ -159,6 +178,39 @@ def test_check(change, message):
         meetingdocs.check(town)
 
 
+def test_each_listing_has_its_own_boards_and_shares_the_rest():
+    settings = {**SETTINGS, "listings": [COUNCIL, {**COUNCIL, "page_url": COUNCIL_PAGE + "x", "not_agenda_pattern": "y"}]}
+    first, council, other = meetingdocs.listings(settings)
+    assert first["page_url"] == PAGE and first["bodies"] == SETTINGS["bodies"]
+    # One department's boards never name another's events: bodies, body and exclude_pattern aren't shared.
+    assert council["bodies"] == {"Finance Committee": "Finance Committee"} and council["body"] == "City Council"
+    assert council["source_name"] == "City of Somerville" and council["since"] == "2026-07-01"
+    assert council["not_agenda_pattern"] == r"\bcall\b" and other["not_agenda_pattern"] == "y"
+    assert "listings" not in council
+    # A table of listings alone, with no page_url of its own.
+    alone = {k: v for k, v in settings.items() if k not in ("page_url", "bodies")}
+    assert [x["page_url"] for x in meetingdocs.listings(alone)] == [COUNCIL_PAGE, COUNCIL_PAGE + "x"]
+    assert meetingdocs.listings(SETTINGS) == [SETTINGS]
+
+
+@pytest.mark.parametrize("listings, message", [
+    ([{"body": "City Council"}], "listing 1 of its listings needs page_url"),
+    ([{"page_url": COUNCIL_PAGE}], "listing 1 of its listings needs bodies, body, or both"),
+    ([{**COUNCIL, "exclude_pattern": "("}], "isn't a regular expression"),
+    ({"page_url": COUNCIL_PAGE}, "must be \\[\\[meetingdocs_meetings.listings\\]\\] tables"),
+])
+def test_check_each_listing(listings, message):
+    with pytest.raises(SystemExit, match=message):
+        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**SETTINGS, "listings": listings}})
+
+
+def test_check_a_table_of_listings_alone():
+    alone = {k: v for k, v in SETTINGS.items() if k not in ("page_url", "bodies")}
+    meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**alone, "listings": [COUNCIL]}})
+    with pytest.raises(SystemExit, match="needs page_url"):
+        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": alone})
+
+
 # ---- Collecting ---------------------------------------------------------------
 
 def test_run_records_meetings_and_saves_their_documents(config, tmp_path):
@@ -182,6 +234,29 @@ def test_run_records_meetings_and_saves_their_documents(config, tmp_path):
     # Both pages were read: the first has a next page and reaches back no further than `since`.
     assert sum("meetingdocs?" in u for u in client.urls) == 2
     assert status["documents_added"] == 3  # the two agendas and the August minutes
+
+
+def test_a_run_reads_every_listing_each_with_its_own_boards(config, tmp_path):
+    config["meetingdocs_meetings"]["listings"] = [COUNCIL]
+    client = FakeCity()
+    status = fetch_meetingdocs_meetings.run(config, client, tmp_path, now=NOW)
+    store = load(tmp_path)
+    # The School Committee's listing as before.
+    assert store["meetingdocs-2026-10-19-school-committee-rules-management-subcommittee-meeting"]["body"] == \
+        "School Committee Rules Management Subcommittee"
+    # The council's events are its boards', never the School Committee's: its titles' "Regular Meeting" is
+    # the council's own body here, not the School Committee bodies' match.
+    council = {k: m for k, m in store.items() if "city-council" in k}
+    assert council and {m["body"] for m in council.values()} == {"City Council", "Finance Committee"}
+    assert store["meetingdocs-2026-10-19-city-council-rules-management-subcommittee-meeting"]["body"] == "Finance Committee"
+    # An event in both listings is kept once, as the first listing names it.
+    assert "meetingdocs-2026-10-19-city-council-regular-meeting" not in store
+    assert store["meetingdocs-2026-10-19-school-committee-regular-meeting"]["body"] == "School Committee"
+    # Both of each listing's pages were read.
+    assert sum("meetingdocs?" in u for u in client.urls) == 4
+    assert sum(u.startswith(COUNCIL_PAGE) for u in client.urls) == 2
+    assert status["unrecognized"] == ["School Committee Student Assignment Advisory Committee"]
+    assert status["meetings_listed"] == len([m for m in store.values() if m["source"] == "meetingdocs"])
 
 
 def test_a_second_run_downloads_nothing_new(config, tmp_path):
@@ -244,6 +319,7 @@ def test_minutes_are_awaited_on_the_city_calendar(config, tmp_path):
 @pytest.fixture(scope="module")
 def somerville_site(tmp_path_factory):
     town = somerville(load_config("gloucester"))
+    town["meetingdocs_meetings"]["listings"] = [COUNCIL]
     town["sections"] = [s for s in town["sections"] if s["slug"] in ("meetings", "about")]
     for table in ("seeclickfix", "permits", "finance", "schools", "housing", "labor", "freshness", "storage"):
         town.pop(table, None)
@@ -259,6 +335,9 @@ def somerville_site(tmp_path_factory):
 def test_site_says_where_the_meetings_come_from(somerville_site):
     about = (somerville_site / "about" / "index.html").read_text()
     assert "School Committee meetings, agendas, and minutes:" in about and "events calendar" in about
+    # Each listing the town reads, with its own address.
+    assert "City Council meetings, agendas, and minutes:" in about
+    assert "title_1=City+Council" in about and "title_1=School+Committee" in about
     page = (somerville_site / "meetings" / "2026-10-19-school-committee" / "index.html").read_text()
     assert "City events calendar<" in page
     assert "Minutes haven&#39;t been posted on the" in page or "Minutes haven't been posted on the" in page

@@ -5,7 +5,10 @@ Somerville's School Committee posts its agendas, minutes and recordings on the c
 alongside the town's under data/meetings/, as posted by [meetingdocs_meetings] source_name:
 the boards are named in its bodies and body.
 
-Each run reads the listing from `since` on, a page at a time, newest first, until a page
+A town may read several listings, one a department (meetingdocs.listings()): each is read in turn,
+and an event two of them show is kept once, as the first names it.
+
+Each run reads each listing from `since` on, a page at a time, newest first, until a page
 reaches back past `since` or is the last (at most max_pages, default 10), and keeps meetings
 to days_ahead (default 90) days ahead. A meeting's agenda and minutes are saved when first
 posted, and again, as a new version with the change in the meeting's history, when a newer
@@ -110,10 +113,17 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
 
-    events = [e for e in read_listing(client, settings, since) if since <= e["date"] <= until]
-    # One event can be on two pages as the listing moves between requests.
-    events = list({e["id"]: e for e in events}.values())
-    found, unrecognized = meetingdocs.to_meetings(events, settings)
+    events, found, unrecognized = {}, {}, []
+    for listing in meetingdocs.listings(settings):
+        # One event can be on two pages as the listing moves between requests, or in two listings (a joint
+        # meeting of two departments): kept once, as the first listing names it.
+        read_now = {e["id"]: e for e in read_listing(client, listing, since) if since <= e["date"] <= until}
+        read_now = {k: e for k, e in read_now.items() if k not in events}
+        events.update(read_now)
+        mapped, missed = meetingdocs.to_meetings(list(read_now.values()), listing)
+        found.update({item["id"]: item for item in mapped})
+        unrecognized += missed
+    events, found = list(events.values()), list(found.values())
 
     created, listed = 0, {}
     for item in found:

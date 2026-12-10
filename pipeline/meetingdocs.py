@@ -32,6 +32,13 @@ Recording is the meeting's recording. The board comes from the title, as
 longest found wins), then `body`; a title with none is reported, not guessed at. "CANCELLED"
 in a title cancels the meeting.
 
+The page filters by one department at a time, so a town that reads two departments (the School
+Committee's and the City Council's) gives each its own listing: [meetingdocs_meetings] page_url,
+with its body, bodies and exclude_pattern, is the first, and each [[meetingdocs_meetings.listings]]
+another, with its own (listings()). The rest of the table (source_name, since, days_ahead,
+max_documents_per_run, the agenda patterns) is shared, and a listing may set its own patterns. An
+event two listings both show is kept once, as the first listing names it.
+
 This module has the parts that need no network or storage; the run is
 pipeline/fetch_meetingdocs_meetings.py.
 """
@@ -74,6 +81,20 @@ TYPES = (("Agenda", re.compile(r"\bagendas?\b", re.I)),
 
 def text(fragment: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+# A listing's own keys: never shared with the town's other listings, so one department's boards can't name
+# another's events.
+OWN_KEYS = ("page_url", "body", "bodies", "exclude_pattern")
+
+
+def listings(settings: dict) -> list[dict]:
+    """The listings a town's [meetingdocs_meetings] reads, each as settings of its own: the table's page_url (with
+    its body, bodies and exclude_pattern) first, if it has one, then each of its listings. The table's other keys
+    are every listing's, unless a listing sets its own (OWN_KEYS never are)."""
+    shared = {k: v for k, v in settings.items() if k not in OWN_KEYS and k != "listings"}
+    found = [{**shared, **{k: settings[k] for k in OWN_KEYS if k in settings}}] if settings.get("page_url") else []
+    return found + [{**shared, **listing} for listing in settings.get("listings") or []]
 
 
 def listing_url(settings: dict, since: str, page: int = 0) -> str:
@@ -259,20 +280,36 @@ def to_meetings(events: list[dict], settings: dict) -> tuple[list[dict], list[st
 
 
 def check(config: dict) -> None:
-    """A town's [meetingdocs_meetings] table, checked when its config is loaded."""
+    """A town's [meetingdocs_meetings] table, checked when its config is loaded: the table itself, then each listing
+    (listings())."""
     settings = config.get("meetingdocs_meetings")
     if settings is None:
         return
     where = f"[meetingdocs_meetings] in config/{config['slug']}.toml"
-    missing = [key for key in ("page_url", "source_name", "since") if not settings.get(key)]
+    missing = [key for key in ("source_name", "since") if not settings.get(key)]
+    extra = settings.get("listings")
+    if extra is not None and (not isinstance(extra, list) or not all(isinstance(e, dict) for e in extra)):
+        raise SystemExit(f"{where}: listings must be [[meetingdocs_meetings.listings]] tables, each with its own "
+                         "page_url and body or bodies.")
+    if not settings.get("page_url") and not extra:
+        missing.insert(0, "page_url")
     if missing:
         raise SystemExit(f"{where} needs {', '.join(missing)}: the listing's address (with its department "
                          "filter), who posts it, and the first meeting date to collect.")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
+        raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
+    for number, listing in enumerate(listings(settings)):
+        check_listing(listing, where if number == 0 and settings.get("page_url") else
+                      f"{where}, listing {number + (0 if settings.get('page_url') else 1)} of its listings")
+
+
+def check_listing(settings: dict, where: str) -> None:
+    """One listing's own keys (listings()): its address, its boards, and its patterns."""
+    if not settings.get("page_url"):
+        raise SystemExit(f"{where} needs page_url: the listing's address, with its department filter.")
     if not re.match(r"https://[\w.-]+/", str(settings["page_url"])):
         raise SystemExit(f'{where}: page_url must be the listing\'s address, like '
                          '"https://www.somervillema.gov/meetingdocs?title_1=School+Committee".')
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
-        raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
     bodies = settings.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
         raise SystemExit(f'{where}: bodies must map meeting titles, or words in them, to board names, like '
