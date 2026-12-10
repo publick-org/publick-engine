@@ -343,11 +343,12 @@ test("a GitHub App's key makes an installation token, kept until near its end", 
   assert.equal(await githubToken(key, new Date("2026-12-11T09:56:00Z")), "ghs_next");
 });
 
-test("a sitemaps failure is told by its step and status, never by its message", () => {
-  assert.equal(sitemapFailure(new Error("getting a Google access token: HTTP 400 {\"error\":\"invalid_grant\"}")),
-    "Google refused the access token (HTTP 400)");
-  assert.equal(sitemapFailure(new Error("listing Search Console's sitemaps: HTTP 403 nope")), "Search Console didn't list its sitemaps (HTTP 403)");
-  assert.equal(sitemapFailure(new Error("submitting https://a.publick.org/sitemap.xml: HTTP 500 x")), "Search Console refused a sitemap (HTTP 500)");
-  const leak = sitemapFailure(Object.assign(new Error("bad key MIIEvSECRET"), { name: "DataError" }));
-  assert.equal(leak, "DataError in reading the key, or signing with it");
+test("a sitemaps failure is told by its step and status, never by its message or name", () => {
+  const err = (message, fields = {}) => Object.assign(new Error(message), fields);
+  assert.equal(sitemapFailure(err("SECRET", { step: "token", status: 400 })), "Google refused the access token (HTTP 400)");
+  assert.equal(sitemapFailure(err("SECRET", { step: "list", status: 403 })), "Search Console didn't list its sitemaps (HTTP 403)");
+  assert.equal(sitemapFailure(err("SECRET", { step: "submit", status: 500 })), "Search Console refused a sitemap (HTTP 500)");
+  assert.equal(sitemapFailure(err("SECRET", { step: "index", status: 503 })), "the network's sitemap index didn't load (HTTP 503)");
+  assert.equal(sitemapFailure(err("MIIEvSECRET", { name: "SECRET" })), "reading the key, or signing with it, failed");
+  assert.equal(sitemapFailure(err("x", { step: "constructor", status: "SECRET" })), "reading the key, or signing with it, failed");
 });

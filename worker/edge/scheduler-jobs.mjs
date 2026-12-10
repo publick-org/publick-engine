@@ -93,16 +93,18 @@ function parseSecret(text, what) {
   }
 }
 
-// What failed in submitting sitemaps (search.js), from fixed words and the HTTP status only.
+// What failed in submitting sitemaps (search.js), from the error's `step` and `status` alone: never its message or
+// name, which an error in reading or signing with the service account's key could fill with part of the key.
+const SITEMAP_STEPS = {
+  token: "Google refused the access token",
+  list: "Search Console didn't list its sitemaps",
+  submit: "Search Console refused a sitemap",
+  index: "the network's sitemap index didn't load",
+};
 export function sitemapFailure(error) {
-  const text = String(error?.message || "");
-  const found = /HTTP (\d{3})/.exec(text);
-  const status = found ? ` (HTTP ${Number.parseInt(found[1], 10)})` : "";
-  if (text.startsWith("getting a Google access token")) return `Google refused the access token${status}`;
-  if (text.startsWith("listing Search Console's sitemaps")) return `Search Console didn't list its sitemaps${status}`;
-  if (text.startsWith("submitting ")) return `Search Console refused a sitemap${status}`;
-  if (/sitemap\.xml: HTTP/.test(text)) return `the network's sitemap index didn't load${status}`;
-  return `${error?.name || "Error"} in reading the key, or signing with it`;
+  const step = Object.hasOwn(SITEMAP_STEPS, error?.step) ? SITEMAP_STEPS[error.step] : "reading the key, or signing with it, failed";
+  const status = Number(error?.status);
+  return Number.isInteger(status) && status >= 100 && status < 600 ? `${step} (HTTP ${status})` : step;
 }
 
 // Why a site didn't answer UPTIME_PATH as it should, or null if it did.
