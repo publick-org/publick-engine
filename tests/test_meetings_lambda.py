@@ -1,0 +1,183 @@
+"""pipeline/meetings_lambda.py: function URL events through the MCP server, over made-up towns' files."""
+
+import base64
+import json
+
+import pytest
+
+from pipeline import meetings_lambda as ml
+from pipeline import meetings_query as mq
+from tests.test_meetings_query import FakeReader
+
+SECRET = "s3cret"
+ACCEPT = "application/json, text/event-stream"
+
+
+@pytest.fixture
+def handler():
+    return ml.Handler(reader=FakeReader(), network="https://publick.org", secret=SECRET)
+
+
+def event(host="publick.org", path="/mcp", body=None, method="POST", secret=SECRET, b64=False, headers=None):
+    raw = json.dumps(body).encode() if body is not None else b""
+    sent = {"content-type": "application/json", "accept": ACCEPT, "host": "abc.lambda-url.us-east-2.on.aws",
+            ml.HOST_HEADER: host, **(headers or {})}
+    if secret is not None:
+        sent[ml.SECRET_HEADER] = secret
+    return {"version": "2.0", "rawPath": path, "rawQueryString": "", "headers": sent,
+            "requestContext": {"http": {"method": method, "sourceIp": "192.0.2.1"}},
+            "body": base64.b64encode(raw).decode() if b64 else raw.decode(), "isBase64Encoded": b64}
+
+
+def rpc(method, params=None, id=1):
+    return {"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}
+
+
+INITIALIZE = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "test", "version": "1"}})
+
+
+def answer(handler, *args, **kwargs):
+    out = handler(event(*args, **kwargs))
+    assert out["headers"]["cache-control"] == "no-store"
+    return out
+
+
+def call(handler, tool, arguments, host="publick.org", path="/mcp"):
+    out = answer(handler, host, path, rpc("tools/call", {"name": tool, "arguments": arguments}))
+    assert out["statusCode"] == 200, out
+    return json.loads(out["body"])["result"]
+
+
+def test_initialize_and_list_tools(handler, capsys):
+    out = answer(handler, body=INITIALIZE)
+    assert out["statusCode"] == 200
+    assert out["headers"]["content-type"].startswith("application/json")
+    result = json.loads(out["body"])["result"]
+    assert result["serverInfo"]["name"] == "publick-meetings"
+    assert "every town" in result["instructions"]
+
+    out = answer(handler, body=rpc("tools/list"))
+    tools = json.loads(out["body"])["result"]["tools"]
+    assert {"list_towns", "search_decisions", "get_meeting"} <= {t["name"] for t in tools}
+    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[-1] == {"method": "POST", "rpc": "tools/list", "scope": "all", "status": 200, "ms": lines[-1]["ms"]}
+
+
+def test_the_address_sets_the_scope(handler):
+    towns = call(handler, "list_towns", {}, host="publick.org", path="/mcp/ma")["structuredContent"]
+    assert [t["town"] for t in towns["towns"]] == ["gloucester-ma", "salem-ma"]
+
+    one = call(handler, "list_towns", {}, host="gloucester-ma.publick.org", path="/mcp/")["structuredContent"]
+    assert [t["town"] for t in one["towns"]] == ["gloucester-ma"]
+
+    every = call(handler, "list_towns", {}, path="/mcp")["structuredContent"]
+    assert every["total"] == 3
+
+    # A town's server answers only about that town.
+    other = call(handler, "upcoming_meetings", {"town": "salem-ma"}, host="gloucester-ma.publick.org")
+    assert other["isError"] and "only about the town gloucester-ma" in other["content"][0]["text"]
+
+
+def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
+    call(handler, "search_decisions", {"text": "PFAS settlement"}, path="/mcp/ma")
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["rpc"] == "tools/call" and line["tool"] == "search_decisions" and line["scope"] == "ma"
+    assert "PFAS" not in json.dumps(line)
+
+
+@pytest.mark.parametrize("host,path", [
+    ("publick.org", "/mcp/ny"),             # a state with no towns
+    ("publick.org", "/mcp/mass"),           # not a state's code
+    ("publick.org", "/mcpx"),
+    ("publick.org", "/mcp/ma/x"),
+    ("nowhere-ma.publick.org", "/mcp"),     # no such town
+    ("gloucester-ma.publick.org", "/mcp/ma"),
+    ("www.publick.org", "/mcp"),
+    ("publick.org.example.com", "/mcp"),
+    ("", "/mcp"),
+])
+def test_other_addresses_are_not_served(handler, host, path):
+    out = answer(handler, host, path, INITIALIZE)
+    assert out["statusCode"] == 404
+
+
+def test_only_requests_with_the_origin_secret_are_answered(handler):
+    assert answer(handler, body=INITIALIZE, secret=None)["statusCode"] == 403
+    assert answer(handler, body=INITIALIZE, secret="wrong")["statusCode"] == 403
+    unset = ml.Handler(reader=FakeReader(), network="https://publick.org", secret="")
+    assert unset(event(body=INITIALIZE, secret=""))["statusCode"] == 403
+
+
+def test_a_base64_body_and_a_get(handler):
+    assert answer(handler, body=INITIALIZE, b64=True)["statusCode"] == 200
+    # Stateless, with JSON answers: there's no stream to GET, nor session to DELETE.
+    for method in ("GET", "DELETE", "OPTIONS"):
+        out = answer(handler, method=method)
+        assert out["statusCode"] == 405 and out["headers"]["allow"] == "POST"
+
+
+def test_too_large_a_body_is_refused(handler, monkeypatch):
+    monkeypatch.setattr(ml, "MAX_BODY", 100)
+    assert answer(handler, body=rpc("tools/list", {"pad": "x" * 200}))["statusCode"] == 413
+
+
+def test_the_town_list_unreadable_is_a_503(handler, monkeypatch):
+    def down():
+        raise mq.ReadError("down")
+    monkeypatch.setattr(handler.reader, "towns", down)
+    out = answer(handler, "publick.org", "/mcp/ma", INITIALIZE)
+    assert out["statusCode"] == 503 and out["headers"]["retry-after"] == "60"
+    # The whole network's server needs no list to start, and a town's reads only its own files.
+    assert answer(handler, body=INITIALIZE)["statusCode"] == 200
+    assert answer(handler, "gloucester-ma.publick.org", "/mcp", INITIALIZE)["statusCode"] == 200
+
+
+def test_a_listen_stream_is_refused_not_held_open(handler):
+    # A 2026-07-28 client asking for its notifications stream, which the SDK would hold open as an event stream.
+    out = answer(handler, body=rpc("subscriptions/listen"),
+                 headers={"mcp-protocol-version": "2026-07-28", "mcp-method": "subscriptions/listen"})
+    assert out["statusCode"] in (400, 404, 405, 406)
+
+
+def test_a_slow_answer_is_cut_off_at_the_deadline(handler, monkeypatch, capsys):
+    import time as clock
+
+    def slow(*args, **kwargs):
+        clock.sleep(3)
+        return {}
+    monkeypatch.setattr(mq.Meetings, "list_towns", slow)
+
+    class Context:
+        def get_remaining_time_in_millis(self):
+            return 6500  # 1.5 seconds left once the margin is taken
+
+    started = clock.monotonic()
+    out = handler(event(body=rpc("tools/call", {"name": "list_towns", "arguments": {}})), Context())
+    assert clock.monotonic() - started < 2.5
+    assert out["statusCode"] == 504 and out["headers"]["retry-after"] == "60"
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["timeout"] is True
+
+
+def test_odd_headers_and_bodies(handler):
+    assert answer(handler, body=INITIALIZE, headers={"x-custom": "é€"})["statusCode"] == 200
+    bad = event(body=INITIALIZE)
+    bad.update(isBase64Encoded=True, body="not base64!")
+    assert handler(bad)["statusCode"] == 400
+
+
+def test_a_crash_is_a_500_logged_as_failed(handler, monkeypatch, capsys):
+    def boom(*args):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(handler, "server", boom)
+    out = answer(handler, body=INITIALIZE)
+    assert out["statusCode"] == 500 and "boom" not in out["body"]
+    assert any(line.startswith("FAILED ") for line in capsys.readouterr().out.splitlines())
+
+
+def test_servers_are_kept_per_scope_up_to_the_limit(handler, monkeypatch):
+    monkeypatch.setattr(ml, "MAX_SERVERS", 2)
+    for path in ("/mcp", "/mcp/ma", "/mcp/ct", "/mcp/ma"):
+        assert answer(handler, "publick.org", path, rpc("tools/list"))["statusCode"] == 200
+    assert list(handler.servers) == [mq.Scope(state="ct"), mq.Scope(state="ma")]
