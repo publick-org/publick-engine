@@ -1,10 +1,15 @@
 {% extends "base.html" %}
 {% from "macros.html" import contact %}
-{# Where the weekly digest's signup form leads (worker/digest.js): "check your email", or "that didn't work". In each of
-   the site's languages, as the form is on every language's pages; the digest's own pages are in English for now, so
-   another language's links to them say so (hreflang, which also keeps localize_links from pointing them elsewhere). #}
-{% block title %}{% if outcome == "thanks" %}{{ _("Check your email") }}{% else %}{{ _("That didn't go through") }}{% endif %}{% endblock %}
-{# Not for search engines: they're only where the form leads. #}
+{# Where the weekly digest's signup form leads: "check your email" ("thanks"), or "that didn't work" ("problem"); and
+   the pages its emails link: confirming the address ("confirm"), and leaving the town's digest ("unsubscribe"). The
+   last two read their token from the link and post it with site/static/js/digest.js, so a mail scanner opening the
+   link does nothing. In each of the site's languages, as the form is on every language's pages; the digest's own
+   pages are in English for now, so another language's links to them say so (hreflang, which also keeps
+   localize_links from pointing them elsewhere). #}
+{% set titles = {"thanks": _("Check your email"), "problem": _("That didn't go through"),
+                 "confirm": _("Confirm your weekly digest"), "unsubscribe": _("Stop the weekly digest")} %}
+{% block title %}{{ titles[outcome] }}{% endblock %}
+{# Not for search engines: they're only where the form and the emails lead. #}
 {% block head %}<meta name="robots" content="noindex">{% endblock %}
 {# The signup is this page's own, or where it leads: not in the footer. #}
 {% block footer_signup %}{% endblock %}
@@ -19,11 +24,31 @@
   {% if outcome == "thanks" %}
   <p class="lede">{{ _("We've sent you an email. Open the link in it to confirm your address, and the digest will start on the next Sunday.") }}{% if lang != "en" %} {{ _("For now, the digest is in English.") }}{% endif %}</p>
   <p>{{ _("If it isn't there in a few minutes, check your spam folder. If you're already signed up, there's nothing more to do.") }}</p>
-  {% else %}
+  {% elif outcome == "problem" %}
   <p class="lede">{{ _("Your address couldn't be signed up just now. Check that it's written correctly, and try again.") }}</p>
   {# Translators: %(contact)s is how to reach the site, such as "email news@example.org or open an issue on the project's public issue tracker". #}
   <p>{% trans contact=contact(site) %}If it keeps happening, {{ contact }}.{% endtrans %}</p>
+  {% elif outcome == "confirm" %}
+  <p class="lede">{{ _("Confirm to get the weekly digest: one email each Sunday morning with the week's meetings.") }}</p>
+  {% else %}
+  <p class="lede">{{ _("Stop getting this town's weekly digest by email.") }}</p>
   {% endif %}
 </div>
+{% if outcome in ("confirm", "unsubscribe") %}
+{% set strings = {
+  "confirmed": _("Done. Your first digest comes on the next Sunday."),
+  "unsubscribed": _("Done. You won't get this town's digest any more."),
+  "not_found": _("This link has expired or was already used. Sign up again from the weekly digest's page."),
+  "failed": _("That didn't go through. Please try again later."),
+} %}
+<div id="digest-answer" data-page="{{ outcome }}" data-strings='{{ strings | tojson }}'>
+  <form id="digest-answer-form" method="post" action="/digest/{{ outcome }}">
+    <button class="button button-primary" type="submit">{% if outcome == "confirm" %}{{ _("Confirm") }}{% else %}{{ _("Stop the digest") }}{% endif %}</button>
+  </form>
+  <p id="digest-answer-status" role="status" aria-live="polite"></p>
+</div>
+<noscript><p>{{ _("This page needs JavaScript.") }}</p></noscript>
+<script src="{{ "/static/js/digest.js" | versioned }}" defer></script>
+{% endif %}
 <p><a href="/digest/"{% if lang != "en" %} hreflang="en"{% endif %}>{{ _("Back to the weekly digest") }}</a></p>
 {% endblock %}
