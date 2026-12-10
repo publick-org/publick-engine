@@ -295,16 +295,18 @@ def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str]
     hosts, only a platform every one of them was seen on: one host's platform isn't another's. None when nothing
     says."""
     seen = read_json(Path(data_dir) / "run.json").get("platforms") if data_dir else None
-    if len(hosts) > 1:
-        found = {host_platform(seen, h) for h in hosts}
-        return found.pop() if len(found) == 1 and None not in found else None
     if listing:
         tables = [table] if table else listing_tables(config, listing)
     else:
         tables = [s.table for s in meeting_sources.READERS if s.step == step]
     named = {table_platform(config, t) for t in tables} - {None}
-    if len(named) == 1:
-        return named.pop()
+    declared = named.pop() if len(named) == 1 else None
+    if len(hosts) > 1:
+        # Each host's own platform where it was seen on one, else the table's or reader's: named only if all agree.
+        found = {host_platform(seen, h) or declared for h in hosts}
+        return found.pop() if len(found) == 1 and None not in found else None
+    if declared:
+        return declared
     return host_platform(seen, hosts[0]) if hosts else None
 
 
@@ -389,8 +391,13 @@ def check(config: dict) -> None:
         raise SystemExit(f"{where}: a table of hosts and the day access was asked for each.")
     for host, value in requested.items():
         if isinstance(value, dict):
+            # An unquoted host's dots made tables: follow them down to the value for the whole name.
+            parts = [host]
+            while isinstance(value, dict) and value:
+                key, value = next(iter(value.items()))
+                parts.append(key)
             raise SystemExit(f"{where}: {host} is a table. Quote the host, so its dots stay part of its name: "
-                             f'"{host}.{next(iter(value), "...")}" = "2026-01-15".')
+                             f'"{".".join(parts)}" = "2026-01-15".')
         if not HOSTNAME.match(str(host).lower()):
             raise SystemExit(f"{where}: {host!r} isn't a host name, such as \"www.district.example\".")
         if request_date(value) is None:
@@ -405,8 +412,10 @@ def asked(config: dict, hosts: list[str], start: datetime | None = None) -> bool
     if not isinstance(requested, dict):
         return False
     began = aware(config, start).astimezone(zone(config)).date() if start else None
+    # Host names aren't case-sensitive: a key written in capitals is the same host.
+    requested = {str(k).lower(): v for k, v in requested.items()}
     for host in hosts:
-        day = request_date(requested.get(host))
+        day = request_date(requested.get(host.lower()))
         if day and (began is None or day >= began):
             return True
     return False

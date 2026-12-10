@@ -395,7 +395,7 @@ def test_a_request_older_than_the_refusal_isnt_this_ones():
 
 
 @pytest.mark.parametrize("requested, says", [
-    ({"www": {"district": {"example": "2026-12-03"}}}, "Quote the host"),
+    ({"www": {"district": {"example": "2026-12-03"}}}, '"www.district.example" = '),
     ({"https://www.district.example/": "2026-12-03"}, "isn't a host name"),
     ({"www.district.example": "soon"}, "isn't a date"),
     ("www.district.example", "a table of hosts"),
@@ -407,6 +407,20 @@ def test_an_access_request_that_cant_say_what_it_means_stops_the_config(requeste
     browser_checks.check({"access_requested": {"www.district.example": "2026-12-03",
                                                "maldenps.org": dt.date(2026, 12, 3)}})
     browser_checks.check({})
+
+
+def test_a_request_keyed_in_capitals_is_the_same_host():
+    config = {"finalsite_meetings": {}, "access_requested": {"WWW.District.Example": "2026-12-03"}}
+    browser_checks.check(config)
+    assert browser_checks.annotate([ROW], config, {STEP: {"browser_check": FOUND}})[0]["behind"].endswith(
+        "asked for access")
+
+
+def test_a_readers_platform_names_several_hosts_none_was_seen_on():
+    """Google Drive's step refused on two of Google's hosts: the reader's platform names them both."""
+    found = {**FOUND, "hosts": ["docs.google.com", "drive.google.com"]}
+    behind = browser_checks.annotate([], {"drive_meetings": {}}, {DRIVE: {"browser_check": found}})[0]["behind"]
+    assert "(docs.google.com, drive.google.com, hosted by Google)" in behind
 
 
 def test_a_time_written_without_a_zone_compares_with_one_written_with():
