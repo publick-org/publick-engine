@@ -4,8 +4,9 @@
 // forms-store.mjs describes: their keys, their indexes' keys and projections, and the expressions the store
 // writes, which it checks as DynamoDB does (an attribute named but not used is an error, an index can't be read
 // consistently, and nothing scans). SES and the sites bucket are fakes too. The alerts' cases are
-// worker/alerts.test.js's, asked of the Lambda.
+// worker/alerts.test.js's, asked of the Lambda. And the form behaviors' viewer function (forms-viewer.js).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 
 import { CONFIRMS_PER_DAY, MAX_FOLLOWS, UNCONFIRMED_DAYS } from "../alerts.js";
@@ -858,3 +859,34 @@ test("a manifest is read again within a minute of a publish", async () => {
   assert.equal((await followForm({ email: "next@example.org" })).statusCode, 405);
 });
 
+// ---- The form behaviors' viewer function ------------------------------------------------
+
+// As CloudFront runs it: one file, with no imports.
+const VIEWER = readFileSync(new URL("./forms-viewer.js", import.meta.url), "utf8");
+const formsViewer = await import(`data:text/javascript,${encodeURIComponent(`${VIEWER}\nexport { handler };`)}`);
+
+test("the forms' viewer function stays within CloudFront Functions' limits", () => {
+  assert.ok(Buffer.byteLength(VIEWER) <= 10 * 1024, `${Buffer.byteLength(VIEWER)} bytes`);
+  assert.equal(VIEWER.match(/^import .*$/gm), null);
+  for (const missing of ["setTimeout", "process.", "require(", "fetch("]) assert.ok(!VIEWER.includes(missing), missing);
+  const code = VIEWER.replace(/^\s*\/\/.*$/gm, "");
+  assert.ok(!/\bfor\s*\([^;]*?\bof\b/.test(code), "for...of");
+  assert.ok(!code.includes("?."), "optional chaining");
+});
+
+test("the forms' viewer function passes on the site's hostname, and takes only a POST", () => {
+  const request = (method, headers) => ({ version: "1.0", request: { method, uri: "/digest/subscribe", querystring: {}, headers, cookies: {} } });
+  const out = formsViewer.handler(request("POST", {
+    host: { value: "Salem-MA.publick.org:443" }, "x-publick-host": { value: "other.publick.org" },
+    "x-publick-origin-secret": { value: "guess" }, origin: { value: ORIGIN },
+  }));
+  assert.equal(out.statusCode, undefined);
+  assert.equal(out.headers["x-publick-host"].value, "salem-ma.publick.org");
+  assert.equal(out.headers["x-publick-origin-secret"], undefined);
+  assert.equal(out.headers.origin.value, ORIGIN);
+  for (const method of ["GET", "HEAD", "OPTIONS", "PUT"]) {
+    const refused = formsViewer.handler(request(method, { host: { value: HOST } }));
+    assert.equal(refused.statusCode, 405, method);
+    assert.equal(refused.headers.allow.value, "POST");
+  }
+});
