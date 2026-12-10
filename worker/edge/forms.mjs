@@ -166,13 +166,12 @@ function escapeHtml(text) {
 
 export function digestConfirmEmail(site, origin, prefix, email, token) {
   const link = `${origin}${prefix}/digest/confirm/?t=${token}`;
-  const what = "each week, the public meetings coming up, and what was decided at the meetings whose minutes were posted the week before";
-  const text = `Someone, we hope you, asked for the weekly digest of ${site}: ${what}.\n\n`
-    + `To start, confirm here: ${link}\n\nIf it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.`;
-  const html = `<p>Someone, we hope you, asked for the weekly digest of <strong>${escapeHtml(site)}</strong>: ${what}.</p>`
-    + `<p><a href="${escapeHtml(link)}">Confirm to start</a></p>`
-    + `<p style="font-size:13px;color:#545c65">If it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.</p>`;
-  return { to: email, subject: `Confirm: the weekly digest of ${site}`, text, html };
+  const text = `Confirm your email to get the ${site} weekly digest every Sunday: upcoming public meetings, and what was decided at recent ones.\n\n`
+    + `Confirm my subscription: ${link}\n\nDidn't sign up? Ignore this email and you won't get anything from us.`;
+  const html = `<p>Confirm your email to get the <strong>${escapeHtml(site)}</strong> weekly digest every Sunday: upcoming public meetings, and what was decided at recent ones.</p>`
+    + `<p><a href="${escapeHtml(link)}">Confirm my subscription</a></p>`
+    + `<p style="font-size:13px;color:#545c65">Didn't sign up? Ignore this email and you won't get anything from us.</p>`;
+  return { to: email, subject: `Confirm your ${site} weekly digest`, text, html };
 }
 
 // ---- Answers ------------------------------------------------------------------

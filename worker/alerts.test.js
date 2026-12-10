@@ -98,7 +98,7 @@ test("a follow is kept unconfirmed and the address is asked to confirm", async (
   assert.deepEqual([row.email, row.town, row.kind, row.key, row.confirmed_at], ["reader@example.org", "salem-ma", "address", "62 MAIN ST", null]);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].To, "reader@example.org");
-  assert.equal(sent[0].Subject, "Confirm: follow 62 Main St");
+  assert.equal(sent[0].Subject, "Confirm your alerts for 62 Main St");
   // From the site's name, from mentions.json.
   assert.equal(sent[0].From, '"Salem Publick" <alerts@alerts.example.org>');
   assert.equal(sent[0].TrackOpens, false);
@@ -280,7 +280,7 @@ test("a follow without a house number is the whole street's, exactly that street
   await follow(followForm({ email: "street@example.org", number: "" }), env, url, manifest(), new Date(), postmark());
   const [row] = env.ALERTS_DB.rows("SELECT kind, key FROM follows");
   assert.deepEqual(row, { kind: "street", key: "MAIN ST" });
-  assert.equal(sent[0].Subject, "Confirm: follow Main St");
+  assert.equal(sent[0].Subject, "Confirm your alerts for Main St");
   const token = new URL(sent[0].TextBody.match(/https:\S+confirm\S+/)[0]).searchParams.get("t");
   const confirmed = await (await confirm(form("/alerts/confirm", { t: token }), env, new URL(`${ORIGIN}/alerts/confirm`))).json();
   assert.equal(confirmed.name, "Main St");
