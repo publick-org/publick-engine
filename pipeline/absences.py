@@ -65,7 +65,9 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
     A meeting listed in more than one source (a school committee's meeting on the district's
     website and the city calendar) has its minutes from the first, in MINUTES_ORDER, of those
     that collect minutes from its date on; if none do yet, from the one that starts soonest
-    before it (the earliest since date, so the page gives the date minutes begin)."""
+    before it (the earliest since date, so the page gives the date minutes begin). A fallback listing
+    (pipeline/listings.py) comes after every other source: its minutes are the meeting's only where no
+    other listing has them."""
     meetings = config.get("meetings", {})
     if not meetings.get("documents", True):
         return None
@@ -85,10 +87,14 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
             found.append(("agendacenter", str(meetings["agenda_center"]["since"])))
     if not found:
         return None
+
+    def order(source: str) -> int:
+        return len(MINUTES_ORDER) if listing_in(m, source).get("fallback") else MINUTES_ORDER.index(source)
+
     covering = [f for f in found if f[1] <= m["date"]]
     if covering:
-        return min(covering, key=lambda f: MINUTES_ORDER.index(f[0]))
-    return min(found, key=lambda f: (f[1], MINUTES_ORDER.index(f[0])))
+        return min(covering, key=lambda f: order(f[0]))
+    return min(found, key=lambda f: (f[1], order(f[0])))
 
 
 def minutes_gap(config: dict, m: dict, today: date) -> dict | None:

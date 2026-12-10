@@ -118,7 +118,8 @@
   {%- else %}{% trans url="/digest/#signup" %}Each Sunday morning, the <a href="{{ url }}">weekly digest by email</a> lists every board's meetings for the week ahead.{% endtrans %}{% endif %}</li>{% endif %}
 </ul>
 
-{% set drive = (b.meetings | selectattr("source", "in", ["drive", "finalsite", "page", "ical", "schedule", "meetingdocs", "sharpschool"]) | list)[:1] %}
+{# A meeting known only from a fallback listing (a city events page beside its Legistar: pipeline/listings.py) isn't the board's own website's. #}
+{% set drive = (b.meetings | selectattr("source", "in", ["drive", "finalsite", "page", "ical", "schedule", "meetingdocs", "sharpschool"]) | rejectattr("fallback", "defined") | list)[:1] %}
 {% set portal = (b.meetings | selectattr("source", "in", ["diligent", "boardbook"]) | list)[:1] %}
 {% set opengov = (b.meetings | selectattr("source", "equalto", "opengov") | list)[:1] %}
 {# Translators: %(month)s is a month and year, such as "January 2026". #}

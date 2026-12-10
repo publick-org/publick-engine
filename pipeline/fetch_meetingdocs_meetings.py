@@ -5,8 +5,10 @@ Somerville's School Committee posts its agendas, minutes and recordings on the c
 alongside the town's under data/meetings/, as posted by [meetingdocs_meetings] source_name:
 the boards are named in its bodies and body.
 
-A town may read several listings, one a department (meetingdocs.listings()): each is read in turn,
-and an event two of them show is kept once, as the first names it.
+A town may read several listings, one a department (meetingdocs.listings()): each is read in turn.
+An event two of them show is kept as the first that names it does; one a listing leaves out or can't
+name, a later listing may name, and a title is reported only if no listing names it. A listing with
+fallback = true marks its meetings so (meetingdocs.py, pipeline/listings.py).
 
 Each run reads each listing from `since` on, a page at a time, newest first, until a page
 reaches back past `since` or is the last (at most max_pages, default 10), and keeps meetings
@@ -113,16 +115,21 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
 
-    events, found, unrecognized = {}, {}, []
+    events, found, unnamed = {}, {}, {}
     for listing in meetingdocs.listings(settings):
         # One event can be on two pages as the listing moves between requests, or in two listings (a joint
-        # meeting of two departments): kept once, as the first listing names it.
+        # meeting of two departments): kept as the first listing that names it does. One an earlier listing
+        # left out (exclude_pattern) or couldn't name is this one's to name.
         read_now = {e["id"]: e for e in read_listing(client, listing, since) if since <= e["date"] <= until}
-        read_now = {k: e for k, e in read_now.items() if k not in events}
-        events.update(read_now)
-        mapped, missed = meetingdocs.to_meetings(list(read_now.values()), listing)
-        found.update({item["id"]: item for item in mapped})
-        unrecognized += missed
+        for key, e in read_now.items():
+            events.setdefault(key, e)
+        candidates = [e for key, e in read_now.items() if key not in found]
+        mapped, missed = meetingdocs.to_meetings(candidates, listing)
+        for item in mapped:
+            found[item["id"]] = {**item, "fallback": bool(listing.get("fallback"))}
+        unnamed.update({e["id"]: e["title"] for e in candidates if e["title"] in missed})
+    # Titles no listing names: one another listing named isn't missing a board.
+    unrecognized = [title for key, title in unnamed.items() if key not in found]
     events, found = list(events.values()), list(found.values())
 
     created, listed = 0, {}
@@ -137,6 +144,11 @@ def read(job: Run) -> dict:
         fields.update(item.get("video") or {})
         merge(meeting, {**fields, "title": title_for(item["body"], item["special"]), "posted_title": item["title"],
                         "documents_url": item["url"], "listed": True}, stamp, track=True)
+        # Which listing it's from, not a change the city made: kept as the config says now, with no history.
+        if item["fallback"]:
+            meeting["fallback"] = True
+        else:
+            meeting.pop("fallback", None)
         meeting["last_seen"] = stamp
         listed[meeting["id"]] = item
 

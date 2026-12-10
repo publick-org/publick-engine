@@ -1062,3 +1062,60 @@ def test_typed_agendas_arent_read_in_a_town_with_an_agenda_center(malden):
     malden["meetings"]["agenda_center"] = {"base_url": BASE, "since": "2026-01-01"}
     with pytest.raises(SystemExit, match="agenda_text"):
         meeting_sources.check(malden)
+
+
+# ---- A fallback listing beside the city's own (a city events page beside its Legistar) ------------------------
+
+def doc(sha, **fields):
+    return {"sha256": sha, "fetched_at": "2026-12-01T07:00:00", "id": sha, **fields}
+
+
+def legistar_and_fallback(legistar_agendas=(), fallback_agendas=(doc("city-file"),), fallback_minutes=()):
+    """Somerville's Finance Committee of 2026-12-08: in Legistar, and on the city's events page read as a fallback."""
+    return [record("legistar-901", "Finance Committee", "2026-12-08", "18:00", source="legistar",
+                   documents_url="https://somervillema.legistar.com/MeetingDetail.aspx?ID=901",
+                   agenda_url="https://somervillema.legistar.com/View.ashx?M=A&ID=901", agendas=list(legistar_agendas)),
+            record("meetingdocs-2026-12-08-finance", "Finance Committee", "2026-12-08", "18:00", source="meetingdocs",
+                   fallback=True, documents_url="https://www.somervillema.gov/events/2026/12/08/finance",
+                   agenda_url="https://www.somervillema.gov/sites/default/files/finance.pdf",
+                   agendas=list(fallback_agendas), minutes=list(fallback_minutes))]
+
+
+def test_a_fallback_listing_is_the_same_meeting_and_its_links_rank_below_the_citys():
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback()))
+    (m,) = meetings.values()
+    assert m["documents_url"] == "https://somervillema.legistar.com/MeetingDetail.aspx?ID=901"
+    assert m["agenda_url"] == "https://somervillema.legistar.com/View.ashx?M=A&ID=901"
+    assert m["source"] == "legistar" and "fallback" not in m
+    assert [x["source"] for x in m["listings"]] == ["meetingdocs", "legistar"]
+    assert m["listings"][0]["fallback"] is True
+
+
+def test_a_fallback_listings_agenda_is_the_meetings_only_where_no_other_listing_has_one():
+    # Legistar has no agenda (it couldn't be read): the city's file is the meeting's.
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback()))
+    assert [d["sha256"] for d in next(iter(meetings.values()))["agendas"]] == ["city-file"]
+    # Legistar has its own: the city's file of the same isn't a second agenda (to show, or to summarize).
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback(legistar_agendas=[doc("legistar-file")])))
+    m = next(iter(meetings.values()))
+    assert [d["sha256"] for d in m["agendas"]] == ["legistar-file"]
+    # Each kind on its own: the city's minutes stay where Legistar has none.
+    meetings, _ = listings.combined(store_of(*legistar_and_fallback(legistar_agendas=[doc("legistar-file")],
+                                                                    fallback_minutes=[doc("city-minutes")])))
+    assert [d["sha256"] for d in next(iter(meetings.values()))["minutes"]] == ["city-minutes"]
+
+
+def test_a_listing_that_isnt_a_fallback_still_ranks_as_its_source_does():
+    # The School Committee's listing on the same page: the board's own posting, linked over the city's systems.
+    legistar, own = legistar_and_fallback(legistar_agendas=[doc("legistar-file")])
+    own.pop("fallback")
+    meetings, _ = listings.combined(store_of(legistar, own))
+    m = next(iter(meetings.values()))
+    assert m["documents_url"] == "https://www.somervillema.gov/events/2026/12/08/finance"
+    assert {d["sha256"] for d in m["agendas"]} == {"legistar-file", "city-file"}
+
+
+def test_a_meeting_only_a_fallback_listing_has_is_marked_so():
+    _, only = legistar_and_fallback()
+    meetings, _ = listings.combined(store_of(only))
+    assert meetings[only["id"]]["fallback"] is True

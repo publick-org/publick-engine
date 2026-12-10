@@ -40,6 +40,10 @@ DOCUMENT_SOURCES = ("agendacenter", *meeting_sources.DOCUMENTS, "archive")
 LISTING_ORDER = ("calendar", *meeting_sources.DATES_ONLY, "agendacenter", "civicclerk", "legistar", "primegov", "filelist", "archive",
                  *meeting_sources.DOCUMENTS)
 STATUS_ORDER = ("cancelled", "postponed", "rescheduled")
+# Where a fallback listing ranks (a listing that posts boards another of the town's sources lists, such as a city
+# events page beside its Legistar: [meetingdocs_meetings] fallback): below every source of documents, above those
+# that only date a meeting.
+FALLBACK_RANK = LISTING_ORDER.index("agendacenter") - 0.5
 
 
 # Why records are one meeting, as the meeting page and `python -m pipeline.listings` say it.
@@ -79,8 +83,11 @@ def number(m: dict) -> tuple:
 
 
 def posted(m: dict) -> tuple:
-    """A listing's place in LISTING_ORDER, by its source, then in the order its source posted it."""
+    """A listing's place in LISTING_ORDER, by its source (a fallback listing's at FALLBACK_RANK), then in the
+    order its source posted it."""
     source = m.get("source", "calendar")
+    if m.get("fallback"):
+        return FALLBACK_RANK, number(m)
     return (LISTING_ORDER.index(source) if source in LISTING_ORDER else len(LISTING_ORDER)), number(m)
 
 
@@ -107,7 +114,13 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     rank = {m["id"]: i for i, m in enumerate(newest)}
     for field in ("agendas", "minutes"):
         docs, seen = [], set()
+        # A fallback listing's agenda or minutes are the meeting's only where no other listing has any: beside
+        # another listing's (its Legistar agenda), its own file of the same would be a second agenda to show and
+        # summarize.
+        others = any(m.get(field) for m in records if not m.get("fallback"))
         for m in newest:
+            if others and m.get("fallback"):
+                continue
             for d in m.get(field, []):
                 if d["sha256"] not in seen:
                     seen.add(d["sha256"])
@@ -131,8 +144,14 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     out["source_url"] = placed[0].get("source_url")
     out["listings"] = [{"id": m["id"], "source": m.get("source", "calendar"), "source_url": m.get("source_url"),
                         "title": m.get("posted_title") or m.get("title"), "status": m.get("status", "scheduled"),
-                        "source_name": m.get("source_name"), "listed": m.get("listed", True), "slug": m["slug"]}
+                        "source_name": m.get("source_name"), "listed": m.get("listed", True), "slug": m["slug"],
+                        **({"fallback": True} if m.get("fallback") else {})}
                        for m in newest]
+    # Known only from fallback listings, or from another too (whose source then names it).
+    if all(m.get("fallback") for m in records):
+        out["fallback"] = True
+    else:
+        out.pop("fallback", None)
     out["same_as"] = why
     return out
 

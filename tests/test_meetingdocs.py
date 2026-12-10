@@ -187,10 +187,10 @@ def test_each_listing_has_its_own_boards_and_shares_the_rest():
     assert council["source_name"] == "City of Somerville" and council["since"] == "2026-07-01"
     assert council["not_agenda_pattern"] == r"\bcall\b" and other["not_agenda_pattern"] == "y"
     assert "listings" not in council
-    # A table of listings alone, with no page_url of its own.
-    alone = {k: v for k, v in settings.items() if k not in ("page_url", "bodies")}
-    assert [x["page_url"] for x in meetingdocs.listings(alone)] == [COUNCIL_PAGE, COUNCIL_PAGE + "x"]
     assert meetingdocs.listings(SETTINGS) == [SETTINGS]
+    # fallback is a listing's own: the table's isn't its other listings'.
+    first, council = meetingdocs.listings({**SETTINGS, "fallback": True, "listings": [COUNCIL]})
+    assert first["fallback"] is True and "fallback" not in council
 
 
 @pytest.mark.parametrize("listings, message", [
@@ -205,10 +205,43 @@ def test_check_each_listing(listings, message):
 
 
 def test_check_a_table_of_listings_alone():
+    # The table's own page_url is its first listing, and what the About page and who-posts-what link: a table of
+    # [[listings]] alone would leave them nothing to link (meeting_sources.posted_by).
     alone = {k: v for k, v in SETTINGS.items() if k not in ("page_url", "bodies")}
-    meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**alone, "listings": [COUNCIL]}})
     with pytest.raises(SystemExit, match="needs page_url"):
-        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": alone})
+        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**alone, "listings": [COUNCIL]}})
+    meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**SETTINGS, "listings": [COUNCIL]}})
+
+
+@pytest.mark.parametrize("key", ["since", "source_name", "days_ahead", "max_documents_per_run"])
+def test_check_a_listing_that_sets_what_only_the_table_can(key):
+    # Read from the table for every listing (fetch_meetingdocs_meetings.read): a listing's own would do nothing.
+    with pytest.raises(SystemExit, match=f"listing 1 of its listings: {key} can't be set for one listing"):
+        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**SETTINGS, "listings": [{**COUNCIL, key: 1}]}})
+
+
+def test_check_fallback_is_true_or_false():
+    with pytest.raises(SystemExit, match="fallback must be true or false"):
+        meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**SETTINGS, "listings": [{**COUNCIL, "fallback": "yes"}]}})
+    meetingdocs.check({"slug": "somerville", "meetingdocs_meetings": {**SETTINGS, "listings": [{**COUNCIL, "fallback": True}]}})
+
+
+@pytest.mark.parametrize("title, board", [
+    ("City Council Regular Meeting", "City Council"),
+    ("Public Hearing: Setting Tax Levy Percentages for FY2027", "City Council"),
+    ("City Council Caucus Meeting", "City Council"),
+    ("Finance Committee Meeting", "Finance Committee"),
+    # A committee bodies doesn't name is reported, not filed as the default's.
+    ("Committee of the Whole", None),
+    ("City Council Special Committee on Charter Review", None),
+    ("Historic Preservation Commission Hearing", None),
+    ("School Committee Joint School Building Facilities and Maintenance Subcommittee", None),
+])
+def test_a_default_body_takes_no_title_that_names_another_committee(title, board):
+    event = {"id": "x", "title": title, "date": "2026-10-19", "documents": []}
+    found, unrecognized = meetingdocs.to_meetings([event], COUNCIL)
+    assert [m["body"] for m in found] == ([board] if board else [])
+    assert unrecognized == ([] if board else [title])
 
 
 # ---- Collecting ---------------------------------------------------------------
@@ -255,8 +288,40 @@ def test_a_run_reads_every_listing_each_with_its_own_boards(config, tmp_path):
     # Both of each listing's pages were read.
     assert sum("meetingdocs?" in u for u in client.urls) == 4
     assert sum(u.startswith(COUNCIL_PAGE) for u in client.urls) == 2
-    assert status["unrecognized"] == ["School Committee Student Assignment Advisory Committee"]
+    # Titles no listing names: the council's own subcommittees aren't filed as the council's (its bodies name only
+    # the Finance Committee), nor is the advisory committee either listing posts.
+    assert sorted(status["unrecognized"]) == [
+        "City Council Educational Programs and Instructional Subcommittee-CANCELLED",
+        "City Council School Building Facilities and Maintenance Subcommittee",
+        "City Council Student Assignment Advisory Committee",
+        "School Committee Student Assignment Advisory Committee"]
     assert status["meetings_listed"] == len([m for m in store.values() if m["source"] == "meetingdocs"])
+
+
+@pytest.mark.parametrize("school", [
+    {"exclude_pattern": "Regular Meeting"},  # the first listing leaves it out
+    {"bodies": {k: v for k, v in SETTINGS["bodies"].items() if k != "Regular Meeting"}},  # or can't name it
+])
+def test_an_event_the_first_listing_doesnt_name_is_the_next_ones(config, tmp_path, school):
+    config["meetingdocs_meetings"].update(school)
+    config["meetingdocs_meetings"]["listings"] = [{**COUNCIL, "fallback": True}]
+    fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
+    store = load(tmp_path)
+    # The joint meeting both listings show is the council's, as its listing names it, and marked a fallback's.
+    joint = store["meetingdocs-2026-10-19-school-committee-regular-meeting"]
+    assert joint["body"] == "City Council" and joint["fallback"] is True
+    # The School Committee's own listing isn't a fallback.
+    assert "fallback" not in store["meetingdocs-2026-10-19-school-committee-rules-management-subcommittee-meeting"]
+
+
+def test_a_title_is_reported_only_if_no_listing_names_it(config, tmp_path):
+    # Two listings of the same events: the first can't name its regular meetings, the second names them, but
+    # not the advisory committee, which neither names.
+    config["meetingdocs_meetings"]["bodies"] = {k: v for k, v in SETTINGS["bodies"].items() if k != "Regular Meeting"}
+    config["meetingdocs_meetings"]["listings"] = [{"page_url": COUNCIL_PAGE, "bodies": {"Regular Meeting": "City Council"}}]
+    status = fetch_meetingdocs_meetings.run(config, FakeCity(council=pages()), tmp_path, now=NOW)
+    assert status["unrecognized"] == ["School Committee Student Assignment Advisory Committee"]
+    assert load(tmp_path)["meetingdocs-2026-10-19-school-committee-regular-meeting"]["body"] == "City Council"
 
 
 def test_a_second_run_downloads_nothing_new(config, tmp_path):
@@ -319,7 +384,7 @@ def test_minutes_are_awaited_on_the_city_calendar(config, tmp_path):
 @pytest.fixture(scope="module")
 def somerville_site(tmp_path_factory):
     town = somerville(load_config("gloucester"))
-    town["meetingdocs_meetings"]["listings"] = [COUNCIL]
+    town["meetingdocs_meetings"]["listings"] = [{**COUNCIL, "fallback": True}]
     town["sections"] = [s for s in town["sections"] if s["slug"] in ("meetings", "about")]
     for table in ("seeclickfix", "permits", "finance", "schools", "housing", "labor", "freshness", "storage"):
         town.pop(table, None)
@@ -332,11 +397,20 @@ def somerville_site(tmp_path_factory):
     return out
 
 
+def test_a_board_known_only_from_a_fallback_listing_isnt_called_a_school_districts(somerville_site):
+    council = (somerville_site / "meetings" / "boards" / "city-council" / "index.html").read_text()
+    assert "Meetings recorded here start in" in council and "Earlier meetings are on the" not in council
+    school = (somerville_site / "meetings" / "boards" / "school-committee" / "index.html").read_text()
+    assert "Earlier meetings are on the" in school
+
+
 def test_site_says_where_the_meetings_come_from(somerville_site):
     about = (somerville_site / "about" / "index.html").read_text()
     assert "School Committee meetings, agendas, and minutes:" in about and "events calendar" in about
     # Each listing the town reads, with its own address.
-    assert "City Council meetings, agendas, and minutes:" in about
+    # The council's is read for what the city's other listings don't have (fallback).
+    assert "City Council meetings, agendas, and minutes the city&#39;s other listings don&#39;t have:" in about or \
+        "City Council meetings, agendas, and minutes the city's other listings don't have:" in about
     assert "title_1=City+Council" in about and "title_1=School+Committee" in about
     page = (somerville_site / "meetings" / "2026-10-19-school-committee" / "index.html").read_text()
     assert "City events calendar<" in page

@@ -1321,6 +1321,16 @@ msgstr ""
 "<strong>Reuniones y agendas (%(board)s):</strong> %(source)s, de su <a href=\"%(url)s\">página de"
 " BoardBook</a>, desde %(since)s."
 
+#. %(board)s is a board's name, such as "City Council". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(board)s meetings, agendas, and minutes the city's other listings don't have:</strong> "
+"the city's <a href=\"%(url)s\">events calendar</a>, from %(since)s on."
+msgstr ""
+"<strong>Reuniones, agendas y actas (%(board)s) que no están en los otros listados de la "
+"ciudad:</strong> el <a href=\"%(url)s\">calendario de eventos</a> de la ciudad, desde %(since)s."
+
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html

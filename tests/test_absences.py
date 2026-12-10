@@ -102,6 +102,26 @@ def test_a_meeting_in_two_sources_awaits_minutes_on_the_boards_own_website(first
                                                        "url": "https://schools.example/minutes", "name": "Example Public Schools"}
 
 
+SOMERVILLE = {"meetings": {"legistar": {"since": "2026-01-01"}}, "meetingdocs_meetings": {"since": "2026-07-01"}}
+LEGISTAR_LISTING = {"id": "legistar-901", "source": "legistar", "source_url": "https://somervillema.legistar.com/x"}
+EVENTS_LISTING = {"id": "meetingdocs-2026-08-01-finance", "source": "meetingdocs",
+                  "source_url": "https://www.somervillema.gov/events/2026/08/01/finance", "source_name": "City of Somerville"}
+
+
+def test_a_fallback_listings_minutes_come_after_the_citys():
+    """Somerville's council committees: in Legistar and on the city's events page, read as a fallback. The note
+    on minutes not yet posted names Legistar, not the events page, though a board's own source ranks first."""
+    m = meeting(source="legistar", listings=[{**EVENTS_LISTING, "fallback": True}, LEGISTAR_LISTING])
+    assert absences.minutes_source(SOMERVILLE, m) == ("legistar", "2026-01-01")
+    assert absences.minutes_gap(SOMERVILLE, m, TODAY) == {"reason": "not_posted", "source": "legistar"}
+    # The School Committee's own listing on the same page still comes first.
+    m = meeting(source="legistar", listings=[EVENTS_LISTING, LEGISTAR_LISTING])
+    assert absences.minutes_source(SOMERVILLE, m) == ("meetingdocs", "2026-07-01")
+    # A meeting only the fallback listing has gets its minutes there.
+    m = meeting(source="meetingdocs", fallback=True, source_url=EVENTS_LISTING["source_url"])
+    assert absences.minutes_source(SOMERVILLE, m) == ("meetingdocs", "2026-07-01")
+
+
 def test_minutes_source_order_is_documented():
     """The board's own sources (pipeline/meeting_sources.py, in its order) before the city's systems, and the
     city's posting of a meeting before its Archive Center."""
