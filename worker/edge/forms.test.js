@@ -444,7 +444,7 @@ test("a reader SES won't send to is removed, not tried again", async () => {
   await followAndConfirm("here@example.org");
   await sendAt("2026-11-06T10:00:00Z");
   mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
-  refuse = (input) => (to(input) === "gone@example.org" ? sesError("MessageRejected") : null);
+  refuse = (input) => (to(input) === "gone@example.org" ? sesError("BadRequestException", 400, "The address is on the account-level suppression list") : null);
   const answer = body(await sendAt("2026-11-07T10:00:00Z"));
   assert.deepEqual([answer.ok, answer.sent, answer.removed], [true, 1, 1]);
   assert.deepEqual([...new Set(follows().map((f) => f.email))], ["here@example.org"]);
@@ -452,7 +452,7 @@ test("a reader SES won't send to is removed, not tried again", async () => {
   assert.deepEqual([...new Set(db.items("deliveries").map((d) => d.email))], ["here@example.org"]);
   // A follow for an address SES won't send to isn't kept.
   now = new Date("2026-11-08T10:00:00Z");
-  refuse = () => sesError("MessageRejected");
+  refuse = () => sesError("BadRequestException", 400, "The address is on the account-level suppression list");
   const again = await followForm({ email: "gone@example.org" });
   assert.equal(location(again), `${ORIGIN}/alerts/problem/`);
   assert.equal(follows().filter((f) => f.email === "gone@example.org").length, 0);
@@ -712,7 +712,7 @@ test("a signup that can't be taken: the 'didn't work' page, the hidden field, an
 });
 
 test("an address SES won't send to isn't kept, and one it can't take now is tried again on the next signup", async () => {
-  refuse = () => sesError("MessageRejected");
+  refuse = () => sesError("BadRequestException", 400, "The address is on the account-level suppression list");
   assert.equal(location(await signUp()), `${ORIGIN}/digest/problem/`);
   assert.deepEqual(subscribers(), []);
   refuse = () => sesError("TooManyRequestsException", 429);
@@ -845,9 +845,8 @@ test("SES's input: the headers for one-click unsubscribe, the configuration set,
   ]);
   assert.equal(sesInput({ ...email, from: '"Salem Publick" <a@b.org>' }).FromEmailAddress, '"Salem Publick" <a@b.org>');
   // A recipient SES refuses, as against a try that may go later.
-  assert.ok(recipientRefused(sesError("MessageRejected")));
   assert.ok(recipientRefused(sesError("BadRequestException", 400, "The address is on the account-level suppression list")));
-  for (const name of ["TooManyRequestsException", "LimitExceededException", "SendingPausedException", "InternalFailure"]) {
+  for (const name of ["MessageRejected", "TooManyRequestsException", "LimitExceededException", "SendingPausedException", "InternalFailure"]) {
     assert.ok(!recipientRefused(sesError(name)), name);
   }
 });

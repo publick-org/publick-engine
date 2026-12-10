@@ -30,8 +30,10 @@
 //
 // Email: each is sent alone with SES's SendEmail, from the site's name at DIGEST_FROM or ALERTS_FROM (sender() in
 // worker/alerts.js: a value that is a domain alone, "@alerts.example.org", gives each town its own address there).
-// An email SES rejects for its recipient is counted as to an address that can't be sent to again (inactive);
-// any other error, throttling included, as one to try again later (failed).
+// An email SES refuses because its recipient is on the account's suppression list is counted as to an address that
+// can't be sent to again (inactive); any other error, throttling and MessageRejected (the content refused) included,
+// as one to try again later (failed). SES usually takes a suppressed address's email and reports it as a bounce
+// afterwards: those are handled from the account's bounce and complaint events, not here.
 //
 // The logs never hold an email address or a token: an error is logged by its name and status, and the few
 // messages that could quote either have them taken out (quiet()).
@@ -142,10 +144,11 @@ export function sesInput(email, configurationSet = "") {
   };
 }
 
-// Whether an error from SES is its refusal of the recipient, who won't be sent to again: rather than its
-// throttling, an outage, or the sender's settings, which a later try may get past.
+// Whether an error from SES is its refusal of the recipient, who won't be sent to again (the account's suppression
+// list): rather than its throttling, an outage, the sender's settings, or the content (MessageRejected), which say
+// nothing about the reader.
 export function recipientRefused(error) {
-  return error?.name === "MessageRejected" || /suppression list/i.test(String(error?.message || ""));
+  return /suppression list/i.test(String(error?.message || ""));
 }
 
 function escapeHtml(text) {
