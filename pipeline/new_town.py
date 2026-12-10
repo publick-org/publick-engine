@@ -1239,7 +1239,7 @@ def config_text(town: NewTown, short: bool = False) -> Config:
 
     st = shared(town, "storage", "endpoint", "region", "bucket", "public_url")
     c.table("storage", "Agenda and minutes PDFs live in the network's documents bucket, not in git (see "
-            "pipeline/documents.py). Keys: STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY.", **st, prefix=town.folder)
+            "pipeline/documents.py for its keys or credentials).", **st, prefix=town.folder)
     if not st and not c.inherited.get("storage"):
         c.fill_in(5, "the bucket's endpoint (or region, on Amazon S3), bucket and public_url, as every town's.")
     sm = shared(town, "summaries", "model", "effort", "max_per_run", "input_price", "output_price", "long_prompt_tokens",

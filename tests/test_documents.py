@@ -252,3 +252,19 @@ def test_a_bucket_it_cant_reach_is_an_error_saying_why(clients, monkeypatch, sto
     with pytest.raises(FetchError, match=error):
         documents.make_client({"bucket": "documents", "public_url": PUBLIC_URL, **storage})
     assert not clients
+
+
+def test_an_endpoints_store_is_signed_for_auto_whatever_region_it_inherits(clients, monkeypatch):
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    documents.make_client({**with_storage(load_config("gloucester"))["storage"], "region": "us-east-2"})
+    assert clients[0][1]["region_name"] == "auto"
+    # A town that moves alone clears the network's endpoint.
+    documents.make_client({**on_s3(load_config("gloucester"))["storage"], "endpoint": ""})
+    assert clients[1][1]["endpoint_url"] is None and clients[1][1]["region_name"] == "us-east-2"
+
+
+def test_a_wrong_storage_credentials_is_an_error_even_where_only_reading(monkeypatch):
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "Default")
+    with pytest.raises(FetchError, match="may only be"):
+        documents.credentials(on_s3(load_config("gloucester"))["storage"])

@@ -29,7 +29,9 @@ STORAGE_CREDENTIALS=default, the job's own AWS credentials (boto3's: AWS_*
 variables, a web identity token, a container's or instance's role), which are
 then used even where the keys are set too. An endpoint's store always takes
 its keys, whatever STORAGE_CREDENTIALS says, so a job can be given both while
-its towns move from one bucket to the other.
+its towns move from one bucket to the other. Layers merge key by key: a town that
+moves to S3 alone, under a network whose [storage] names an endpoint, sets
+endpoint = "" in its own table.
 
 Setting DOCUMENTS_LOCAL=1 keeps PDFs under data/meetings even for a town with
 a bucket: the tests do this, and so can a local run without keys. A dry run
@@ -173,7 +175,10 @@ def credentials(settings: dict) -> str | None:
     """How the bucket's client signs in: "keys" (STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY), "default"
     (the job's own AWS credentials, for a bucket on Amazon S3 with STORAGE_CREDENTIALS=default), or None when it
     can't: then only the bucket's public address can be read."""
-    if os.environ.get("STORAGE_CREDENTIALS") == "default" and not settings.get("endpoint"):
+    chosen = os.environ.get("STORAGE_CREDENTIALS") or None
+    if chosen not in (None, "default"):
+        raise FetchError(f"storage: STORAGE_CREDENTIALS is {chosen!r}: it may only be \"default\"")
+    if chosen and not settings.get("endpoint"):
         return "default"
     if os.environ.get("STORAGE_ACCESS_KEY_ID") and os.environ.get("STORAGE_SECRET_ACCESS_KEY"):
         return "keys"
@@ -181,15 +186,12 @@ def credentials(settings: dict) -> str | None:
 
 
 def make_client(settings: dict):
-    """The bucket's client: an S3-compatible store's at its endpoint, with its keys, in the region "auto" unless
-    [storage] region says otherwise; or Amazon S3's in [storage] region, with the keys or the job's own
+    """The bucket's client: an S3-compatible store's at its endpoint, with its keys, in the region "auto"; or
+    Amazon S3's in [storage] region, with the keys or the job's own
     credentials (credentials())."""
     if dry_run():
         raise FetchError("storage: a dry run doesn't use the bucket's keys")
     endpoint, region = settings.get("endpoint") or None, settings.get("region") or None
-    chosen = os.environ.get("STORAGE_CREDENTIALS") or None
-    if chosen not in (None, "default"):
-        raise FetchError(f"storage: STORAGE_CREDENTIALS is {chosen!r}: it may only be \"default\"")
     if not endpoint and (not region or region == "auto"):
         raise FetchError("storage: [storage] needs an endpoint for an S3-compatible store, or the bucket's region "
                          "for Amazon S3")
@@ -206,7 +208,8 @@ def make_client(settings: dict):
         if os.environ.get("STORAGE_SESSION_TOKEN"):
             # A role's keys for this job, as GitHub's OIDC gives them.
             options["aws_session_token"] = os.environ["STORAGE_SESSION_TOKEN"]
-    return boto3.client("s3", endpoint_url=endpoint, region_name=region or "auto", **options)
+    # An endpoint's store is signed for "auto" (R2's), whatever region a layer below set for Amazon's.
+    return boto3.client("s3", endpoint_url=endpoint, region_name="auto" if endpoint else region, **options)
 
 
 def open_documents(config: dict, data_dir: Path) -> LocalDocuments:

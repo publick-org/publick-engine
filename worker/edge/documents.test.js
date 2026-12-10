@@ -240,3 +240,17 @@ test("a list slow to read doesn't hold the file up", async () => {
   assert.equal(link(response), null);
   assert.ok(Date.now() - started < DOCUMENT_PAGE_WAIT_MS + 500);
 });
+
+test("the packaged function passes the file on when it can't start", async () => {
+  // Here lambda.mjs has no config.json beside it: no bucket, region or hostname.
+  const { documentsResponse } = await import("./lambda.mjs");
+  const before = event("/t-ma/minutes/a%20b.pdf");
+  const expected = structuredClone(before.Records[0].cf.response);
+  const realError = console.error;
+  console.error = quiet;
+  try {
+    assert.deepEqual(await documentsResponse(before), expected);
+  } finally {
+    console.error = realError;
+  }
+});

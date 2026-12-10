@@ -39,13 +39,30 @@ export async function originRequest(event) {
   return origin(event);
 }
 
+// The Link header is never worth a file: whatever fails here (the package's config, the bucket's reader), the
+// bucket's answer goes on as it came. A list the function may not read (S3's 403 without ListBucket on the
+// bucket) is no list.
 let documents = null;
 export async function documentsResponse(event) {
-  if (!documents) {
-    const config = packaged();
-    documents = makeDocumentsHandler({ getObject: await bucketReader(config.bucket, config.region), host: config.host });
+  try {
+    if (!documents) {
+      const config = packaged();
+      const read = await bucketReader(config.bucket, config.region);
+      const getObject = async (key) => {
+        try {
+          return await read(key);
+        } catch (error) {
+          if (error.name === "AccessDenied" || error.$metadata?.httpStatusCode === 403) return null;
+          throw error;
+        }
+      };
+      documents = makeDocumentsHandler({ getObject, host: config.host });
+    }
+    return await documents(event);
+  } catch (error) {
+    console.error(`documents: ${error.stack || error.message}`);
+    return event.Records[0].cf.response;
   }
-  return documents(event);
 }
 
 async function keyValueStore(arn) {
