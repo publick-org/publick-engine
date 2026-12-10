@@ -3195,7 +3195,7 @@ msgstr "No se incluyen los eventos comunitarios."
 msgid "Condominiums"
 msgstr "Condominios"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "Confirm"
 msgstr ""
 
@@ -3205,8 +3205,16 @@ msgid ""
 "and only when it comes up."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Confirm to get the weekly digest: one email each Sunday morning with the week's meetings."
+msgstr ""
+
 #: site/templates/alerts.html
 msgid "Confirm your alert"
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Confirm your weekly digest"
 msgstr ""
 
 #: site/states/ct/budget.html
@@ -3507,9 +3515,17 @@ msgstr ""
 msgid "Done. You won't get any more alerts, and nothing about you is kept."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Done. You won't get this town's digest any more."
+msgstr ""
+
 #: site/templates/alerts.html
 #, python-brace-format
 msgid "Done. You'll get an email when {address} comes up."
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Done. Your first digest comes on the next Sunday."
 msgstr ""
 
 #: site/templates/charts.html
@@ -8399,6 +8415,18 @@ msgstr ""
 msgid "Stop every alert"
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Stop getting this town's weekly digest by email."
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Stop the digest"
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Stop the weekly digest"
+msgstr ""
+
 #: site/pages/search/index.html
 msgctxt "search answer"
 msgid "Street"
@@ -8660,7 +8688,7 @@ msgstr ""
 msgid "That didn't go through"
 msgstr "No se pudo completar"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "That didn't go through. Please try again later."
 msgstr ""
 
@@ -9650,6 +9678,10 @@ msgstr "La página de esta junta cambió de lugar"
 msgid "This link has expired or was already used. Follow the address again from the street lookup."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "This link has expired or was already used. Sign up again from the weekly digest's page."
+msgstr ""
+
 #: site/pages/311/repeat-locations/index.html
 msgid "This list will appear after the next data update."
 msgstr "Esta lista aparecerá después de la próxima actualización de datos."
@@ -9759,7 +9791,7 @@ msgstr "Esta página no existe. Puede que se haya movido o que el enlace tenga u
 msgid "This page has moved"
 msgstr "Esta página cambió de lugar"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "This page needs JavaScript."
 msgstr ""
 

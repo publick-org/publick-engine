@@ -93,8 +93,11 @@ STATIC_DIR = SITE_DIR / "static"
 
 # Where address alerts' follow form and emails lead (alert_pages); noindex.
 ALERT_PAGES = ("thanks", "problem", "confirm", "manage", "wrong")
+# Where the digest's signup form leads, and the pages its emails link (digest_answer_pages); noindex.
+DIGEST_ANSWER_PAGES = ("thanks", "problem", "confirm", "unsubscribe")
 # Built but kept out of the sitemap: pages search engines are told not to index.
-UNLISTED_PAGES = {"/404.html", "/digest/thanks/", "/digest/problem/", *(f"/alerts/{page}/" for page in ALERT_PAGES)}
+UNLISTED_PAGES = {"/404.html", *(f"/digest/{page}/" for page in DIGEST_ANSWER_PAGES),
+                  *(f"/alerts/{page}/" for page in ALERT_PAGES)}
 # Page folders built for every town, whether or not they are in the navigation.
 SHARED_FOLDERS = {"streets", "data", "search"}
 # The site's search (site/pages/search/, pipeline/search_index.py), the last item in the menu, and the open data
@@ -104,8 +107,9 @@ DATA_PAGE = "/data/"
 # Page folders built in English only, for now, on a site in more languages: they link no other version.
 ENGLISH_ONLY_FOLDERS = {"digest", "alerts"}
 # Their pages built in every language all the same: where the digest's signup form leads, as the form is on
-# every language's pages (site/templates/digest_line.html).
-EVERY_LANGUAGE_PAGES = {"/digest/thanks/", "/digest/problem/"}
+# every language's pages (site/templates/digest_line.html), and the confirm and unsubscribe pages its emails link, in
+# the language the reader signed up from.
+EVERY_LANGUAGE_PAGES = {f"/digest/{page}/" for page in DIGEST_ANSWER_PAGES}
 
 
 def content_version(path: Path) -> str:
@@ -2818,9 +2822,11 @@ def digest_pages(pages: LanguagePages) -> list[dict]:
 
 
 def digest_answer_pages(pages: LanguagePages) -> None:
-    """Where the digest's signup form leads (worker/digest.js), in each language, as the form is on every
-    language's pages; not for search engines."""
-    for outcome in ("thanks", "problem"):
+    """Where the digest's signup form leads ("thanks", "problem"), and the pages its emails link: confirming an
+    address ("confirm") and leaving a town's digest ("unsubscribe"), whose buttons post the link's token
+    (site/static/js/digest.js) to the forms' function (worker/edge/forms.mjs). In each language, as the form is
+    on every language's pages; not for search engines."""
+    for outcome in DIGEST_ANSWER_PAGES:
         pages.render("digest_answer.html", f"/digest/{outcome}/", outcome=outcome)
 
 

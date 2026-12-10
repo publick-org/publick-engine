@@ -219,12 +219,18 @@ def test_the_signup_form_posts_to_the_site_itself(site_dir):
     assert re.search(r'<div hidden>\s*<label for="signup-website">', form)
     assert "Buttondown, the service that sends the digest, keeps your address until you unsubscribe." in form
     assert 'href="/digest/#signup"' in (site_dir / "digest" / "2026-09-28" / "index.html").read_text()
-    for outcome, title in (("thanks", "Check your email"), ("problem", "That didn't go through")):
+    for outcome, title in (("thanks", "Check your email"), ("problem", "That didn't go through"),
+                           ("confirm", "Confirm your weekly digest"), ("unsubscribe", "Stop the weekly digest")):
         page = (site_dir / "digest" / outcome / "index.html").read_text()
         assert f"<h1>{title}</h1>" in page
-        # Pages a form leads to aren't for search engines.
+        # Pages a form or an email leads to aren't for search engines.
         assert '<meta name="robots" content="noindex">' in page
-    assert "/digest/thanks/" not in (site_dir / "sitemap.xml").read_text()
+        # The emails' pages post their link's token with a button, so a mail scanner opening one does nothing.
+        has_button = 'id="digest-answer-form"' in page and "/static/js/digest.js?v=" in page
+        assert has_button == (outcome in ("confirm", "unsubscribe"))
+    sitemap = (site_dir / "sitemap.xml").read_text()
+    assert not any(f"/digest/{outcome}/" in sitemap for outcome in ("thanks", "problem", "confirm", "unsubscribe"))
+    assert (site_dir / "static" / "js" / "digest.js").is_file()
     assert "noindex" not in (site_dir / "digest" / "index.html").read_text()
 
 
