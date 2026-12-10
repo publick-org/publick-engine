@@ -215,9 +215,9 @@ CONFIG = {"meetings": {}, "site": {"timezone": "America/New_York"}}
 def test_the_meetings_row_names_the_listing_and_its_boards():
     rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND}}, None, LISTINGS)
     assert rows == [{**MEETINGS_ROW, "network_block": FOUND,
-                     "behind": "Legistar (webapi.legistar.com) has refused automated readers since December 6, 2026, "
-                               "so what it posts for the City Council, Planning Board, Fiscal Policy Advisory "
-                               "Committee and Finance Committee isn't updated here",
+                     "behind": "Legistar (webapi.legistar.com, hosted by Granicus) has blocked automated readers, including Publick, since "
+                               "December 6, 2026, so what it posts for the City Council, Planning Board, Fiscal "
+                               "Policy Advisory Committee and Finance Committee may be missing here",
                      "boards": ["City Council", "Finance Committee", "Fiscal Policy Advisory Committee", "Planning Board"]}]
     # The meetings section's pages say it, the calendar's row though it is.
     assert absences.section_behind(rows, "meetings") == rows
@@ -260,19 +260,19 @@ def test_a_row_refused_two_ways_keeps_both_kinds_boards():
 def test_many_boards_are_counted():
     many = {"Fetch meetings": {"Legistar": {"kind": "network_block", "boards": [f"Committee {n}" for n in range(11)]}}}
     rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND}}, None, many)
-    assert "for the Committee 0, Committee 1, Committee 2, Committee 3 and 7 more boards isn't" in rows[0]["behind"]
+    assert "for the Committee 0, Committee 1, Committee 2, Committee 3 and 7 more boards may be missing" in rows[0]["behind"]
 
 
 def test_without_a_meetings_row_one_is_added_for_the_listing():
     rows = browser_checks.annotate([], CONFIG, {"Fetch meetings": {"network_block": FOUND}}, None, LISTINGS)
     assert rows[0]["label"] == "Meetings and documents from Legistar" and rows[0]["file"] == "meetings/"
-    assert rows[0]["stale"] and rows[0]["behind"].startswith("Legistar (webapi.legistar.com) has refused")
+    assert rows[0]["stale"] and rows[0]["behind"].startswith("Legistar (webapi.legistar.com, hosted by Granicus) has blocked automated readers, including Publick")
 
 
 def test_a_block_without_a_listing_says_the_website_refuses_readers():
     rows = browser_checks.annotate([], CONFIG, {"Fetch minutes": {"network_block": FOUND}})
-    assert rows[0]["behind"] == ("the website (webapi.legistar.com) has refused automated readers since "
-                                 "December 6, 2026, so what it posts isn't updated here")
+    assert rows[0]["behind"] == ("the website (webapi.legistar.com, hosted by Granicus) has blocked automated readers, including Publick, since "
+                                 "December 6, 2026, so what it posts may be missing here")
 
 
 def test_a_single_refusal_says_nothing_yet():
@@ -356,7 +356,7 @@ def test_two_steps_saying_the_same_thing_say_it_once():
     rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": FOUND},
                                                             "Fetch minutes": {"network_block": FOUND}},
                                    {"Fetch minutes": "meetings/status.json"})
-    assert rows[0]["behind"].count("has refused automated readers") == 1
+    assert rows[0]["behind"].count("has blocked automated readers, including Publick") == 1
 
 
 def test_each_listing_is_named_with_its_own_host():
@@ -366,8 +366,8 @@ def test_each_listing_is_named_with_its_own_host():
                                                 "boards": ["City Council"]},
                                    "city calendar": {"kind": "network_block", "hosts": ["a.example"], "boards": []}}}
     rows = browser_checks.annotate([MEETINGS_ROW], CONFIG, {"Fetch meetings": {"network_block": found}}, None, listings)
-    assert "Legistar (webapi.legistar.com) has refused" in rows[0]["behind"]
-    assert "city calendar (a.example) has refused" in rows[0]["behind"]
+    assert "Legistar (webapi.legistar.com, hosted by Granicus) has blocked automated readers, including Publick" in rows[0]["behind"]
+    assert "city calendar (a.example) has blocked automated readers, including Publick" in rows[0]["behind"]
     # Only the calendar whose own host refused two runs is left out of the pages' note.
     status = {"refused_calendars": listings["Fetch meetings"]}
     assert browser_checks.refused_calendars(status, {"Fetch meetings": {"network_block": found}}) == {"Legistar"}

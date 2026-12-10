@@ -374,6 +374,9 @@ def load_config(town: str) -> dict:
     states.check(config)
     # A meeting source's table that can't work fails here, not partway through a run.
     meeting_sources.check(config)
+    # And a record of a request for access that can't say what it means (pipeline/browser_checks.py).
+    from pipeline import browser_checks
+    browser_checks.check(config)
     # And a recordings source's.
     recordings.check(config)
     # And a 311 source's.

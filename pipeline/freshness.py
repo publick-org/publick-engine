@@ -99,7 +99,7 @@ def check(config: dict, data_dir: Path, now: datetime | None = None, records=Non
     # A source whose site answers with a browser check, or refuses automated readers outright (a network block), is
     # behind, and its row says why: for the city's meetings, which of its listings, and the boards they list.
     return browser_checks.annotate(rows, config, checks, {r.step: r.file for r in figures},
-                                   browser_checks.refused_listings(data_dir))
+                                   browser_checks.refused_listings(data_dir), data_dir)
 
 
 def officials_row(review: dict) -> dict:

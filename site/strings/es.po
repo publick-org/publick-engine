@@ -6951,6 +6951,11 @@ msgstr "Seguridad pública"
 msgid "Public works"
 msgstr "Obras públicas"
 
+#. added to why a source is behind, once Publick has asked the site for access.
+#: pipeline/browser_checks.py
+msgid "Publick has asked for access"
+msgstr "Publick ha pedido acceso"
+
 #: site/templates/macros.html
 msgid "Put off or sent to committee"
 msgstr "Pospuesto o enviado a un comité"
@@ -11189,71 +11194,16 @@ msgstr "la votación en el minuto %(time)s de la parte %(part)s de la grabación
 msgid "the vote at %(time)s in the recording"
 msgstr "la votación en el minuto %(time)s de la grabación"
 
-#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#. a source named in why it's behind, when it's known only by its address.
 #: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the website ({host}) has not let automated readers in since {date}, so what it posts isn't "
-"updated here"
-msgstr ""
-"el sitio web ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que "
-"publica no se actualiza aquí"
+msgid "the website"
+msgstr "el sitio web"
 
-#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#. a school board's source named in why it's behind, such as "the school district's website".
 #: pipeline/browser_checks.py
 #, python-brace-format
-msgid ""
-"the website ({host}) has refused automated readers since {date}, so what it posts isn't updated "
-"here"
-msgstr ""
-"el sitio web ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
-"no se actualiza aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has not let automated readers in since {date}, so new school board "
-"documents aren't shown here"
-msgstr ""
-"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}, así que los "
-"documentos nuevos de la junta escolar no aparecen aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
-#. the documents come from instead, such as "school district's meeting portal".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has not let automated readers in since {date}; school board documents come "
-"from the {listing} instead"
-msgstr ""
-"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}; los documentos de la "
-"junta escolar vienen del {listing}"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has refused automated readers since {date}, so new school board documents "
-"aren't shown here"
-msgstr ""
-"el {source} ({host}) rechaza a los lectores automáticos desde el {date}, así que los documentos "
-"nuevos de la junta escolar no aparecen aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
-#. the documents come from instead, such as "school district's meeting portal".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has refused automated readers since {date}; school board documents come "
-"from the {listing} instead"
-msgstr ""
-"el {source} ({host}) rechaza a los lectores automáticos desde el {date}; los documentos de la "
-"junta escolar vienen del {listing}"
+msgid "the {source}"
+msgstr "el {source}"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"
@@ -11345,6 +11295,12 @@ msgstr "{first} y {last}"
 msgid "{first} or {last}"
 msgstr "{first} o {last}"
 
+#. a website and the company that hosts it, such as "webapi.legistar.com, hosted by Granicus".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "{host}, hosted by {operator}"
+msgstr "{host}, alojado por {operator}"
+
 #. a recording's length, such as "3 h 19 min".
 #: pipeline/build_site.py
 #, python-brace-format
@@ -11361,50 +11317,6 @@ msgstr "{i} de {n}"
 #, python-brace-format
 msgid "{label} {n}"
 msgstr "{label} {n}"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host}
-#. a website, such as "www.example.org", {date} a date, and {boards} the boards it lists, such as "City
-#. Council and Planning Board".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has not let automated readers in since {date}, so what it posts for the "
-"{boards} isn't updated here"
-msgstr ""
-"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
-"para {boards} no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host} a
-#. website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has not let automated readers in since {date}, so what it posts isn't updated "
-"here"
-msgstr ""
-"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
-"no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host}
-#. a website, such as "webapi.legistar.com", {date} a date, and {boards} the boards it lists, such as
-#. "City Council and Planning Board".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has refused automated readers since {date}, so what it posts for the {boards} "
-"isn't updated here"
-msgstr ""
-"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
-"para {boards} no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host} a
-#. website, such as "webapi.legistar.com", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid "{listing} ({host}) has refused automated readers since {date}, so what it posts isn't updated here"
-msgstr ""
-"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica no "
-"se actualiza aquí"
 
 #: pipeline/build_site.py
 #, python-brace-format
@@ -11571,6 +11483,76 @@ msgstr "{weekday}, {day} {month}"
 #, python-brace-format
 msgid "{weekday}, {month} {day}, {year}"
 msgstr "{weekday}, {day} de {month} de {year}"
+
+#. why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
+#. its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
+#. the boards it lists, such as "City Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" for the {boards} may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica para {boards}"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
+#. {listing} where the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}; school board "
+"documents come from the {listing} instead"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date};"
+" los documentos de la junta escolar vienen del {listing}"
+
+#. why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
+#. its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
+#. the boards it lists, such as "City Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted for the {boards} since then may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado para {boards} desde entonces"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted since then may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado desde entonces"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
+#. {listing} where the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}; "
+"school board documents come from the {listing} instead"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}; los documentos de la junta escolar vienen del {listing}"
 
 #: pipeline/states/ct/schools.py pipeline/states/ma/schools.py pipeline/states/ri/schools.py
 #: pipeline/states/vt/schools.py
