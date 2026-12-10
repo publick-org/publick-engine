@@ -35,7 +35,8 @@
 // as one to try again later (failed). SES usually takes a suppressed address's email and reports it as a bounce
 // afterwards: those are handled from SES's bounce and complaint events (forms-events.mjs), not here. So that they
 // can be, each email carries SES tags saying what it was: kind (digest-confirm, alerts-confirm, alert, digest), and
-// the list (the digest's) or the town (the alerts').
+// the list (the digest's) or the town (the alerts'). The digest's sender must send each issue with the same
+// configuration set and the tags kind "digest" and list.
 //
 // The logs never hold an email address or a token: an error is logged by its name and status, and the few
 // messages that could quote either have them taken out (quiet()).

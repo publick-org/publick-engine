@@ -41,7 +41,7 @@ let forms = null;
 let events = null;
 export async function handler(event) {
   if (event?.source === "aws.ses" && !event.requestContext) {
-    // Its settings missing: thrown, so EventBridge tries again.
+    // Its settings missing: thrown, so Lambda tries again, and then keeps the event on its on-failure queue.
     events ||= makeEvents({ store: makeStore({ db: await documentClient(), tables: tableNames(process.env) }) });
     return events(event);
   }

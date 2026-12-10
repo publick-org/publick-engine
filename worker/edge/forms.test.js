@@ -941,6 +941,7 @@ test("an SES event that isn't the forms' is logged and left, and a failure is tr
   const events = makeEvents({ store, log: (m) => logged.push(m) });
   assert.deepEqual(await events(sesEvent("Complaint", ["x@example.org"], {})), { done: 0 });
   assert.deepEqual(await events(sesEvent("Complaint", ["x@example.org"], { kind: "digest", list: "../other" })), { done: 0 });
+  assert.deepEqual(await events(sesEvent("Complaint", ["x@example.org"], { kind: "digest", list: "lowell-ma-pt-br" })), { done: 1 });
   assert.equal(readEvent({ source: "aws.ses", detail: { eventType: "Delivery", mail: {} } }), null);
   assert.ok(logged.some((m) => m.includes("without the forms' tags")), logged.join("\n"));
   const failing = makeEvents({ store: { forget: async () => { throw Object.assign(new Error("down"), { name: "ProvisionedThroughputExceededException" }); } },

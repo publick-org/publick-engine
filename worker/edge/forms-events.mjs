@@ -2,7 +2,8 @@
 // address that bounced for good (a Permanent bounce) or complained is never emailed again by what sent it. The
 // email's SES tags (sesInput() in forms.mjs) say what that was:
 //
-//   kind alert or alerts-confirm   the reader's alerts stop, and everything about them is deleted (store.forget).
+//   kind alert or alerts-confirm   the reader's alerts stop, in every town, and everything about them is deleted
+//                                  (store.forget), as SES's suppression list stops every email to them anyway.
 //   kind digest or digest-confirm  the address is marked suppressed on its list (the tag list), so the digest's
 //                                  sender skips it and its signup sends it nothing.
 //
@@ -10,11 +11,13 @@
 // email without those tags is logged and left. SES's own suppression list, which the configuration set adds these
 // addresses to, keeps any other sender from reaching them.
 //
-// The logs never hold an address: they count. A failure throws, after a "FAILED" line, so EventBridge's delivery
-// to the function is tried again (an event's changes can be made twice).
+// The logs never hold an address: they count. A failure throws, after a "FAILED" line: Lambda tries the event
+// twice more, and then sends it to the function's on-failure destination, a queue kept for that (an event's changes
+// can be made twice).
 
 const KINDS = { alert: "alerts", "alerts-confirm": "alerts", digest: "digest", "digest-confirm": "digest" };
-const LIST = /^[a-z0-9-]+-[a-z]{2}$/;
+// A list's name ("<town>-<lang>", tagName() in worker/digest.js), as a key: lowercase letters, digits and hyphens.
+const LIST = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
 
 // What an event asks: {type, kind, list, emails}, or null for one that changes nothing.
 export function readEvent(event) {
