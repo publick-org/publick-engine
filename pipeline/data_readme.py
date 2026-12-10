@@ -303,14 +303,23 @@ def capitalized(s: str) -> str:
     return s[:i] + s[i:i + 1].upper() + s[i + 1:]
 
 
+def intro(config: dict) -> str:
+    """Where the records are kept: in git, or (a town whose [town_data] mode is "store") in the town data bucket."""
+    if (config.get("town_data") or {}).get("mode") == "store":
+        return ("Collected by the site's daily run, and kept in the network's town data bucket rather than in git: "
+                "only this file\nand `static/` are in the repository. Records are never deleted; changes over time "
+                "are kept in each record.")
+    return ("Collected by the site's daily run. Records are never deleted; changes over time are kept in each record "
+            "and in\ngit history.")
+
+
 def text(config: dict, data_dir: Path) -> str:
     def cell(s: str) -> str:
         return s.replace("|", "\\|")
     table = "\n".join(f"| {cell(p)} | {cell(c)} | {cell(capitalized(s))} |" for p, c, s in rows(config, data_dir))
     return f"""# Data
 
-Collected by the site's daily run. Records are never deleted; changes over time are kept in each record and in
-git history.
+{intro(config)}
 
 | Path | Contents | Source and license |
 |---|---|---|

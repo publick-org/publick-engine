@@ -95,3 +95,15 @@ def test_capitalized():
     assert data_readme.capitalized("[the City of Bristol (2022)](https://example.org)") == \
         "[The City of Bristol (2022)](https://example.org)"
     assert data_readme.capitalized("the Internet Archive") == "The Internet Archive"
+
+
+def test_a_store_town_says_its_records_are_in_the_bucket(tmp_path):
+    config = load_config("gloucester")
+    data = data_folder(tmp_path, "meetings/meetings.json")
+    assert "git history" in data_readme.text(config, data)
+    config["town_data"] = {"mode": "store"}
+    written = data_readme.text(config, data)
+    assert "town data bucket rather than in git" in written
+    assert "git history" not in written
+    config["town_data"] = {"mode": "both"}
+    assert "git history" in data_readme.text(config, data)
