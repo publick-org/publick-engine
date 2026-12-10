@@ -1,0 +1,860 @@
+// Run with: node --test worker/edge/forms.test.js
+//
+// The forms' Lambda (forms.mjs) with its store (forms-store.mjs) over an in-memory DynamoDB made from the tables
+// forms-store.mjs describes: their keys, their indexes' keys and projections, and the expressions the store
+// writes, which it checks as DynamoDB does (an attribute named but not used is an error, an index can't be read
+// consistently, and nothing scans). SES and the sites bucket are fakes too. The alerts' cases are
+// worker/alerts.test.js's, asked of the Lambda.
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+
+import { CONFIRMS_PER_DAY, MAX_FOLLOWS, UNCONFIRMED_DAYS } from "../alerts.js";
+import { MAX_FORM_BYTES } from "../digest.js";
+import { digestToken, makeForms, readerToken, recipientRefused, sesInput, sha256 } from "./forms.mjs";
+import { TABLES, epoch, makeStore, tableNames } from "./forms-store.mjs";
+
+// ---- DynamoDB, in memory ------------------------------------------------------
+
+class FakeDynamo {
+  constructor(env) {
+    this.tables = new Map();
+    for (const table of Object.values(TABLES)) this.tables.set(env[table.env], { ...table, items: new Map() });
+    this.calls = [];
+  }
+
+  table(name) {
+    const table = this.tables.get(name);
+    if (!table) throw new Error(`no table ${name}`);
+    return table;
+  }
+
+  // Every item of a table (by its own name in TABLES), for the tests to look at.
+  items(name) {
+    return [...this.table(env[TABLES[name].env]).items.values()].map((item) => ({ ...item }));
+  }
+
+  id(table, key) {
+    assert.deepEqual(Object.keys(key).sort(), [...table.key].sort(), "a key names the table's key attributes alone");
+    return JSON.stringify(table.key.map((k) => key[k]));
+  }
+
+  // DynamoDB refuses an expression's attribute names or values that none of its expressions use.
+  checkUsed(input, ...expressions) {
+    const text = expressions.filter(Boolean).join(" ");
+    for (const name of Object.keys(input.ExpressionAttributeNames || {})) assert.ok(text.includes(name), `${name} unused`);
+    for (const value of Object.keys(input.ExpressionAttributeValues || {})) {
+      assert.ok(new RegExp(`${value}\\b`).test(text), `${value} unused`);
+    }
+  }
+
+  attribute(input, token) {
+    return token.startsWith("#") ? input.ExpressionAttributeNames[token] : token;
+  }
+
+  value(input, token) {
+    assert.ok(Object.hasOwn(input.ExpressionAttributeValues || {}, token), `no value ${token}`);
+    return input.ExpressionAttributeValues[token];
+  }
+
+  // A condition with ORs of ANDs of comparisons and attribute_(not_)exists().
+  holds(input, expression, item) {
+    if (!expression) return true;
+    return expression.split(/\s+OR\s+/).some((all) => all.split(/\s+AND\s+/).every((atom) => {
+      let m = /^attribute_(not_)?exists\((\S+)\)$/.exec(atom.trim());
+      if (m) {
+        const has = Boolean(item) && Object.hasOwn(item, this.attribute(input, m[2]));
+        return m[1] ? !has : has;
+      }
+      m = /^(\S+)\s*(=|<>|<=|>=|<|>)\s*(:\w+)$/.exec(atom.trim());
+      if (!m) throw new Error(`the fake doesn't read ${atom}`);
+      const a = item?.[this.attribute(input, m[1])], b = this.value(input, m[3]);
+      if (a === undefined) return false;
+      return { "=": a === b, "<>": a !== b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b }[m[2]];
+    }));
+  }
+
+  async get(input) {
+    this.calls.push(["get", input]);
+    const table = this.table(input.TableName);
+    const item = table.items.get(this.id(table, input.Key));
+    return { Item: item ? structuredClone(item) : undefined };
+  }
+
+  async put(input) {
+    this.calls.push(["put", input]);
+    this.checkUsed(input, input.ConditionExpression);
+    const table = this.table(input.TableName);
+    const key = Object.fromEntries(table.key.map((k) => [k, input.Item[k]]));
+    const id = this.id(table, key);
+    if (!this.holds(input, input.ConditionExpression, table.items.get(id))) throw conditionFailed();
+    table.items.set(id, structuredClone(input.Item));
+    return {};
+  }
+
+  async delete(input) {
+    this.calls.push(["delete", input]);
+    this.checkUsed(input, input.ConditionExpression);
+    const table = this.table(input.TableName);
+    const id = this.id(table, input.Key);
+    if (!this.holds(input, input.ConditionExpression, table.items.get(id))) throw conditionFailed();
+    table.items.delete(id);
+    return {};
+  }
+
+  async update(input) {
+    this.calls.push(["update", input]);
+    this.checkUsed(input, input.UpdateExpression, input.ConditionExpression);
+    const table = this.table(input.TableName);
+    const id = this.id(table, input.Key);
+    const old = table.items.get(id);
+    if (!this.holds(input, input.ConditionExpression, old)) throw conditionFailed();
+    const item = structuredClone(old || input.Key);
+    const parts = input.UpdateExpression.split(/\b(SET|REMOVE|ADD)\b/).map((p) => p.trim()).filter(Boolean);
+    for (let i = 0; i < parts.length; i += 2) {
+      for (const clause of parts[i + 1].split(/,(?![^(]*\))/).map((c) => c.trim())) {
+        if (parts[i] === "REMOVE") {
+          delete item[this.attribute(input, clause)];
+        } else if (parts[i] === "ADD") {
+          const [name, value] = clause.split(/\s+/);
+          item[this.attribute(input, name)] = (item[this.attribute(input, name)] || 0) + this.value(input, value);
+        } else {
+          const [, name, rhs] = /^(\S+)\s*=\s*(.+)$/.exec(clause);
+          const ifNot = /^if_not_exists\((\S+),\s*(:\w+)\)$/.exec(rhs);
+          if (ifNot) item[this.attribute(input, name)] = item[this.attribute(input, ifNot[1])] ?? this.value(input, ifNot[2]);
+          else item[this.attribute(input, name)] = this.value(input, rhs);
+        }
+      }
+    }
+    table.items.set(id, item);
+    return {};
+  }
+
+  async query(input) {
+    this.calls.push(["query", input]);
+    this.checkUsed(input, input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression);
+    const table = this.table(input.TableName);
+    const index = input.IndexName ? table.indexes?.[input.IndexName] : null;
+    if (input.IndexName) {
+      assert.ok(index, `no index ${input.IndexName}`);
+      // DynamoDB refuses a consistent read of a global secondary index.
+      assert.ok(!input.ConsistentRead, "a consistent read of an index");
+    }
+    const m = /^(\S+) = (:\w+)$/.exec(input.KeyConditionExpression);
+    assert.ok(m, `the fake doesn't read ${input.KeyConditionExpression}`);
+    const partition = (index || table).key[0];
+    assert.equal(this.attribute(input, m[1]), partition, "a query by the partition key");
+    const wanted = this.value(input, m[2]);
+    let items = [...table.items.values()].filter((item) => item[partition] === wanted);
+    if (!index && table.key[1]) items.sort((a, b) => (a[table.key[1]] < b[table.key[1]] ? -1 : 1));
+    if (input.ExclusiveStartKey) {
+      const after = items.findIndex((item) => this.id(table, pick(item, table.key)) === this.id(table, pick(input.ExclusiveStartKey, table.key)));
+      items = items.slice(after + 1);
+    }
+    let last;
+    if (input.Limit && items.length > input.Limit) {
+      items = items.slice(0, input.Limit);
+      last = pick(items.at(-1), [...table.key, ...(index ? index.key : [])]);
+    }
+    items = items.filter((item) => this.holds(input, input.FilterExpression, item));
+    if (index && index.project !== "ALL") items = items.map((item) => pick(item, [...table.key, ...index.key, ...index.project]));
+    if (input.ProjectionExpression) {
+      items = items.map((item) => pick(item, input.ProjectionExpression.split(/,\s*/).map((a) => this.attribute(input, a))));
+    }
+    return { Items: structuredClone(items), ...(last ? { LastEvaluatedKey: last } : {}) };
+  }
+}
+
+function pick(item, attributes) {
+  return Object.fromEntries(attributes.filter((a) => Object.hasOwn(item, a)).map((a) => [a, item[a]]));
+}
+
+function conditionFailed() {
+  const error = new Error("The conditional request failed");
+  error.name = "ConditionalCheckFailedException";
+  return error;
+}
+
+// ---- The site, SES, and the Lambda ----------------------------------------------
+
+const HOST = "salem-ma.publick.org";
+const ORIGIN = `https://${HOST}`;
+const SECRET = "origin-secret";
+const HOOK = "hook-secret";
+
+const MENTIONS = (mentions) => JSON.stringify({ format: 1, site: "Salem Publick", days: 30, mentions });
+
+function mention(posted, addresses, extra = {}) {
+  return {
+    addresses, names: addresses.map((a) => a.replace(/ ST$/, " Street").replace(/^(\d+) (\w)(\w*)/, (_, n, a1, rest) => `${n} ${a1}${rest.toLowerCase()}`)),
+    streets: [], board: "Planning Board", kind: "agenda", date: posted.slice(0, 10), url: "/meetings/2026-11-05-planning-board/",
+    posted, address: addresses[0], line: `A site plan at ${addresses[0]}`, ...extra,
+  };
+}
+
+function manifest(extra = {}) {
+  return {
+    format: 1, domain: HOST, build: "b1",
+    files: {
+      "index.html": { blob: "home" },
+      "alerts/thanks/index.html": { blob: "thanks" },
+      "digest/thanks/index.html": { blob: "digest-thanks" },
+      "digest/feed.xml": { blob: "feed" },
+      "streets/feeds/main-st.xml": { blob: "feed-main" },
+      "streets/feeds/high-st.xml": { blob: "feed-high" },
+      "streets/mentions.json": { blob: "mentions" },
+      ...extra,
+    },
+  };
+}
+
+let env, db, store, handler, objects, mentionsJson, sent, refuse, now, logged;
+
+function lambda() {
+  return makeForms({
+    env, store, now: () => now, log: (message) => logged.push(message),
+    getObject: async (key) => (key === "blobs/mentions" ? mentionsJson : objects[key] ?? null),
+    sendEmail: async (input) => {
+      sent.push(input);
+      const error = refuse(input);
+      if (error) throw error;
+      return { MessageId: `m${sent.length}` };
+    },
+  });
+}
+
+beforeEach(() => {
+  env = {
+    ORIGIN_SECRET: SECRET, SITES_DOMAIN: "publick.org",
+    ALERTS_FROM: "alerts@alerts.example.org", ALERTS_HOOK_SECRET: HOOK, ALERTS_TOKEN_SECRET: "token-secret",
+    ALERTS_MAILING_ADDRESS: "PO Box 1, Salem, MA",
+    DIGEST_FROM: "digest@digest.example.org", DIGEST_TOKEN_SECRET: "digest-secret",
+    FOLLOWS_TABLE: "follows", READERS_TABLE: "readers", SENDS_TABLE: "sends", DELIVERIES_TABLE: "deliveries",
+    SUBSCRIBERS_TABLE: "subscribers",
+  };
+  db = new FakeDynamo(env);
+  store = makeStore({ db, tables: tableNames(env) });
+  objects = {
+    [`sites/${HOST}/current.json`]: JSON.stringify(manifest()),
+    "blobs/feed": '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n<title>Salem Publick: Weekly digest</title>',
+  };
+  mentionsJson = MENTIONS([]);
+  sent = [];
+  refuse = () => null;
+  now = new Date("2026-11-05T12:00:00Z");
+  logged = [];
+  handler = lambda();
+});
+
+function event(path, { method = "POST", body = "", headers = {}, query = "", base64 = false } = {}) {
+  const all = {
+    "content-type": "application/x-www-form-urlencoded", origin: ORIGIN, "x-publick-host": HOST,
+    "x-publick-origin-secret": SECRET, ...headers,
+  };
+  for (const name of Object.keys(all)) if (all[name] === undefined) delete all[name];
+  return {
+    version: "2.0", rawPath: path, rawQueryString: query, headers: all, isBase64Encoded: base64,
+    body: base64 ? Buffer.from(body).toString("base64") : body,
+    requestContext: { http: { method, path, sourceIp: "203.0.113.9" } },
+  };
+}
+
+const post = (path, fields, headers = {}) => handler(event(path, { body: new URLSearchParams(fields).toString(), headers }));
+const location = (answer) => answer.headers.Location;
+const body = (answer) => JSON.parse(answer.body);
+const to = (message) => message.Destination.ToAddresses[0];
+const text = (message) => message.Content.Simple.Body.Text.Data;
+const subject = (message) => message.Content.Simple.Subject.Data;
+const header = (message, name) => message.Content.Simple.Headers?.find((h) => h.Name === name)?.Value;
+const linkToken = (message, path) => new URL(text(message).match(new RegExp(`https:\\S+${path}\\S+`))[0]).searchParams.get("t");
+
+function sesError(name, status = 400, message = "refused") {
+  const error = new Error(message);
+  error.name = name;
+  error.$metadata = { httpStatusCode: status };
+  return error;
+}
+
+// ---- Alerts (worker/alerts.test.js's cases) ------------------------------------
+
+const followForm = (fields = {}) => post("/alerts/follow", { email: "Reader@Example.org", number: "62", street: "MAIN ST", lang: "en", ...fields });
+
+async function followAndConfirm(email, number = "62", street = "MAIN ST") {
+  await followForm({ email, number, street });
+  const answer = await post("/alerts/confirm", { t: linkToken(sent.at(-1), "confirm") });
+  assert.equal(answer.statusCode, 200);
+}
+
+const follows = () => db.items("follows");
+
+test("a follow is kept unconfirmed and the address is asked to confirm", async () => {
+  const answer = await followForm();
+  assert.equal(answer.statusCode, 303);
+  assert.equal(location(answer), `${ORIGIN}/alerts/thanks/`);
+  const [row] = follows();
+  assert.deepEqual([row.email, row.town, row.kind, row.key, row.confirmed_at], ["reader@example.org", "salem-ma", "address", "62 MAIN ST", undefined]);
+  assert.equal(row.follow, "salem-ma#address#62 MAIN ST");
+  // Deleted by DynamoDB's TTL if it isn't confirmed.
+  assert.equal(row.expires_at, epoch(now) + UNCONFIRMED_DAYS * 86_400);
+  assert.equal(sent.length, 1);
+  assert.equal(to(sent[0]), "reader@example.org");
+  assert.equal(subject(sent[0]), "Confirm: follow 62 Main St");
+  // From the site's name, from mentions.json.
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <alerts@alerts.example.org>');
+  // No configuration set unless one is named, and no postal address.
+  assert.equal(sent[0].ConfigurationSetName, undefined);
+  assert.doesNotMatch(text(sent[0]), /PO Box/);
+  // The link's token is stored only as its hash.
+  const token = linkToken(sent[0], "confirm");
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/alerts/confirm/\\?t=`));
+  assert.equal(row.token, sha256(token));
+  assert.ok(!JSON.stringify(follows()).includes(token));
+});
+
+test("a follow that can't be taken gets the same answers and sends nothing", async () => {
+  const problem = async (answer) => location(await answer);
+  // Another site's page, a street the documents don't name, a bad number, a bad address.
+  assert.equal(await problem(post("/alerts/follow", { email: "a@b.org", number: "1", street: "MAIN ST" }, { origin: "https://evil.example" })), `${ORIGIN}/alerts/problem/`);
+  assert.equal(await problem(followForm({ street: "ELM ST" })), `${ORIGIN}/alerts/problem/`);
+  assert.equal(await problem(followForm({ number: "12; DROP" })), `${ORIGIN}/alerts/problem/`);
+  assert.equal(await problem(followForm({ email: "not an address" })), `${ORIGIN}/alerts/problem/`);
+  // The hidden field bots fill in: answered as done, and nothing kept or sent.
+  assert.equal(await problem(followForm({ website: "spam" })), `${ORIGIN}/alerts/thanks/`);
+  assert.equal(sent.length, 0);
+  assert.equal(follows().length, 0);
+});
+
+test("an address follows at most MAX_FOLLOWS, and a confirmed follow isn't asked again", async () => {
+  // A day apart, so the day's limit on confirmation emails doesn't stop them.
+  for (let n = 1; n <= MAX_FOLLOWS; n++) {
+    now = new Date(Date.UTC(2026, 9, n, 12));
+    await followAndConfirm("reader@example.org", String(n));
+  }
+  now = new Date(Date.UTC(2026, 9, MAX_FOLLOWS + 1, 12));
+  const over = await followForm({ number: "999" });
+  assert.equal(location(over), `${ORIGIN}/alerts/problem/`);
+  assert.equal(follows().length, MAX_FOLLOWS);
+  db = new FakeDynamo(env);
+  store = makeStore({ db, tables: tableNames(env) });
+  handler = lambda();
+  sent = [];
+  await followAndConfirm("reader@example.org");
+  await followForm();
+  assert.equal(sent.length, 1);
+});
+
+test("an address gets at most CONFIRMS_PER_DAY confirmation emails a day", async () => {
+  now = new Date("2026-11-07T10:00:00Z");
+  for (let n = 0; n < CONFIRMS_PER_DAY + 3; n++) {
+    const answer = await followForm({ number: String(n + 1) });
+    assert.equal(location(answer), `${ORIGIN}/alerts/thanks/`);
+  }
+  assert.equal(sent.length, CONFIRMS_PER_DAY);
+  now = new Date("2026-11-08T11:00:00Z");
+  await followForm({ number: "99" });
+  assert.equal(sent.length, CONFIRMS_PER_DAY + 1);
+  // The same follow asked for again and again counts each time.
+  now = new Date("2026-11-09T11:00:00Z");
+  for (let n = 0; n < CONFIRMS_PER_DAY + 3; n++) await followForm({ number: "7" });
+  assert.equal(sent.length, 2 * CONFIRMS_PER_DAY + 1);
+});
+
+test("confirming takes the button's post, and an unknown token confirms nothing", async () => {
+  await followAndConfirm("reader@example.org");
+  const [row] = follows();
+  assert.ok(row.confirmed_at);
+  // Confirmed, it's kept: no longer deleted by the TTL.
+  assert.equal(row.expires_at, undefined);
+  const unknown = await post("/alerts/confirm", { t: "nope" });
+  assert.equal(unknown.statusCode, 404);
+  // Not from the site's own page.
+  assert.equal((await post("/alerts/confirm", { t: "nope" }, { origin: "https://evil.example" })).statusCode, 400);
+});
+
+const hook = (secret = HOOK) => handler(event("/alerts/send", { headers: { authorization: `Bearer ${secret}`, origin: undefined, "content-type": undefined } }));
+const sendAt = async (when, secret) => {
+  now = new Date(when);
+  return hook(secret);
+};
+
+test("a send emails each reader once, with what they follow, and not again that day", async () => {
+  await followAndConfirm("one@example.org", "62");
+  await followAndConfirm("one@example.org", "7", "HIGH ST");
+  await followAndConfirm("two@example.org", "62");
+  await followForm({ email: "unconfirmed@example.org" });
+  sent = [];
+  assert.equal((await sendAt("2026-11-06T10:00:00Z", "wrong")).statusCode, 403);
+  // The first send starts from now: mentions already there aren't news.
+  mentionsJson = MENTIONS([mention("2026-11-05T09:00:00-05:00", ["62 MAIN ST"])]);
+  let answer = body(await sendAt("2026-11-06T10:00:00Z"));
+  assert.deepEqual([answer.sent, sent.length], [0, 0]);
+  mentionsJson = MENTIONS([
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST", "64 MAIN ST"]),
+    mention("2026-11-07T04:00:00-05:00", ["7 HIGH ST"], { kind: "minutes", board: "Zoning Board" }),
+    mention("2026-11-05T09:00:00-05:00", ["62 MAIN ST"]),
+  ]);
+  answer = body(await sendAt("2026-11-07T10:00:00Z"));
+  assert.deepEqual([answer.sent, answer.mentions], [2, 2]);
+  const byReader = Object.fromEntries(sent.map((m) => [to(m), m]));
+  assert.deepEqual(Object.keys(byReader).sort(), ["one@example.org", "two@example.org"]);
+  const one = byReader["one@example.org"];
+  assert.equal(subject(one), "2 of your alerts came up");
+  assert.match(text(one), /62 Main Street\nPlanning Board, agenda for November 7, 2026\n“A site plan at 62 MAIN ST”\nhttps:\/\/salem-ma\.publick\.org\/meetings\/2026-11-05-planning-board\/\?ref=alert-email/);
+  assert.match(text(one), /7 High Street\nZoning Board, minutes of November 7, 2026/);
+  // No postal address in the footer.
+  assert.doesNotMatch(text(one), /PO Box/);
+  assert.doesNotMatch(one.Content.Simple.Body.Html.Data, /PO Box/);
+  assert.match(text(one), /Not about this address\? https:\/\/salem-ma\.publick\.org\/alerts\/wrong\/\?ref=alert-email/);
+  assert.equal(subject(byReader["two@example.org"]), "62 Main Street: Planning Board");
+  assert.match(header(one, "List-Unsubscribe"), /^<https:\/\/salem-ma\.publick\.org\/alerts\/unsubscribe\?m=/);
+  assert.equal(header(one, "List-Unsubscribe-Post"), "List-Unsubscribe=One-Click");
+  assert.ok(text(one).includes("/alerts/manage/?m="));
+  // A second publish the same day waits for the next.
+  sent = [];
+  mentionsJson = MENTIONS([mention("2026-11-07T13:00:00-05:00", ["62 MAIN ST"])]);
+  answer = body(await sendAt("2026-11-07T18:00:00Z"));
+  assert.equal(answer.skipped, "sent today");
+  answer = body(await sendAt("2026-11-08T10:00:00Z"));
+  assert.equal(answer.sent, 2);
+  // Each delivery is kept for 30 days, by DynamoDB's TTL.
+  const delivery = db.items("deliveries").find((d) => d.delivery === "alert#salem-ma#2026-11-08");
+  assert.equal(delivery.expires_at, epoch(now) + 30 * 86_400);
+  // A town's readers are read by the index, never by going through the table.
+  assert.ok(db.calls.some(([op, input]) => op === "query" && input.IndexName === "by_follow"));
+});
+
+test("an email SES doesn't take is tried on the next publish, and one it took isn't sent twice", async () => {
+  await followAndConfirm("one@example.org");
+  await followAndConfirm("two@example.org");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  refuse = (input) => (to(input) === "two@example.org" ? sesError("TooManyRequestsException", 429) : null);
+  const first = await sendAt("2026-11-07T10:00:00Z");
+  assert.equal(first.statusCode, 502);
+  sent = [];
+  refuse = () => null;
+  const again = body(await sendAt("2026-11-07T11:00:00Z"));
+  assert.deepEqual(sent.map(to), ["two@example.org"]);
+  assert.equal(again.sent, 1);
+});
+
+test("a reader SES won't send to is removed, not tried again", async () => {
+  await followAndConfirm("gone@example.org");
+  await followAndConfirm("here@example.org");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  refuse = (input) => (to(input) === "gone@example.org" ? sesError("MessageRejected") : null);
+  const answer = body(await sendAt("2026-11-07T10:00:00Z"));
+  assert.deepEqual([answer.ok, answer.sent, answer.removed], [true, 1, 1]);
+  assert.deepEqual([...new Set(follows().map((f) => f.email))], ["here@example.org"]);
+  assert.deepEqual(db.items("readers").map((r) => r.email), ["here@example.org"]);
+  assert.deepEqual([...new Set(db.items("deliveries").map((d) => d.email))], ["here@example.org"]);
+  // A follow for an address SES won't send to isn't kept.
+  now = new Date("2026-11-08T10:00:00Z");
+  refuse = () => sesError("MessageRejected");
+  const again = await followForm({ email: "gone@example.org" });
+  assert.equal(location(again), `${ORIGIN}/alerts/problem/`);
+  assert.equal(follows().filter((f) => f.email === "gone@example.org").length, 0);
+});
+
+test("a reader's links are the same in every email, list their follows, and remove them", async () => {
+  await followAndConfirm("one@example.org", "62");
+  await followAndConfirm("one@example.org", "7", "HIGH ST");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  await sendAt("2026-11-07T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-08T04:00:00-05:00", ["7 HIGH ST"])]);
+  await sendAt("2026-11-08T10:00:00Z");
+  const links = sent.filter((m) => header(m, "List-Unsubscribe")).map((m) => header(m, "List-Unsubscribe"));
+  assert.equal(links.length, 2);
+  assert.equal(links[0], links[1]);
+  // The same token as the Worker made, so the links in its emails keep working.
+  const first = readerToken("token-secret", "one@example.org");
+  assert.equal(links[0], `<${ORIGIN}/alerts/unsubscribe?m=${first}>`);
+  let page = body(await post("/alerts/manage", { m: first }));
+  assert.deepEqual(page.follows, [{ town: "salem-ma", key: "62 MAIN ST", name: "62 Main St" }, { town: "salem-ma", key: "7 HIGH ST", name: "7 High St" }]);
+  page = body(await post("/alerts/manage", { m: first, remove: "salem-ma|7 HIGH ST" }));
+  assert.deepEqual(page.follows, [{ town: "salem-ma", key: "62 MAIN ST", name: "62 Main St" }]);
+  assert.equal((await post("/alerts/manage", { m: "wrong" })).statusCode, 404);
+  // One-click unsubscribe: a mail app's post, with no Origin, removes everything about the reader.
+  const oneClick = await handler(event("/alerts/unsubscribe", { query: `m=${first}`, body: "List-Unsubscribe=One-Click", headers: { origin: undefined } }));
+  assert.equal(oneClick.statusCode, 200);
+  assert.deepEqual(follows(), []);
+  assert.deepEqual(db.items("readers"), []);
+  assert.deepEqual(db.items("deliveries"), []);
+});
+
+test("removing a reader's last follow drops their token", async () => {
+  await followAndConfirm("one@example.org", "62");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  await sendAt("2026-11-07T10:00:00Z");
+  const token = readerToken("token-secret", "one@example.org");
+  const page = body(await post("/alerts/manage", { m: token, remove: "salem-ma|62 MAIN ST" }));
+  assert.deepEqual(page.follows, []);
+  assert.deepEqual(db.items("readers"), []);
+});
+
+test("an unconfirmed follow expires after UNCONFIRMED_DAYS, whenever DynamoDB deletes it", async () => {
+  now = new Date("2026-11-01T10:00:00Z");
+  await followForm();
+  const token = linkToken(sent[0], "confirm");
+  const [row] = follows();
+  assert.equal(row.expires_at, epoch(now) + UNCONFIRMED_DAYS * 86_400);
+  // Past its days, but not yet deleted: it confirms nothing, and doesn't count.
+  now = new Date(Date.parse("2026-11-01T10:00:00Z") + (UNCONFIRMED_DAYS + 1) * 86_400_000);
+  assert.equal((await post("/alerts/confirm", { t: token })).statusCode, 404);
+  assert.equal(follows()[0].confirmed_at, undefined);
+  // Asked for again, it's a new request with a new token.
+  await followForm();
+  assert.equal(sent.length, 2);
+  assert.equal(follows()[0].token, sha256(linkToken(sent[1], "confirm")));
+});
+
+test("each email is from its site, at the town's own address when the setting is a domain", async () => {
+  env.ALERTS_FROM = "@alerts.example.org";
+  await followForm();
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <salem@alerts.example.org>');
+  env.DIGEST_FROM = "@digest.example.org";
+  await post("/digest/subscribe", { email: "reader@example.org" });
+  assert.equal(sent[1].FromEmailAddress, '"Salem Publick" <salem@digest.example.org>');
+});
+
+test("a follow without a house number is the whole street's, exactly that street", async () => {
+  await followForm({ email: "street@example.org", number: "" });
+  const [row] = follows();
+  assert.deepEqual([row.kind, row.key], ["street", "MAIN ST"]);
+  assert.equal(subject(sent[0]), "Confirm: follow Main St");
+  const confirmed = body(await post("/alerts/confirm", { t: linkToken(sent[0], "confirm") }));
+  assert.equal(confirmed.name, "Main St");
+  // Following both the street and an address on it: each line once.
+  await followAndConfirm("both@example.org", "62");
+  await followForm({ email: "both@example.org", number: "" });
+  await post("/alerts/confirm", { t: linkToken(sent.at(-1), "confirm") });
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"]),
+    mention("2026-11-07T04:00:00-05:00", ["5 NORTH MAIN ST"], { board: "Zoning Board" }),
+    { ...mention("2026-11-07T04:00:00-05:00", []), addresses: [], names: [], streets: ["MAIN ST"], board: "City Council",
+      line: "Paving Main Street", address: "Main Street" },
+  ]);
+  sent = [];
+  await sendAt("2026-11-07T10:00:00Z");
+  const byReader = Object.fromEntries(sent.map((m) => [to(m), m]));
+  const street = text(byReader["street@example.org"]);
+  assert.match(street, /62 Main Street\nPlanning Board/);
+  assert.match(street, /Main St\nCity Council/);
+  // North Main Street isn't Main Street.
+  assert.doesNotMatch(street, /North Main|Zoning Board/);
+  const twice = text(byReader["both@example.org"]).match(/A site plan at 62 MAIN ST/g);
+  assert.equal(twice.length, 1);
+  // The reader's page names each kind.
+  const page = body(await post("/alerts/manage", { m: readerToken("token-secret", "both@example.org") }));
+  assert.deepEqual(page.follows.map((f) => f.name), ["62 Main St", "Main St"]);
+});
+
+test("a site without alerts doesn't take their posts", async () => {
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: { "index.html": { blob: "home" } } });
+  const answer = await followForm();
+  assert.equal(answer.statusCode, 405);
+  assert.equal((await post("/digest/subscribe", { email: "reader@example.org" })).statusCode, 405);
+  assert.equal(follows().length, 0);
+  // Nor does a hostname with no site.
+  delete objects[`sites/${HOST}/current.json`];
+  handler = lambda();
+  assert.equal((await followForm()).statusCode, 405);
+});
+
+test("mentions.json is read from where the build's files are", async () => {
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ ...manifest(), blobs: `sites/${HOST}/blobs/` });
+  objects[`sites/${HOST}/blobs/mentions`] = MENTIONS([]).replace("Salem Publick", "Salem's Own");
+  await followForm();
+  assert.equal(sent[0].FromEmailAddress, `"Salem's Own" <alerts@alerts.example.org>`);
+});
+
+// ---- Who may ask -------------------------------------------------------------------
+
+test("only CloudFront, with the origin secret, is answered", async () => {
+  for (const secret of [undefined, "", "wrong", `${SECRET}x`]) {
+    const answer = await handler(event("/alerts/follow", { body: "email=a%40b.org&street=MAIN+ST", headers: { "x-publick-origin-secret": secret } }));
+    assert.equal(answer.statusCode, 403, String(secret));
+  }
+  // With no secret set, nothing is.
+  delete env.ORIGIN_SECRET;
+  assert.equal((await followForm()).statusCode, 403);
+  assert.equal(sent.length, 0);
+  assert.equal(follows().length, 0);
+});
+
+test("only a site's own hostname, one name under SITES_DOMAIN, is answered", async () => {
+  for (const host of [undefined, "", "publick.org", "evil.example", "salem-ma.publick.org.evil.example", "a.salem-ma.publick.org",
+    "-x.publick.org", "salem_ma.publick.org", "salem-ma.publick.org:443"]) {
+    const answer = await post("/alerts/follow", { email: "reader@example.org", street: "MAIN ST" }, { "x-publick-host": host });
+    assert.equal(answer.statusCode, 403, String(host));
+  }
+  delete env.SITES_DOMAIN;
+  assert.equal((await followForm()).statusCode, 403);
+  env.SITES_DOMAIN = "publick.org";
+  // In any case, as the viewer function gives it in lower case.
+  assert.equal(location(await post("/alerts/follow", { email: "reader@example.org", street: "MAIN ST" }, { "x-publick-host": "Salem-MA.publick.org" })),
+    `${ORIGIN}/alerts/thanks/`);
+  assert.equal(sent.length, 1);
+});
+
+test("only a POST to a form's path is taken", async () => {
+  const get = await handler(event("/alerts/follow", { method: "GET" }));
+  assert.equal(get.statusCode, 405);
+  assert.equal(get.headers.Allow, "POST");
+  assert.equal((await handler(event("/digest/"))).statusCode, 404);
+  assert.equal((await handler(event("/constructor"))).statusCode, 404);
+});
+
+test("a body CloudFront gives in base64 is read as any other", async () => {
+  const answer = await handler(event("/alerts/follow", { body: "email=reader%40example.org&number=62&street=MAIN+ST", base64: true }));
+  assert.equal(location(answer), `${ORIGIN}/alerts/thanks/`);
+  assert.equal(follows()[0].key, "62 MAIN ST");
+});
+
+test("a bucket or store that fails is a plain 503, and the logs keep no address or token", async () => {
+  const failing = makeForms({
+    env, store, now: () => now, log: (message) => logged.push(message), sendEmail: async () => ({}),
+    getObject: async () => { throw new Error("S3 is down for reader@example.org"); },
+  });
+  const answer = await failing(event("/alerts/follow", { body: "email=reader%40example.org&street=MAIN+ST" }));
+  assert.equal(answer.statusCode, 503);
+  assert.equal(answer.headers["Retry-After"], "60");
+  assert.ok(logged.length);
+  assert.ok(!logged.some((m) => m.includes("reader@example.org")), logged.join("\n"));
+});
+
+// ---- The digest ------------------------------------------------------------------
+
+const signUp = (fields = { email: "Reader@Example.org" }, headers = {}) => post("/digest/subscribe", fields, headers);
+const subscribers = () => db.items("subscribers");
+
+test("a new address is kept unconfirmed on its town's list, and asked to confirm", async () => {
+  const answer = await signUp();
+  assert.equal(answer.statusCode, 303);
+  assert.equal(location(answer), `${ORIGIN}/digest/thanks/`);
+  const [row] = subscribers();
+  assert.deepEqual([row.list, row.email, row.state, row.confirmed_at], ["salem-ma-en", "reader@example.org", "unconfirmed", undefined]);
+  assert.equal(row.expires_at, epoch(now) + UNCONFIRMED_DAYS * 86_400);
+  assert.equal(sent.length, 1);
+  assert.equal(to(sent[0]), "reader@example.org");
+  // From the site's name, from the digest's feed, at DIGEST_FROM.
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <digest@digest.example.org>');
+  assert.equal(subject(sent[0]), "Confirm: the weekly digest of Salem Publick");
+  // A link to the confirmation page, whose button posts the token; stored only as its hash.
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/digest/confirm/\\?t=[A-Za-z0-9_-]+\\n`));
+  const token = linkToken(sent[0], "digest/confirm");
+  assert.equal(row.token, sha256(token));
+  assert.ok(!JSON.stringify(subscribers()).includes(token));
+  // No one-click unsubscribe on a confirmation.
+  assert.equal(header(sent[0], "List-Unsubscribe"), undefined);
+});
+
+test("an address already confirmed, or suppressed, is sent nothing, and answered the same way", async () => {
+  await signUp();
+  await post("/digest/confirm", { t: linkToken(sent[0], "digest/confirm") });
+  const answer = await signUp();
+  assert.equal(location(answer), `${ORIGIN}/digest/thanks/`);
+  assert.equal(sent.length, 1);
+  assert.equal(subscribers()[0].state, "confirmed");
+  await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: "gone@example.org", state: "suppressed" } });
+  assert.equal(location(await signUp({ email: "gone@example.org" })), `${ORIGIN}/digest/thanks/`);
+  assert.equal(sent.length, 1);
+  assert.equal(subscribers().find((s) => s.email === "gone@example.org").state, "suppressed");
+});
+
+test("an address that unsubscribed, or never confirmed, is asked to confirm again", async () => {
+  await signUp();
+  const first = linkToken(sent[0], "digest/confirm");
+  // Never confirmed: a new token, and the old one confirms nothing.
+  await signUp();
+  assert.equal(sent.length, 2);
+  const second = linkToken(sent[1], "digest/confirm");
+  assert.notEqual(first, second);
+  assert.equal((await post("/digest/confirm", { t: first })).statusCode, 404);
+  assert.equal(body(await post("/digest/confirm", { t: second })).ok, true);
+  // Unsubscribed, then signed up again.
+  const unsubscribe = digestToken("digest-secret", "salem-ma-en", "reader@example.org");
+  await handler(event("/digest/unsubscribe", { query: `m=${unsubscribe}&l=salem-ma-en`, body: "List-Unsubscribe=One-Click", headers: { origin: undefined } }));
+  assert.equal(subscribers()[0].state, "unsubscribed");
+  now = new Date("2026-11-06T12:00:00Z");
+  await signUp();
+  assert.equal(sent.length, 3);
+  const [row] = subscribers();
+  assert.equal(row.state, "unconfirmed");
+  assert.equal(row.token, sha256(linkToken(sent[2], "digest/confirm")));
+  assert.ok(row.expires_at > epoch(now));
+});
+
+test("a signup that can't be taken: the 'didn't work' page, the hidden field, and another site's page", async () => {
+  // The hidden field bots fill in: answered as if done, and nothing sent.
+  assert.equal(location(await signUp({ email: "bot@example.org", website: "https://spam.example" })), `${ORIGIN}/digest/thanks/`);
+  for (const email of ["", "not an address", `${"a".repeat(250)}@example.org`]) {
+    assert.equal(location(await signUp({ email })), `${ORIGIN}/digest/problem/`, email);
+  }
+  // Too long, said or sent, or not URL-encoded.
+  assert.equal(location(await signUp({ email: "reader@example.org" }, { "content-length": String(MAX_FORM_BYTES + 1) })), `${ORIGIN}/digest/problem/`);
+  assert.equal(location(await signUp({ email: "reader@example.org", x: "a".repeat(MAX_FORM_BYTES) })), `${ORIGIN}/digest/problem/`);
+  assert.equal(location(await signUp({ email: "reader@example.org" }, { "content-type": "multipart/form-data; boundary=x" })), `${ORIGIN}/digest/problem/`);
+  // Only the town's own pages post here.
+  for (const origin of ["https://evil.example", "https://u.publick.org", "null", undefined]) {
+    assert.equal((await signUp({ email: "reader@example.org" }, { origin })).statusCode, 403, String(origin));
+  }
+  // Without its settings.
+  delete env.DIGEST_FROM;
+  assert.equal(location(await signUp()), `${ORIGIN}/digest/problem/`);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(subscribers(), []);
+});
+
+test("an address SES won't send to isn't kept, and one it can't take now is tried again on the next signup", async () => {
+  refuse = () => sesError("MessageRejected");
+  assert.equal(location(await signUp()), `${ORIGIN}/digest/problem/`);
+  assert.deepEqual(subscribers(), []);
+  refuse = () => sesError("TooManyRequestsException", 429);
+  assert.equal(location(await signUp()), `${ORIGIN}/digest/problem/`);
+  refuse = () => null;
+  assert.equal(location(await signUp()), `${ORIGIN}/digest/thanks/`);
+  assert.equal(sent.length, 3);
+  assert.ok(!logged.some((m) => m.includes("example.org")), logged.join("\n"));
+  assert.ok(logged.some((m) => m.includes("TooManyRequestsException (HTTP 429)")), logged.join("\n"));
+});
+
+test("an address gets at most CONFIRMS_PER_DAY confirmation emails a day, the digest's and the alerts' together", async () => {
+  for (let n = 0; n < CONFIRMS_PER_DAY + 2; n++) assert.equal(location(await signUp()), `${ORIGIN}/digest/thanks/`);
+  assert.equal(sent.length, CONFIRMS_PER_DAY);
+  assert.equal(location(await followForm()), `${ORIGIN}/alerts/thanks/`);
+  assert.equal(sent.length, CONFIRMS_PER_DAY);
+  // Another address isn't held back.
+  await signUp({ email: "other@example.org" });
+  assert.equal(sent.length, CONFIRMS_PER_DAY + 1);
+  now = new Date("2026-11-06T09:00:00Z");
+  await signUp();
+  assert.equal(sent.length, CONFIRMS_PER_DAY + 2);
+});
+
+test("a signup from another language's page goes on to that language's answer, on the English list", async () => {
+  objects[`sites/${HOST}/current.json`] = JSON.stringify(manifest({ "es/digest/thanks/index.html": { blob: "gracias" } }));
+  assert.equal(location(await signUp({ email: "reader@example.org", lang: "es" })), `${ORIGIN}/es/digest/thanks/`);
+  assert.equal(subscribers()[0].list, "salem-ma-en");
+  assert.match(text(sent[0]), new RegExp(`${ORIGIN}/es/digest/confirm/\\?t=`));
+  assert.equal(location(await signUp({ email: "not an address", lang: "es" })), `${ORIGIN}/es/digest/problem/`);
+  for (const lang of ["en", "fr", "../x", ""]) {
+    assert.equal(location(await signUp({ email: "reader@example.org", lang })), `${ORIGIN}/digest/thanks/`, lang);
+  }
+});
+
+test("confirming a subscription takes the button's post, and answers its list", async () => {
+  await signUp();
+  const token = linkToken(sent[0], "digest/confirm");
+  assert.equal((await post("/digest/confirm", { t: token }, { origin: "https://evil.example" })).statusCode, 400);
+  assert.equal((await post("/digest/confirm", {})).statusCode, 400);
+  assert.equal((await post("/digest/confirm", { t: "nope" })).statusCode, 404);
+  const answer = await post("/digest/confirm", { t: token });
+  assert.equal(answer.statusCode, 200);
+  assert.deepEqual(body(answer), { ok: true, list: "salem-ma-en" });
+  const [row] = subscribers();
+  assert.equal(row.state, "confirmed");
+  assert.equal(row.confirmed_at, now.toISOString());
+  assert.equal(row.expires_at, undefined);
+  assert.equal(row.unsubscribe, sha256(digestToken("digest-secret", "salem-ma-en", "reader@example.org")));
+  // Again: still confirmed, from when it first was.
+  now = new Date("2026-11-05T13:00:00Z");
+  assert.deepEqual(body(await post("/digest/confirm", { t: token })), { ok: true, list: "salem-ma-en" });
+  assert.equal(subscribers()[0].confirmed_at, "2026-11-05T12:00:00.000Z");
+});
+
+test("a subscription not confirmed in UNCONFIRMED_DAYS can't be", async () => {
+  await signUp();
+  now = new Date(now.getTime() + (UNCONFIRMED_DAYS + 1) * 86_400_000);
+  assert.equal((await post("/digest/confirm", { t: linkToken(sent[0], "digest/confirm") })).statusCode, 404);
+  assert.equal(subscribers()[0].state, "unconfirmed");
+});
+
+test("a digest's one-click unsubscribe, with no Origin, ends that subscription alone and never says if it was there", async () => {
+  for (const email of ["reader@example.org", "other@example.org"]) {
+    await signUp({ email });
+    await post("/digest/confirm", { t: linkToken(sent.at(-1), "digest/confirm") });
+  }
+  const token = digestToken("digest-secret", "salem-ma-en", "reader@example.org");
+  const oneClick = (query) => handler(event("/digest/unsubscribe", { query, body: "List-Unsubscribe=One-Click", headers: { origin: undefined } }));
+  // A wrong token, or another list's: the same answer, and nothing changed.
+  for (const query of ["m=wrong&l=salem-ma-en", `m=${token}&l=gloucester-ma-en`]) {
+    const answer = await oneClick(query);
+    assert.deepEqual([answer.statusCode, answer.body], [200, "Unsubscribed."]);
+  }
+  assert.deepEqual(subscribers().map((s) => s.state), ["confirmed", "confirmed"]);
+  const answer = await oneClick(`m=${token}&l=salem-ma-en`);
+  assert.deepEqual([answer.statusCode, answer.body], [200, "Unsubscribed."]);
+  const byEmail = Object.fromEntries(subscribers().map((s) => [s.email, s]));
+  assert.equal(byEmail["reader@example.org"].state, "unsubscribed");
+  assert.equal(byEmail["reader@example.org"].token, undefined);
+  assert.equal(byEmail["reader@example.org"].unsubscribe, undefined);
+  assert.equal(byEmail["other@example.org"].state, "confirmed");
+  // Again, and from the unsubscribe page's form: the same answer.
+  assert.equal((await post("/digest/unsubscribe", { m: token, l: "salem-ma-en" })).statusCode, 200);
+  assert.equal((await oneClick("")).statusCode, 404);
+  // Taken even where the site has no signup now.
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: {} });
+  handler = lambda();
+  const other = digestToken("digest-secret", "salem-ma-en", "other@example.org");
+  assert.equal((await oneClick(`m=${other}&l=salem-ma-en`)).statusCode, 200);
+  assert.equal(subscribers().find((s) => s.email === "other@example.org").state, "unsubscribed");
+});
+
+test("the digest's sender reads a list's confirmed addresses by pages", async () => {
+  for (let n = 0; n < 7; n++) {
+    await db.put({ TableName: "subscribers", Item: { list: "salem-ma-en", email: `r${n}@example.org`, state: n === 3 ? "unsubscribed" : "confirmed" } });
+  }
+  await db.put({ TableName: "subscribers", Item: { list: "gloucester-ma-en", email: "g@example.org", state: "confirmed" } });
+  const emails = [];
+  let cursor = null;
+  do {
+    const page = await store.confirmedSubscribers("salem-ma-en", { limit: 3, cursor });
+    emails.push(...page.emails);
+    cursor = page.cursor;
+  } while (cursor);
+  assert.deepEqual(emails, ["r0@example.org", "r1@example.org", "r2@example.org", "r4@example.org", "r5@example.org", "r6@example.org"]);
+});
+
+test("a digest token is the list's and the address's alone", () => {
+  const token = digestToken("s", "salem-ma-en", "reader@example.org");
+  assert.equal(token, digestToken("s", "salem-ma-en", "reader@example.org"));
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(token, digestToken("s", "gloucester-ma-en", "reader@example.org"));
+  assert.notEqual(token, digestToken("s", "salem-ma-en", "other@example.org"));
+  assert.notEqual(token, digestToken("t", "salem-ma-en", "reader@example.org"));
+});
+
+// ---- SES -------------------------------------------------------------------------
+
+test("SES's input: the headers for one-click unsubscribe, the configuration set, and a From outside ASCII", () => {
+  const email = { from: '"Española Publick" <espanola@alerts.example.org>', to: "r@example.org", subject: "S", text: "T", html: "<p>H</p>",
+                  unsubscribe: "https://espanola-nm.publick.org/alerts/unsubscribe?m=x" };
+  const input = sesInput(email, "forms");
+  assert.equal(input.FromEmailAddress, `=?UTF-8?B?${Buffer.from("Española Publick").toString("base64")}?= <espanola@alerts.example.org>`);
+  assert.deepEqual(input.Destination, { ToAddresses: ["r@example.org"] });
+  assert.equal(input.ConfigurationSetName, "forms");
+  assert.deepEqual(input.Content.Simple.Headers, [
+    { Name: "List-Unsubscribe", Value: "<https://espanola-nm.publick.org/alerts/unsubscribe?m=x>" },
+    { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+  ]);
+  assert.equal(sesInput({ ...email, from: '"Salem Publick" <a@b.org>' }).FromEmailAddress, '"Salem Publick" <a@b.org>');
+  // A recipient SES refuses, as against a try that may go later.
+  assert.ok(recipientRefused(sesError("MessageRejected")));
+  assert.ok(recipientRefused(sesError("BadRequestException", 400, "The address is on the account-level suppression list")));
+  for (const name of ["TooManyRequestsException", "LimitExceededException", "SendingPausedException", "InternalFailure"]) {
+    assert.ok(!recipientRefused(sesError(name)), name);
+  }
+});
+
+test("a manifest is read again within a minute of a publish", async () => {
+  await followForm();
+  objects[`sites/${HOST}/current.json`] = JSON.stringify({ format: 1, domain: HOST, files: {} });
+  now = new Date(now.getTime() + 60_000);
+  assert.equal((await followForm({ email: "next@example.org" })).statusCode, 405);
+});
+
