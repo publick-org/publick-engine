@@ -911,6 +911,11 @@ def test_moved_pages_of_two_meetings_on_one_day_have_titles_of_their_own(lang):
         by_order = [title({**base, "start_time": None, "day_part": _part}) for _part in ("1 of 2", "2 of 2")]
         alone = title({**base, "same_day": False, "start_time": "09:30"})
         listings = [title({**base, "start_time": "14:00"}, part=n) for n in (1, 2)]
+        # A board's moved pages, where it had two other addresses.
+        board = {"name": "Council on Aging"}
+        boards = ["".join(template.blocks["title"](template.new_context({"board": board, "part": n}))).strip()
+                  for n in (1, 2)]
+    assert len(set(boards)) == 2 and all(b.startswith("Council on Aging") for b in boards)
     assert len(set(by_time)) == 2 and len(set(by_order)) == 2 and len(set(listings)) == 2
     assert ("2:00 PM" in by_time[1]) if lang == "en" else ("2:00" in by_time[1])
     assert "(2 of 2)" in by_order[1]

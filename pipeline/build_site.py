@@ -2783,8 +2783,8 @@ def board_pages(pages: LanguagePages) -> None:
     """Each board's page, and a page at each other address it had, sending readers there."""
     for b in pages.meetings["boards"]:
         pages.render("board.html", b["url"], lastmod=max(pages.changed[id(m)] for m in b["meetings"]), board=b)
-        for also in b["also_urls"]:
-            pages.render("moved.html", also, canonical=b["url"], board=b)
+        for n, also in enumerate(b["also_urls"], 1):
+            pages.render("moved.html", also, canonical=b["url"], board=b, part=n if len(b["also_urls"]) > 1 else None)
 
 
 def digest_pages(pages: LanguagePages) -> list[dict]:
