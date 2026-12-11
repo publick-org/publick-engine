@@ -490,6 +490,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "data_from": min((m.get("date") for m in store.values() if m.get("date")), default=None),
             "listed_from": (listing or {}).get("listed_from"),
             "listed": sum(1 for w in listed if w["key"] not in by_url),
+            "listing_complete": (listing or {}).get("complete") if listing else None,
             "errors": errors}
 
 
@@ -527,8 +528,10 @@ def main() -> int:
         if archive_listing.due(listing, since, now, config):
             # The town's listings read back to since (pipeline/archive_listing.py), within the job's hours: the
             # hosts the daily run holds back aren't asked, and a vendor held back tonight waits.
-            # At most a share of the hours (archive_listing.SHARE): the rest is tonight's downloads'.
-            timeout = max(deadline - clock(), 0.0) * archive_listing.SHARE if deadline is not None else None
+            # A first pass may take the night's hours; a later one at most a share (archive_listing.SHARE), the rest
+            # being tonight's downloads'. Without --hours, a pass has no limit (a run by hand).
+            share = 1.0 if listing is None else archive_listing.SHARE
+            timeout = max(deadline - clock(), 0.0) * share if deadline is not None else None
             held = browser_checks.hold(rhythms.load_checks(args.data), now, config["slug"])
             print(f"::group::Listing {config['slug']}'s documents from {since} (pipeline/archive_listing.py)",
                   flush=True)

@@ -447,20 +447,53 @@ def test_a_listing_page_is_asked_as_usual(monkeypatch):
         assert not http.DOCUMENT_ADDRESS.search(url)
 
 
-def test_a_readers_listing_errors_fail_its_step(tmp_path):
+def test_a_readers_kept_errors_are_warnings_and_a_failed_step_holds_back_the_minutes(tmp_path):
     town = make_town(tmp_path)
 
     def run_step(source, name, timeout, env, held):
         folder = f"{env['PUBLICK_TOWN_DIR']}/data/meetings"
         if source.name == "Fetch meetings":
+            # One past meeting's page gone: the daily run prints it and goes on.
             with open(f"{folder}/status.json", "w") as f:
-                json.dump({"errors": ["https://town.example/Calendar.aspx?month=3: HTTP 500"]}, f)
+                json.dump({"errors": ["https://town.example/Calendar.aspx?EID=9: HTTP 404"]}, f)
         return {"name": source.name, "ok": True, "error": None}
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
                                    "2025-01-01", NOW, run_step=run_step)
-    assert "HTTP 500" in found["steps"]["Fetch meetings"]["error"] and not found["complete"]
-    # The minutes, read against the meetings that step gives, wait for it.
-    assert found["steps"]["Fetch minutes"]["not_run"]
+    step = found["steps"]["Fetch meetings"]
+    assert step["ok"] and step["warnings"] == 1 and "HTTP 404" in step["first_warnings"][0] and found["complete"]
+    # A meetings step that fails holds back the minutes read against it.
+    failed = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY},
+                                    {}, "2025-01-01", NOW, run_step=fake_steps({}, {"Fetch meetings": "exited 1"}))
+    assert failed["steps"]["Fetch minutes"]["not_run"] and not failed["complete"]
+
+
+def test_a_step_with_too_little_time_isnt_started_or_charged(tmp_path):
+    town = make_town(tmp_path)
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": False, "timed_out": True, "timeouts": 2, "at": NOW.isoformat()}}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier, timeout=listing.MIN_STEP_SECONDS - 1,
+                                   run_step=lambda *a: pytest.fail("no step should start"))
+    assert found["steps"]["Fetch meetings"] == {"ok": False, "not_run": True, "at": NOW.isoformat(timespec="seconds"),
+                                                "timeouts": 2, "error": "not run: the pass's time was up"}
+
+
+def test_the_third_timeout_says_the_step_goes_weekly(tmp_path):
+    town = make_town(tmp_path)
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": False, "timed_out": True, "timeouts": 2, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 1800 seconds",
+                                                            "Fetch minutes": None}))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 3 and "weekly" in step["error"]
+    assert not listing.step_due(step, NOW + timedelta(days=1))
+
+
+def test_a_listing_of_the_wrong_shape_is_listed_again():
+    assert listing.due({"listed_from": "2025-01-01", "steps": ["Fetch meetings"]}, "2025-01-01", NOW, CITY)
 
 
 def test_a_reader_stopped_for_time_three_nights_waits_a_week():

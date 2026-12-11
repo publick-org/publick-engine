@@ -27,13 +27,14 @@ daily run holds back (pipeline/browser_checks.py) aren't asked. The archive's ni
 listing within their limits, newest meeting first with the town's own links, as they do those. Nothing here writes
 meetings.json or anything the build, the summaries or the sites read.
 
-The pass takes at most SHARE of the town's hours, so the night's downloads always have the rest. A step fails when
-its reader exits with an error, or exits 0 with errors kept in the status file it wrote (a listing page that didn't
-answer). The minutes step waits for the meetings step it reads against (NEEDS). A reader's blocks (the *_blocked of
-its status file: a portal it holds off asking) go into the scratch copy, and nothing else of its status, so it reads
-from the start. A Laserfiche reader whose documents are linked only (download = false) isn't run: the archive
-wouldn't download what it lists. While any vendor is held back, a reader named by its hosts (the city's listings)
-waits too, since it may read any host.
+A town's first pass may take all its hours that night; a later one at most SHARE, so the night's downloads have the
+rest. A step fails when its reader exits with an error or meets a refusal (pipeline/update.py run_step); the errors
+it keeps in its status file (one past meeting's page gone, one link that failed) are kept with the step as warnings.
+A step isn't started with less than MIN_STEP_SECONDS left. The minutes step waits for the meetings step it reads
+against (NEEDS). A reader's blocks (the *_blocked of its status file: a portal it holds off asking) go into the
+scratch copy, and nothing else of its status, so it reads from the start. A Laserfiche reader whose documents are
+linked only (download = false) isn't run: the archive wouldn't download what it lists. While any vendor is held
+back, a reader named by its hosts (the city's listings) waits too, since it may read any host.
 
 Its limits: a reader killed for time saves nothing, so a reader that needs more than the pass's share on its own
 isn't read back; after MAX_TIMEOUTS nights it's tried weekly, and its step's error says so. A document's address
@@ -87,6 +88,8 @@ NEEDS = {"Fetch minutes": "Fetch meetings"}
 SHARE = 0.5
 # A step stopped for time this many nights running is tried again after RELIST_DAYS, not nightly.
 MAX_TIMEOUTS = 3
+# A step isn't started with less time left than this: it would only be stopped, and charged a timeout.
+MIN_STEP_SECONDS = 600
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
 RELIST_DAYS = 7
 # The kinds of document: the manifest's kind, the meeting's saved documents, and its link (as the archive's).
@@ -195,8 +198,9 @@ def scratch_copy(config_dir: Path, data_dir: Path, into: Path) -> Path:
 
 
 def status_errors(folder: Path, before: dict[str, float]) -> list[str]:
-    """The errors a step's readers kept in the status files they wrote (any written since before, their times): a
-    reader that met an error reading a listing page saves it there and still exits 0."""
+    """The errors a step's readers kept in the status files they wrote (any written since before, their times): mostly
+    one item's (a past meeting's page gone, a link that failed), which the daily run prints and goes on from, so the
+    pass keeps them with the step as warnings, not as its failure."""
     found = []
     for path in sorted(folder.glob("*status.json")):
         if before.get(path.name) == path.stat().st_mtime:
@@ -275,6 +279,8 @@ def due(listing: dict | None, since: str, now: datetime, config: dict | None = N
     if not listing or str(listing.get("listed_from") or "9999") > since:
         return True
     steps = listing.get("steps") or {}
+    if not isinstance(steps, dict):
+        return True
     names = [s.name for s in sources(config)] if config is not None else list(steps)
     return any(step_due(steps.get(name), now) for name in names)
 
@@ -290,9 +296,10 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
     browser_checks.py) aren't asked. timeout is the whole pass's, in seconds, shared among the steps as they go."""
     today = now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
-    same = bool(earlier) and str(earlier.get("listed_from")) == since
-    steps = dict(earlier.get("steps") or {}) if same else {}
-    found = {w["key"]: w for w in (earlier.get("links") or [])} if same else {}
+    same = (bool(earlier) and str(earlier.get("listed_from")) == since and isinstance(earlier.get("steps"), dict)
+            and isinstance(earlier.get("links"), list))
+    steps = dict(earlier["steps"]) if same else {}
+    found = {w["key"]: w for w in earlier["links"] if isinstance(w, dict) and "key" in w} if same else {}
     started = datetime.now().timestamp()
     with tempfile.TemporaryDirectory() as folder:
         scratch = scratch_copy(config_dir, data_dir, Path(folder))
@@ -307,28 +314,32 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             vendor = step_vendor(source)
             if skip_vendors and (vendor in skip_vendors or vendor is None):
                 # A reader named by its hosts (the city's listings) may read any of them: it waits too.
-                steps[source.name] = {"ok": False, "not_run": True, "at": stamp,
-                                      "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
+                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **(
+                    {"timeouts": steps[source.name]["timeouts"]} if (steps.get(source.name) or {}).get("timeouts")
+                    else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
                 continue
             if (needed := NEEDS.get(source.name)) and not (steps.get(needed) or {}).get("ok"):
                 steps[source.name] = {"ok": False, "not_run": True, "at": stamp, "error": f"not run: {needed} failed"}
                 continue
+            earlier_step = steps.get(source.name) or {}
+            carried = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
             left = None if timeout is None else timeout - (datetime.now().timestamp() - started)
-            if left is not None and left <= 0:
-                steps[source.name] = {"ok": False, "not_run": True, "at": stamp,
+            if left is not None and left < MIN_STEP_SECONDS:
+                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **carried,
                                       "error": "not run: the pass's time was up"}
                 continue
             folder_now = meetings_dir(scratch / "data")
             before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
             result = run_step(source, town, left, env, held or None)
             error = result.get("error") if not result.get("ok") else None
-            if not error and (kept := status_errors(folder_now, before)):
-                error = f"listing errors: {'; '.join(kept[:3])}"
+            warnings = status_errors(folder_now, before)
             timed_out = "stopped after" in str(error or "")
-            earlier_step = steps.get(source.name) or {}
+            timeouts = earlier_step.get("timeouts", 0) + 1 if timed_out else 0
+            if timed_out and timeouts >= MAX_TIMEOUTS:
+                error = f"{error}; {timeouts} nights running, so tried weekly from now"
             steps[source.name] = {"ok": error is None, "at": stamp, **({"error": error} if error else {}),
-                                  **({"timed_out": True, "timeouts": earlier_step.get("timeouts", 0) + 1}
-                                     if timed_out else {})}
+                                  **({"timed_out": True, "timeouts": timeouts} if timed_out else {}),
+                                  **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}
             for item in links(load_store(scratch / "data"), store, since, today):
                 found.setdefault(item["key"], item)
     kept = still_wanted(list(found.values()), store, since, today)
