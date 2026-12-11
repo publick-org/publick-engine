@@ -102,7 +102,9 @@ class Archive:
             return [m for m in pool.map(one, years) if m]
 
     def documents(self, town: str | None, date_from: str | None = None, date_to: str | None = None):
-        """(the town, its export, the archive's address, and each document it lists within the dates)."""
+        """(the town, its export, the archive's address, each document it lists within the dates, and whether the
+        archive has run for those years and found nothing to keep: a manifest for them, and none with a document
+        or a failed link)."""
         place = self.meetings.town(town)
         export = self.meetings.export(place)
         base = self.base(place, export)
@@ -112,14 +114,16 @@ class Archive:
         if date_to:
             years = [y for y in years if y <= date_to[:4]]
         found = []
-        for manifest in self.manifests(base, years):
+        manifests = self.manifests(base, years)
+        nothing = bool(manifests) and not any(m.get("documents") or m.get("failed") for m in manifests)
+        for manifest in manifests:
             documents = manifest.get("documents") or {}
             if not isinstance(documents, dict):
                 raise QueryError("The archive's manifest is in a format this server doesn't read.")
             for key, entry in sorted(documents.items()):
                 if isinstance(entry, dict) and entry.get("sha256"):
                     found.append(entry)
-        return place, export, base, found
+        return place, export, base, found, nothing
 
     # What an answer says of a document.
 
@@ -162,7 +166,7 @@ class Archive:
         kind = (kind or "").strip().lower() or None
         if kind and kind not in KINDS:
             raise QueryError(f"kind is agenda or minutes, not {kind!r}.")
-        place, export, base, entries = self.documents(town, start, end)
+        place, export, base, entries, nothing = self.documents(town, start, end)
         pages, saved = self.site_files(export)
         words, board_words = _words(text), _words(board)
         candidates = []
@@ -219,7 +223,12 @@ class Archive:
                 d["snippet"] = snippets[id(e)]
             results.append(d)
         out.update(count=len(found), documents=results)
-        if not entries and (start or end):
+        if not entries and nothing and (start or end):
+            out["note"] = f"{place.slug}'s archive has run and holds no documents for those dates."
+        elif not entries and nothing:
+            out["note"] = (f"{place.slug}'s archive has run and holds no documents: the town's listings link none "
+                           "beyond those its site already holds, and the archive doesn't search their text.")
+        elif not entries and (start or end):
             out["note"] = f"{place.slug}'s archive has no documents for those dates yet."
         elif not entries:
             out["note"] = f"{place.slug}'s archive has no documents yet."
@@ -232,7 +241,7 @@ class Archive:
         sha = (document or "").strip().lower()
         if not SHA256.match(sha):
             raise QueryError("document is a document's sha256, as search_documents gives it.")
-        place, export, base, entries = self.documents(town)
+        place, export, base, entries, _ = self.documents(town)
         listed = [e for e in entries if e["sha256"] == sha]
         if not listed:
             raise QueryError(f"No document {sha} in {place.slug}'s archive: search_documents gives them.")

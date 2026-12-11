@@ -168,7 +168,34 @@ def test_a_second_run_downloads_nothing_already_archived(tmp_path, bucket):
     written = dict(bucket.objects)
     summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
     assert client.asked == [] and summary["wanted"] == 0 and summary["manifests_written"] == []
+    assert summary["kept"] == 1
     assert bucket.objects == written
+
+
+def test_a_town_with_nothing_to_archive_gets_one_empty_manifest(tmp_path, bucket):
+    held = {"id": "77", "file": "77.pdf", "sha256": archive.sha256(AGENDA)}
+    store = store_of(meeting("1", "2026-03-02", agendas=[held]))
+    summary, client = run(town(), {}, store, tmp_path)
+    assert client.asked == [] and summary["wanted"] == 0 and summary["done"]
+    assert summary["manifests_written"] == ["2026"] and summary["kept"] == 0
+    manifest = bucket.manifest("2026")
+    assert manifest["documents"] == {} and manifest["failed"] == {} and manifest["town"] == "gloucester"
+    # Written once: a later run with nothing to do writes nothing.
+    written = dict(bucket.objects)
+    assert run(town(), {}, store, tmp_path)[0]["manifests_written"] == [] and bucket.objects == written
+
+
+def test_the_empty_manifest_is_for_the_newest_past_meetings_year(tmp_path, bucket):
+    # Early January, before the new year's first meeting: the year a reader asks for is last year's.
+    store = store_of(meeting("1", "2026-12-15"), meeting("2", "2027-01-20"), meeting("3", "2025-11-03"))
+    summary, _ = run(town(), {}, store, tmp_path, now=datetime(2027, 1, 3, 9, 0, tzinfo=NOW.tzinfo))
+    assert summary["manifests_written"] == ["2026"]
+
+
+def test_links_left_unasked_mean_no_empty_manifest(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    summary, _ = run(town(), {}, store, tmp_path, max_documents=0)
+    assert summary["manifests_written"] == [] and not bucket.objects
 
 
 def test_a_file_the_town_holds_is_listed_not_uploaded(tmp_path, bucket):
