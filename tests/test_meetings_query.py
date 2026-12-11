@@ -226,7 +226,8 @@ def test_a_recording_known_only_by_its_address_is_still_given():
     assert cancelled["status"] == "cancelled"
     cancelled["recording_url"] = "https://www.youtube.com/watch?v=never"
     reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
-    got = {x["id"]: x for x in mq.Meetings(reader, today=date(2026, 12, 9)).search_meetings("gloucester-ma")["meetings"]}
+    got = {x["id"]: x for x in mq.Meetings(reader, today=date(2026, 12, 9)).search_meetings(
+        "gloucester-ma", date_to="2027-12-31")["meetings"]}
     assert got[old["id"]]["recording"] == {"record": "https://www.youtube.com/watch?v=old"}
     # A cancelled meeting shows no recording, as its page doesn't.
     assert got[cancelled["id"]]["recording"] is None
