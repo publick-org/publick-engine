@@ -179,6 +179,160 @@ def test_a_meeting_moved_to_another_board_leaves_the_boards_it_was_also_kept_for
     assert "also_boards" not in after["meetings"]["2026-10-06-planning-board"]
 
 
+# Beverly's school district, 2026-10-09: its Curriculum subcommittee's calendar event for 2026-12-02 was edited into
+# the Finance and Facilities subcommittee's, and a new event posted for the Curriculum subcommittee.
+SC_CURRICULUM = "School Committee Curriculum, Instruction and Student Life Subcommittee"
+SC_FINANCE = "School Committee Finance and Facilities Subcommittee"
+DEC_2 = "2026-12-02"
+SC_CURRICULUM_ADDRESS = "2026-12-02-school-committee-curriculum-instruction-and-student-life-subcommittee"
+SC_FINANCE_ADDRESS = "2026-12-02-school-committee-finance-and-facilities-subcommittee"
+
+
+def school_event(id, body, seen, **fields):
+    return record(id, body, date=DEC_2, time="18:00", source="ical", seen=seen, title=f"{body} Meeting", **fields)
+
+
+def answers(ledger: dict) -> dict:
+    """Each address the ledger gives, a page's or a moved page's, to the listings of the meeting it shows or leads to."""
+    out = {}
+    for mid, e in ledger["meetings"].items():
+        for address in [mid, *e.get("addresses", [])]:
+            out[address] = sorted(e["listings"])
+    return out
+
+
+def test_an_address_goes_back_to_the_board_it_names_when_its_listing_is_made_another_boards():
+    edited = school_event("ical-54210361", SC_CURRICULUM, "2026-10-04T05:07:25")
+    store, ledger = arrive([edited], town="Beverly")
+    assert grouping(ledger) == {SC_CURRICULUM_ADDRESS: ["ical-54210361"]}
+    # The district makes the event the Finance subcommittee's, and posts the Curriculum subcommittee's anew.
+    store["ical-54210361"].update(body=SC_FINANCE, title=f"{SC_FINANCE} Meeting")
+    store["ical-58741407"] = school_event("ical-58741407", SC_CURRICULUM, "2026-10-09T08:52:37")
+    after = identity.assign(store, ledger, "Beverly")
+    assert grouping(after) == {SC_CURRICULUM_ADDRESS: ["ical-58741407"], SC_FINANCE_ADDRESS: ["ical-54210361"]}
+    # The address the Curriculum meeting was given first, this run, with its start time, leads to its page.
+    assert after["meetings"][SC_CURRICULUM_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS + "-1800"]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+def test_an_address_already_kept_for_another_board_goes_back_on_the_next_run():
+    """Beverly's ledger as it is: the edited event's meeting kept at the Curriculum address, under the Finance board,
+    and the Curriculum subcommittee's new event at -2. The listing's history says its title named the Curriculum
+    subcommittee."""
+    finance = school_event("ical-54210361", SC_FINANCE, "2026-10-04T05:07:25", history=[
+        {"at": "2026-10-09T08:52:37", "field": "title", "old": f"{SC_CURRICULUM} Meeting", "new": f"{SC_FINANCE} Meeting"}])
+    curriculum = school_event("ical-58741407", SC_CURRICULUM, "2026-10-09T08:52:37")
+    ledger = {"meetings": {
+        SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE), "addresses": [], "listings": [finance["id"]]},
+        SC_CURRICULUM_ADDRESS + "-2": {"date": DEC_2, "board": identity.board_key(SC_CURRICULUM), "addresses": [],
+                                    "listings": [curriculum["id"]]}}}
+    store = store_of(finance, curriculum)
+    before = answers(ledger)
+    after = identity.assign(store, ledger, "Beverly")
+    assert grouping(after) == {SC_CURRICULUM_ADDRESS: [curriculum["id"]], SC_FINANCE_ADDRESS: [finance["id"]]}
+    assert after["meetings"][SC_CURRICULUM_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS + "-2"]
+    # Every old address still answers, now with the board it names.
+    assert set(before) <= set(answers(after))
+    assert answers(after)[SC_CURRICULUM_ADDRESS + "-2"] == [curriculum["id"]]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+@pytest.mark.parametrize("curriculum_days", [0, 2])
+def test_where_the_board_it_names_has_no_meeting_that_day_or_several_the_old_address_leads_to_the_moved_meeting(
+        curriculum_days):
+    finance = school_event("ical-54210361", SC_FINANCE, "2026-10-04T05:07:25", history=[
+        {"at": "2026-10-09T08:52:37", "field": "title", "old": f"{SC_CURRICULUM} Meeting", "new": f"{SC_FINANCE} Meeting"}])
+    # The Curriculum subcommittee still has listings (another day's), so it's another board, not one renamed.
+    others = [record("ical-1", SC_CURRICULUM, date="2026-12-09", time="18:00", source="ical")]
+    others += [school_event(f"ical-{n}", SC_CURRICULUM, "2026-10-09T08:52:37", start_time=t)
+               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"))]
+    ledger = {"meetings": {SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE),
+                                                "listings": [finance["id"]]}}}
+    store = store_of(finance, *others)
+    after = identity.assign(store, ledger, "Beverly")
+    assert after["meetings"][SC_FINANCE_ADDRESS]["listings"] == [finance["id"]]
+    assert after["meetings"][SC_FINANCE_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS]
+    assert answers(after)[SC_CURRICULUM_ADDRESS] == [finance["id"]]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+@pytest.mark.parametrize("board, old, new, body", [
+    ("School Committee", "School Committee-Reorganizational Meeting", "School Committee-Organizational Meeting",
+     "School Committee-Organizational"),
+    ("Economic Development Committee", "Economic Development Committee Meeting",
+     "DECEMBER Economic Development Committee Meeting", "DECEMBER Economic Development Committee"),
+    ("Rules & Ordinance Committee", "Rules & Ordinance Committee Meeting", "Rules & Ordinance Committee Meeting (Revised)",
+     "Rules & Ordinance Committee"),
+])
+def test_a_board_retitled_keeps_its_address(board, old, new, body):
+    """A listing retitled with words beyond its board's name (Bangor's, South Burlington's, Malden's) is the same
+    board's: its meeting keeps its address, even where its source's board name took the new words, and the board has
+    other meetings under its plain name."""
+    retitled = record("1", body, title=new, history=[{"at": "2026-10-02T07:00", "field": "title", "old": old, "new": new}])
+    plain = record("2", board, date="2026-10-20")
+    address = f"{DAY}-{identity.slugify(board)}"
+    ledger = {"meetings": {address: {"date": DAY, "board": identity.board_key(body), "listings": ["1"]}}}
+    after = identity.assign(store_of(retitled, plain), ledger)
+    assert after["meetings"][address]["listings"] == ["1"]
+
+
+def test_a_board_renamed_from_a_day_on_keeps_its_addresses():
+    """A board whose source names it anew from a day on has listings under its old name only before: its meetings from
+    that day keep their addresses."""
+    past = record("p", "Finance Committee", date="2026-09-01")
+    renamed = record("f", "Budget Committee", title="Budget Committee Meeting", history=[
+        {"at": "2026-10-02T07:00", "field": "title", "old": "Finance Committee Meeting", "new": "Budget Committee Meeting"}])
+    ledger = {"meetings": {f"{DAY}-finance-committee": {"date": DAY, "board": "budget committee", "listings": ["f"]},
+                           "2026-09-01-finance-committee": {"date": "2026-09-01", "board": "finance committee",
+                                                            "listings": ["p"]}}}
+    store = store_of(past, renamed)
+    assert grouping(identity.assign(store, ledger)) == {f"{DAY}-finance-committee": ["f"],
+                                                         "2026-09-01-finance-committee": ["p"]}
+
+
+def test_a_meeting_joined_to_by_a_moved_listing_keeps_its_own_address():
+    """A listing made another board's that joins that board's meeting (join_moved) leaves that meeting at its own
+    address; the address the listing had leads there."""
+    selectmen = record("s", "Board of Selectmen", source="agendacenter", seen="2026-10-01T07:00:00")
+    store, ledger = arrive([selectmen])
+    store["c"] = record("c", "Finance Committee", time="19:00", seen="2026-10-02T07:00:00")
+    store["s2"] = record("s2", "Board of Selectmen", date="2026-10-20", seen="2026-10-02T07:00:00")
+    ledger = identity.assign(store, ledger)
+    store["s"].update(body="Finance Committee", title="Finance Committee Agenda")
+    after = identity.assign(store, ledger)
+    page = next(k for k, e in after["meetings"].items() if "c" in e["listings"])
+    assert page == f"{DAY}-finance-committee" and sorted(after["meetings"][page]["listings"]) == ["c", "s"]
+    assert f"{DAY}-board-of-selectmen" in after["meetings"][page]["addresses"]
+    assert identity.assign(store, after) == after
+
+
+def test_two_meetings_whose_listings_swap_boards_swap_addresses():
+    a = record("a", "Planning Board", time="18:00", seen="2026-10-01T07:00:00")
+    b = record("b", "Zoning Board", time="19:00", seen="2026-10-01T07:00:00")
+    store, ledger = arrive([a, b])
+    for i, board in (("a", "Zoning Board"), ("b", "Planning Board")):
+        old = store[i]["title"]
+        store[i].update(body=board, title=f"{board} Meeting",
+                        history=[{"at": "2026-10-02T07:00", "field": "title", "old": old, "new": f"{board} Meeting"}])
+    store["a2"] = record("a2", "Planning Board", date="2026-11-03")
+    store["b2"] = record("b2", "Zoning Board", date="2026-11-03")
+    after = identity.assign(store, ledger)
+    assert after["meetings"][f"{DAY}-planning-board"]["listings"] == ["b"]
+    assert after["meetings"][f"{DAY}-zoning-board"]["listings"] == ["a"]
+    assert identity.assign(store, after) == after
+
+
+def test_a_board_renamed_everywhere_keeps_its_addresses():
+    """A board whose listings all take a new name (the town's board mapping changed) has no listings under its old
+    name: its meetings keep their addresses."""
+    ledger = {"meetings": {f"{DAY}-finance-committee": {"date": DAY, "board": "city council finance committee",
+                                                         "listings": ["1"]}}}
+    store = store_of(record("1", "City Council Finance Committee", history=[
+        {"at": "2026-10-02T07:00", "field": "title", "old": "Finance Committee Meeting",
+         "new": "City Council Finance Committee Meeting"}]))
+    assert grouping(identity.assign(store, ledger)) == {f"{DAY}-finance-committee": ["1"]}
+
+
 def test_a_moved_meeting_stays_apart_from_another_meeting_of_the_board():
     """A meeting that moves keeps its address where the board's meeting there is another: another time."""
     store, ledger = arrive([record("1", time="17:00"), record("2", "Conservation Commission", time="19:00")])
