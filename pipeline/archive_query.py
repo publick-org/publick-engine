@@ -11,7 +11,9 @@ So nothing here lists towns or their prefixes, and a town is covered once it has
 archive has run. The years to read are the years of the town's meetings in the export.
 
 Text is the town's own document as it was read: from the PDF's text (laid out by pipeline/pdftext.py, or its text
-layer as it is), or by OCR for a scan. It's never a summary, and an answer says which reading it is.
+layer as it is), or by OCR for a scan, or, for a scan OCR couldn't read, a language model's reading of it. It's never
+a summary, and an answer says which reading it is. The archive lists the documents the site holds too ("held"), with
+their text, so a search reads them as it reads the rest.
 """
 
 from __future__ import annotations
@@ -39,8 +41,11 @@ TEXT_NOTE = ("The town's own document, its text as read from the PDF by text ext
 OCR_NOTE = ("The town's own document, its text read by OCR from a scanned PDF: not a summary. OCR can misread "
             "words, names and figures, so check the archive copy before quoting a figure, and say the text is "
             "an OCR reading.")
+MODEL_NOTE = ("The town's own document, a scanned PDF that OCR couldn't read: this text is a language model's reading "
+              "of it, not a summary, and can misread words, names and figures. Check the PDF before quoting it, and "
+              "say the text is a language model's reading.")
 HELD_NOTE = ("The town's site already holds this file, for the meeting named in same_as: get_meeting gives it "
-             "with its summary. The archive keeps no text of its own for it.")
+             "with its summary. The archive has no text for it yet.")
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
 
 
@@ -49,7 +54,7 @@ def read_by(entry: dict) -> str | None:
     how = entry.get("text_from")
     if not entry.get("text") or not how:
         return None
-    return "OCR" if how == "ocr" else "text extraction"
+    return {"ocr": "OCR", "language model": "a language model's reading of a scan"}.get(how, "text extraction")
 
 
 class Archive:
@@ -179,12 +184,20 @@ class Archive:
             candidates.append(e)
         candidates.sort(key=lambda e: (e.get("date") or "", e.get("meeting") or "", e.get("kind") or ""),
                         reverse=True)
+        # A file listed twice for one meeting (a link to a file the site holds, and the held file with its text) is
+        # one document: the listing with text is kept.
+        best: dict[tuple, dict] = {}
+        for e in candidates:
+            k = (e.get("meeting"), e.get("kind"), e["sha256"])
+            if k not in best or (e.get("text") and not best[k].get("text")):
+                best[k] = e
+        candidates = [e for e in candidates if best[(e.get("meeting"), e.get("kind"), e["sha256"])] is e]
         limit = max(1, min(int(limit), 100))
         out = {"town": place.slug, "archive": base}
         if not words:
             found = candidates
         else:
-            readable = [e for e in candidates if e.get("text") and not e.get("held")]
+            readable = [e for e in candidates if e.get("text")]
             searched = readable[:MAX_TEXTS_PER_SEARCH]
 
             def one(e: dict):
@@ -214,8 +227,8 @@ class Archive:
             if without:
                 out["without_archive_text"] = {
                     "documents": without,
-                    "why": "files the site already holds (search_meetings searches their summaries) or scans "
-                           "whose text couldn't be read"}
+                    "why": "files the site holds with no text in the archive (not read yet, or an earlier "
+                           "version; search_meetings searches their summaries) or scans whose text couldn't be read"}
         results = []
         for e in found[:limit]:
             d = self.describe(e, base, pages, saved)
@@ -227,7 +240,7 @@ class Archive:
             out["note"] = f"{place.slug}'s archive has run and holds no documents for those dates."
         elif not entries and nothing:
             out["note"] = (f"{place.slug}'s archive has run and holds no documents: the town's listings link none "
-                           "beyond those its site already holds, and the archive doesn't search their text.")
+                           "beyond those its site already holds, and none of those is listed with its text yet.")
         elif not entries and (start or end):
             out["note"] = f"{place.slug}'s archive has no documents for those dates yet."
         elif not entries:
@@ -251,10 +264,11 @@ class Archive:
         first = self.describe(listed[0], base, pages, saved)
         out = {"town": place.slug, **first,
                # The same file can be linked by more than one meeting (a packet posted twice, say).
-               "listed_for": [{k: d[k] for k in ("meeting", "date", "board", "kind", "meeting_page", "record")}
-                              for d in (self.describe(e, base, pages, saved) for e in listed)]}
+               "listed_for": list({(d["meeting"], d["kind"]): {k: d[k] for k in ("meeting", "date", "board", "kind",
+                                                                                   "meeting_page", "record")}
+                                   for d in reversed([self.describe(e, base, pages, saved) for e in listed])}.values())[::-1]}
         entry = listed[0]
-        if entry.get("held"):
+        if entry.get("held") and not entry.get("text"):
             out["same_as"] = [{"meeting": m.get("id"), "meeting_page": m.get("url"), "kind": kind}
                               for m in export.get("meetings", []) for kind in KINDS
                               if (m.get(kind) or {}).get("sha256") == sha]
@@ -270,7 +284,7 @@ class Archive:
         offset = max(0, int(offset))
         max_chars = max(1000, min(int(max_chars), MAX_CHARS))
         part = whole[offset:offset + max_chars]
-        note = OCR_NOTE if entry.get("text_from") == "ocr" else TEXT_NOTE
+        note = {"ocr": OCR_NOTE, "language model": MODEL_NOTE}.get(entry.get("text_from"), TEXT_NOTE)
         if entry.get("converted_from"):
             note += (" The town posted it as a Word file: the archive's copy is a PDF Publick made of its text, "
                      "and the town's own file is the record.")

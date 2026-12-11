@@ -165,7 +165,7 @@ def test_an_archive_that_ran_with_nothing_to_keep_says_so():
     empty = {"format": "publick-archive", "version": 1, "town": "gloucester", "year": "2026", "documents": {},
              "failed": {}}
     note = ("gloucester-ma's archive has run and holds no documents: the town's listings link none beyond those "
-            "its site already holds, and the archive doesn't search their text.")
+            "its site already holds, and none of those is listed with its text yet.")
     got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", text="wetlands")
     assert got["count"] == 0 and got["note"] == note
     got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", date_from="2026-01-01")
@@ -283,3 +283,36 @@ def test_site_reader_asks_again_for_a_towns_file_that_was_missing():
         with pytest.raises(FileNotFoundError):
             reader.read(town, mq.MEETINGS_PATH)
     assert len(Session.calls) == 2
+
+
+def with_held_text(reader: ArchiveReader, how: str = "text layer") -> ArchiveReader:
+    """The held minutes listed again under their held key, with their text, as the archive lists them."""
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["1|minutes|held"] = entry(HELD_SHA, "2026-12-08", "Planning Board", "minutes",
+                                                    meeting="m-2026-12-08", held="minutes/1-abc.pdf",
+                                                    text=f"text/{HELD_SHA}.txt", text_from=how)
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    reader.urls[FILES + f"archive/text/{HELD_SHA}.txt"] = "Short-term rentals: the board voted 5-0 to recommend."
+    return reader
+
+
+def test_a_held_documents_text_is_searched_and_listed_once():
+    got = make(with_held_text(ArchiveReader())).search("gloucester-ma", text="short-term rentals")
+    assert [d["document"] for d in got["documents"]] == [HELD_SHA]
+    doc = got["documents"][0]
+    assert doc["held_by_site"] and doc["text_read_by"] == "text extraction" and "voted 5-0" in doc["snippet"]
+    assert doc["archive_copy"] == FILES + "minutes/1-abc.pdf"
+    listed = make(with_held_text(ArchiveReader())).search("gloucester-ma", board="planning board", kind="minutes")
+    assert [d["document"] for d in listed["documents"]].count(HELD_SHA) == 1
+
+
+def test_a_held_documents_text_is_given_whole():
+    got = make(with_held_text(ArchiveReader())).text("gloucester-ma", HELD_SHA)
+    assert got["text"].startswith("Short-term rentals") and got["held_by_site"]
+    assert got["note"] == aq.TEXT_NOTE and "same_as" not in got
+
+
+def test_a_language_models_reading_of_a_scan_is_labeled_as_one():
+    reader = with_held_text(ArchiveReader(), how="language model")
+    got = make(reader).text("gloucester-ma", HELD_SHA)
+    assert got["text_read_by"] == "a language model's reading of a scan" and got["note"] == aq.MODEL_NOTE

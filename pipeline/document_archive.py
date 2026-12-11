@@ -3,13 +3,15 @@
 The daily run saves a meeting's agenda in the week or so before the meeting, and its minutes as they're posted,
 from `since` on. The listings link many more: past meetings' agendas, and documents from before a reader's
 `since`. This command saves those to the town's document bucket, under <prefix>/archive/, with each one's text,
-for readers of the record (the meetings MCP server) rather than the site. The build, the summaries and the site
+for readers of the record (the meetings MCP server) rather than the site. It also keeps the text of each meeting's latest
+agenda and minutes that the town's data does hold (below), so a reader of the record has every document's text. The build, the summaries and the site
 don't read the archive, and only a dry run writes in the town's data folder (below). Run one at a time for a town:
 two at once each write the year's manifest, and the later one's wins (what the other saved is downloaded again).
 
   [document_archive]
   since = "2026-01-01"   # the first meeting date kept
   max_per_run = 200      # documents downloaded a run (default 200)
+  max_texts_per_run = 500  # held documents read from their PDFs a run (default 500)
 
 What's kept, under the town's [storage] prefix:
 - archive/pdf/<sha256>.pdf: each file once, named for its content, so it's never written over;
@@ -44,6 +46,17 @@ a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refu
 network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that costs no try: such
 a town isn't done until the host lets the reader in. A host that times out or can't be reached costs the link asked
 a try, and isn't asked again in the run.
+
+The documents the town's data holds (each meeting's latest agenda and minutes, from `since` on, upcoming meetings
+included) are listed too, keyed <meeting>|<kind>|held, with the town's own file (held) and their text under
+archive/text/, so the archive has the text of every document the town's meetings have. The text is the one the
+summaries already read where their record has it (summaries/<sha256>.json: the PDF's laid-out text, or its text
+layer), which costs nothing; else it's read from the town's own file, at its public address on the documents host,
+as an archived document's is,
+up to max_texts_per_run a run. A scan is read by OCR; only where OCR reads nothing is a language model's reading
+of it, which its summary's record already has, kept instead ("text_from": "language model"). A held document
+whose text a manifest already lists, for its sha256, isn't read again; one a meeting no longer holds as its latest
+keeps its entry until the meeting's next is listed under the same key.
 
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
@@ -81,6 +94,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import requests
+
 from pipeline import archive_listing, browser_checks, laserfiche, meeting_sources, pdftext, rhythms, wordfile
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
@@ -95,6 +110,13 @@ MANIFESTS = f"{FOLDER}/manifests"
 LISTING = "listing.json"
 FORMAT, VERSION = "publick-archive", 1
 MAX_PER_RUN = 200
+# Held documents read from their PDFs a run, at most: their summaries' records give the rest's text, at no cost.
+MAX_TEXTS_PER_RUN = 500
+# Held files that fail to be read one after another before a run reads no more of them: the host, not the files.
+HELD_FAILURES_IN_A_ROW = 5
+# Held documents listed between saves of the manifests, in place of SAVE_EVERY: most cost no read, and a town's first
+# run can list thousands, each save writing the whole year's manifest.
+HELD_SAVE_EVERY = 500
 MAX_TRIES = 3
 # A failed link is tried again no sooner than this after its last try, so a site down for a day doesn't use them up.
 RETRY_HOURS = 20
@@ -113,11 +135,37 @@ OCR_DPI = 200
 OCR_SECONDS = 300
 
 
+class HostDown(FetchError):
+    """The documents host timed out or couldn't be reached: no try is charged, and no more held files are read this
+    run."""
+
+
 class ArchiveStore:
     """The archive's files in the town's document bucket (pipeline/documents.py), under archive/."""
 
-    def __init__(self, storage: BucketDocuments):
+    def __init__(self, storage: BucketDocuments, user_agent: str = "Publick document archive"):
         self.storage = storage
+        self.user_agent = user_agent
+        self._session = None
+
+    def read_held(self, folder: str, name: str) -> bytes:
+        """A file the town's data holds (agendas/<file>), read from its public address on the documents host as any
+        reader reads it: the archive's own keys read and write archive/ alone. A file the data folder has (a dry run's
+        or a town without a bucket's) is read from there."""
+        url = self.storage.url(folder, name)
+        if not url.startswith("https://"):
+            return self.storage.get(folder, name)
+        if self._session is None:
+            self._session = requests.Session()
+            self._session.headers["User-Agent"] = self.user_agent
+        try:
+            response = self._session.get(url, timeout=60)
+        except requests.RequestException as e:
+            raise HostDown(f"{url}: {type(e).__name__}", kind="connection") from e
+        if response.status_code != 200:
+            # A file's own answer, a try for that file: a run's reads stop after HELD_FAILURES_IN_A_ROW of them.
+            raise FetchError(f"{url}: it answered {response.status_code}", status=response.status_code)
+        return response.content
 
     def manifest_years(self) -> list[str]:
         """The years with a manifest. A dry run's bucket can't be listed: it has none."""
@@ -198,6 +246,48 @@ def held_files(store: dict) -> dict[str, str]:
     """The town's own file (agendas/<id>.pdf) for the sha256 of each document its data holds."""
     return {doc["sha256"]: f"{field}/{doc['file']}" for m in store.values() for _, field, _ in KINDS
             for doc in m.get(field) or [] if doc.get("sha256") and doc.get("file")}
+
+
+def held_documents(store: dict, since: str) -> list[dict]:
+    """Each meeting's latest agenda and minutes the town's data holds, from since on (upcoming meetings too), newest
+    meeting first: {"key", "kind", "field", "doc", "meeting"}, keyed <meeting>|<kind>|held. Only the latest of a
+    kind, as the site and its export give it."""
+    found = []
+    for meeting in store.values():
+        if (meeting.get("date") or "") < since:
+            continue
+        for kind, field, _ in KINDS:
+            # The latest, as the site gives it; one without a file of its own has no text to keep.
+            docs = meeting.get(field) or []
+            if docs and docs[-1].get("sha256") and docs[-1].get("file"):
+                found.append({"key": f"{meeting['id']}|{kind}|held", "kind": kind, "field": field, "doc": docs[-1],
+                              "meeting": meeting})
+    found.sort(key=lambda h: (h["meeting"]["date"], h["meeting"]["id"], h["kind"]), reverse=True)
+    return found
+
+
+def letters(text: str | None) -> int:
+    return sum(c.isalnum() for c in text or "")
+
+
+def record_text(record: dict | None) -> tuple[str | None, str | None]:
+    """(text, how it was read) from a held document's summary record, where it has its own text: laid out from the
+    PDF ("layout"), or the PDF's text layer where it has MIN_TEXT letters ("text layer"); else (None, None). A
+    language model's reading of a scan isn't taken here: OCR is tried first (model_reading())."""
+    if not record:
+        return None, None
+    if record.get("transcript") and record.get("transcript_source") == "pdf":
+        return record["transcript"], "layout"
+    if letters(record.get("plain_text")) >= MIN_TEXT:
+        return record["plain_text"], "text layer"
+    return None, None
+
+
+def model_reading(record: dict | None) -> str | None:
+    """A language model's reading of a scan, which its summary's record keeps, or None."""
+    if record and record.get("transcript_source") == "ai" and record.get("transcript"):
+        return record["transcript"]
+    return None
 
 
 def wanted(store: dict, since: str, today: str) -> list[dict]:
@@ -328,20 +418,25 @@ def vendor_of(meeting: dict, url: str) -> str:
 
 
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
-        deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None) -> dict:
+        deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
+        records=None, max_texts: int | None = None) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
-    from since on beyond that, newest first, within the run's limits; give the run's summary."""
+    from since on beyond that, newest first, within the run's limits; then list the held documents with their text
+    (records: a held document's summary record by sha256, or None; max_texts: held documents read from their PDFs);
+    give the run's summary."""
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
     town = config["slug"]
     manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
-    by_url, by_sha = {}, {}
+    by_url, by_sha, text_by_sha = {}, {}, {}
     for manifest in manifests.values():
         for key, doc in manifest["documents"].items():
             by_url[key] = doc
             if doc.get("pdf"):
                 by_sha.setdefault(doc["sha256"], doc)
+            if doc.get("text") and not doc.get("short_text"):
+                text_by_sha.setdefault(doc["sha256"], doc)
     held = held_files(store)
 
     def failed_entry(item: dict) -> dict | None:
@@ -359,7 +454,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
     counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0, "skipped": 0,
               "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
-              "no_text": 0, "linked_only": len(found) - len(remaining)}
+              "no_text": 0, "linked_only": len(found) - len(remaining),
+              "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
+              "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0}
+    max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
     errors, changed, written = [], set(), set()
     # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
     refused_hosts, unreachable_hosts = set(), set()
@@ -385,6 +483,129 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         errors.append(f"{item['url']}: {error}")
         changed.add(item["meeting"]["date"][:4])
         unsaved += 1
+
+    def free_text(sha: str, summary_record: dict | None) -> tuple[str | None, str | None, list[int] | None]:
+        """A held file's text where it costs no read: the archive's for the same file, or its summary record's."""
+        known = text_by_sha.get(sha)
+        if known:
+            return known["text"], known.get("text_from"), known.get("ocr_pages")
+        text, how = record_text(summary_record)
+        return text, how, None
+
+    def done(held: dict) -> bool:
+        """Whether a held document is listed under its key, for the same file, with its text, or with none where
+        nothing that costs no read has any (a scan OCR couldn't read, before its summary's reading exists)."""
+        doc = manifests.get(held["meeting"]["date"][:4], {}).get("documents", {}).get(held["key"])
+        if not doc or doc.get("sha256") != held["doc"]["sha256"] or "text_from" not in doc:
+            return False
+        record = records(doc["sha256"]) if records else None
+        if doc.get("text"):
+            # A text layer too short to be the document's (a scan's stamp) gives way to a reading made since.
+            return not (doc.get("short_text") and model_reading(record))
+        return free_text(doc["sha256"], record)[0] is None and model_reading(record) is None
+
+    def failed_held(held: dict) -> dict | None:
+        """A held file's failed reads, for the file it is now: a new version starts with none."""
+        failed = manifests.get(held["meeting"]["date"][:4], {}).get("failed", {}).get(held["key"])
+        return failed if failed and failed.get("sha256") == held["doc"]["sha256"] else None
+
+    def held_texts() -> None:
+        """List each held document with its text: the archive's for the same file, its record's, or read now. A
+        text that costs no read is listed whatever the cap or the deadline; a read waits for them."""
+        nonlocal unsaved
+        current = held_documents(store, since)
+        # An entry for a meeting no longer held, or whose date moved to another year, is let go.
+        keep = {(h["meeting"]["date"][:4], h["key"]) for h in current}
+        for year, manifest in manifests.items():
+            for entries in (manifest["documents"], manifest["failed"]):
+                for key in [k for k in entries if k.endswith("|held") and (year, k) not in keep]:
+                    del entries[key]
+                    changed.add(year)
+        todo_held = [h for h in current if not done(h)]
+        reads, in_a_row, host_down = 0, 0, False
+        for i, held in enumerate(todo_held):
+            if unsaved >= HELD_SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
+                save()
+            meeting, doc, year = held["meeting"], held["doc"], held["meeting"]["date"][:4]
+            sha = doc["sha256"]
+            manifest = manifests.setdefault(year, new_manifest(town, year))
+            record = {"kind": held["kind"], "meeting": meeting["id"], "date": meeting["date"],
+                      "board": meeting.get("body"), "title": meeting.get("title"),
+                      "source_url": doc.get("source_url") or meeting.get(f"{held['kind']}_url"), "sha256": sha,
+                      "held": f"{held['field']}/{doc['file']}", "archived_at": stamp}
+            summary_record = records(sha) if records else None
+            text, how, pages = free_text(sha, summary_record)
+            if text is None:
+                failed = failed_held(held)
+                if failed and failed.get("tries", 0) >= MAX_TRIES:
+                    counts["held_given_up"] += 1
+                    continue
+                if not retry_due(failed, now):
+                    counts["held_retry_later"] += 1
+                    continue
+                if host_down or in_a_row >= HELD_FAILURES_IN_A_ROW:
+                    counts["held_host_down"] += 1
+                    continue
+                if reads >= max_texts or (deadline is not None and clock() > deadline):
+                    counts["held_waiting"] += 1
+                    continue
+                reads += 1
+                try:
+                    text, how, pages = text_of(archive.read_held(held["field"], doc["file"]))
+                    in_a_row = 0
+                except HostDown as e:
+                    # The documents host can't be reached: no try is charged, and nothing more is read this run.
+                    host_down = True
+                    counts["held_host_down"] += 1
+                    errors.append(str(e))
+                    continue
+                except Exception as e:  # a file missing, or one that can't be read: a try, as a link's
+                    in_a_row += 1
+                    entry = manifest["failed"].get(held["key"]) or {}
+                    tries = (entry.get("tries", 0) if entry.get("sha256") == sha else 0) + 1
+                    error = str(e) if isinstance(e, FetchError) else f"{type(e).__name__}: {e}"
+                    manifest["failed"][held["key"]] = {"tries": tries, "error": error[:300], "at": stamp,
+                                                       "meeting": meeting["id"], "kind": held["kind"], "sha256": sha}
+                    counts["held_failed"] += 1
+                    errors.append(f"{held['field']}/{doc['file']}: {error}")
+                    changed.add(year)
+                    unsaved += 1
+                    continue
+                reading = model_reading(summary_record)
+                if how != "ocr" and letters(text) < MIN_TEXT and reading:
+                    # OCR read nothing: the language model's reading the summary already has.
+                    text, how, pages = reading, "language model", None
+                counts["held_read"] += 1
+                counts["held_ocr"] += how == "ocr"
+                counts["held_model"] += how == "language model"
+                if text and how != "ocr" and letters(text) < MIN_TEXT:
+                    record["short_text"] = True
+                try:
+                    record["text"] = archive.put_text(sha, text) if text else None
+                except FetchError as e:
+                    errors.append(str(e))
+                    counts["held_waiting"] += len(todo_held) - i
+                    return
+            else:
+                # The archive's text for the same file is already saved; a record's is saved now.
+                known = text_by_sha.get(sha)
+                try:
+                    record["text"] = known["text"] if known else archive.put_text(sha, text)
+                except FetchError as e:
+                    errors.append(str(e))
+                    counts["held_waiting"] += len(todo_held) - i
+                    return
+            record["text_from"] = how
+            if pages:
+                record["ocr_pages"] = pages
+            if record["text"] and not record.get("short_text"):
+                text_by_sha.setdefault(sha, record)
+            counts["held_no_text"] += not record["text"]
+            counts["held_text"] += bool(record["text"])
+            manifest["documents"][held["key"]] = record
+            manifest["failed"].pop(held["key"], None)
+            changed.add(year)
+            unsaved += 1
 
     try:
         for i, item in enumerate(todo):
@@ -453,12 +674,15 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 counts["ocr"] += how == "ocr"
                 counts["no_text"] += text is None
                 by_sha[sha] = record
+                if record["text"]:
+                    text_by_sha[sha] = record
                 counts["archived"] += 1
             manifest["documents"][item["key"]] = record
             manifest["failed"].pop(item["key"], None)
             by_url[item["key"]] = record
             changed.add(year)
             unsaved += 1
+        held_texts()
     except BaseException:
         # Stopped partway (an error, the job's signal): what was archived since the last save is saved, if it can be.
         try:
@@ -476,14 +700,20 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     save()
     left = [w for w in remaining if w["key"] not in by_url and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES]
     due = [failed_entry(w) for w in left if failed_entry(w) and not retry_due(failed_entry(w), now)]
+    # Held files that failed and are tried again later.
+    due += [f for m in manifests.values() for k, f in m.get("failed", {}).items()
+            if k.endswith("|held") and f.get("tries", 0) < MAX_TRIES and not retry_due(f, now)]
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
             # The documents the archive lists in all, this run's and earlier runs'.
             "kept": sum(len(m["documents"]) for m in manifests.values()),
             # A run now would have documents to download: what this run's cap, deadline or bucket left.
-            "more_now": bool(counts["waiting"]),
-            "done": not left, "next_retry_at": later.isoformat(timespec="seconds") if later else None,
+            "more_now": bool(counts["waiting"] or counts["held_waiting"]),
+            # Nothing left but links and held files given up.
+            "done": not left and not any(counts[k] for k in ("held_waiting", "held_retry_later", "held_failed",
+                                                             "held_host_down")),
+            "next_retry_at": later.isoformat(timespec="seconds") if later else None,
             "manifests_written": sorted(written), "ocr_available": ocr_available(),
             # The first meeting the town's data has, and how far back its listings were read for the archive (the
             # listing pass's since, None before one) and the links that gave beyond the data, still wanted.
@@ -492,6 +722,15 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "listed": sum(1 for w in listed if w["key"] not in by_url),
             "listing_complete": (listing or {}).get("complete") if listing else None,
             "errors": errors}
+
+
+def summary_record(data_dir: Path, sha: str) -> dict | None:
+    """A document's summary record (summaries/<sha256>.json in the town's data), or None."""
+    path = data_dir / "summaries" / f"{sha}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    except (OSError, ValueError):
+        return None
 
 
 def main() -> int:
@@ -523,7 +762,8 @@ def main() -> int:
     deadline = clock() + args.hours * 3600 if args.hours else None
     try:
         skip_vendors = tuple(gate_slug(v) for v in args.skip_vendors.split(",") if v.strip())
-        archive, store, since = ArchiveStore(storage), load_store(args.data), str(config[TABLE]["since"])
+        archive = ArchiveStore(storage, config["site"]["user_agent"])
+        store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
         if archive_listing.due(listing, since, now, config):
             # The town's listings read back to since (pipeline/archive_listing.py), within the job's hours: the
@@ -542,7 +782,8 @@ def main() -> int:
                 if not step["ok"]:
                     print(f"::warning::Listing {config['slug']}: {name}: {step.get('error')}", flush=True)
             archive.write_listing(listing)
-        summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing)
+        summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
+                      records=functools.partial(summary_record, args.data))
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
