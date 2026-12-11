@@ -350,6 +350,7 @@ def save_viewer_text(client, meeting: dict, kind: str, entry_id: str, storage, s
         pages = entry.get("pages")
         if pages is None:
             pages = laserfiche.page_count(ask(laserfiche.DOCUMENT_INFO, laserfiche.document_info_body(settings, entry_id)))
+            entry["pages"] = pages   # so save_documents can give the run back what the entry didn't take
         if not pages:
             return linked_only("no pages in the viewer (an electronic file only)")
         if pages > laserfiche.VIEWER_MAX_PAGES:
@@ -445,10 +446,14 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                     waiting.add(meeting["date"])
                     continue
                 budget -= needs
+                counted = meeting["entries"][entry_id].get("pages") is None
                 try:
                     why = save_viewer_text(client, meeting, kind, entry_id, storage, settings, stamp, counts)
                     if why:
                         linked[entry_id] = why
+                    # An entry whose pages weren't known was given the most it could take; with its pages known now,
+                    # what it didn't take is the run's again. (Not after a failed request: how many were made isn't.)
+                    budget += needs - (counted + viewer_requests(meeting["entries"][entry_id]))
                 except BrowserCheck as e:
                     until = (today + timedelta(days=BLOCKED_DAYS)).isoformat()
                     viewer_blocked = {"at": stamp, "url": laserfiche.viewer_url(settings, entry_id), "until": until}

@@ -661,6 +661,23 @@ def test_the_viewers_requests_a_run_are_limited(config, tmp_path):
     assert not {b["documentId"] for _, b in client.viewed} & {b["documentId"] for _, b in later.viewed}
 
 
+def test_what_an_entry_of_unknown_pages_didnt_take_is_the_runs_again(config, tmp_path):
+    # Each entry is set aside the most it could take (its page count and 100 pages), and given back what it didn't:
+    # 3 requests each, so 110 reads four (110, 107, 104, 101) and not just one.
+    client = FakePortal(listed_pages="", pages=2)
+    status = fetch_laserfiche_meetings.run(viewer_town(config, viewer_requests_per_run=110), client, tmp_path, now=NOW)
+    assert len(client.viewed) == 12 and status["documents_added"] == 4
+    assert any("viewer_requests_per_run" in e for e in status["errors"])
+    # The pages it found are kept with the entry.
+    entries = [e for m in load(tmp_path).values() for e in m["entries"].values() if e.get("pages") == 2]
+    assert len(entries) == 4
+    # One the viewer says has no pages takes only the request for its count.
+    none = FakePortal(listed_pages="", pages=0)
+    status = fetch_laserfiche_meetings.run(viewer_town(config, viewer_requests_per_run=110), none, tmp_path / "x", now=NOW)
+    assert status["documents_added"] == 0 and len(none.viewed) == 10
+    assert set(name for name, _ in none.viewed) == {"GetBasicDocumentInfo"}
+
+
 def test_a_page_with_no_text_keeps_its_place_and_says_so(config, tmp_path):
     from pypdf import PdfReader
     client = FakePortal(listed_pages=3)
