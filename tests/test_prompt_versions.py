@@ -51,7 +51,7 @@ PINNED = {
     # made with the earlier wording.
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (11, "e506ed0f810bbe5b"),
+    "summary of an agenda (summarize.KINDS)": (12, "c91090bb26958054"),
     "summary of minutes (summarize.KINDS)": (7, "9ef1e3bf9d44df47"),
     "summary of a recording's transcript (summarize.KINDS)": (7, "f3160fd7bfebad5c"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),

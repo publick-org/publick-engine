@@ -141,13 +141,13 @@ ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unst
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
 # that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()).
 ITEM_LABELS = """
-  - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved.
+  - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved. For an item that isn't this meeting's business, but an action an earlier meeting already took, which the agenda reprints with its outcome for the record (for example, orders adopted or denied under suspension of the rules at the last meeting), the phrase ends with that meeting's date and the outcome, in parentheses (for example "Sidewalk snow removal ordinance (October 14, 2026, adopted)"), or "earlier meeting" where the agenda gives no date (for example "Parking study (earlier meeting, approved)"): an outcome without it reads as a vote at this meeting. Not an item this meeting takes up after an earlier one put it off, continued, tabled, held or referred it, nor one it is asked to reconsider or approve again: those are this meeting's business, and have their own action.
   - action: what the agenda says happens to the item at this meeting, in one word. Go by the agenda's own markings (an action column, a note beside the item, a section's heading or note), never by what the item is about:
     vote: the board is to vote or act on it at this meeting: the agenda marks it for a vote or for action, gives a motion or a recommended action, or lists it on a consent agenda that the board adopts by one vote. Not an item that is only received, read, or placed on file: that is information, on a consent agenda too.
     hearing: a public hearing is held on it at this meeting, including one continued from an earlier meeting to this one.
     continued: the agenda says it is put off to a later meeting, and not taken up at this one (for example "Cont. to 12/8/2026", "postponed to December 8", "tabled to the next meeting"). A public hearing the agenda continues to a later date is continued, not a hearing. Not an item the board is asked to vote at this meeting to put off ("that the public hearing be continued to the ____ meeting"): the board takes it up at this meeting, so it is a hearing or a vote.
     referred: it is to be sent on to a committee, a department, or another board, to be decided later, not at this meeting (for example "refer to Finance", "to be referred to the Committee on Claims", "first reading and referral").
-    information: no decision is asked: a report, presentation, or communication received, read, or placed on file (on a consent agenda too), or one the agenda marks as information only.
+    information: no decision is asked: a report, presentation, or communication received, read, or placed on file (on a consent agenda too), one the agenda marks as information only, or an earlier meeting's action that the agenda reprints with its outcome for the record (above).
     unstated: the agenda doesn't say.
   - action_words: the agenda's own words that say what happens to the item, copied exactly as written, at most 12 words. Where the item has a note of its own, its note ("Cont. to 12/8/2026" beside a hearing listed under a heading of public hearings), not its section's heading; otherwise the words of its section that say what happens to its items (a consent agenda's "will be enacted by one motion") (for example "refer B&F", "FCV", "TO BE REFERRED TO THE COMMITTEE ON CLAIMS AND PENDING SUITS", "Information only", "Cont. to 12/8/2026"). An empty string when the action is unstated."""
 ITEM_LABEL_PROPERTIES = {"item": {"type": "string"}, "action": {"type": "string", "enum": list(ITEM_ACTIONS)},
@@ -221,22 +221,28 @@ KINDS = {
         # hearings on ..." read as held that night). Version 10: how the agenda says to comment in writing or remotely
         # (COMMENT_LABELS), for the meeting page to say it. Agendas of meetings before remake_since keep the version
         # they have. Version 11: a short headline, for a list's row (short_headline_label()); remake_since: today, so the
-        # upcoming meetings' agendas, which the home page's "Coming up" lists, are made again.
-        "version": 11,
+        # upcoming meetings' agendas, which the home page's "Coming up" lists, are made again. Version 12: an item the
+        # agenda lists with an earlier meeting's outcome (Worcester's City Council agenda of 2026-12-08 reprinted the
+        # orders adopted and denied under suspension of the rules on November 24) says that meeting's date and the
+        # outcome (or "earlier meeting" where the agenda gives no date), and is information, not a vote; the headline
+        # and the summary leave it out. remake_since stays, so only the agendas
+        # of meetings since version 11's are made again.
+        "version": 12,
         "remake_since": "2026-12-08",
         "folder": "agendas",
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
         # tokens more an item: an agenda of 90 items or more (Lawrence's, Holyoke's) needs about 5,000. Only
-        # what's written is paid for.
-        "max_tokens": 16000,
+        # what's written is paid for. 32,000, as minutes have: Worcester's City Council agenda of 2026-12-08 (15
+        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort.
+        "max_tokens": 32000,
         "system": "You summarize public meeting agendas from a city government for residents. Agendas are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES,
         "prompt": """This is the posted agenda for: {title}, {date}.
 
 Return:
-- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
-- summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items. Do not repeat the board's name, the date, the time, or the place.
+- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out. Nor is an earlier meeting's action the agenda reprints with its outcome for the record: leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
+- summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items, not an earlier meeting's action the agenda reprints for the record. Do not repeat the board's name, the date, the time, or the place.
 - items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
 - location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
