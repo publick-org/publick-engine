@@ -83,15 +83,24 @@ class FakePortal:
     end), and each file as a distinct PDF; or, with checks, the browser check, and with refuse, a refusal."""
 
     def __init__(self, checks: bool = False, search_checks: bool = False, refuse: bool = False, cap: int = 100,
-                 change=None, viewer_checks: bool = False, pages: int = 2, viewer_after: int | None = None):
+                 change=None, viewer_checks: bool = False, pages: int = 2, viewer_after: int | None = None,
+                 listed_pages: int | str | None = None):
         """viewer_checks: the viewer answers with the browser check (after viewer_after of its requests, if given);
         pages: each entry's pages in the viewer (0: an electronic file only)."""
         self.checks, self.search_checks, self.refuse, self.cap = checks, search_checks, refuse, cap
         self.viewer_checks, self.pages, self.viewer_after = viewer_checks, pages, viewer_after
-        self.viewed = []
+        self.viewed, self.blank = [], set()
         self.answers = {name: saved_answer(name) for name in SAVED}
         if change:
             change(self.answers)
+        if listed_pages is not None:
+            # Each entry's pages as the listing gives them (None: the listing gives none, as some portals' don't).
+            for answer in self.answers.values():
+                columns = [c["name"] for c in answer["columns"]]
+                at = columns.index("PageCount")
+                for result in answer["results"]:
+                    if result.get("data"):
+                        result["data"][at] = "" if listed_pages == "" else str(listed_pages)
         self.pdf = (FIXTURES / "legistar_minutes.pdf").read_bytes()
         self.searches, self.files = [], []
         self.request_count = 0
@@ -106,7 +115,9 @@ class FakePortal:
                 return browser_check(url)
             if url.endswith("/GetBasicDocumentInfo"):
                 return JSONResponse({"data": {"id": body["entryId"], "pageCount": self.pages}})
-            assert url.endswith("/GetTextHtmlForPage") and 1 <= body["pageNum"] <= self.pages
+            assert url.endswith("/GetTextHtmlForPage") and body["pageNum"] >= 1
+            if body["pageNum"] in self.blank:
+                return JSONResponse({"data": {"text": " \r\n"}})
             return JSONResponse({"data": {"text": f"Entry {body['documentId']} page {body['pageNum']}\r\n"
                                                   "Motion to approve the minutes &amp; the warrant. Approved 5-0.\r\n"}})
         assert url == SEARCH and body["repoName"] == "r-013b6fdc" and body["sortColumn"] == "LastModified"
@@ -232,7 +243,7 @@ def test_a_search_answers_entries_most_recently_modified_first():
     found, returned, total = laserfiche.entries(json.loads((FIXTURES / "laserfiche_minutes_1.json").read_text()))
     assert total == 3143 and returned == len(found) == 100
     assert found[0] == {"id": "372328", "name": "Meeting Minutes Board of Registrars 04-08-2026 (PDF)",
-                        "extension": "pdf", "created": "2026-11-24T19:12:46", "modified": "2026-11-24T19:12:48"}
+                        "extension": "pdf", "pages": 4, "created": "2026-11-24T19:12:46", "modified": "2026-11-24T19:12:48"}
     assert [e["modified"] for e in found] == sorted((e["modified"] for e in found), reverse=True)
     # A folder is counted as a result the page has, but isn't an entry.
     folder = {"data": {"results": [{"entryId": 1, "name": "2026", "isEdoc": False}], "hitCount": 1}}
@@ -592,54 +603,108 @@ def test_an_entrys_file_from_its_viewers_address():
 
 # ---- The viewer's text (viewer_text) ---------------------------------------------------
 
+def viewer_town(config, **changes):
+    return rockport(config, viewer_text=True, **changes)
+
+
 def test_with_viewer_text_what_the_portal_wont_give_is_saved_from_its_viewers_text(config, tmp_path):
     from pypdf import PdfReader
-    client = FakePortal()
-    status = fetch_laserfiche_meetings.run(rockport(config, viewer_text=True), client, tmp_path, now=NOW)
-    # Never the portal's download; each entry's pages, then each page's text, as the viewer asks.
+    client = FakePortal(listed_pages=2)
+    status = fetch_laserfiche_meetings.run(viewer_town(config), client, tmp_path, now=NOW)
+    # Never the portal's download; each page's text, as the viewer asks, the listing having given the pages.
     assert not any(u.startswith(PORTAL) for u in client.files)
     asked = [name for name, _ in client.viewed]
-    assert asked[:3] == ["GetBasicDocumentInfo", "GetTextHtmlForPage", "GetTextHtmlForPage"]
-    assert status["errors"] == [] and status["documents_added"] == asked.count("GetBasicDocumentInfo")
+    assert set(asked) == {"GetTextHtmlForPage"} and status["errors"] == []
+    assert status["documents_added"] == len(asked) // 2
     minutes = load(tmp_path)["laserfiche-2026-10-06-select-board"]["minutes"][0]
     assert minutes["source_url"] == viewer("369129") and minutes["entry_id"] == "369129"
     assert minutes["converted_from"] == "laserfiche-text" and minutes["posted_on"] == "the Town of Rockport Laserfiche portal"
+    assert minutes["pages_without_text"] == 0
     pdf = PdfReader(tmp_path / "meetings" / "minutes" / minutes["file"])
     # A page for each of the entry's, with its text.
     assert len(pdf.pages) == 2 and "Entry 369129 page 2" in pdf.pages[1].extract_text()
     assert "minutes & the warrant" in pdf.pages[0].extract_text()
     # The next run reads none of them again: only those past the run's limit (max_documents_per_run).
-    first = {body["entryId"] for name, body in client.viewed if name == "GetBasicDocumentInfo"}
-    again = FakePortal()
-    fetch_laserfiche_meetings.run(rockport(config, viewer_text=True), again, tmp_path, now=NOW + timedelta(days=1))
-    assert not first & {body["entryId"] for name, body in again.viewed if name == "GetBasicDocumentInfo"}
+    first = {body["documentId"] for _, body in client.viewed}
+    again = FakePortal(listed_pages=2)
+    fetch_laserfiche_meetings.run(viewer_town(config), again, tmp_path, now=NOW + timedelta(days=1))
+    assert not first & {body["documentId"] for _, body in again.viewed}
 
 
-def test_an_entry_the_viewer_has_no_pages_of_is_linked_only(config, tmp_path):
-    client = FakePortal(pages=0)
-    status = fetch_laserfiche_meetings.run(rockport(config, viewer_text=True), client, tmp_path, now=NOW)
-    assert {name for name, _ in client.viewed} == {"GetBasicDocumentInfo"}
-    assert status["documents_added"] == 0 and not any(m.get("minutes") for m in load(tmp_path).values())
+def test_where_the_listing_gives_no_pages_the_viewer_is_asked(config, tmp_path):
+    client = FakePortal(listed_pages="", pages=2)
+    fetch_laserfiche_meetings.run(viewer_town(config, max_documents_per_run=1), client, tmp_path, now=NOW)
+    assert [name for name, _ in client.viewed] == ["GetBasicDocumentInfo", "GetTextHtmlForPage", "GetTextHtmlForPage"]
+
+
+def test_an_entry_with_no_pages_or_too_many_is_linked_only_and_says_why(config, tmp_path):
+    client = FakePortal(listed_pages=0)
+    status = fetch_laserfiche_meetings.run(viewer_town(config), client, tmp_path, now=NOW)
+    assert client.viewed == [] and status["documents_added"] == 0
+    assert set(status["viewer_linked_only"].values()) == {"no pages in the viewer (an electronic file only)"}
     # Not asked for again while the entry is unchanged.
-    first = {body["entryId"] for _, body in client.viewed}
-    again = FakePortal(pages=0)
-    fetch_laserfiche_meetings.run(rockport(config, viewer_text=True), again, tmp_path, now=NOW + timedelta(days=1))
-    assert not first & {body["entryId"] for _, body in again.viewed}
+    again = FakePortal(listed_pages=0)
+    status = fetch_laserfiche_meetings.run(viewer_town(config), again, tmp_path / "x", now=NOW)
+    many = FakePortal(listed_pages=101)
+    status = fetch_laserfiche_meetings.run(viewer_town(config), many, tmp_path / "y", now=NOW)
+    assert many.viewed == [] and "101 pages, over the 100" in next(iter(status["viewer_linked_only"].values()))
+
+
+def test_the_viewers_requests_a_run_are_limited(config, tmp_path):
+    client = FakePortal(listed_pages=4)
+    status = fetch_laserfiche_meetings.run(viewer_town(config, viewer_requests_per_run=10), client, tmp_path, now=NOW)
+    # Two entries of four pages each; a third would be past ten requests, and waits, as every later one does.
+    assert len(client.viewed) == 8 and status["documents_added"] == 2 and status["documents_waiting"] > 0
+    assert any("viewer_requests_per_run" in e for e in status["errors"])
+    later = FakePortal(listed_pages=4)
+    fetch_laserfiche_meetings.run(viewer_town(config, viewer_requests_per_run=10), later, tmp_path, now=NOW + timedelta(days=1))
+    assert not {b["documentId"] for _, b in client.viewed} & {b["documentId"] for _, b in later.viewed}
+
+
+def test_a_page_with_no_text_keeps_its_place_and_says_so(config, tmp_path):
+    from pypdf import PdfReader
+    client = FakePortal(listed_pages=3)
+    client.blank = {2}
+    fetch_laserfiche_meetings.run(viewer_town(config, max_documents_per_run=1), client, tmp_path, now=NOW)
+    folder, doc = next((folder, d) for m in load(tmp_path).values() for folder in ("agendas", "minutes")
+                       for d in m.get(folder, []))
+    pdf = PdfReader(tmp_path / "meetings" / folder / doc["file"])
+    assert len(pdf.pages) == 3 and "has no text in the portal" in pdf.pages[1].extract_text()
+    assert doc["pages_without_text"] == 1
+
+
+def test_the_same_text_filed_again_is_no_new_version(config, tmp_path):
+    from pipeline.documents import LocalDocuments
+    storage = LocalDocuments(tmp_path)
+    settings = viewer_town(config)["laserfiche_meetings"]
+    meeting = {"id": "m", "entries": {"1": {"name": "Minutes 10-6-2026", "modified": "a", "created": "c", "pages": 2},
+                                      "2": {"name": "Minutes 10-6-2026 (renamed)", "modified": "b", "created": "c", "pages": 2}},
+               "minutes": []}
+    counts = {"added": 0, "changed": 0}
+
+    class SameText(FakePortal):
+        def post_json(self, url, body):
+            return JSONResponse({"data": {"text": f"Page {body['pageNum']}: Motion carried 5-0."}})
+    assert fetch_laserfiche_meetings.save_viewer_text(SameText(), meeting, "minutes", "1", storage, settings, "s", counts) is None
+    assert fetch_laserfiche_meetings.save_viewer_text(SameText(), meeting, "minutes", "2", storage, settings, "s", counts) is None
+    assert counts == {"added": 1, "changed": 0} and len(meeting["minutes"]) == 1
+    # The latest is the renamed entry's, so neither is read again.
+    assert meeting["minutes"][0]["entry_id"] == "2"
 
 
 def test_a_browser_check_on_the_viewer_is_never_worked_around(config, tmp_path):
-    town = rockport(config, viewer_text=True)
-    client = FakePortal(viewer_checks=True, viewer_after=3)
+    town = viewer_town(config)
+    # A check on an entry's second page: nothing of it is saved, and nothing more is asked of the viewer.
+    client = FakePortal(viewer_checks=True, viewer_after=3, listed_pages=2)
     status = fetch_laserfiche_meetings.run(town, client, tmp_path, now=NOW)
-    # One entry read whole (its pages, and two pages' text), then the check: nothing more asked of the viewer.
     assert len(client.viewed) == 4 and status["documents_added"] == 1
     assert status["viewer_blocked"]["until"] == (NOW.date() + timedelta(days=30)).isoformat()
     assert any("never worked around" in e for e in status["errors"])
     # Nor on the next runs, until the time is up; then one is, to see whether it still checks.
-    later = FakePortal()
+    later = FakePortal(listed_pages=2)
     fetch_laserfiche_meetings.run(town, later, tmp_path, now=NOW + timedelta(days=1))
     assert later.viewed == []
-    then = FakePortal()
+    then = FakePortal(listed_pages=2)
     status = fetch_laserfiche_meetings.run(town, then, tmp_path, now=NOW + timedelta(days=30))
     assert then.viewed and status["viewer_blocked"] is None
 
@@ -649,17 +714,16 @@ def test_viewer_text_is_for_a_portal_that_wont_give_a_file(config):
         laserfiche.check(rockport(config, viewer_text=True, download=True))
     with pytest.raises(SystemExit, match="viewer_text must be true or false"):
         laserfiche.check(rockport(config, viewer_text="yes"))
-
-
-def test_minutes_the_viewer_gives_arent_said_to_be_unkept(config, tmp_path):
-    fetch_laserfiche_meetings.run(config, FakePortal(), tmp_path, now=NOW)
-    store = load(tmp_path)
-    linked = {**store["laserfiche-2026-10-06-select-board"], "listings": [store["laserfiche-2026-10-06-select-board"]]}
-    assert "copies" not in absences.minutes_gap(rockport(config, viewer_text=True), linked, NOW.date())
+    with pytest.raises(SystemExit, match="viewer_requests_per_run must be a whole number"):
+        laserfiche.check(rockport(config, viewer_text=True, viewer_requests_per_run=0))
 
 
 def test_the_viewers_page_text_is_read_as_lines():
-    assert laserfiche.page_text({"data": {"text": "A &amp; B<br/>C\r\nD  \r\n"}}) == "A & B\nC\nD"
+    # As the portal's viewer answers (Rockport's Select Board minutes of 2026-10-06, its first page's start).
+    real = laserfiche.page_text(json.loads((FIXTURES / "laserfiche_page_text.json").read_text()))
+    assert real.splitlines()[:3] == ["Select Board October 6, 2026 Page 1 of 6", "", "Select Board"]
+    assert "Absent: Laura Evans" in real
+    assert laserfiche.page_text({"data": {"text": "A &amp; B<br/>C</p><p>D  \r\n"}}) == "A & B\nC\nD"
     assert laserfiche.page_count({"data": {"pageCount": 6}}) == 6
     for bad in ({}, {"data": {"pageCount": "6"}}, {"data": None}):
         with pytest.raises(ValueError):

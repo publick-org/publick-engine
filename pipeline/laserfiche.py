@@ -75,6 +75,14 @@ PAGE_TEXT = "DocumentService.aspx/GetTextHtmlForPage"
 # The most pages of one entry read from the viewer; one with more is linked only. Agendas and minutes run to tens of
 # pages; a request a page, so a longer one is a packet's worth of requests to the portal for one document.
 VIEWER_MAX_PAGES = 100
+# The most of the viewer's requests a run makes (each entry's pages, a request each, and its page count where the
+# listing doesn't give it), by default: at the portal's pace (a request every two seconds or so, shared by every town
+# on it) about ten minutes, well within a town's job. What's left waits for the next runs. [laserfiche_meetings]
+# viewer_requests_per_run sets another.
+VIEWER_REQUESTS_PER_RUN = 300
+# Said on a page of the saved text the viewer gives no text for (an image: a map, a signed page), so the PDF keeps
+# the entry's pages and its summary knows one isn't read.
+NO_TEXT = "[This page has no text in the portal's viewer: an image, such as a map or a signed page.]"
 # How many entries a search asks for at a time, as the portal's own pages do.
 PAGE_SIZE = 100
 # The names searched for, by default: every entry whose name says it's minutes or an agenda.
@@ -145,8 +153,11 @@ def entries(answer: dict) -> tuple[list[dict], int, int]:
         if not item.get("isEdoc") or not item.get("entryId"):
             continue
         row = item.get("data") or []
+        pages = column(row, "PageCount")
         found.append({"id": str(item["entryId"]), "name": " ".join(str(item.get("name") or "").split()),
                       "extension": str(item.get("extension") or "").lower(),
+                      # Its pages of the portal's own, where the listing gives them (0: an electronic file only).
+                      **({"pages": int(pages)} if pages.isdigit() else {}),
                       "created": created_at(column(row, "CreationDate")), "modified": created_at(column(row, "LastModified"))})
     return found, len(results), int(data.get("hitCount") or 0)
 
@@ -194,7 +205,9 @@ def page_text(answer: dict) -> str:
     text = data.get("text") if isinstance(data, dict) else None
     if not isinstance(text, str):
         raise ValueError("the viewer's answer gives no page text")
-    text = html.unescape(re.sub(r"<br\s*/?>", "\n", re.sub(r"<(?!br\b)[^>]+>", "", text, flags=re.I), flags=re.I))
+    # Its text as the portal gives it, lines apart; a line break or a block's end in markup, if any, is one too.
+    text = re.sub(r"<br\s*/?>|</(?:p|div|li|tr|h\d)>", "\n", text, flags=re.I)
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))
     return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
 
 
@@ -392,7 +405,7 @@ def check(config: dict) -> None:
             re.compile(settings["exclude_pattern"])
         except (re.error, TypeError) as e:
             raise SystemExit(f"{where}: exclude_pattern isn't a regular expression ({e}).") from None
-    for key in ("max_documents_per_run", "max_pages_per_run"):
+    for key in ("max_documents_per_run", "max_pages_per_run", "viewer_requests_per_run"):
         if key in settings and not (isinstance(settings[key], int) and not isinstance(settings[key], bool)
                                     and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
