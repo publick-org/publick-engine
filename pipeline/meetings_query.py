@@ -403,14 +403,15 @@ class Meetings:
         kind = (kind or "").strip().lower() or None
         if kind and kind not in DECISION_KINDS:
             raise QueryError(f"kind is {', '.join(DECISION_KINDS[:-1])} or {DECISION_KINDS[-1]}, not {kind!r}.")
+        town = (town or "").strip().lower() or None
         state = (state or "").strip().lower() or None
-        if town and state and town.strip().lower()[-2:] != state:
-            raise QueryError(f"{town} isn't in {state.upper()}: give the town or the state.")
+        if state and not STATE_CODE.match(state):
+            raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         if town or self.scope.town:
             place = self.town(town)
             # A town's server reads only its own files, so a state is checked against the town, not the town list.
             if state and state != place.state:
-                raise QueryError(f"This server answers only about {self.scope.describe()}.")
+                raise QueryError(f"{place.slug} isn't in {state.upper()}: give the town or the state.")
             towns = [place]
         else:
             towns = self.towns(state)

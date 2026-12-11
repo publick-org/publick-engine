@@ -42,8 +42,9 @@ as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns g
 with state=ma. Dates are YYYY-MM-DD.
 
 For what was decided (a vote, an approval, a settlement accepted, a contract awarded), start with \
-search_decisions: it searches every decision read from the minutes, in one town, a state or every \
-town, and gives each with its meeting and record. search_meetings searches the meetings' summaries, \
+search_decisions: it searches the decisions read from each meeting's minutes (or its agenda or \
+recording until the minutes are summarized), {decisions_where}, and gives each with its meeting \
+and the record it was read from. search_meetings searches the meetings' summaries, \
 and search_documents the archive's text; they can miss a decision that search_decisions finds, so \
 use them for what was discussed, or to read more around a decision.
 
@@ -70,7 +71,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                  else "The town, as its site names it: gloucester-ma.")
 
     server = MCPServer(name="publick-meetings", title="Publick: town meetings",
-                       instructions=INSTRUCTIONS.format(scope=scope.describe()), website_url=network)
+                       instructions=INSTRUCTIONS.format(
+                           scope=scope.describe(),
+                           decisions_where="in this town" if one_town
+                           else "in one town or across a state's towns, a state at a time"), website_url=network)
 
     async def answer(fn, *args, **kwargs) -> dict[str, Any]:
         try:

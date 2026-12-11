@@ -131,8 +131,14 @@ def test_an_unknown_state_or_kind_is_an_error_naming_the_accepted_values():
     # A town's server checks a state against its town, without reading the town list.
     town = make(mq.Scope(town="gloucester-ma"))
     with pytest.raises(mq.QueryError, match="only about"):
+        town.search_decisions("rental", town="bristol-ct", state="ma")
+    with pytest.raises(mq.QueryError, match="isn't in ZZ"):
         town.search_decisions("rental", state="zz")
+    with pytest.raises(mq.QueryError, match="two-letter code"):
+        town.search_decisions("rental", state="Massachusetts")
     assert ("network", "/sitemap.xml") not in town.reader.reads
+    # A blank town is no town: the state's towns are searched.
+    assert m.search_decisions("pfas", town="  ", state="ma")["count"] == 1
 
 
 def test_a_date_from_after_date_to_is_an_error():

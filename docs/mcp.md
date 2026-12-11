@@ -33,8 +33,10 @@ A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda`
 means the town hasn't posted that document yet.
 
 The server's instructions send a question about what was decided to `search_decisions` first: it reads
-every decision taken from the minutes, where `search_meetings` reads the summaries and `search_documents`
-the archive's text, and either can miss a decision that `search_decisions` finds.
+the decisions in `decisions.csv` (from the minutes, or the agenda or recording until the minutes are
+summarized), where `search_meetings` reads the summaries and `search_documents` the archive's text, and
+either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time,
+since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused.
 
 A question that can't be answered as asked is an error that says what to change, not an empty answer:
 a `state` with no towns (naming the states covered), a `kind` that isn't one of the tool's (for
