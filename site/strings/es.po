@@ -64,6 +64,13 @@ msgstr "%(board)s: reuniones"
 msgid "%(board)s meetings: moved"
 msgstr "%(board)s: reuniones (página trasladada)"
 
+#. the title of a board's page that has moved; %(board)s is a board's name, such as "City Council", and
+#. %(part)s which of the board's other addresses it was, such as "2".
+#: site/templates/moved.html
+#, python-format
+msgid "%(board)s meetings: moved (address %(part)s)"
+msgstr "%(board)s: reuniones (página trasladada, dirección %(part)s)"
+
 #. %(board)s is a board's name, such as "Planning Board", in the page title of a meeting whose minutes
 #. are posted.
 #: site/templates/meeting.html
