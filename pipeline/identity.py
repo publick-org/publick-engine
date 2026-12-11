@@ -53,6 +53,21 @@ The listings of one board on one day are put into meetings by these rules, in th
      board as also_boards, so the next run places either's listings with it. A time both give
      must agree; where it could be two meetings, it's left apart, and document_gaps lists the
      pair for a person.
+  6. Across boards, by their agendas: two meetings that day, from no source in common, of boards
+     of the same kind of body that start at the same time (their listings', or their agendas'),
+     whose agendas list the same items (same_agenda: their summaries' items, AGENDA_MATCH of them
+     alike, MIN_ITEMS or more alike, so a short agenda of items any meeting has, public comment and
+     a report, doesn't make two meetings one), are one meeting whose agenda each source posted,
+     where neither could be another meeting that way, and neither is already two boards' meeting
+     (rule 5's or this rule's), so a third listing found later stays apart as it would have had all
+     three been found at once. Gloucester's district posts its "School Committee
+     Building & Finance Subcommittee" agenda to its Drive, and the city calendar the same
+     meeting's agenda as the "Gloucester Public Schools B&F Subcommittee": names rule 5 can't tell
+     are one board's, and both with documents. It's kept as rule 5 keeps a meeting. The items
+     are read only for the meetings that could be one this way (AgendaItems), and an agenda's
+     summary is made after its listing is placed, so two meetings identified apart are joined on
+     the run after both agendas are summarized, the address of the one identified later leading
+     to the other's.
 
 The decision is kept in data/meetings/identities.json, written with the meetings
 (save_store in pipeline/meeting_store.py), and never made again: a listing found the next
@@ -60,7 +75,7 @@ day joins the meeting it matches, and one already placed stays where it is. But 
 summary is made after its listing is placed: a meeting none of whose listings gives a time, whose
 agenda's time is found to be that of the board's only other meeting that day, is that meeting
 (rule 1, join_at_agenda_time); and two meetings identified apart are one when rule 5 finds them one
-board's under two names (join_listed_elsewhere). The one identified first keeps its address, and the other's leads
+board's under two names (join_listed_elsewhere), or rule 6 finds they have one agenda (join_same_agenda). The one identified first keeps its address, and the other's leads
 to it, as below. Each meeting is kept under its id, which is its page's address, fixed when it's
 first identified:
 
@@ -127,6 +142,12 @@ BODY_KINDS = {"committee", "subcommittee", "board", "commission", "council", "au
               "commissioner", "association", "task", "force"}
 # A start time as an agenda's summary gives it (pipeline/summarize.py), as build_site.from_agenda reads it.
 HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+# Rule 6: two agendas are one meeting's where both list MIN_ITEMS items or more alike, and of the items either lists,
+# AGENDA_MATCH or more (as a share) both list, compared in a normal form (meeting_names.words). Five: a summary leaves
+# out the call to order, roll call, minutes and adjournment (pipeline/summarize.py), but an agenda of a few items can
+# still be the public comment, a report and other business any meeting has.
+MIN_ITEMS = 5
+AGENDA_MATCH = 0.8
 
 
 def first_recorded(m: dict) -> tuple:
@@ -214,6 +235,40 @@ def agenda_times(store: dict, data_dir: Path, records=None) -> dict[str, str]:
         if HHMM.fullmatch(summary.get("start_time") or ""):
             times[i] = summary["start_time"]
     return times
+
+
+class AgendaItems:
+    """The items each listing's latest agenda lists, from its summary (summaries/<sha256>.json), by listing id, in a
+    normal form (agenda_items), or None where it has no agenda, no summary, or fewer than MIN_ITEMS items. Read when
+    asked (rule 6 asks only of meetings that could be one), each once. records: a summary run's summarize.Records."""
+
+    def __init__(self, store: dict, data_dir: Path, records=None):
+        self.store, self.data_dir, self.records = store, data_dir, records
+        self.read: dict[str, frozenset[str] | None] = {}
+
+    def __call__(self, listing_id: str) -> frozenset[str] | None:
+        if listing_id not in self.read:
+            self.read[listing_id] = self._items(self.store.get(listing_id) or {})
+        return self.read[listing_id]
+
+    def _items(self, m: dict) -> frozenset[str] | None:
+        if not m.get("agendas"):
+            return None
+        from pipeline import summarize
+        summary = summarize.cached(self.data_dir, m["agendas"][-1]["sha256"], "agenda", current=False,
+                                   records=self.records) or {}
+        return agenda_items(summary.get("items"))
+
+
+def agenda_items(items) -> frozenset[str] | None:
+    """An agenda summary's items in the form compared (meeting_names.words), or None for fewer than MIN_ITEMS."""
+    found = frozenset(w for i in items or [] if isinstance(i, str) and (w := words(i).strip()))
+    return found if len(found) >= MIN_ITEMS else None
+
+
+def same_agenda(a: frozenset[str] | None, b: frozenset[str] | None) -> bool:
+    """Whether two agendas' items (agenda_items) are one agenda's: AGENDA_MATCH of the items either lists, both list."""
+    return bool(a and b) and len(a & b) >= MIN_ITEMS and len(a & b) / len(a | b) >= AGENDA_MATCH
 
 
 class Listing:
@@ -452,6 +507,43 @@ def join_listed_elsewhere(clusters: list[Cluster], town: str) -> list[tuple[Clus
     return joined
 
 
+def join_same_agenda(clusters: list[Cluster], items) -> list[tuple[Cluster, Cluster]]:
+    """Rule 6: two meetings on a day, of different boards of the same kind of body (body_kind), from no source in
+    common, starting at the same time, whose agendas are one (same_agenda), are one meeting, where neither could be
+    another meeting that way. clusters: one day's meetings, every board's; items: a listing's agenda items by its id
+    (AgendaItems), or None. The meeting identified first keeps its address. Returns (gone, home) pairs, home having
+    gone's listings."""
+    if items is None:
+        return []
+
+    def agendas(c: Cluster) -> list[frozenset[str]]:
+        return [found for x in c.listings if x.documented and (found := items(x.id))]
+
+    def could_be(c: Cluster, o: Cluster) -> bool:
+        # The cheap tests first: an agenda is read only for meetings that pass them.
+        return (o is not c and o.board != c.board and not (o.sources & c.sources) and bool(c.starts & o.starts)
+                and body_kind(c.board) is not None and body_kind(c.board) == body_kind(o.board)
+                and any(same_agenda(a, b) for a in agendas(c) for b in agendas(o)))
+
+    joined = []
+    # Not a meeting already two boards' (also_boards): what it is was decided with what was found then.
+    live = [c for c in clusters if not c.unplaced and not c.also_boards and c.starts
+            and any(x.documented for x in c.listings)]
+    for c in sorted(live, key=lambda c: c.first.order):
+        if c not in live:
+            continue
+        could = [o for o in live if could_be(c, o)]
+        if len(could) != 1 or [o for o in live if could_be(could[0], o)] != [c]:
+            continue
+        home, gone = sorted((c, could[0]), key=lambda k: (k.meeting is None, k.first.order))
+        home._board = home.board
+        home.also_boards |= {gone.board} | gone.also_boards
+        home.listings += gone.listings
+        live.remove(gone)
+        joined.append((gone, home))
+    return joined
+
+
 def load(data_dir: Path) -> dict | None:
     """The kept identities, or None if this town has none yet."""
     path = data_dir / "meetings" / LEDGER
@@ -501,11 +593,13 @@ def known_boards(store: dict, town: str) -> dict[str, str]:
     return known
 
 
-def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None) -> dict:
+def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,
+           items=None) -> dict:
     """The identities of every listing in the store: those kept in ledger, with every other listing
     placed by the rules above. ledger None is a town whose meetings were published before identities
     were kept: each meeting identified now keeps the address its first recorded listing had. times:
-    the start times listings' agendas give (agenda_times)."""
+    the start times listings' agendas give (agenda_times); items, a listing's agenda items by its id (AgendaItems),
+    for rule 6, which without them joins none."""
     first_time = ledger is None
     ledger = ledger or {}
     store = with_ids(store)
@@ -585,17 +679,20 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
         for c in [*existing, *new]:
             if c not in gone and all(o is not c for o in on_day[day[0]]):
                 on_day[day[0]].append(c)
-    # 5. A meeting only calendars list, and the board's meeting with documents under another of its names.
+    # 5. A meeting only calendars list, and the board's meeting with documents under another of its names; and 6, two
+    # boards' meetings that have one agenda.
     for date in sorted(on_day):
-        for gone, home in join_listed_elsewhere(on_day[date], town):
-            if gone in created:
-                created.remove(gone)
-            elif gone.meeting:
-                # Its address leads to the meeting it's part of (home, identified first, has one too).
-                e = meetings.pop(gone.meeting)
-                meetings[home.meeting]["addresses"] = meetings[home.meeting].get("addresses", []) + [gone.meeting] + e.get("addresses", [])
-                keep_joined(meetings[home.meeting], e)
-            on_day[date].remove(gone)
+        # Rule 6 among the meetings rule 5 leaves.
+        for rule in (lambda day: join_listed_elsewhere(day, town), lambda day: join_same_agenda(day, items)):
+            for gone, home in rule(on_day[date]):
+                if gone in created:
+                    created.remove(gone)
+                elif gone.meeting:
+                    # Its address leads to the meeting it's part of (home, identified first, has one too).
+                    e = meetings.pop(gone.meeting)
+                    meetings[home.meeting]["addresses"] = meetings[home.meeting].get("addresses", []) + [gone.meeting] + e.get("addresses", [])
+                    keep_joined(meetings[home.meeting], e)
+                on_day[date].remove(gone)
     for c in (c for date in sorted(on_day) for c in on_day[date] if c.meeting in meetings):
         e = meetings[c.meeting]
         e["listings"] = [x.id for x in sorted(c.listings, key=lambda x: x.order)]
@@ -784,30 +881,32 @@ def update(data_dir: Path, store: dict, town: str, previous: dict | None = None,
     joined meeting's board is the one its listings now give."""
     ledger = load(data_dir)
     times = agenda_times({**(previous or {}), **store}, data_dir)
+    items = AgendaItems(with_ids({**(previous or {}), **store}), data_dir)
     if ledger is None:
-        ledger = assign(previous or {}, None, town, times)
-    ledger = assign(store, ledger, town, times)
+        ledger = assign(previous or {}, None, town, times, items)
+    ledger = assign(store, ledger, town, times, items)
     before = json.dumps(ledger, sort_keys=True)
     for problem in join(ledger, joins or []):
         print(f"::warning::{problem}")
     if json.dumps(ledger, sort_keys=True) != before:
         # Placed again, as the next run would, so a join is kept as it'll stay (its listings in order).
-        ledger = assign(store, ledger, town, times)
+        ledger = assign(store, ledger, town, times, items)
     save(data_dir, ledger)
     return ledger
 
 
-def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None) -> list[dict]:
+def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,
+             items=None) -> list[dict]:
     """Each meeting with listings: {"id" (its address), "records" (first recorded first), "addresses"
     (its other addresses), "unplaced", "joined" (its listings are of meetings a person joined: join()), "body"
     (the board it's shown under), "body_names" (the boards
     its listings name, which may have had pages of their own), "kinds_differ", "kinds_apart" (they differ
     in more than saying it's special or a hearing)}. ledger is
     the kept identities, from which any listing not yet placed is placed as assign() would; times, the
-    start times listings' agendas give (agenda_times)."""
+    start times listings' agendas give (agenda_times); items, their agendas' items (AgendaItems)."""
     town = town or (ledger or {}).get("town", "")
     store = with_ids(store)
-    full = assign(store, ledger, town, times)
+    full = assign(store, ledger, town, times, items)
     known = known_boards(store, town)
     out = []
     for mid, e in full["meetings"].items():
