@@ -34,10 +34,19 @@ a browser check), the copy the town's own website posts is saved instead, if one
 (read once a run) links it (pipeline/laserfiche.py copies): Rockport's Agendas page has its agendas. A download that fails is tried on the next runs,
 FILE_TRIES in all, and one the portal refuses (HTTP 401, 403, 429) stops the run's downloads.
 
+With viewer_text (only with download = false), an entry neither the portal's download nor a copy gives is read
+from the portal's viewer instead, as a reader's browser shows it: its page count, then each page's text, a request a
+page, spaced as every request to the portal is (pipeline/laserfiche.py), and saved as a PDF of that text
+(converted_from "laserfiche-text"), which is summarized as any saved document is. Its record is still the viewer's
+address. An entry with no pages of the portal's own (an electronic file only), more than VIEWER_MAX_PAGES, or no text
+on any page is linked only, and not read again while it's unchanged. The viewer's reads count toward
+max_documents_per_run as files do.
+
 A browser check (pipeline/http.py) is never worked around. One met by a search stops the run. One met
 by a download stops the run's downloads: the meetings stay recorded, their agendas and minutes linked,
 and no file is asked for again for BLOCKED_DAYS (downloads_blocked in the status file); then one is,
-to see whether the portal still checks. Rockport's portal (portal.laserfiche.com) checks every
+to see whether the portal still checks. One met by the viewer stops the run's viewer reads in the same way
+(viewer_blocked in the status file). Rockport's portal (portal.laserfiche.com) checks every
 download, so its table sets download = false. Requests to a portal are spaced across every town on
 the machine (pipeline/http.py HostLimiter): many towns share one portal.
 
@@ -306,6 +315,52 @@ def save_file(client, meeting: dict, kind: str, entry_id: str, storage, settings
     counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
 
 
+def save_viewer_text(client, meeting: dict, kind: str, entry_id: str, storage, settings: dict, stamp: str,
+                     counts: dict) -> bool:
+    """Save an entry as the text its portal's viewer shows, a PDF of it, as the meeting's newest of its kind, adding to
+    `counts`; False for an entry with nothing to save that way (no pages of the portal's own, too many, or no text),
+    which is then linked only, and not asked for again while it's unchanged. BrowserCheck for a check met; FetchError
+    for an answer that isn't the viewer's."""
+    from pipeline import wordfile
+    entry = meeting["entries"][entry_id]
+
+    def ask(path: str, body: dict) -> dict:
+        url = laserfiche.service_url(settings, path)
+        response = client.post_json(url, body)
+        if is_browser_check(response):
+            raise BrowserCheck(f"{url}: answered with a browser check", getattr(response, "status_code", None))
+        try:
+            return response.json()
+        except ValueError:
+            raise FetchError(f"{url} ({entry['name']}): not the viewer's answer") from None
+
+    try:
+        pages = laserfiche.page_count(ask(laserfiche.DOCUMENT_INFO, laserfiche.document_info_body(settings, entry_id)))
+        texts = ([laserfiche.page_text(ask(laserfiche.PAGE_TEXT, laserfiche.page_text_body(settings, entry_id, page)))
+                  for page in range(1, pages + 1)] if 0 < pages <= laserfiche.VIEWER_MAX_PAGES else [])
+    except ValueError as e:
+        raise FetchError(f"{laserfiche.viewer_url(settings, entry_id)} ({entry['name']}): {e}") from None
+    if not any(t.strip() for t in texts):
+        entry["tries"] = FILE_TRIES   # nothing the viewer gives as text: linked only, until the entry changes
+        return False
+    # A page of the PDF for each of the entry's, so a decision's page is the original's.
+    content = wordfile.text_pdf(texts, "Publick (from the text a Laserfiche portal's viewer shows)", pages=True)
+    field = "agendas" if kind == "agenda" else "minutes"
+    docs = meeting.get(field, [])
+    latest = docs[-1] if docs else None
+    sha = hashlib.sha256(content).hexdigest()
+    viewer = laserfiche.viewer_url(settings, entry_id)
+    if latest and latest["sha256"] == sha:
+        latest.update(entry_id=entry_id, entry_modified=entry["modified"], source_url=viewer)
+        return True
+    doc = save_document(storage, field, f"{laserfiche.SOURCE}-{entry_id}-{sha[:8]}", content, stamp, sha,
+                        entry_id=entry_id, entry_modified=entry["modified"], title=entry["name"], source_url=viewer,
+                        original_filename=None, converted_from="laserfiche-text", posted=entry["created"],
+                        posted_by=settings["source_name"], posted_on=f"the {settings['source_name']} Laserfiche portal")
+    counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
+    return True
+
+
 def read_copies(client, settings: dict, errors: list) -> dict | None:
     """The copies the town's pages (copies_from) link, or None for a town with none. A page that can't be read, or that
     answers with a browser check, gives none, and is reported."""
@@ -327,14 +382,17 @@ def read_copies(client, settings: dict, errors: list) -> dict | None:
 
 
 def save_documents(client, store: dict, storage, settings: dict, stamp: str, today: date,
-                   blocked: dict | None, errors: list, copies: dict | None = None) -> tuple[dict, Waiting, dict | None]:
+                   blocked: dict | None, errors: list, copies: dict | None = None,
+                   viewer_blocked: dict | None = None) -> tuple[dict, Waiting, dict | None, dict | None]:
     """Save the meetings' agendas and minutes not saved yet, newest meeting first, up to max_documents_per_run
     files asked for: from the portal, unless download = false or it answered a download with a browser check, and
-    otherwise from their copies on the town's website (copies), where it has them; one without either is linked
-    only. Returns the counts, what's left, and the browser check met, if one was."""
+    otherwise from their copies on the town's website (copies), where it has them, or else from the portal's viewer
+    (viewer_text, unless it answered with a browser check: viewer_blocked); one without any is linked only. Returns the
+    counts, what's left, and the browser checks met, the download's and the viewer's, if any was."""
     counts, waiting = {"added": 0, "changed": 0}, Waiting()
-    limit, asked, refused, copies_refused = settings.get("max_documents_per_run", 60), 0, False, False
+    limit, asked, refused, copies_refused, viewer_refused = settings.get("max_documents_per_run", 60), 0, False, False, False
     portal = settings.get("download", True)
+    viewer = bool(settings.get("viewer_text")) and not portal
     meetings = sorted((m for m in store.values() if m.get("source") == laserfiche.SOURCE and m["date"] >= str(settings["since"])
                        and m.get("listed", True)), key=lambda m: (m["date"], m["id"]), reverse=True)
     for meeting in meetings:
@@ -344,12 +402,30 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                 continue
             from_portal = portal and not blocked
             copy = None if from_portal or copies is None else laserfiche.copy_of(meeting["entries"][entry_id]["name"], copies)
-            if not (from_portal or copy):
+            from_viewer = not (from_portal or copy) and viewer and not viewer_blocked
+            if not (from_portal or copy or from_viewer):
                 continue   # linked only
-            if (refused if from_portal else copies_refused) or asked >= limit:
+            if (refused if from_portal else viewer_refused if from_viewer else copies_refused) or asked >= limit:
                 waiting.add(meeting["date"])
                 continue
             asked += 1
+            if from_viewer:
+                try:
+                    save_viewer_text(client, meeting, kind, entry_id, storage, settings, stamp, counts)
+                except BrowserCheck as e:
+                    until = (today + timedelta(days=BLOCKED_DAYS)).isoformat()
+                    viewer_blocked = {"at": stamp, "url": laserfiche.viewer_url(settings, entry_id), "until": until}
+                    errors.append(f"{e}: never worked around; the agendas and minutes are linked, and the viewer isn't "
+                                  f"read before {until}")
+                    waiting.add(meeting["date"])
+                except FetchError as e:
+                    errors.append(str(e))
+                    entry = meeting["entries"][entry_id]
+                    entry["tries"] = entry.get("tries", 0) + 1
+                    if e.status in REFUSED:
+                        viewer_refused = True
+                        waiting.add(meeting["date"])
+                continue
             try:
                 save_file(client, meeting, kind, entry_id, storage, settings, stamp, counts, copy)
             except BrowserCheck as e:
@@ -374,7 +450,7 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                     else:
                         refused = True
                     waiting.add(meeting["date"])
-    return counts, waiting, blocked
+    return counts, waiting, blocked, viewer_blocked
 
 
 # ---- The run ----------------------------------------------------------------------------
@@ -437,12 +513,16 @@ def read(job: Run) -> dict:
     blocked = previous.get("downloads_blocked")
     if blocked and today.isoformat() >= blocked["until"]:
         blocked = None   # long enough: one file is asked for, to see whether the portal still checks
+    viewer_blocked = previous.get("viewer_blocked")
+    if viewer_blocked and today.isoformat() >= viewer_blocked["until"]:
+        viewer_blocked = None   # likewise: one entry is read from the viewer, to see whether it still checks
     counts, waiting = {"added": 0, "changed": 0}, Waiting()
     # The town's copies, read once a run where it has them: what the portal doesn't give is saved from them.
     copies = read_copies(client, settings, errors)
-    if (settings.get("download", True) and not blocked) or copies is not None:
-        counts, waiting, blocked = save_documents(client, store, job.storage, settings, stamp, today, blocked, errors,
-                                                  copies)
+    from_viewer = settings.get("viewer_text") and not settings.get("download", True) and not viewer_blocked
+    if (settings.get("download", True) and not blocked) or copies is not None or from_viewer:
+        counts, waiting, blocked, viewer_blocked = save_documents(client, store, job.storage, settings, stamp, today,
+                                                                  blocked, errors, copies, viewer_blocked)
 
     unrecognized, undated = set(), set()
     for entry in skipped.values():
@@ -469,6 +549,7 @@ def read(job: Run) -> dict:
         # Agendas and minutes whose names give no date.
         "undated": sorted(undated),
         "downloads_blocked": blocked,
+        "viewer_blocked": viewer_blocked,
         "errors": errors,
         # Listings cut short by max_pages_per_run: where each stopped, and where it was to stop.
         "backlog": backlog,

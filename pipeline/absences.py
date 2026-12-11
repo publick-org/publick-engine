@@ -139,7 +139,8 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
         return {"reason": "before", "since": since}
     if m.get("minutes_url"):
         # A source that saves no copies (a Laserfiche portal that answers a download with a browser check) says so.
-        kept = config.get(meeting_sources.table_of(source), {}).get("download", True) if source in SCHOOL_SOURCES else True
+        table = config.get(meeting_sources.table_of(source), {}) if source in SCHOOL_SOURCES else {}
+        kept = table.get("download", True) or bool(table.get("viewer_text"))
         return {"reason": "linked", "url": m["minutes_url"], **({} if kept else {"copies": False})}
     gap = {"reason": "not_posted", "source": source}
     if source in SCHOOL_SOURCES:

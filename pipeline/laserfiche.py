@@ -35,6 +35,13 @@ HTTP 403 with cf-mitigated: challenge), though its search answers: Publick never
 (pipeline/http.py), so there the agendas and minutes are linked, not saved (download = false, or the
 reader finds out and stops asking for a while: pipeline/fetch_laserfiche_meetings.py).
 
+Where the portal won't give a file (download = false), its viewer still shows each page as a reader's browser does:
+with viewer_text, the page count (DocumentService.aspx/GetBasicDocumentInfo, a POST of a JSON body) and each page's
+text (GetTextHtmlForPage), as the portal's viewer asks for them, answered without a browser check, are read and saved
+as a PDF of the text (pipeline/fetch_laserfiche_meetings.py). An entry that's an electronic file only, with no pages
+of the portal's own ("pageCount": 0, which the viewer opens with the file's download), or whose pages have no text, is
+linked only. A browser check met there too is never worked around.
+
 A town can post the same files on its own website as well: Rockport's Agendas page links each agenda's
 PDF in its CivicPlus Document Center ("Planning Board Agenda 12-3-2026 630pm (PDF)", the entry's name),
 served as any page of the site is. [laserfiche_meetings] copies_from names such pages: a link on one,
@@ -51,6 +58,7 @@ pipeline/fetch_laserfiche_meetings.py.
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -61,6 +69,12 @@ from pipeline.meeting_names import find_board, parse_name, words
 
 SOURCE = "laserfiche"
 SEARCH = "SearchService.aspx/GetSearchListing"
+# What the portal's viewer asks for: an entry's pages, and a page's text (viewer_text).
+DOCUMENT_INFO = "DocumentService.aspx/GetBasicDocumentInfo"
+PAGE_TEXT = "DocumentService.aspx/GetTextHtmlForPage"
+# The most pages of one entry read from the viewer; one with more is linked only. Agendas and minutes run to tens of
+# pages; a request a page, so a longer one is a packet's worth of requests to the portal for one document.
+VIEWER_MAX_PAGES = 100
 # How many entries a search asks for at a time, as the portal's own pages do.
 PAGE_SIZE = 100
 # The names searched for, by default: every entry whose name says it's minutes or an agenda.
@@ -148,6 +162,40 @@ def created_at(value: str) -> str:
 def viewer_url(settings: dict, entry_id: str) -> str:
     """Where a reader opens an entry: the portal's viewer, which needs no sign-in."""
     return f"{settings['portal_url'].rstrip('/')}/DocView.aspx?{urlencode({'id': entry_id, 'repo': settings['repository']})}"
+
+
+def service_url(settings: dict, path: str) -> str:
+    return f"{settings['portal_url'].rstrip('/')}/{path}"
+
+
+def document_info_body(settings: dict, entry_id: str) -> dict:
+    return {"repoName": settings["repository"], "entryId": int(entry_id)}
+
+
+def page_text_body(settings: dict, entry_id: str, page: int) -> dict:
+    return {"repoName": settings["repository"], "documentId": int(entry_id), "pageNum": page, "showAnn": False,
+            "searchUuid": ""}
+
+
+def page_count(answer: dict) -> int:
+    """An entry's pages of the portal's own, as its viewer's GetBasicDocumentInfo gives them (0 for an electronic file
+    only). ValueError for an answer that isn't one."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    count = data.get("pageCount") if isinstance(data, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise ValueError("the viewer's answer gives no page count")
+    return count
+
+
+def page_text(answer: dict) -> str:
+    """A page's text, as its viewer's GetTextHtmlForPage gives it ("" for a page with none), its lines kept. ValueError
+    for an answer that isn't one."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("the viewer's answer gives no page text")
+    text = html.unescape(re.sub(r"<br\s*/?>", "\n", re.sub(r"<(?!br\b)[^>]+>", "", text, flags=re.I), flags=re.I))
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
 
 
 def file_url(settings: dict, entry_id: str) -> str:
@@ -350,6 +398,10 @@ def check(config: dict) -> None:
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
     if not isinstance(settings.get("download", True), bool):
         raise SystemExit(f"{where}: download must be true or false.")
+    if not isinstance(settings.get("viewer_text", False), bool):
+        raise SystemExit(f"{where}: viewer_text must be true or false.")
+    if settings.get("viewer_text") and settings.get("download", True):
+        raise SystemExit(f"{where}: viewer_text is for a portal that won't give a file (download = false).")
     pages = settings.get("copies_from", [])
     if not (isinstance(pages, list) and all(isinstance(u, str) and re.match(r"https://[\w.-]+/", u) for u in pages)):
         raise SystemExit(f'{where}: copies_from must be a list of the town\'s pages that link copies of its agendas or '
