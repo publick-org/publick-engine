@@ -233,8 +233,9 @@ KINDS = {
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
         # tokens more an item: an agenda of 90 items or more (Lawrence's, Holyoke's) needs about 5,000. Only
-        # what's written is paid for.
-        "max_tokens": 16000,
+        # what's written is paid for. 32,000, as minutes have: Worcester's City Council agenda of 2026-12-08 (15
+        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort.
+        "max_tokens": 32000,
         "system": "You summarize public meeting agendas from a city government for residents. Agendas are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES,
         "prompt": """This is the posted agenda for: {title}, {date}.
