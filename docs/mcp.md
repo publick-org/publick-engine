@@ -104,6 +104,54 @@ Over Streamable HTTP, on this machine: `python -m pipeline.meetings_mcp --http -
 `http://127.0.0.1:8000/mcp` (stateless, JSON answers). Try it with the MCP Inspector:
 `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8000/mcp --transport http --method tools/list`.
 
+## Hosted on AWS Lambda
+
+`pipeline/meetings_lambda.py` runs the same server on AWS Lambda, behind a function URL that the sites'
+CloudFront distribution sends `/mcp` and `/mcp/*` to on every site. The address sets the scope:
+
+| Address | Answers about |
+|---|---|
+| `https://publick.org/mcp` | every town |
+| `https://publick.org/mcp/<state>` | one state's towns: `https://publick.org/mcp/ma` |
+| `https://<town>.publick.org/mcp` | one town: `https://gloucester-ma.publick.org/mcp` |
+
+A state or town is served only when the network's town list (the sitemap index) has it, so a new town is
+served from its first build and any other address is a 404. If the list can't be read, a state's address is
+a 503, and a town's is served (its server reads only its own files). Any MCP client that speaks Streamable HTTP
+adds it by its address alone; it needs no login.
+
+Each request is one stateless Streamable HTTP request, answered with JSON, so any instance answers any
+request. Only `POST` is answered; anything else is a 405, as the spec allows a server with no event
+stream. Each request is handed to the SDK as accepting JSON only, so a client that also offers to take an
+event stream (a notifications stream it asks to listen on) is refused one rather than held open. Browser
+clients that need a CORS preflight aren't served: the distribution answers only `POST`.
+
+Each read of a site's file waits at most `READ_TIMEOUT_SECONDS` (10), and a whole request at most
+`DEADLINE_SECONDS` (45, or less when the function has less time left): past that it's answered with a 504
+and `Retry-After`, and logged with `"timeout": true`. A search across towns that a slow site holds up is
+cut off rather than left to the function's timeout. One `SiteReader` is shared by every scope an instance serves (with the town list parsed once while its
+file is kept), and the servers are kept built, one
+a scope, up to `MAX_SERVERS` (64). The function reads two settings from its environment: `NETWORK` (the
+network's address) and `ORIGIN_SECRET`, which it requires in the `x-publick-origin-secret` header, so it
+answers only through the distribution. The site's hostname comes in `x-publick-host`, put there by the
+distribution's viewer function, since the function URL is asked by its own hostname. The SDK's guard
+against DNS rebinding, which it turns on for a server on localhost, is off: the server is on public
+addresses, and reached only through the distribution.
+
+Each request is logged as one JSON line: the scope, the status, the JSON-RPC method, the tool's name for a
+tool call, and the time taken. A tool's arguments, and so the question, are never logged. A failure the
+function caught is logged on a line that starts `FAILED`, and answered with a 500.
+
+### The package
+
+`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK and requests, nothing else of the
+engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
+arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
+`mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
+nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`.
+Each release attaches the package as `mcp-lambda.zip`, with its SHA-256 in the release notes. The
+function's handler is `pipeline.meetings_lambda.handler`.
+
 ## How it reads
 
 `pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list
@@ -126,6 +174,8 @@ version moves up, add it there once the queries read it.
 
 ## Tests
 
+`tests/test_meetings_lambda.py` sends function URL events through the hosted server: each address's
+scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
 can't be read, and the server through the MCP SDK's in-process client. `tests/test_archive_query.py` runs the
 archive's tools against a made-up town's archive.

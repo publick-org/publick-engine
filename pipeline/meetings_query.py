@@ -211,8 +211,15 @@ class SiteReader:
         return response.content
 
     def towns(self) -> list[Town]:
+        url = self.network + "/sitemap.xml"
+        body = self._get(url)
+        # The list parsed from those bytes is kept beside them, so a network of thousands of towns isn't parsed
+        # again for each question.
+        parsed = self._cache.get("towns:" + url)
+        if parsed is not None and parsed[0] is body:
+            return list(parsed[1])
         try:
-            root = ET.fromstring(self._get(self.network + "/sitemap.xml"))
+            root = ET.fromstring(body)
         except ET.ParseError:
             raise ReadError(f"The network's sitemap index ({self.network}/sitemap.xml) isn't XML.") from None
         found = {}
@@ -221,7 +228,9 @@ class SiteReader:
                 town = town_from_site(loc.text.strip(), self.network_host, self.scheme)
                 if town:
                     found[town.slug] = town
-        return sorted(found.values(), key=lambda t: t.slug)
+        towns = sorted(found.values(), key=lambda t: t.slug)
+        self._cache.put("towns:" + url, (body, tuple(towns)))
+        return list(towns)
 
     def read(self, town: Town, path: str) -> bytes:
         return self._get(town.site.rstrip("/") + path)

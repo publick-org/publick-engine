@@ -68,7 +68,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     async def answer(fn, *args, **kwargs) -> dict[str, Any]:
         try:
-            return await anyio.to_thread.run_sync(lambda: fn(*args, **kwargs))
+            # Abandoned, not waited for, when the request is cancelled (the hosted server's deadline): its reads
+            # have timeouts of their own.
+            return await anyio.to_thread.run_sync(lambda: fn(*args, **kwargs), abandon_on_cancel=True)
         except QueryError as error:
             raise ToolError(str(error)) from None
 

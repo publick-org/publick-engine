@@ -265,3 +265,29 @@ def test_server_tools_are_read_only_and_scoped():
             assert refused.is_error and "only about" in refused.content[0].text
 
     asyncio.run(run())
+
+
+def test_site_reader_parses_the_town_list_once_while_its_file_is_kept():
+    class Session:
+        headers = {}
+
+        def __init__(self):
+            self.gets = 0
+
+        def get(self, url, timeout):
+            self.gets += 1
+            return type("R", (), {"status_code": 200, "content":
+                b"<sitemapindex><sitemap><loc>https://salem-ma.publick.org/sitemap.xml</loc></sitemap></sitemapindex>"})()
+
+    reader = mq.SiteReader(session=Session())
+    calls = []
+    real = mq.ET.fromstring
+    mq.ET.fromstring = lambda body: calls.append(1) or real(body)
+    try:
+        first, second = reader.towns(), reader.towns()
+    finally:
+        mq.ET.fromstring = real
+    assert first == second == [mq.Town("salem-ma", "https://salem-ma.publick.org/")]
+    assert len(calls) == 1 and reader.session.gets == 1
+    first.clear()
+    assert reader.towns() != []
