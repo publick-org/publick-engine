@@ -4,7 +4,7 @@
 // the event source mapping gives one at a time).
 //
 // Environment: what scheduler-jobs.mjs reads (SCHEDULER_MODE, REPOSITORY, WORKFLOW, BRANCH, ENGINE_REPOSITORY,
-// RELEASE_WORKFLOW, ENGINE_WORKFLOW, RECORDINGS_WORKFLOW, ALERT_ASSIGNEE, optionally SITEMAP_URL,
+// RELEASE_WORKFLOW, ENGINE_WORKFLOW, RECORDINGS_WORKFLOW, ARCHIVE_WORKFLOW, ALERT_ASSIGNEE, optionally SITEMAP_URL,
 // SEARCH_CONSOLE_SITE and UPTIME_PATH); MARKS_TABLE, the marks table; UPTIME_QUEUE_URL, the uptime queue; and
 // GITHUB_TOKEN_PARAMETER and SEARCH_CONSOLE_PARAMETER, the names of the SSM SecureString parameters holding the
 // GitHub token (or a GitHub App's key, as JSON) and the Search Console service account's JSON key. A parameter
