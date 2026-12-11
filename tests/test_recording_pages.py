@@ -141,10 +141,22 @@ def test_the_export_gives_a_recordings_summary_and_its_decisions(built):
         assert rec["summary"]["ai_generated"] and rec["summary"]["checked"] == "recording" and not rec["summary_withheld"]
     heard = {d["text"] for d in export[before["id"]]["recording"]["summary"]["decisions"]}
     assert any("Fire Department" in d for d in heard)
+    # Each decision with its moment in the recording, as the page links it: the time alone on a platform whose links
+    # can't start at one.
+    fire = next(d for d in export[before["id"]]["recording"]["summary"]["decisions"] if "Fire Department" in d["text"])
+    assert fire["moment"] == {"at": "0:42:10", "part": None, "url": None}
+    # The recording's length, and every recording of the meeting, as its page lists them.
+    for m, n in ((before, 1), (after, 2)):
+        row = export[m["id"]]
+        assert row["recording"]["seconds"] == 4400
+        assert row["recordings"] == [{"url": f"https://videoplayer.telvue.com/player/x/media/{n}",
+                                      "title": f"{m['body']} - recording {n}", "platform": "telvue", "seconds": 4400,
+                                      "part": None}]
     rows = list(csv.reader((out / "meetings" / "data" / "decisions.csv").open()))[1:]
     assert {r[3] for r in rows if r[6] == "recording"} <= heard
     # Meetings with no recording have none.
-    assert all(r["recording"] is None for i, r in export.items() if i not in (before["id"], after["id"]))
+    assert all(r["recording"] is None and r["recordings"] == []
+               for i, r in export.items() if i not in (before["id"], after["id"]))
 
 
 def test_the_feed_says_a_summary_is_from_the_recording(built):
@@ -233,6 +245,26 @@ def test_a_town_meeting_made_from_its_recording(config, data_dir, tmp_path, monk
     # The export gives its recording, which its listing (the recording itself) doesn't as a video of its own.
     row = next(m for m in json.loads((out / "data" / "meetings.json").read_text())["meetings"] if m["id"] == made)
     assert row["recording_url"] == "https://www.youtube.com/watch?v=tm0928"
+    assert row["recordings"] == [{"url": "https://www.youtube.com/watch?v=tm0928", "platform": "youtube", "seconds": 6400,
+                                  "title": "Gloucester Fall Town Meeting | September 28, 2026", "part": None}]
     # It isn't named among who posts the town's meetings (a school board's website).
     index = (out / "meetings" / "index.html").read_text()
     assert "1623 Studios" not in index
+
+
+def test_the_exports_recordings_and_length_follow_the_page():
+    """A cancelled meeting lists no recordings, as its page doesn't; a recording in parts has its length only when every
+    part's is known, never one part's given as the whole."""
+    from pipeline import build_site
+    parts = [{"url": "https://www.youtube.com/watch?v=p1", "file": "p1.txt"},
+             {"url": "https://www.youtube.com/watch?v=p2", "file": "p2.txt"}]
+    m = {"status": "scheduled", "recordings": [
+        {"url": "https://www.youtube.com/watch?v=p1", "title": "Part 1", "platform": "youtube", "seconds": 5400, "part": 1},
+        {"url": "https://www.youtube.com/watch?v=p2", "title": "Part 2", "platform": "youtube", "seconds": 3600, "part": 2}]}
+    doc = {"parts": parts, "seconds": 5400}
+    assert build_site.recording_seconds(m, doc) == 9000
+    m["recordings"][1]["seconds"] = None
+    assert build_site.recording_seconds(m, doc) is None
+    assert build_site.recording_seconds(m, {"seconds": 4400}) == 4400
+    assert len(build_site.export_recordings(m)) == 2
+    assert build_site.export_recordings({**m, "status": "cancelled"}) == []

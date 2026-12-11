@@ -3091,9 +3091,11 @@ EXPORT_FORMAT = "publick-meetings"
 EXPORT_VERSION = 1
 
 
-def export_summary(record: dict | None, kind: str, withheld: bool) -> dict | None:
+def export_summary(record: dict | None, kind: str, withheld: bool, recording: dict | None = None) -> dict | None:
     """A summary as the site shows it (after the fact check), for the export: nothing for one
-    taken down by hand, or for minutes that turned out to be another document. Costs are left out."""
+    taken down by hand, or for minutes that turned out to be another document. Costs are left out. A recording's
+    decisions each have their moment in it (recording: the meeting's transcript_doc), as its page links them, where
+    the time was kept."""
     if withheld or not record or (kind == "minutes" and record.get("is_minutes") is False):
         return None
     fc = record.get("fact_check")
@@ -3102,7 +3104,14 @@ def export_summary(record: dict | None, kind: str, withheld: bool) -> dict | Non
         out["items"] = list(record.get("items") or [])
     else:
         # Each with its kind, as decisions.csv gives it.
-        out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in record.get("decisions") or []]
+        texts = record.get("decisions") or []
+        out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in texts]
+        times = record.get("decision_times") or []
+        if kind == "recording" and recording and len(times) == len(texts):
+            for decision, time in zip(out["decisions"], times):
+                at = moments.moment(recording, time)
+                if at:
+                    decision["moment"] = at
     out.update({"not_shown": record.get("not_shown", 0), "ai_generated": True, "model": record.get("model"),
                 "generated_at": record.get("generated_at"), "fact_check": fc["result"] if fc else None,
                 "checked": factcheck.how_checked(record, kind)})
@@ -3133,12 +3142,36 @@ def export_recording(m: dict, document_url) -> dict | None:
         return None
     parts = doc.get("parts") or [doc]
     out = {"url": doc.get("source_url"), "transcript_url": document_url("transcripts", parts[0]["file"]),
-           "saved_at": doc["fetched_at"], "sha256": doc["sha256"],
-           "summary": export_summary(m.get("recording_summary"), "recording", m["withheld"]["recording"]),
+           "seconds": recording_seconds(m, doc), "saved_at": doc["fetched_at"], "sha256": doc["sha256"],
+           "summary": export_summary(m.get("recording_summary"), "recording", m["withheld"]["recording"], doc),
            "summary_withheld": m["withheld"]["recording"]}
     if len(parts) > 1:
         out["parts"] = [{"url": p.get("url"), "transcript_url": document_url("transcripts", p["file"])} for p in parts]
     return out
+
+
+def recording_seconds(m: dict, doc: dict) -> int | None:
+    """A transcribed recording's length in seconds, all its parts together; None where a part's length isn't known
+    (a transcript read rather than made can have none), rather than a part's length given as the whole."""
+    parts = doc.get("parts")
+    if not parts:
+        return doc.get("seconds") or None
+    known = {r["url"]: r.get("seconds") for r in m.get("recordings") or [] if r.get("url")}
+    lengths = [known.get(p.get("url")) for p in parts]
+    return sum(lengths) if all(lengths) else None
+
+
+# What the export gives of each recording matched to a meeting (pipeline/recordings.py's meeting["recordings"]).
+EXPORT_RECORDING_FIELDS = ("url", "title", "platform", "seconds", "part")
+
+
+def export_recordings(m: dict) -> list[dict]:
+    """Every recording matched to a meeting, as its page lists them: its address, title, platform, length in seconds
+    and, for a meeting recorded in parts, its part, each where known. The one transcribed is "recording". None for a
+    cancelled meeting, whose page lists none."""
+    if m["status"] == "cancelled":
+        return []
+    return [{k: r.get(k) for k in EXPORT_RECORDING_FIELDS} for r in m.get("recordings") or [] if r.get("url")]
 
 
 def recording_url(m: dict) -> str | None:
@@ -3215,6 +3248,7 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
             "agenda": export_document(m, "agenda", saved_url),
             "minutes": export_document(m, "minutes", saved_url),
             "recording": export_recording(m, saved_url),
+            "recordings": export_recordings(m),
         })
     return {
         "format": EXPORT_FORMAT, "version": EXPORT_VERSION, "documentation": f"{base_url}/data/",

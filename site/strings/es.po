@@ -4002,6 +4002,16 @@ msgstr ""
 "Todas las solicitudes públicas desde %(since)s, más las más antiguas que siguen abiertas, "
 "revisadas a diario."
 
+#: site/pages/data/index.html
+msgid ""
+"Every recording of the meeting, as its page lists them, or none for a cancelled meeting: each "
+"with its address (url), platform, title, length in seconds (seconds) and, for a meeting recorded "
+"in parts, its part, the last three null where not known."
+msgstr ""
+"Cada grabación de la reunión, como las lista su página, o ninguna para una reunión cancelada: "
+"cada una con su dirección (url), plataforma, título, duración en segundos (seconds) y, para una "
+"reunión grabada en partes, su parte; estos tres últimos son null donde no se conocen."
+
 #: site/pages/311/methodology/index.html
 #, python-format
 msgid "Every request since %(since)s, checked daily."
@@ -5062,12 +5072,14 @@ msgstr "Su grabación, y dónde la publica la ciudad."
 
 #: site/pages/data/index.html
 msgid ""
-"Its recording, once it's transcribed, or null: the recording (url), the machine transcript saved "
-"here (transcript_url, and for a meeting recorded in parts, each part's in parts), when it was "
-"transcribed (saved_at), and the AI summary of the transcript, as described below, with the "
+"Its recording, once it's transcribed, or null: the recording (url), its length in seconds, all "
+"its parts together (seconds, null where a part's length isn't known), the machine transcript "
+"saved here (transcript_url, and for a meeting recorded in parts, each part's in parts), when it "
+"was transcribed (saved_at), and the AI summary of the transcript, as described below, with the "
 "decisions heard in it. Until the minutes are summarized, those are the meeting's decisions."
 msgstr ""
-"Su grabación, una vez transcrita, o null: la grabación (url), la transcripción automática "
+"Su grabación, una vez transcrita, o null: la grabación (url), su duración en segundos, con todas "
+"sus partes (seconds, null donde no se conoce la de una parte), la transcripción automática "
 "guardada aquí (transcript_url y, para una reunión grabada en partes, la de cada parte en parts), "
 "cuándo se transcribió (saved_at) y el resumen con IA de la transcripción, como se describe abajo,"
 " con las decisiones que se oyen en ella. Hasta que se resumen las actas, esas son las decisiones "
@@ -11045,10 +11057,15 @@ msgstr "en una agenda, items: los puntos principales de la agenda;"
 #: site/pages/data/index.html
 msgid ""
 "for minutes and a recording, decisions: each with its kind (\"decided\", \"recommended\", or "
-"\"procedural\") and its text;"
+"\"procedural\") and its text; for a recording's, each also with its moment, where its time was "
+"kept and its page links it: the time in the recording (at), the part for a meeting recorded in "
+"parts, and the recording's address at that time (url, null on a platform that has none);"
 msgstr ""
 "en las actas y una grabación, decisions: cada una con su tipo (“decided”, decidida; "
-"“recommended”, recomendada; o “procedural”, de trámite) y su texto;"
+"“recommended”, recomendada; o “procedural”, de trámite) y su texto; las de una grabación, cada "
+"una además con su momento, donde se conservó su minuto y su página lo enlaza: el minuto en la "
+"grabación (at), la parte para una reunión grabada en partes y la dirección de la grabación en ese"
+" minuto (url, null en una plataforma que no la tiene);"
 
 #: site/templates/digest.html site/templates/digest_email.html
 msgid "from its recording"

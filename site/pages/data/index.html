@@ -81,7 +81,8 @@
     <tr><th scope="row"><code>correction</code></th><td>{{ _("Our correction of the city's listing, with the reason, the evidence, and the day it was checked.") }}</td></tr>
     <tr><th scope="row"><code>summary_corrections</code></th><td>{{ _("Our corrections of its summaries: the reason, the evidence, the day each was checked, and what it changed (the words replaced, or the decision taken off or added). The summaries given here are as corrected.") }}</td></tr>
     <tr><th scope="row"><code>agenda</code>, <code>minutes</code></th><td>{{ _("Its agenda and minutes, described below.") }}</td></tr>
-    <tr><th scope="row"><code>recording</code></th><td>{{ _("Its recording, once it's transcribed, or null: the recording (url), the machine transcript saved here (transcript_url, and for a meeting recorded in parts, each part's in parts), when it was transcribed (saved_at), and the AI summary of the transcript, as described below, with the decisions heard in it. Until the minutes are summarized, those are the meeting's decisions.") }}</td></tr>
+    <tr><th scope="row"><code>recording</code></th><td>{{ _("Its recording, once it's transcribed, or null: the recording (url), its length in seconds, all its parts together (seconds, null where a part's length isn't known), the machine transcript saved here (transcript_url, and for a meeting recorded in parts, each part's in parts), when it was transcribed (saved_at), and the AI summary of the transcript, as described below, with the decisions heard in it. Until the minutes are summarized, those are the meeting's decisions.") }}</td></tr>
+    <tr><th scope="row"><code>recordings</code></th><td>{{ _("Every recording of the meeting, as its page lists them, or none for a cancelled meeting: each with its address (url), platform, title, length in seconds (seconds) and, for a meeting recorded in parts, its part, the last three null where not known.") }}</td></tr>
   </tbody>
 </table>
 </div>
@@ -99,7 +100,7 @@
       <ul>
         <li>{{ _("headline and summary, in English;") }}</li>
         <li>{{ _("for an agenda, items: the main agenda items;") }}</li>
-        <li>{{ _("for minutes and a recording, decisions: each with its kind (\"decided\", \"recommended\", or \"procedural\") and its text;") }}</li>
+        <li>{{ _("for minutes and a recording, decisions: each with its kind (\"decided\", \"recommended\", or \"procedural\") and its text; for a recording's, each also with its moment, where its time was kept and its page links it: the time in the recording (at), the part for a meeting recorded in parts, and the recording's address at that time (url, null on a platform that has none);") }}</li>
         <li>{{ _("not_shown: how many items or decisions were left out because they couldn't be matched to the document;") }}</li>
         <li>{{ _("model and generated_at: the AI model, and when it wrote the summary;") }}</li>
         <li>{{ _("fact_check: what our fact check found when it compared the summary's names, numbers, and decisions with the document's text. \"ok\": everything was found. \"failed\": something wasn't, and it's left out. \"weak\": the document is scanned, so only what could be read was checked, and nothing is left out. \"unchecked\": there was no text to check against. null: not checked yet.") }}</li>

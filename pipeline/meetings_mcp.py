@@ -110,9 +110,14 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="One meeting", annotations=READ_ONLY,
                  description="One meeting whole: its agenda and minutes (the town's document, Publick's "
-                             "saved copy, and the summary with its decisions), its recording (with the summary "
-                             "of its transcript, and the decisions heard in it), place, changes since it was "
-                             "listed (moved_from: the day it was first listed for), and corrections. meeting: its id or page address, as the other tools give them. "
+                             "saved copy, and the summary with its decisions), its recording (the recording, its "
+                             "length in seconds (all its parts), the machine transcript, and a language model's "
+                             "summary of the "
+                             "transcript with the decisions heard in it, each with its moment: the time in the "
+                             "recording and a link to it there, where kept), every recording of the meeting "
+                             "(recordings: address, title, length, part), place, changes since it was listed "
+                             "(moved_from: the day it was first listed for), and corrections. meeting: its id or "
+                             "page address, as the other tools give them. "
                              f"{town_help}")
     async def get_meeting(meeting: str, town: str | None = None) -> dict[str, Any]:
         return await answer(meetings.get_meeting, town, meeting)
