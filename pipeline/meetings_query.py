@@ -63,6 +63,10 @@ MAX_TOWNS_PER_SEARCH = 100
 
 SUMMARY_NOTE = ("Written by a language model from the document linked beside it, which is the record. "
                 "Quote and cite the document, not the summary.")
+RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
+                  "is the record until the minutes are posted. Cite the recording, not the summary.")
+# A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
+DOCUMENTS = ("agenda", "minutes", "recording")
 
 
 class QueryError(ValueError):
@@ -466,7 +470,7 @@ def _has_all(words: list[str], *fields) -> bool:
 
 
 def _documents(m: dict) -> list[dict]:
-    return [m[k] for k in ("agenda", "minutes") if m.get(k)]
+    return [m[k] for k in DOCUMENTS if m.get(k)]
 
 
 def _meeting_text(m: dict) -> list:
@@ -493,14 +497,20 @@ def _brief(m: dict) -> dict:
     out["location"] = m.get("location")
     out["remote_url"] = m.get("remote_url")
     out["page"] = m.get("url")
-    for kind in ("agenda", "minutes"):
+    moved = _moved_from(m)
+    if moved:
+        out["moved_from"] = moved
+    for kind in DOCUMENTS:
         doc = m.get(kind)
         # Null, not left out, when the town hasn't posted it yet.
         out[kind] = None
         if doc:
             s = doc.get("summary") or {}
-            out[kind] = {"record": doc.get("url"), "saved_copy": doc.get("saved_copy_url"),
+            record = doc.get("url") or (m.get("recording_url") if kind == "recording" else None)
+            out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
                          "headline": s.get("headline")}
+    if m.get("recording_url") and "recording" not in out:
+        out["recording"] = {"record": m["recording_url"]}
     if m.get("correction"):
         out["correction"] = m["correction"]
     return out
@@ -511,8 +521,19 @@ def _whole(m: dict) -> dict:
     out = json.loads(json.dumps(m))
     if out.get("listed") is False:
         out["removed_from_town_listing"] = True
-    for kind in ("agenda", "minutes"):
+    moved = _moved_from(out)
+    if moved:
+        out["moved_from"] = moved
+    for kind in DOCUMENTS:
         doc = out.get(kind)
         if doc and doc.get("summary"):
-            doc["summary"]["note"] = SUMMARY_NOTE
+            doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
     return out
+
+
+def _moved_from(m: dict) -> str | None:
+    """The date a meeting was first listed for, where its listing has moved it to another day since (its export's
+    changes; an export written before they were in it has none)."""
+    moves = [c for c in m.get("changes") or [] if c.get("field") == "date" and c.get("old")]
+    first = moves[0]["old"] if moves else None
+    return first if first and first != m.get("date") else None

@@ -29,6 +29,17 @@ def meeting(id, day, board, headline=None, decisions=(), status="scheduled", lis
             "correction": None, "agenda": None, "minutes": minutes}
 
 
+def recorded(id, day, board, decision):
+    """A meeting known from its recording, with no agenda or minutes, moved to its day from the week before."""
+    m = meeting(id, day, board)
+    m["recording_url"] = "https://www.youtube.com/watch?v=abc"
+    m["changes"] = [{"at": "2026-11-01T05:00:00-04:00", "field": "date", "old": "2026-11-09", "new": day}]
+    m["recording"] = {"url": "https://www.youtube.com/watch?v=abc", "transcript_url": "https://x.publick.org/t/abc.txt",
+                      "summary": {"headline": "Town Meeting passed every article.", "summary": None,
+                                  "decisions": [{"kind": "decided", "text": decision}], "ai_generated": True}}
+    return m
+
+
 CSV_HEAD = "meeting_date,board,kind,decision,meeting_url,minutes_url,source,recording_url\n"
 
 
@@ -46,6 +57,8 @@ class FakeReader(mq.SiteReader):
                 meeting("3", "2026-12-12", "Licensing Board", status="cancelled"),
                 meeting("5", "2026-12-11", "Harbor Plan Committee", listed=False),
                 meeting("4", "2027-02-01", "City Council"),
+                recorded("recording-town-meeting-2026-11-16", "2026-11-16", "Town Meeting",
+                         "Approved $175,000 from the PFAS Settlement Fund for the water plant's filters."),
             ])),
             ("gloucester-ma", mq.DECISIONS_PATH): CSV_HEAD
                 + "2026-12-08,Planning Board,decided,\"Approved the short-term rental ordinance, 5-2.\",https://g/m/1/,https://town/1.pdf,minutes,\n",
@@ -101,6 +114,24 @@ def test_get_meeting_by_id_or_address_labels_the_summary():
     assert m.get_meeting("gloucester-ma", got["url"])["meeting"]["id"] == "1"
     with pytest.raises(mq.QueryError):
         m.get_meeting("gloucester-ma", "nope")
+
+
+def test_a_meeting_known_from_its_recording_has_its_decisions_and_its_move():
+    """A meeting with no agenda or minutes, whose decisions were heard in its recording, is found by them, and gives its
+    recording and the day it was first listed for."""
+    m = make()
+    found = m.search_meetings("gloucester-ma", text="PFAS settlement")["meetings"]
+    assert [x["id"] for x in found] == ["recording-town-meeting-2026-11-16"]
+    assert found[0]["recording"] == {"record": "https://www.youtube.com/watch?v=abc",
+                                     "saved_copy": "https://x.publick.org/t/abc.txt",
+                                     "headline": "Town Meeting passed every article."}
+    assert found[0]["moved_from"] == "2026-11-09"
+    got = m.get_meeting("gloucester-ma", "recording-town-meeting-2026-11-16")["meeting"]
+    assert got["recording"]["summary"]["note"] == mq.RECORDING_NOTE
+    assert got["recording"]["summary"]["decisions"][0]["text"].startswith("Approved $175,000")
+    assert got["moved_from"] == "2026-11-09"
+    # A meeting that hasn't moved says nothing of it.
+    assert "moved_from" not in m.get_meeting("gloucester-ma", "1")["meeting"]
 
 
 def test_search_decisions_across_a_state_reads_only_its_towns():

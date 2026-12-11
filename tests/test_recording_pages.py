@@ -2,6 +2,7 @@
 was discussed; after, what was discussed, under the minutes'. And a link to the recording, always."""
 
 import copy
+import csv
 import hashlib
 import json
 import re
@@ -127,6 +128,25 @@ def test_the_decisions_page_lists_a_recordings_decisions_until_the_minutes(built
     assert all("Fire Department" not in r for r in rows if after["url"] in r)
 
 
+def test_the_export_gives_a_recordings_summary_and_its_decisions(built):
+    """/data/meetings.json gives each recorded meeting its recording, its transcript and the recording's summary, with
+    the decisions heard in it: those decisions.csv gives for a meeting with no minutes yet."""
+    out, before, after = built
+    export = {m["id"]: m for m in json.loads((out / "data" / "meetings.json").read_text())["meetings"]}
+    for m, n in ((before, 1), (after, 2)):
+        row = export[m["id"]]
+        assert row["recording_url"] == f"https://videoplayer.telvue.com/player/x/media/{n}"
+        rec = row["recording"]
+        assert rec["url"] == row["recording_url"] and rec["transcript_url"].endswith(f"/meetings/transcripts/telvue-{n}.txt")
+        assert rec["summary"]["ai_generated"] and rec["summary"]["checked"] == "recording" and not rec["summary_withheld"]
+    heard = {d["text"] for d in export[before["id"]]["recording"]["summary"]["decisions"]}
+    assert any("Fire Department" in d for d in heard)
+    rows = list(csv.reader((out / "meetings" / "data" / "decisions.csv").open()))[1:]
+    assert {r[3] for r in rows if r[6] == "recording"} <= heard
+    # Meetings with no recording have none.
+    assert all(r["recording"] is None for i, r in export.items() if i not in (before["id"], after["id"]))
+
+
 def test_the_feed_says_a_summary_is_from_the_recording(built):
     out, _, _ = built
     feed = (out / "feed.xml").read_text()
@@ -210,6 +230,9 @@ def test_a_town_meeting_made_from_its_recording(config, data_dir, tmp_path, monk
     assert "This meeting on the City of Gloucester calendar" not in page
     links = section(page, '<p class="doc-links">', "</p>")
     assert 'href="https://www.youtube.com/watch?v=tm0928"' in links
+    # The export gives its recording, which its listing (the recording itself) doesn't as a video of its own.
+    row = next(m for m in json.loads((out / "data" / "meetings.json").read_text())["meetings"] if m["id"] == made)
+    assert row["recording_url"] == "https://www.youtube.com/watch?v=tm0928"
     # It isn't named among who posts the town's meetings (a school board's website).
     index = (out / "meetings" / "index.html").read_text()
     assert "1623 Studios" not in index
