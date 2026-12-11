@@ -97,6 +97,8 @@ def test_search_by_board_kind_and_dates():
     assert [d["date"] for d in got["documents"]] == ["2026-03-02", "2026-02-03"]
     with pytest.raises(mq.QueryError, match="agenda or minutes"):
         archive.search("gloucester-ma", kind="packet")
+    with pytest.raises(mq.QueryError, match="after date_to"):
+        archive.search("gloucester-ma", date_from="2026-03-31", date_to="2026-02-01")
 
 
 def test_a_search_reads_at_most_its_share_of_texts(monkeypatch):
@@ -154,7 +156,9 @@ def test_a_town_without_a_bucket_or_an_archive():
     empty = ArchiveReader()
     empty.urls = {}
     got = make(empty).search("gloucester-ma")
-    assert got["count"] == 0 and "no documents" in got["note"]
+    assert got["count"] == 0 and got["note"] == "gloucester-ma's archive has no documents yet."
+    got = make(empty).search("gloucester-ma", date_from="2026-01-01")
+    assert got["count"] == 0 and got["note"] == "gloucester-ma's archive has no documents for those dates yet."
 
 
 def test_a_manifest_in_another_format_is_refused():

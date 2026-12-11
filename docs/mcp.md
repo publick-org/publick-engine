@@ -20,7 +20,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `upcoming_meetings(town, days?)` | A town's meetings from today through the next 14 days (up to 90): board, time, place, remote link, agenda |
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions, board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions |
-| `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town |
+| `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
 | `search_documents(town, text?, board?, kind?, date_from?, date_to?)` | The agendas and minutes in a town's [document archive](storage.md#the-document-archive), newest first, by words in their text, board, kind and dates |
 | `get_document_text(town, document, offset?, max_chars?)` | One archived document's text, as read from the PDF, with the town's address for it and the archive's copy |
 
@@ -28,6 +28,18 @@ Every tool is marked read-only. Each answer carries the meeting's page, the town
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
 server's instructions ask the client to quote and cite the record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
+
+A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
+means the town hasn't posted that document yet.
+
+The server's instructions send a question about what was decided to `search_decisions` first: it reads
+every decision taken from the minutes, where `search_meetings` reads the summaries and `search_documents`
+the archive's text, and either can miss a decision that `search_decisions` finds.
+
+A question that can't be answered as asked is an error that says what to change, not an empty answer:
+a `state` with no towns (naming the states covered), a `kind` that isn't one of the tool's (for
+`search_decisions`, `decided`, `recommended` or `procedural`; for `search_documents`, `agenda` or
+`minutes`), or a `date_from` after `date_to`.
 
 ## The document archive
 
@@ -41,7 +53,8 @@ link beyond what its site saved, with their text. `search_documents` and `get_do
   has run. A town whose copies are in its site has no archive.
 - **Which years** are the years of the town's meetings in the export (and the dates asked for): each is
   `archive/manifests/<year>.json` (`"format": "publick-archive"`, version 1, `ARCHIVE_VERSIONS`), and a
-  year with none is no error. A missing file is kept as missing for the reader's ten minutes.
+  year with none is no error. A missing file is kept as missing for the reader's ten minutes. A town
+  whose archive has no manifest yet is answered with no documents and a note that says so.
 - **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
   dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
   those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
