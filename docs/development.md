@@ -139,7 +139,7 @@ pipeline/                   Python package
   dates.py                  Dates in titles, file names, labels and pages, read the same way by every source parser
   geo.py                    Ward/precinct point-in-polygon lookup
   http.py                   Rate-limited HTTP client with retries
-  robots.py                 robots.txt: the rules and Crawl-delay the HTTP client follows, and the few reads exempt from them
+  robots.py                 robots.txt's Crawl-delay, which the HTTP client waits, and the APIs exempt from it
   web_bot_auth.py           Signs each request with Web Bot Auth (HTTP message signatures), and writes the key directory
   files.py                  Writes the data files a run commits whole or not at all (a temporary file, then moved into place)
   build_site.py             Renders site/ + the town's data/ into the town's _site/, with a sitemap dating each page by when it last changed
@@ -300,20 +300,17 @@ town's own server never waits for other towns'. Only a town's steps take turns, 
 set, as when a town runs on its own, nothing waits.
 
 The client (`PoliteClient`) reads the `robots.txt` of each scheme and host it asks before its first request there,
-and follows it (`pipeline/robots.py`): the group for the `publick` product token if there is one, else `*`, by RFC
-9309. Each hop of a redirect is checked against its own host's file. A request it disallows isn't sent: it fails as a
-`robots` error naming the address (without its query) and the rule, which the daily alert counts as a source failing.
-A `robots.txt` that's missing (4xx), or redirects too many times, allows everything; one that errs (5xx), asks to
-wait (429) or doesn't answer after the client's retries disallows the host, and the request fails with that answer's
-own kind of error (`http`, `timeout`, `connection`), so an outage still reads as one. A file read is kept for a day
-(an unreadable answer for an hour), and with a `HostLimiter`, in its directory, for every process on the machine, so
-towns that share a platform read its file once a day per machine. The client waits the longer of its own delay and
-the host's `Crawl-delay`, capped at a minute; like the delay, that holds across the processes of one machine (the
-`HostLimiter`), not across machines, where `PUBLICK_VENDOR_GATE` limits how many towns read a vendor at once.
-`robots.EXCEPTIONS` names the few reads exempt, each with its reason: APIs and feeds published for programs skip
-both the rules and `Crawl-delay`; services and documents a portal's own public page loads or links skip the rules
-of a file's `*` group, never a group that names Publick, but still wait. The exceptions are listed at
-publick.org/bot/. `PUBLICK_ROBOTS=off` turns this off (the tests do, apart from `tests/test_robots.py`).
+for its `Crawl-delay` alone (`pipeline/robots.py`): the group for the `publick` product token if there is one, else
+`*`, by RFC 9309. `robots.txt` never stops a request: its allow and disallow rules aren't read, and a file that's
+missing, redirects too many times, errs (5xx), asks to wait (429) or doesn't answer gives no `Crawl-delay`, so the
+client's own delay applies. It's asked for once, not retried. A file read is kept for a day (an unreadable answer for
+an hour, or the last good copy while there is one), and with a `HostLimiter`, in its directory, for every process on
+the machine, so towns that share a platform read its file once a day per machine. The client waits the longer of its
+own delay and the host's `Crawl-delay`, capped at a minute, at a redirect's hop to another host too; like the delay, that holds
+across the processes of one machine (the `HostLimiter`), not across machines, where `PUBLICK_VENDOR_GATE` limits how
+many towns read a vendor at once. `robots.EXCEPTIONS` names the APIs and feeds published for programs, which keep
+their own limits: their `robots.txt` isn't read. `PUBLICK_ROBOTS=off` turns reading it off (the tests do, apart from
+`tests/test_robots.py`).
 
 With `PUBLICK_SIGNING_KEY` set to an Ed25519 private key (PEM), every request `PoliteClient` sends, each hop of a
 redirect included, is signed with Web Bot
