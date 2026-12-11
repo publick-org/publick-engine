@@ -7,7 +7,8 @@ zone, as the run's), one JSON object a line:
     {"at": "2026-10-15T09:12:03-04:00", "kind": "summary", "key": "msg_01...", "doc": "<SHA-256>",
      "model": "...", "usage": {"input_tokens": 41200, "output_tokens": 1650}, "cost": <dollars>}
 
-kind is what the request was for: summary (a summary saved), transcript (some pages of a scan
+kind is what the request was for: summary (a summary saved), part (a part of a document too long to
+summarize at once, summarized for its summary, with its first and last pages, "pages"), transcript (some pages of a scan
 transcribed), translation (a summary translated), draft (a batch of the town's own text drafted in
 another language), review (a translation's or a draft's meaning reviewed), digest (the weekly digest's
 subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), recording (a part of a
@@ -158,7 +159,7 @@ LEDGER = "summary-costs.json"
 COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
-KINDS = ("summary", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
+KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -763,6 +764,9 @@ def totals(entries: list[dict]) -> dict:
             if entry["doc"] in latest:
                 paid["replaced_cost"] += latest[entry["doc"]]
             latest[entry["doc"]] = cost
+        elif kind == "part":
+            # Paid for the document's summary, whichever of its summaries it was made for.
+            paid["cost"] += cost
         elif kind == "failed":
             paid["failed_cost"] += cost
         elif kind == "transcript":

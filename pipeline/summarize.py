@@ -44,6 +44,11 @@ as without a batch, from the same run's budget: it never costs more than
 sending them one at a time, and comes at most about BATCH_WAIT later. A batch a
 job didn't collect (it was stopped) is collected by the town's next run.
 
+A PDF too long or too large to send at once (an agenda with its packet) is summarized in parts, each of
+at most MAX_PAGES pages and MAX_BYTES, then one more request makes its summary from theirs, which is fact
+checked against the whole document (MAX_DOCUMENT_PAGES). It's sent on its own, never in a batch, and only
+in a run with room for every request's estimate.
+
 Needs ANTHROPIC_API_KEY. Without it, the step is skipped. The step fails (exit
 status 1) only when it tried documents and every one failed (exit_status()).
 
@@ -450,23 +455,31 @@ TEXT_ESTIMATE = {"input_fixed": {"agenda": 4000, "minutes": 3500}, "chars_per_to
 TEXT_PAGE_CHARS = 12000
 # The API takes requests up to 32 MB, and base64 makes a PDF a third larger.
 MAX_BYTES = 22_000_000
-
-
-def too_large(doc: dict) -> bool:
-    return (doc.get("bytes") or 0) > MAX_BYTES
+# A PDF longer than MAX_PAGES or larger than MAX_BYTES (an agenda with its packet: Bangor's, Lewiston's and Manchester's
+# school committee's ran to 100 to 430 pages and 27 to 106 MB in October to December 2026) is summarized in parts
+# (Run.summarize_parts()): each part at most MAX_PAGES pages and MAX_BYTES, summarized as a document is, its pages
+# marked with their numbers in the whole document, then one request makes the document's summary from the parts'
+# (COMBINE), which is fact checked against the whole document's text. Past MAX_DOCUMENT_PAGES it isn't summarized (ten
+# parts' pages), nor where its pages are so large it would take more than MAX_PARTS parts (a scan at a high
+# resolution: Bangor's packet of 2026-10-20, 376 pages in 106 MB, is nine), so one document is a bounded number of
+# requests. Whether one within both fits a run is its estimate's to say, every part's and the combining's together, as
+# for any document (Run.room()).
+MAX_DOCUMENT_PAGES = 10 * MAX_PAGES
+MAX_PARTS = 20
 
 
 def too_long_pages(data_dir: Path) -> dict[str, int]:
-    """The documents found longer than MAX_PAGES when they were, and their pages, by hash."""
+    """The documents found longer than a limit when they were, and their pages, by hash."""
     path = data_dir / TOO_LONG
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def too_long(data_dir: Path, doc: dict, found: dict[str, int] | None = None) -> bool:
-    """Whether the document was found longer than MAX_PAGES (as it is now: raising it lets them through).
-    found: too_long_pages(), read once for many documents."""
+    """Whether the document was found longer than MAX_DOCUMENT_PAGES (as it is now: raising it lets them through, as
+    summarizing in parts let through those found longer than MAX_PAGES before). found: too_long_pages(), read once
+    for many documents."""
     pages = (too_long_pages(data_dir) if found is None else found).get(doc["sha256"])
-    return bool(pages and pages > MAX_PAGES)
+    return bool(pages and pages > MAX_DOCUMENT_PAGES)
 
 
 def record_too_long(data_dir: Path, sha256: str, pages: int) -> None:
@@ -692,7 +705,7 @@ def pending_documents(data_dir: Path, today: str, model: str, since: str | None 
                 continue
             doc = meeting[field][-1]
             # Several meetings can share one document; process it once.
-            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_large(doc) or too_long(data_dir, doc, long)
+            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_long(data_dir, doc, long)
                     or summary_gave_up(data_dir, doc, kind, model, stopped)):
                 continue
             record = cached(data_dir, doc["sha256"], kind, records=records)
@@ -931,11 +944,13 @@ def image_page(page: dict) -> bool:
 
 
 @functools.lru_cache(maxsize=2)
-def text_and_images(content: bytes) -> tuple[str, bytes | None, int, int] | None:
+def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tuple[str, bytes | None, int, int] | None:
     """A PDF as its summary request sends it on the text path: (each page's text, marked with its number, or a note
     that it's an image; a PDF of the image pages, or None; how many pages; how many as text). None for a PDF sent
     whole: a scan (pdftext.pages()), one mostly of images (MOST_IMAGES), or one that can't be read. Kept for the
-    document being sent, whose request and cost log entry are made from the same bytes."""
+    document being sent, whose request and cost log entry are made from the same bytes. part: (its first page, the
+    whole document's pages), for a part of a longer document (part_ranges()), whose pages are marked with their
+    numbers in the whole."""
     try:
         pdf = pdftext.Pdf(content)
         pages = pdftext.pages(pdf)
@@ -945,21 +960,23 @@ def text_and_images(content: bytes) -> tuple[str, bytes | None, int, int] | None
         if len(images) > MOST_IMAGES * len(pages):
             return None
         count = len(pages)
-        marked = [f"[Page {i} of {count}: an image, page {images.index(i) + 1} of the PDF after this text]" if i in images
-                  else f"[Page {i} of {count}]\n{page['text'].strip()}" for i, page in enumerate(pages, 1)]
+        first, whole = part or (1, count)
+        marked = [f"[Page {i + first - 1} of {whole}: an image, page {images.index(i) + 1} of the PDF after this text]"
+                  if i in images else f"[Page {i + first - 1} of {whole}]\n{page['text'].strip()}"
+                  for i, page in enumerate(pages, 1)]
         return "\n\n".join(marked), pages_of(pdf, images) if images else None, count, count - len(images)
     except Exception:
         return None
 
 
-def document_blocks(kind: str, content: bytes) -> list[dict]:
+def document_blocks(kind: str, content: bytes, part: tuple[int, int] | None = None) -> list[dict]:
     """A document as its summary request gives it. A recording's transcript, as text. A PDF made with text, as its
     pages' text, each marked with its number, with the pages read from their image (image_page()) in a PDF of their
     own after it (text_and_images()): the model reads a page of text for a fraction of what it reads a page's image
     for. Any other PDF whole, as before, which the model reads as each page's image and text."""
     if KINDS[kind].get("text"):
         return [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": content.decode("utf-8")}}]
-    found = text_and_images(bytes(content))
+    found = text_and_images(bytes(content), part)
     if not found:
         return [{"type": "document", "source": pdf_source(content)}]
     text, images, _, _ = found
@@ -1009,11 +1026,14 @@ def pages_of(pdf: pdftext.Pdf, numbers: list[int]) -> bytes:
 
 
 def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, effort: str | None = None,
-                    members: list[str] | None = None) -> dict:
+                    members: list[str] | None = None, part: tuple[int, int, int] | None = None) -> dict:
     """The request for a document's summary: as a run sends it, or as one request of a batch
     (pipeline/evaluate_batch.py). Without an effort, the model's default. The document as document_blocks() gives
-    it; a recording's transcript with the board's members (votes.members_for()), whose names it mishears."""
+    it; a recording's transcript with the board's members (votes.members_for()), whose names it mishears. part:
+    (first page, last page, the whole document's pages) for a part of a longer document (part_ranges()), said in the
+    prompt (PART_NOTE), with its pages marked with their numbers in the whole."""
     spec = KINDS[kind]
+    note = PART_NOTE.format(first=part[0], last=part[1], pages=part[2]) if part else ""
     return {
         "model": model,
         "max_tokens": spec["max_tokens"],
@@ -1021,8 +1041,8 @@ def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, ef
         "messages": [{
             "role": "user",
             "content": [
-                *document_blocks(kind, pdf),
-                {"type": "text", "text": spec["prompt"].format(title=title, date=date, members=members_note(members))},
+                *document_blocks(kind, pdf, (part[0], part[2]) if part else None),
+                {"type": "text", "text": spec["prompt"].format(title=title, date=date, members=members_note(members)) + note},
             ],
         }],
         "output_config": {**({"effort": effort} if effort else {}),
@@ -1048,12 +1068,89 @@ def summary_result(response) -> tuple[dict, dict]:
 
 
 def send_summary(client, model: str, kind: str, pdf: bytes, title: str, date: str, effort: str | None = None,
-                 members: list[str] | None = None):
-    """The model's response to a document's summary request. Without an effort ([summaries] effort), the
-    model's default."""
+                 members: list[str] | None = None, part: tuple[int, int, int] | None = None):
+    """The model's response to a document's summary request (or a part's: summary_request()). Without an effort
+    ([summaries] effort), the model's default."""
     # Streaming avoids HTTP timeouts on long transcripts.
-    with client.messages.stream(**summary_request(model, kind, pdf, title, date, effort, members)) as stream:
+    with client.messages.stream(**summary_request(model, kind, pdf, title, date, effort, members, part)) as stream:
         return stream.get_final_message()
+
+
+# ---- A document too long or too large to send at once, in parts (MAX_DOCUMENT_PAGES) ----------
+
+# Said after a part's prompt.
+PART_NOTE = """
+
+This is part of a longer document: its pages {first} to {last} of {pages}, each marked with its number in the whole. \
+Summarize what these pages hold, in the same form; another request makes one summary of the whole document from \
+each part's. If these pages are attachments or backup material rather than the document's own text, say what they \
+are, and list only the business they give."""
+# The request that makes a document's summary from its parts': the kind's system prompt and schema, and its prompt's
+# "Return:" list, after the parts' results.
+COMBINE = """These are summaries of the parts of one document, in order, each made from some of its pages, because \
+the document ({pages} pages) is too long to read at once. The document is: {title}, {date}.
+
+{parts}
+
+Write one summary of the whole document from them, as if you had read it whole. A part that is attachments or backup \
+material only adds detail to the business the document takes up. Something more than one part gives (an agenda item, \
+or a decision, that its backup repeats) is one entry. Keep each quote exactly as a part gives it, character for \
+character, and give nothing that no part gives.
+
+Return:"""
+
+
+def part_ranges(pdf: bytes | pdftext.Pdf, pages: int) -> list[tuple[int, int, bytes]]:
+    """A document's parts, in order: (first page, last page, counting from 1, and the part as a PDF of its own), each
+    at most MAX_PAGES pages and MAX_BYTES, a run of pages halved until it is. ValueError for a page that alone is over
+    MAX_BYTES, which can't be sent."""
+    pdf = pdftext.read(pdf)
+    parts, todo = [], [(first, min(first + MAX_PAGES - 1, pages)) for first in range(1, pages + 1, MAX_PAGES)]
+    while todo:
+        first, last = todo.pop(0)
+        content = pages_of(pdf, list(range(first, last + 1)))
+        if len(content) <= MAX_BYTES:
+            parts.append((first, last, content))
+        elif first == last:
+            raise ValueError(f"page {first} alone is {len(content):,} bytes, over the {MAX_BYTES:,}-byte limit")
+        else:
+            middle = (first + last) // 2
+            todo[:0] = [(first, middle), (middle + 1, last)]
+    return parts
+
+
+def combine_request(model: str, kind: str, results: list[tuple[int, int, dict]], pages: int, title: str, date: str,
+                    effort: str | None = None) -> dict:
+    """The request for a document's summary from its parts' (results: each part's first and last page, and its
+    summary), with the kind's system prompt, schema and list of what to return."""
+    spec = KINDS[kind]
+    parts = "\n\n".join(f"Part {i}, pages {first} to {last}:\n{json.dumps(result, ensure_ascii=False)}"
+                         for i, (first, last, result) in enumerate(results, 1))
+    wanted = spec["prompt"].split("\nReturn:", 1)[1].format(title=title, date=date, members="")
+    return {
+        "model": model,
+        "max_tokens": spec["max_tokens"],
+        "system": spec["system"],
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": COMBINE.format(pages=pages, title=title, date=date, parts=parts) + wanted}]}],
+        "output_config": {**({"effort": effort} if effort else {}),
+                          "format": {"type": "json_schema", "schema": spec["schema"]}},
+    }
+
+
+def send_combine(client, model: str, kind: str, results: list[tuple[int, int, dict]], pages: int, title: str, date: str,
+                 effort: str | None = None):
+    with client.messages.stream(**combine_request(model, kind, results, pages, title, date, effort)) as stream:
+        return stream.get_final_message()
+
+
+def combine_estimate(kind: str, parts: int, settings: dict) -> float:
+    """What making a document's summary from its parts' is likely to cost: its prompt, each part's summary as input
+    (at most what a part's summary may write), and a summary's output."""
+    fixed, _ = ESTIMATE["output"][kind]
+    each = min(fixed + ESTIMATE["output"][kind][1] * MAX_PAGES, KINDS[kind]["max_tokens"])
+    return cost({"input_tokens": ESTIMATE["input_fixed"] + parts * each,
+                 "output_tokens": min(fixed * 2, KINDS[kind]["max_tokens"])}, settings)
 
 
 def summarize_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: str,
@@ -1930,11 +2027,15 @@ class SummaryRun:
             # A transcript's names are spelled from the board's list of members.
             meeting = {**meeting, "members": votes.members_for(self.config, meeting["body"])}
         pages = length(kind, pdf)
-        if pages and pages > MAX_PAGES:
+        text = KINDS[kind].get("text")
+        limit = MAX_PAGES if text else MAX_DOCUMENT_PAGES
+        if pages and pages > limit:
             # Said once: from the next run it's left out of what's waiting, and its page says why.
             record_too_long(self.data_dir, doc["sha256"], pages)
-            self.errors.append(f"{kind} {doc['id']}: {pages} pages, over the {MAX_PAGES}-page limit")
+            self.errors.append(f"{kind} {doc['id']}: {pages} pages, over the {limit}-page limit")
             return True
+        if not text and pages and (pages > MAX_PAGES or len(pdf) > MAX_BYTES):
+            return self.summarize_parts(kind, meeting, doc, pdf, pages, older)
         # Sent only if what it's likely to cost fits what's left of this run's limits; otherwise it waits
         # for a run with more room, and smaller documents after it may still go.
         in_batch = self.batching and self.queued_bytes + len(pdf) <= BATCH_MAX_BYTES
@@ -1953,6 +2054,97 @@ class SummaryRun:
                 self.queued_backlog += estimate
             return True
         return self.send_one(kind, meeting, doc, pdf)
+
+    def summarize_parts(self, kind: str, meeting: dict, doc: dict, pdf: bytes, pages: int, older: bool) -> bool:
+        """Summarize a document too long or too large to send at once (MAX_DOCUMENT_PAGES), now, never in a batch: each
+        part (part_ranges()), then the summary of the whole from theirs, saved and fact checked as any document's is.
+        Sent only if every request's estimate together fits what's left of the run's limits. Each part's request is
+        logged as it's answered ("part"); a part or the combining that stops early, or can't be read, leaves the
+        document for a later run, as one document's request does. False when nothing more can be sent."""
+        settings = self.settings
+        try:
+            parts = part_ranges(pdf, pages)
+            if len(parts) > MAX_PARTS:
+                raise ValueError(f"it would take {len(parts)} parts, over the {MAX_PARTS}-part limit")
+        except Exception as e:
+            # Nothing was sent: counted as a try, so it's split again on the next run only, not every run.
+            self.failed += 1
+            tries = record_stopped_early(self.data_dir, doc["sha256"], "summary", settings["model"], KINDS[kind]["version"])
+            self.errors.append(f"{kind} {doc['id']}: it can't be sent in parts ({e})"
+                               + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+            return True
+        estimate = (sum(estimated_cost(kind, last - first + 1, settings, content) for first, last, content in parts)
+                    + combine_estimate(kind, len(parts), settings))
+        if estimate > self.room(older):
+            self.too_costly.append(f"{kind} {doc['id']}")
+            return True
+
+        def answered(response) -> tuple[float, dict, str]:
+            """A request's cost, usage and key, counted in the run's spending as it's answered."""
+            usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+            paid = cost(usage, settings)
+            self.spent += paid
+            if older:
+                self.spent_backlog += paid
+            for k in self.tokens:
+                self.tokens[k] += usage[k]
+            return paid, usage, cost_log.request_key(response)
+
+        def read(response, paid: float, usage: dict, key: str) -> dict | None:
+            """A response's summary, or None, with why logged and said, for one that stopped early or can't be read."""
+            try:
+                return summary_result(response)[0]
+            except StoppedEarly as e:
+                self.log.add("failed", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
+                self.failed += 1
+                tries = record_stopped_early(self.data_dir, doc["sha256"], "summary", settings["model"], KINDS[kind]["version"])
+                self.errors.append(f"{kind} {doc['id']}: {e}" + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+            except Exception as e:  # a response that can't be read: made again by a later run
+                self.log.add("failed", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
+                self.failed += 1
+                self.errors.append(f"{kind} {doc['id']}: {e}")
+            return None
+
+        def failed(e: Exception) -> bool:
+            self.failed += 1
+            if self.out_of_credit(e):
+                return False
+            self.errors.append(f"{kind} {doc['id']}: {e}")
+            return True
+
+        results = []
+        for first, last, content in parts:
+            try:
+                response = send_summary(self.client, settings["model"], kind, content, meeting["title"], meeting["date"],
+                                        settings.get("effort"), meeting.get("members"), (first, last, pages))
+            except Exception as e:  # one bad document must not stop the rest
+                return failed(e)
+            paid, usage, key = answered(response)
+            result = read(response, paid, usage, key)
+            if result is None:
+                return True
+            self.log.add("part", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage, pages=[first, last],
+                         sent=sent_as(kind, content))
+            results.append((first, last, result))
+        try:
+            response = send_combine(self.client, settings["model"], kind, results, pages, meeting["title"],
+                                    meeting["date"], settings.get("effort"))
+        except Exception as e:
+            return failed(e)
+        paid, usage, key = answered(response)
+        result = read(response, paid, usage, key)
+        if result is None:
+            return True
+        try:
+            save_summary(self.config, self.data_dir, kind, meeting, doc, pdf, result, usage, paid, settings, self.now,
+                         self.words, self.log, key, records=self.records, sent={"parts": len(parts), "pages": pages})
+        except Exception as e:  # one bad document must not stop the rest
+            self.log.add("failed", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
+            self.failed += 1
+            self.errors.append(unsaved(self.data_dir, kind, doc, settings["model"], e))
+            return True
+        self.done += 1
+        return True
 
     def send_one(self, kind: str, meeting: dict, doc: dict, pdf: bytes) -> bool:
         """Summarize one document now, on its own; False when nothing more can be sent (out of credit)."""

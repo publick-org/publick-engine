@@ -69,5 +69,8 @@ def test_a_document_too_long_to_summarize_isnt_waiting(tmp_path):
     sha = minutes_town(tmp_path, blank_pdf(1), date=FETCHED_AT.date().isoformat())
     later = FETCHED_AT + timedelta(days=5)
     assert freshness.waiting_summaries(config, tmp_path, later, 2)
+    # One past MAX_PAGES is summarized in parts, so it's waiting; one past MAX_DOCUMENT_PAGES isn't.
     summarize.record_too_long(tmp_path, sha, summarize.MAX_PAGES + 1)
+    assert freshness.waiting_summaries(config, tmp_path, later, 2)
+    summarize.record_too_long(tmp_path, sha, summarize.MAX_DOCUMENT_PAGES + 1)
     assert freshness.waiting_summaries(config, tmp_path, later, 2) == []

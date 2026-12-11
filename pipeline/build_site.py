@@ -1333,10 +1333,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             m["roll_calls_read"] = found is not None
             if found:
                 m["roll_calls"], m["roll_calls_held"] = found
-        m["minutes_too_large"] = bool(m["minutes_doc"]) and (summarize.too_large(m["minutes_doc"])
-                                                             or summarize.too_long(data_dir, m["minutes_doc"], long_pages))
-        m["agenda_too_large"] = bool(m["agenda"]) and (summarize.too_large(m["agenda"])
-                                                       or summarize.too_long(data_dir, m["agenda"], long_pages))
+        m["minutes_too_large"] = bool(m["minutes_doc"]) and summarize.too_long(data_dir, m["minutes_doc"], long_pages)
+        m["agenda_too_large"] = bool(m["agenda"]) and summarize.too_long(data_dir, m["agenda"], long_pages)
         # A document whose summary stopped early too many times waits for none (summarize.MAX_TRIES).
         m["minutes_gave_up"] = bool(m["minutes_doc"] and summary_model) and summarize.summary_gave_up(
             data_dir, m["minutes_doc"], "minutes", summary_model, stopped)
