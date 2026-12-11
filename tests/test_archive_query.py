@@ -161,6 +161,21 @@ def test_a_town_without_a_bucket_or_an_archive():
     assert got["count"] == 0 and got["note"] == "gloucester-ma's archive has no documents for those dates yet."
 
 
+def test_an_archive_that_ran_with_nothing_to_keep_says_so():
+    empty = {"format": "publick-archive", "version": 1, "town": "gloucester", "year": "2026", "documents": {},
+             "failed": {}}
+    note = ("gloucester-ma's archive has run and holds no documents: the town's listings link none beyond those "
+            "its site already holds, and the archive doesn't search their text.")
+    got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", text="wetlands")
+    assert got["count"] == 0 and got["note"] == note
+    got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", date_from="2026-01-01")
+    assert got["note"] == "gloucester-ma's archive has run and holds no documents for those dates."
+    # A link that failed is something the archive hasn't kept yet, not nothing to keep.
+    failing = {**empty, "failed": {"m|agenda|https://town.example/a": {"tries": 1}}}
+    got = make(ArchiveReader(manifests=failing)).search("gloucester-ma")
+    assert got["note"] == "gloucester-ma's archive has no documents yet."
+
+
 def test_a_manifest_in_another_format_is_refused():
     with pytest.raises(mq.QueryError, match="format"):
         make(ArchiveReader(manifests={"format": "something-else", "version": 1})).search("gloucester-ma")

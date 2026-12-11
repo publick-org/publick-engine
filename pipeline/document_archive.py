@@ -23,20 +23,22 @@ What's kept, under the town's [storage] prefix:
   as the run goes, so a job stopped partway keeps what it saved.
 
 A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
-(agenda_url, minutes_url) and holds none of that kind in the town's data; a link to a viewer (a Laserfiche
-portal's DocView.aspx) is downloaded from its file's address (FILE_LINKS), unless the town's reader doesn't download
-from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never worked
-around), when it's left linked and not asked for ("linked_only"). A file whose sha256 the town's data
-already holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One
-already in the manifests (another meeting's, or a link under a new address) is listed for its meeting and not
-uploaded again. Newest meetings first, up to max_per_run downloads a run; no download starts after --hours, and the
-document being read then takes its download's retries and at most OCR_SECONDS of OCR more. What's left is the next
-run's. The summary's "more_now" says a run now would have more to do; "done" that nothing is left but links given
-up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is tried again on a
-later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a browser check, a
-network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that costs no try: such
-a town isn't done until the host lets the reader in. A host that times out or can't be reached costs the link asked
-a try, and isn't asked again in the run.
+(agenda_url, minutes_url) and holds none of that kind in the town's data; a link to a viewer (a Laserfiche portal's
+DocView.aspx) is downloaded from its file's address (FILE_LINKS), unless the town's reader doesn't download from its
+portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never worked around), when
+it's left linked and not asked for ("linked_only"). A file whose sha256 the town's data already holds isn't uploaded
+again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One already in the manifests
+(another meeting's, or a link under a new address) is listed for its meeting and not uploaded again. A town whose
+listings link nothing its data doesn't hold, with no manifest yet, gets an empty one for its newest past meeting's
+year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run; no download
+starts after --hours, and the document being read then takes its download's retries and at most OCR_SECONDS of OCR
+more. What's left is the next run's. The summary's "kept" counts the documents the archive lists in all; "more_now"
+says a run now would have more to do; "done" that nothing is left but links given up; "next_retry_at" when the first
+link waiting to be tried again is due. A link that fails is tried again on a later run, RETRY_HOURS or more after,
+MAX_TRIES times in all. A host that refuses the reader (a browser check, a network block, a refused lane, a vendor
+with no turn free) isn't asked again in the run, and that costs no try: such a town isn't done until the host lets
+the reader in. A host that times out or can't be reached costs the link asked a try, and isn't asked again in the
+run.
 
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
@@ -427,12 +429,21 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         except Exception as e:
             print(f"::warning::The archive's manifests could not be saved as the run stopped: {e}", file=sys.stderr)
         raise
+    # A town whose listings link nothing beyond what its data holds has nothing to archive: it gets a manifest,
+    # empty, once, so a reader can tell an archive that has run from one that hasn't. Its year is its newest past
+    # meeting's from since on (this year's with none), a year its site's export lists and a reader asks for.
+    if not manifests and not found and not errors:
+        year = max((d for m in store.values() if since <= (d := m.get("date") or "") < today), default=today)[:4]
+        manifests[year] = new_manifest(town, year)
+        changed.add(year)
     save()
     left = [w for w in remaining if w["key"] not in by_url and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES]
     due = [failed_entry(w) for w in left if failed_entry(w) and not retry_due(failed_entry(w), now)]
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
+            # The documents the archive lists in all, this run's and earlier runs'.
+            "kept": sum(len(m["documents"]) for m in manifests.values()),
             # A run now would have documents to download: what this run's cap, deadline or bucket left.
             "more_now": bool(counts["waiting"]),
             "done": not left, "next_retry_at": later.isoformat(timespec="seconds") if later else None,

@@ -83,7 +83,11 @@ link beyond what its site saved, with their text. `search_documents` and `get_do
 - **Which years** are the years of the town's meetings in the export (and the dates asked for): each is
   `archive/manifests/<year>.json` (`"format": "publick-archive"`, version 1, `ARCHIVE_VERSIONS`), and a
   year with none is no error. A missing file is kept as missing for the reader's ten minutes. A town
-  whose archive has no manifest yet is answered with no documents and a note that says so.
+  whose archive has no manifest yet is answered with no documents and a note that says so; one whose
+  manifests are all empty (no document and no failed link: its listings link nothing its site doesn't
+  hold) with a note that the archive has run and holds none (for dates asked for, none for those dates). A
+  town whose links are refused or left linked only has no manifest until one is archived, and keeps the
+  first note.
 - **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
   dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
   those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
