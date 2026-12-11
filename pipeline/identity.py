@@ -103,7 +103,11 @@ When a listing changes after it's placed:
     place always has), unless they moved to another board, which already has a meeting that
     day that its listings would have joined had they been recorded so (join_moved): then the
     two are one, and the address of the one identified later leads to the other's. A meeting
-    moved only to another day keeps its address beside the board's meetings there. An Agenda Center's listing
+    moved only to another day keeps its address beside the board's meetings there, unless none of its
+    listings gives a time and the board's meeting there is the one its listings would have joined had they
+    been recorded so, with no listing from a source of theirs: minutes an Archive Center first dated
+    the 16th, and then, retitled, the 10th, are the 10th's meeting's (join_moved), and the address of the one
+    identified later leads to the other's. One source's two listings of a board that day stay two meetings. An Agenda Center's listing
     first filed under its category's board (the City Council's), and then under the council's
     committee its title names, joins the calendar's listing of the committee's meeting that
     way. When only some listings move, those leave the meeting and are placed again on their
@@ -444,17 +448,20 @@ def join_at_agenda_time(clusters: list[Cluster]) -> list[tuple[Cluster, Cluster]
     return joined
 
 
-def join_moved(clusters: list[Cluster], moved: set[str]) -> list[tuple[Cluster, Cluster]]:
+def join_moved(clusters: list[Cluster], moved: set[str], redated: frozenset[str] = frozenset()) -> list[tuple[Cluster, Cluster]]:
     """A board's meetings on a day that are one because one of them moved there: a meeting every listing of
     which moved to this board (moved: the addresses of such meetings), and the board's meeting that day
     that its listings would have joined had they been recorded so: one that starts when it does (rule 1),
     or for one without a time, the meeting place() puts each of its listings in (rules 2 and 3). A moved
     meeting with a time that no meeting there shares is joined instead by the one meeting without a time
-    every listing of which place() would put in it. The meeting identified before the other keeps its address. Returns (gone, home) pairs, home having
-    gone's listings."""
+    every listing of which place() would put in it. redated: the addresses of meetings without a time every
+    listing of which moved to this day, its board's still; each joins the meeting place() puts its listings in,
+    where none of that meeting's listings is from a source of its own (one source's two listings of a board on
+    a day are two meetings). The meeting identified before the other keeps its address. Returns (gone, home)
+    pairs, home having gone's listings."""
     joined = []
     live = list(clusters)
-    for c in sorted((c for c in clusters if c.meeting in moved), key=lambda c: c.first.order):
+    for c in sorted((c for c in clusters if c.meeting in moved or c.meeting in redated), key=lambda c: c.first.order):
         if c not in live or c.unplaced:
             continue
         others = [o for o in live if o is not c]
@@ -466,6 +473,8 @@ def join_moved(clusters: list[Cluster], moved: set[str]) -> list[tuple[Cluster, 
         else:
             target = place(c.first, others)
             found = [target] if isinstance(target, Cluster) and all(place(x, others) is target for x in c.listings) else []
+            if c.meeting in redated and c.meeting not in moved and found and c.sources & found[0].sources:
+                found = []
         if len(found) != 1:
             continue
         home, gone = sorted((c, found[0]), key=lambda k: (k.meeting is None, k.first.order))
@@ -629,6 +638,8 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
     # before (give_back()).
     moved: set[str] = set()
     moved_from: dict[str, str] = {}
+    # Kept meetings without a time every listing of which has moved to another day, still one of its boards' (join_moved).
+    redated: set[str] = set()
     # Each kept meeting keeps the listings that still fit it, or, when every one has moved to another
     # day (or board), moves with them.
     for mid, entry in sorted(ledger.get("meetings", {}).items()):
@@ -646,6 +657,9 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
             # two boards' names (rule 5, or joined by a person: join()) moves as one.
             fit = [x for x in xs if x.date == xs[0].date and ours(x)]
             entry = {**entry, "date": xs[0].date}
+            if not any(x.time for x in fit) and not entry.get("joined"):
+                # (A meeting a person joined is joined again by rejoin(), on its own terms.)
+                redated.add(mid)
         elif xs and not fit:
             fit = [x for x in xs if (x.date, x.board) == (xs[0].date, xs[0].board)]
             entry = {**entry, "date": xs[0].date, "board": xs[0].board}
@@ -682,7 +696,7 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
         new = cluster_day(existing, days[day]) if days[day] else []
         gone = []
         joined = join_at_agenda_time(existing + new)
-        joined += join_moved([c for c in existing + new if all(c is not g for g, _ in joined)], moved)
+        joined += join_moved([c for c in existing + new if all(c is not g for g, _ in joined)], moved, frozenset(redated))
         for c, home in joined:
             gone.append(c)
             if c.meeting:
