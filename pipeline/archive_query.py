@@ -21,7 +21,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _date, _has_all, _words
+from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _dates, _has_all, _words
 
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
@@ -158,7 +158,7 @@ class Archive:
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                limit: int = 20) -> dict:
-        start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+        start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
         if kind and kind not in KINDS:
             raise QueryError(f"kind is agenda or minutes, not {kind!r}.")
@@ -219,8 +219,10 @@ class Archive:
                 d["snippet"] = snippets[id(e)]
             results.append(d)
         out.update(count=len(found), documents=results)
-        if not entries:
+        if not entries and (start or end):
             out["note"] = f"{place.slug}'s archive has no documents for those dates yet."
+        elif not entries:
+            out["note"] = f"{place.slug}'s archive has no documents yet."
         else:
             out["note"] = ("Each document is the town's own; get_document_text gives its text, read from the PDF, "
                            "and says when that was by OCR.")

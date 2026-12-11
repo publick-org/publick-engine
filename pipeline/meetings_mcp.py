@@ -41,6 +41,13 @@ is one the town took off its own listing: say so rather than that it will take p
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
 with state=ma. Dates are YYYY-MM-DD.
 
+For what was decided (a vote, an approval, a settlement accepted, a contract awarded), start with \
+search_decisions: it searches the decisions read from each meeting's minutes (or its agenda or \
+recording until the minutes are summarized), {decisions_where}, and gives each with its meeting \
+and the record it was read from. search_meetings searches the meetings' summaries, \
+and search_documents the archive's text; they can miss a decision that search_decisions finds, so \
+use them for what was discussed, or to read more around a decision.
+
 These tools hold the official record only: what the town posted, with Publick's summaries of it, \
 and nothing from other sources. A meeting's minutes are often posted weeks after it, so the record \
 can be silent on what happened at a recent meeting. It also says little about why something \
@@ -64,7 +71,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                  else "The town, as its site names it: gloucester-ma.")
 
     server = MCPServer(name="publick-meetings", title="Publick: town meetings",
-                       instructions=INSTRUCTIONS.format(scope=scope.describe()), website_url=network)
+                       instructions=INSTRUCTIONS.format(
+                           scope=scope.describe(),
+                           decisions_where="in this town" if one_town
+                           else "in one town or across a state's towns, a state at a time"), website_url=network)
 
     async def answer(fn, *args, **kwargs) -> dict[str, Any]:
         try:
@@ -83,7 +93,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="Upcoming meetings", annotations=READ_ONLY,
                  description="A town's meetings from today through the next `days` days (1 to 90, "
-                             f"14 if left out): board, date, time, place, remote link, agenda. {town_help}")
+                             "14 if left out): board, date, time, place, remote link, agenda. agenda is null "
+                             f"when the town hasn't posted one yet. {town_help}")
     async def upcoming_meetings(town: str | None = None, days: int = 14) -> dict[str, Any]:
         return await answer(meetings.upcoming, town, days)
 
@@ -109,9 +120,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                  description="Decisions taken at meetings (votes, approvals, recommendations) that "
                              "contain all the words in text, newest first, each with its town, board, "
                              "meeting page and the record it was read from (minutes, agenda or recording). "
+                             "The place to look for what was decided. "
                              + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
-                             + "kind: decided, recommended, procedural, and the other kinds the sites "
-                             "show; dates as YYYY-MM-DD.")
+                             + "kind: decided, recommended or procedural; dates as YYYY-MM-DD. "
+                             "towns_searched counts the towns whose decisions were read.")
     async def search_decisions(text: str, town: str | None = None, state: str | None = None,
                                kind: str | None = None, date_from: str | None = None,
                                date_to: str | None = None, limit: int = 25) -> dict[str, Any]:

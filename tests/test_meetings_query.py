@@ -79,6 +79,8 @@ def test_upcoming_is_from_today_and_keeps_cancelled_marked():
     assert [(m["id"], m["status"]) for m in got["meetings"]] == [("2", "scheduled"), ("5", "scheduled"), ("3", "cancelled")]
     assert [m["id"] for m in got["meetings"] if m.get("removed_from_town_listing")] == ["5"]
     assert got["town"]["name"] == "Gloucester"
+    # A meeting with no agenda posted says so, rather than leaving the field out.
+    assert all("agenda" in m and m["agenda"] is None for m in got["meetings"])
 
 
 def test_search_meetings_by_words_board_and_dates():
@@ -118,12 +120,43 @@ def test_search_decisions_refuses_too_many_towns_for_one_reading_files():
     assert m.search_decisions("pfas", state="ma")["count"] == 1
 
 
+def test_an_unknown_state_or_kind_is_an_error_naming_the_accepted_values():
+    m = make()
+    for ask in (lambda: m.search_decisions("pfas", state="zz"), lambda: m.list_towns("zz")):
+        with pytest.raises(mq.QueryError, match="No towns in ZZ. The states covered are CT, MA"):
+            ask()
+    with pytest.raises(mq.QueryError, match="decided, recommended or procedural, not 'nonsense'"):
+        m.search_decisions("pfas", kind="nonsense")
+    assert m.search_decisions("pfas", kind="Decided", state="MA")["count"] == 1
+    # A town's server checks a state against its town, without reading the town list.
+    town = make(mq.Scope(town="gloucester-ma"))
+    with pytest.raises(mq.QueryError, match="only about"):
+        town.search_decisions("rental", town="bristol-ct", state="ma")
+    with pytest.raises(mq.QueryError, match="isn't in ZZ"):
+        town.search_decisions("rental", state="zz")
+    with pytest.raises(mq.QueryError, match="two-letter code"):
+        town.search_decisions("rental", state="Massachusetts")
+    assert ("network", "/sitemap.xml") not in town.reader.reads
+    # A blank town is no town: the state's towns are searched.
+    assert m.search_decisions("pfas", town="  ", state="ma")["count"] == 1
+
+
+def test_a_date_from_after_date_to_is_an_error():
+    m = make()
+    for ask in (lambda: m.search_meetings("gloucester-ma", date_from="2026-12-31", date_to="2026-01-01"),
+                lambda: m.search_decisions("pfas", date_from="2026-12-31", date_to="2026-01-01")):
+        with pytest.raises(mq.QueryError, match="after date_to"):
+            ask()
+    # The same day for both is one day.
+    assert m.search_meetings("gloucester-ma", date_from="2026-12-08", date_to="2026-12-08")["count"] == 1
+
+
 def test_a_town_that_cant_be_read_is_left_out_and_named():
     m = make()
     m.reader.files[("bristol-ct", mq.DECISIONS_PATH)] = mq.ReadError("down")
     got = m.search_decisions("pfas")
     assert [d["town"] for d in got["decisions"]] == ["salem-ma"]
-    assert got["not_searched"]["towns"] == ["bristol-ct"] and got["searched"] == 2
+    assert got["not_searched"]["towns"] == ["bristol-ct"] and got["towns_searched"] == 2
 
 
 def test_meetings_data_that_isnt_the_export_is_a_clear_error():
@@ -251,6 +284,7 @@ def test_server_tools_are_read_only_and_scoped():
             # The instructions name the scope, and say the record is all these tools hold.
             assert "the towns in MA" in client.instructions
             assert "official record only" in client.instructions and "news" in client.instructions
+            assert "For what was decided" in client.instructions and "search_decisions" in client.instructions
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions", "search_documents",

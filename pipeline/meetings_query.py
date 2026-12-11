@@ -54,6 +54,9 @@ EXPORT_VERSIONS = {1}
 TOWN_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z]{2}$")
 STATE_CODE = re.compile(r"^[a-z]{2}$")
 
+# A decision's kind, as decisions.csv gives it (build_site.decision_kind()).
+DECISION_KINDS = ("decided", "recommended", "procedural")
+
 # How many towns one search of decisions may read file by file (SiteReader). A reader with one index of
 # every town's decisions has no such limit.
 MAX_TOWNS_PER_SEARCH = 100
@@ -281,8 +284,14 @@ class Meetings:
         scope_state = self.scope.state or (self.scope.town or "")[-2:] or None
         if state and scope_state and state != scope_state:
             raise QueryError(f"This server answers only about {self.scope.describe()}.")
-        return [t for t in self.reader.towns()
-                if self.scope.allows(t.slug) and (state is None or t.state == state)]
+        covered = [t for t in self.reader.towns() if self.scope.allows(t.slug)]
+        towns = [t for t in covered if state is None or t.state == state]
+        if state and not towns:
+            # A state with no towns is a mistake to say, not an empty answer: the states are in the town list.
+            states = sorted({t.state for t in covered})
+            raise QueryError(f"No towns in {state.upper()}. The states covered are "
+                             f"{', '.join(s.upper() for s in states) or 'none yet'}; give one as two letters (ma).")
+        return towns
 
     def town(self, slug: str | None) -> Town:
         slug = (slug or self.scope.town or "").strip().lower()
@@ -352,9 +361,9 @@ class Meetings:
 
     def search_meetings(self, town: str | None, text: str | None = None, board: str | None = None,
                         date_from: str | None = None, date_to: str | None = None, limit: int = 20) -> dict:
+        start, end = _dates(date_from, date_to)
         place = self.town(town)
         export = self.export(place)
-        start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
         words = _words(text)
         board_words = _words(board)
         found = []
@@ -390,11 +399,22 @@ class Meetings:
         words = _words(text)
         if not words:
             raise QueryError("Give some words to search the decisions for, such as \"short-term rentals\".")
-        if town and state and town.strip().lower()[-2:] != state.strip().lower():
-            raise QueryError(f"{town} isn't in {state.upper()}: give the town or the state.")
-        towns = [self.town(town)] if town or self.scope.town else self.towns(state)
-        start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+        start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
+        if kind and kind not in DECISION_KINDS:
+            raise QueryError(f"kind is {', '.join(DECISION_KINDS[:-1])} or {DECISION_KINDS[-1]}, not {kind!r}.")
+        town = (town or "").strip().lower() or None
+        state = (state or "").strip().lower() or None
+        if state and not STATE_CODE.match(state):
+            raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
+        if town or self.scope.town:
+            place = self.town(town)
+            # A town's server reads only its own files, so a state is checked against the town, not the town list.
+            if state and state != place.state:
+                raise QueryError(f"{place.slug} isn't in {state.upper()}: give the town or the state.")
+            towns = [place]
+        else:
+            towns = self.towns(state)
         found = []
         rows, unread = self.reader.decisions(towns)
         for place, row in rows:
@@ -411,7 +431,7 @@ class Meetings:
                           "recording": row.get("recording_url") or None})
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
         limit = max(1, min(int(limit), 100))
-        out = {"searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
+        out = {"towns_searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
                "note": "Each decision is as a language model read it from the record linked beside it."}
         if unread:
             out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
@@ -425,6 +445,14 @@ def _date(value: str | None, name: str) -> str | None:
         return date.fromisoformat(value.strip()).isoformat()
     except ValueError:
         raise QueryError(f"{name} should be a date as YYYY-MM-DD, not {value!r}.") from None
+
+
+def _dates(date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
+    """date_from and date_to as YYYY-MM-DD, the first no later than the second."""
+    start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+    if start and end and start > end:
+        raise QueryError(f"date_from ({start}) is after date_to ({end}): give the earlier date first.")
+    return start, end
 
 
 def _words(text: str | None) -> list[str]:
@@ -467,6 +495,8 @@ def _brief(m: dict) -> dict:
     out["page"] = m.get("url")
     for kind in ("agenda", "minutes"):
         doc = m.get(kind)
+        # Null, not left out, when the town hasn't posted it yet.
+        out[kind] = None
         if doc:
             s = doc.get("summary") or {}
             out[kind] = {"record": doc.get("url"), "saved_copy": doc.get("saved_copy_url"),
