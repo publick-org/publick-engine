@@ -1646,7 +1646,7 @@ def test_about_page_and_signup_for_a_digest_the_site_keeps(tmp_path, monkeypatch
     assert ("your email address and the town and language you chose are kept in this site's own database until you "
             "unsubscribe") in about
     assert "with a record of each issue sent to it for 30 days. A signup you don't confirm is deleted after 7 days" in about
-    assert "The emails are sent by Amazon SES" in about
+    assert "The emails are sent by Amazon SES" in about and "don't record whether you open them" in about
     assert 'href="https://aws.amazon.com/privacy/"' in about
     assert "keeps none of it" not in about and "the IP address you signed up from" not in about
     form = (tmp_path / "site" / "digest" / "index.html").read_text()
