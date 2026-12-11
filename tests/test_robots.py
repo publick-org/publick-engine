@@ -138,6 +138,10 @@ def test_a_429_has_its_wait_kept_for_the_machine_and_blocks_nothing(monkeypatch,
     assert c.get("https://www.example.gov/meetings").status_code == 200
     assert held == [("www.example.gov", 120)]
     assert asked.count("https://www.example.gov/robots.txt") == 1
+    # Without a limiter to keep it, the client waits it itself.
+    c, _, slept = server({"www.example.gov": (429, "", {"Retry-After": "120"})}, monkeypatch)
+    assert c.get("https://www.example.gov/meetings").status_code == 200
+    assert 120 in slept
 
 
 def test_too_many_redirects_gives_no_crawl_delay(monkeypatch):
@@ -146,12 +150,14 @@ def test_too_many_redirects_gives_no_crawl_delay(monkeypatch):
     assert not c._robots["https://www.example.gov"][1].unreachable
 
 
-def test_a_byte_order_mark_and_a_long_file():
+def test_a_byte_order_mark_and_a_long_file(monkeypatch):
     assert robots.parse("﻿User-agent: *\nCrawl-delay: 3").crawl_delay == 3
     assert robots.parse(robots.decode(b"\xef\xbb\xbfUser-agent: *\nCrawl-delay: 3")).crawl_delay == 3
-    big = "User-agent: *\n" + "#" * (2 * robots.MAX_BYTES) + "\nCrawl-delay: 9\n"
-    # Past MAX_BYTES, not read.
-    assert robots.parse(big).crawl_delay is None
+    # Past MAX_BYTES of the answer, not read.
+    big = b"User-agent: *\n" + b"#" * (2 * robots.MAX_BYTES) + b"\nCrawl-delay: 9\n"
+    c, _, _ = server({"www.example.gov": (200, big)}, monkeypatch)
+    assert c.get("https://www.example.gov/a").status_code == 200
+    assert c._robots["https://www.example.gov"][1].crawl_delay is None
 
 
 def test_a_documented_api_doesnt_have_its_robots_txt_read(monkeypatch):
@@ -238,8 +244,9 @@ def respond(request, status, body=b"", headers=None):
 
 def test_a_redirect_to_another_hosts_disallowed_path_is_followed_with_its_crawl_delay(monkeypatch):
     """Through a real session: a link that redirects to another host's disallowed path is followed there, and that
-    host's Crawl-delay is read."""
-    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    host's Crawl-delay is waited."""
+    slept = []
+    monkeypatch.setattr(http.time, "sleep", slept.append)
     sent = []
 
     def send(self, request, **kwargs):
@@ -254,7 +261,7 @@ def test_a_redirect_to_another_hosts_disallowed_path_is_followed_with_its_crawl_
     c = PoliteClient("test", delay=0)
     assert c.get("https://www.city.gov/doc").content == b"pdf"
     assert "https://files.vendor.com/robots.txt" in sent and sent[-1] == "https://files.vendor.com/private/doc.pdf"
-    assert c._robots["https://files.vendor.com"][1].crawl_delay == 4
+    assert c._robots["https://files.vendor.com"][1].crawl_delay == 4 and slept and max(slept) > 3
 
 
 def test_a_body_that_breaks_off_blocks_nothing_and_every_answer_is_closed(monkeypatch):

@@ -306,7 +306,7 @@ missing, redirects too many times, errs (5xx), asks to wait (429) or doesn't ans
 client's own delay applies. It's asked for once, not retried. A file read is kept for a day (an unreadable answer for
 an hour, or the last good copy while there is one), and with a `HostLimiter`, in its directory, for every process on
 the machine, so towns that share a platform read its file once a day per machine. The client waits the longer of its
-own delay and the host's `Crawl-delay`, capped at a minute, at each hop of a redirect too; like the delay, that holds
+own delay and the host's `Crawl-delay`, capped at a minute, at a redirect's hop to another host too; like the delay, that holds
 across the processes of one machine (the `HostLimiter`), not across machines, where `PUBLICK_VENDOR_GATE` limits how
 many towns read a vendor at once. `robots.EXCEPTIONS` names the APIs and feeds published for programs, which keep
 their own limits: their `robots.txt` isn't read. `PUBLICK_ROBOTS=off` turns reading it off (the tests do, apart from

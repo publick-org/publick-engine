@@ -622,6 +622,9 @@ class PoliteClient:
                     asked = retry_after(response.headers.get("Retry-After", ""))
                     if asked and self.limiter:
                         self.limiter.hold(host, asked)
+                    elif asked:
+                        # No limiter to keep it: waited here, before the request it was read for.
+                        time.sleep(asked)
                 else:
                     rules = robots.Rules() if response.status_code >= 400 else robots.parse(robots_text(response))
             except requests.TooManyRedirects:

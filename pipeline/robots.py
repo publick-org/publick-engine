@@ -9,10 +9,10 @@ one, else the group for `*`, as RFC 9309 groups a file. Lines other than user-ag
 
 The file is asked for once, before the first request to a scheme and host. One that's missing (4xx), redirects more
 than the client follows, errs (5xx), asks to wait (429) or doesn't answer gives no Crawl-delay: the client's own delay
-applies (a 429's Retry-After is still waited, by every process with the same HostLimiter). An answer is kept for a
-day (KEEP), one that couldn't be read for an hour (KEEP_UNREACHABLE), by the client and, with a HostLimiter, in its
-directory for every process on the machine, by scheme and host, so towns on one platform read its file once. While
-the file can't be read, the last good copy's Crawl-delay still applies.
+applies. A 429's Retry-After is still waited: by every process with the same HostLimiter, or by the client. An answer
+is kept for a day (KEEP), one that couldn't be read for an hour (KEEP_UNREACHABLE), by the client and, with a
+HostLimiter, in its directory for every process on the machine, by scheme and host, so towns on one platform read its
+file once. While the file can't be read, the last good copy's Crawl-delay still applies.
 
 EXCEPTIONS are the documented services for programs (an Open311 or statistics API, a published calendar feed),
 kept in one place by platform rather than by town. They keep their own published limits, so their robots.txt isn't
