@@ -95,7 +95,7 @@ def dry_run() -> bool:
     return bool(os.environ.get(DRY_RUN_ENV))
 
 
-# Set to "off", a client reads no robots.txt and obeys none: for tests whose fake server answers a fixed list of
+# Set to "off", a client reads no robots.txt (so waits no Crawl-delay): for tests whose fake server answers a fixed list of
 # requests (tests/conftest.py). Unset everywhere else.
 ROBOTS_ENV = "PUBLICK_ROBOTS"
 
@@ -318,14 +318,6 @@ class BrowserCheck(FetchError):
     the site is asked to let the project in. Publick never works around one."""
 
 
-# A request not sent because the host's robots.txt disallows it, or couldn't be read (pipeline/robots.py).
-ROBOTS_KIND = "robots"
-
-
-class RobotsDisallowed(FetchError):
-    """A request the host's robots.txt disallows: not sent."""
-
-
 class NetworkBlock(BrowserCheck):
     """A bot manager or firewall in front of the site refused the request (is_network_block). A kind of BrowserCheck,
     so every reader that stops at one stops at this too, and its own kind (network_block) everywhere it's recorded
@@ -523,7 +515,7 @@ def vendor_gate() -> VendorGate | None:
 
 class Session(requests.Session):
     """A client's session. Each request it sends, each hop of a redirect included, is first shown to before_send
-    (the client's check of a hop's robots.txt and spacing), then signed where a signer is set
+    (the client's spacing of a hop, with its host's Crawl-delay), then signed where a signer is set
     (pipeline/web_bot_auth.py)."""
 
     def __init__(self, signer: web_bot_auth.Signer | None = None):
@@ -569,8 +561,8 @@ class PoliteClient:
         self._answered: set[str] = set()
         # Each host's robots.txt, by robots.key(), and when it was read (pipeline/robots.py).
         self._robots: dict[str, tuple[float, robots.Rules]] = {}
-        # The request _send checked against robots.txt and is sending (a redirect's later hops are checked as
-        # they're sent: _before_hop), and whether robots.txt itself is being read.
+        # The request _send is sending (a redirect's later hops are spaced as they're sent: _before_hop), and
+        # whether robots.txt itself is being read.
         self._sending: tuple[str, str, float] | None = None
         self._reading_robots = False
 
@@ -603,64 +595,54 @@ class PoliteClient:
             self._lane_last[lane.path] = time.monotonic()
 
     def _robots_for(self, url: str, host: str, timeout: float) -> robots.Rules:
-        """The rules of the robots.txt a URL is under, read before the first request there and kept (robots.KEEP),
-        by this client and, with a limiter, for every process on the machine. Retried as a request is when the
-        server errs, asks to wait (429) or doesn't answer, and taken as disallowing everything if it still can't be
-        read (RFC 9309). A 4xx (no file, or the host refusing it), or too many redirects, allows everything."""
+        """The Crawl-delay of the robots.txt a URL is under, read once before the first request there and kept
+        (robots.KEEP), by this client and, with a limiter, for every process on the machine. Asked once, not
+        retried: a file that can't be read (an error, a 429, no answer) gives no Crawl-delay and blocks nothing,
+        kept for robots.KEEP_UNREACHABLE, or the last good copy's while there is one. A 429's Retry-After is
+        still waited."""
         key = robots.key(url)
         kept = self._fresh_robots(key)
         if kept:
             return kept[1]
         where = robots.robots_url(url)
-        rules, problem, kind, status, asked = None, None, None, None, None
+        rules, problem = None, None
         self._reading_robots = True
         try:
-            for attempt in range(self.retries + 1):
-                if attempt:
-                    time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
-                self._wait(host, None)
-                # Another process may have read it while this one waited its turn.
-                if kept := self._fresh_robots(key):
-                    return kept[1]
-                self._last = time.monotonic()
-                self.request_count += 1
-                try:
-                    response = self.session.get(where, timeout=timeout, stream=True)
-                except requests.TooManyRedirects:
-                    rules = robots.Rules()
-                    break
-                except requests.RequestException as e:
-                    problem, status, asked = type(e).__name__, None, None
-                    kind = "timeout" if isinstance(e, requests.Timeout) else "connection"
-                    continue
-                try:
-                    if response.status_code >= 500 or response.status_code == 429:
-                        problem, kind, status = f"HTTP {response.status_code}", "http", response.status_code
-                        asked = retry_after(response.headers.get("Retry-After", ""))
-                        if asked and self.limiter:
-                            self.limiter.hold(host, asked)
-                        continue
+            self._wait(host, None)
+            # Another process may have read it while this one waited its turn.
+            if kept := self._fresh_robots(key):
+                return kept[1]
+            self._last = time.monotonic()
+            self.request_count += 1
+            response = None
+            try:
+                response = self.session.get(where, timeout=timeout, stream=True)
+                if response.status_code >= 500 or response.status_code == 429:
+                    problem = f"HTTP {response.status_code}"
+                    asked = retry_after(response.headers.get("Retry-After", ""))
+                    if asked and self.limiter:
+                        self.limiter.hold(host, asked)
+                else:
                     rules = robots.Rules() if response.status_code >= 400 else robots.parse(robots_text(response))
-                    break
-                except requests.RequestException as e:
-                    # The body broke off (a dropped connection, a read timeout): as a request that got no answer.
-                    problem, status, asked = type(e).__name__, None, None
-                    kind = "timeout" if isinstance(e, requests.Timeout) else "connection"
-                    continue
-                finally:
-                    close = getattr(response, "close", None)
-                    if close:
-                        close()
+            except requests.TooManyRedirects:
+                rules = robots.Rules()
+            except requests.RequestException as e:
+                # No answer, or a body that broke off (a dropped connection, a read timeout).
+                problem = type(e).__name__
+            finally:
+                close = getattr(response, "close", None)
+                if close:
+                    close()
         finally:
             self._reading_robots = False
         if rules is None:
             stale = self._robots.get(key) or (self.limiter.robots(key) if self.limiter else None)
             if stale and not stale[1].unreachable:
-                # RFC 9309 lets a crawler keep its last copy while the file can't be read: kept by this process
-                # for KEEP_UNREACHABLE, never written over the machine's good copy.
+                # The last copy is kept while the file can't be read (RFC 9309): by this process for
+                # KEEP_UNREACHABLE, never written over the machine's good copy.
                 self._robots[key] = (time.time() - robots.KEEP + robots.KEEP_UNREACHABLE, stale[1])
                 return stale[1]
-            rules = robots.Rules(unreachable=f"{where} couldn't be read ({problem})", failure=kind, status=status)
+            rules = robots.Rules(unreachable=f"{where} couldn't be read ({problem})")
         if rules.crawl_delay and rules.crawl_delay > robots.MAX_CRAWL_DELAY:
             rules.crawl_delay = robots.MAX_CRAWL_DELAY
         kept = (time.time(), rules)
@@ -679,36 +661,22 @@ class PoliteClient:
                 return read, rules
         return None
 
-    def _obey_robots(self, url: str, host: str, timeout: float) -> float | None:
-        """Check a request against the host's robots.txt before it's sent: RobotsDisallowed if the file disallows
-        it and no exception covers it (pipeline/robots.py EXCEPTIONS), or the error reading the file met if it
-        couldn't be read. A "linked" exception never overrides a group that names Publick. The host's
-        Crawl-delay to wait, if any."""
+    def _crawl_delay(self, url: str, host: str, timeout: float) -> float | None:
+        """The host's Crawl-delay to wait before a request, if its robots.txt gives one. robots.txt never stops a
+        request (pipeline/robots.py); a documented API (robots.EXCEPTIONS) doesn't have its file read."""
         if not robots_on():
             return None
-        _, path = robots.target(url)
-        exempt = robots.exception_for(host, path)
-        if exempt and exempt.kind == "api":
+        if robots.exception_for(*robots.target(url)):
             return None
-        rules = self._robots_for(url, host, timeout)
-        if (not exempt or rules.own) and not rules.allows(path):
-            parts = urlsplit(url)
-            # The host and path only: never the query, which may carry a key.
-            where = f"{parts.scheme}://{host}{parts.path}"
-            if rules.unreachable:
-                # The host's own failure (down, erring, asking to wait), said as the request's would have been.
-                raise FetchError(f"{where}: not read, {rules.unreachable}", rules.status, rules.failure)
-            raise RobotsDisallowed(f"{where}: not read, its robots.txt disallows {rules.rule_for(path)}", None,
-                                   ROBOTS_KIND)
-        return rules.crawl_delay
+        return self._robots_for(url, host, timeout).crawl_delay
 
     def _before_hop(self, request) -> None:
-        """Before each request the session sends: a redirect's later hops are checked against their own host's
-        robots.txt, and wait their turn there when it's another host (Session.before_send)."""
+        """Before each request the session sends: a redirect's later hops wait their turn at their own host, with
+        its Crawl-delay, when it's another host (Session.before_send)."""
         if self._reading_robots or not self._sending or request.url == self._sending[0]:
             return
         host = (urlsplit(request.url).hostname or "").lower()
-        crawl_delay = self._obey_robots(request.url, host, self._sending[2])
+        crawl_delay = self._crawl_delay(request.url, host, self._sending[2])
         if host != self._sending[1]:
             self._wait(host, None, crawl_delay)
             self._last = time.monotonic()
@@ -789,17 +757,17 @@ class PoliteClient:
             # The vendor's turn, taken once a process, before its first request to the vendor (_request notes a
             # busy vendor as the request's error).
             gate.enter(self.vendor_of(url))
-        # An API that reads its own errors (answer_errors) is a service for programs: robots.txt doesn't apply.
+        # An API that reads its own errors (answer_errors) is a service for programs: no Crawl-delay applies.
         first = requests.Request("GET", url, params=params).prepare().url if params else url
-        crawl_delay = None if answer_errors else self._obey_robots(first, host, timeout)
-        # Later hops of a redirect are checked as they're sent (_before_hop); a call made for a program's API
-        # (answer_errors) isn't checked at any hop.
+        crawl_delay = None if answer_errors else self._crawl_delay(first, host, timeout)
+        # Later hops of a redirect are spaced as they're sent (_before_hop); a call made for a program's API
+        # (answer_errors) isn't, at any hop.
         self._sending = None if answer_errors else (requests.Request("GET", first).prepare().url, host.lower(), timeout)
         try:
             return self._send_checked(url, body, method, follow, params, headers, timeout, retries, answer_errors,
                                       host, parts, lane, crawl_delay)
         finally:
-            # Only this request's later hops are checked as its own (_before_hop).
+            # Only this request's later hops are spaced as its own (_before_hop).
             self._sending = None
 
     def _send_checked(self, url, body, method, follow, params, headers, timeout, retries, answer_errors,

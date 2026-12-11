@@ -70,7 +70,6 @@ KINDS = {
     "timeout": "timed out",
     "connection": "couldn't connect",
     "vendor_busy": "not asked: other towns had every turn at its vendor (pipeline/http.py VENDOR_GATE_ENV)",
-    "robots": "not read: its robots.txt disallows it (pipeline/robots.py)",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
     "documents_missing": "lists meetings but none of their documents (has the page changed?)",
     "no_new_items": "nothing new within its allowed age",
@@ -92,10 +91,9 @@ KINDS = {
 }
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
-            "vendor_busy", "robots"}
+            "vendor_busy"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
-PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error",
-                  "robots"}
+PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
 # record doesn't say (since_map()); the rest (checks to make) at the run that found them.
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
