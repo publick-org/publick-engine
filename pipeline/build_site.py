@@ -3132,6 +3132,14 @@ def export_document(m: dict, kind: str, document_url) -> dict | None:
     return out
 
 
+def export_links(m: dict) -> dict:
+    """A meeting's agenda_url and minutes_url for the export: the city's link to each, as its listing gives it, or else
+    the saved document's own (its url), saved here or not. A records portal that won't let a copy be downloaded (a
+    browser check) has its minutes here, and nowhere else in the file."""
+    saved = {"agenda": m.get("agenda"), "minutes": m.get("minutes_doc")}
+    return {f"{kind}_url": m.get(f"{kind}_url") or (saved[kind] or {}).get("source_url") for kind in ("agenda", "minutes")}
+
+
 def export_recording(m: dict, document_url) -> dict | None:
     """A meeting's recording for the export, once it's transcribed: the recording, the machine transcript saved here
     (each part's, for one recorded in parts), and its summary, with the decisions heard in it, as the meeting's page
@@ -3245,6 +3253,7 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
                                      "replaced": x.get("replaced"), "replaced_with": x.get("replaced_with"),
                                      "removed_decision": x.get("removed"), "added_decision": x.get("added")}
                                     for x in m.get("summary_corrections", [])],
+            **export_links(m),
             "agenda": export_document(m, "agenda", saved_url),
             "minutes": export_document(m, "minutes", saved_url),
             "recording": export_recording(m, saved_url),
