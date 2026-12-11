@@ -37,6 +37,11 @@ records portal that answers a download with a browser check, or one not saved ye
 `get_meeting` gives it the same way. The document archive (`search_documents`) may hold a copy of it. It has `recording` too: null when there's none, the
 recording's address alone when it isn't transcribed, and `recordings` (each one's address, title, length in seconds and part) when the meeting has any.
 
+`search_meetings` without `date_to` (and without a `date_from` after the town's today) leaves out the meetings
+after today that have nothing posted yet, so a search starting from a past date isn't led by the calendar's
+empty future dates, and counts them in `later_scheduled` with a note. A meeting after today with its agenda
+posted is kept. `date_to`, or `upcoming_meetings`, gives the rest.
+
 A meeting's recording, in `get_meeting`, is the one transcribed: its address, its length (`seconds`,
 all its parts together, null when a part's length isn't known), the machine transcript saved on the site, and a language model's summary of the transcript, labeled as
 such, with the decisions heard in it. Each decision has its `moment` where the summary kept its time and

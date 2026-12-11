@@ -108,7 +108,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "in the board's name or the summaries and decisions of its agenda, minutes or "
                              "recording; all "
                              "the words in board, in the board's name or the meeting's title; dates "
-                             "(date_from, date_to, YYYY-MM-DD). limit: up to 100, 20 if left out. "
+                             "(date_from, date_to, YYYY-MM-DD). Without date_to (and with no date_from after today), "
+                             "meetings after today with nothing posted yet are left out and counted "
+                             "(later_scheduled): give date_to, or use "
+                             "upcoming_meetings, for those. limit: up to 100, 20 if left out. "
                              f"{town_help}")
     async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
                               date_from: str | None = None, date_to: str | None = None,

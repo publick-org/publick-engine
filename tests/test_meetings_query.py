@@ -110,12 +110,45 @@ def test_upcoming_is_from_today_and_keeps_cancelled_marked():
 def test_search_meetings_by_words_board_and_dates():
     m = make()
     assert [x["id"] for x in m.search_meetings("gloucester-ma", text="short-term rental")["meetings"]] == ["1"]
-    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="council")["meetings"]] == ["4", "2"]
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="council", date_to="2027-12-31")["meetings"]] == ["4", "2"]
     assert [x["id"] for x in m.search_meetings("gloucester-ma", text="rentals")["meetings"]] == ["1"]
     assert m.search_meetings("gloucester-ma", text="ental")["count"] == 0
     assert [x["id"] for x in m.search_meetings("gloucester-ma", date_from="2027-01-01")["meetings"]] == ["4"]
     with pytest.raises(mq.QueryError):
         m.search_meetings("gloucester-ma", date_from="December")
+
+
+def test_search_meetings_without_date_to_leaves_out_later_meetings_with_nothing_posted():
+    reader = FakeReader()
+    later_agenda = meeting("6", "2026-12-14", "City Council")
+    later_agenda["agenda"] = {"url": "https://town.example/agenda/6.pdf", "saved_copy_url": None,
+                              "summary": {"headline": "Vote on the harbor plan.", "summary": None, "items": []}}
+    later_linked = meeting("7", "2026-12-21", "City Council")
+    later_linked["agenda_url"] = "https://town.example/agenda/7.pdf"
+    past = meeting("8", "2026-11-10", "City Council", "Neighbors asked the council to stop blasting.")
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"] += [later_agenda, later_linked, past]
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    m = mq.Meetings(reader, today=date(2026, 12, 9))
+
+    # Meetings 2 (Dec 10) and 4 (Feb 1) are after today with nothing posted; 6 and 7 have an agenda, saved or linked.
+    got = m.search_meetings("gloucester-ma", board="City Council", date_from="2026-10-01")
+    assert [x["id"] for x in got["meetings"]] == ["7", "6", "8"]
+    assert got["count"] == 3
+    assert got["later_scheduled"]["count"] == 2 and "upcoming_meetings" in got["later_scheduled"]["note"]
+    # Today's meetings and earlier ones stay, posted or not.
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="Licensing")["meetings"]] == []
+    assert [x["id"] for x in mq.Meetings(reader, today=date(2026, 12, 12)).search_meetings(
+        "gloucester-ma", board="Licensing")["meetings"]] == ["3"]
+    # An end date gives every meeting in range, and so do dates that start after today.
+    got = m.search_meetings("gloucester-ma", board="City Council", date_from="2026-10-01", date_to="2027-03-01")
+    assert [x["id"] for x in got["meetings"]] == ["4", "7", "6", "2", "8"] and "later_scheduled" not in got
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="City Council",
+                                               date_from="2026-12-10")["meetings"]] == ["4", "7", "6", "2"]
+    # A search by words keeps a later meeting whose agenda matches.
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", text="harbor plan")["meetings"]] == ["6"]
+    # Nothing left out: no later_scheduled.
+    assert "later_scheduled" not in m.search_meetings("gloucester-ma", text="blasting")
 
 
 def test_get_meeting_by_id_or_address_labels_the_summary():
