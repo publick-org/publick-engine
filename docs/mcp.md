@@ -24,7 +24,8 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_documents(town, text?, board?, kind?, date_from?, date_to?)` | The agendas and minutes in a town's [document archive](storage.md#the-document-archive), newest first, by words in their text, board, kind and dates |
 | `get_document_text(town, document, offset?, max_chars?)` | One archived document's text, as read from the PDF, with the town's address for it and the archive's copy |
 
-Every tool is marked read-only. Each answer carries the meeting's page, the town's document (the
+Every tool is marked read-only, and carries its title in its annotations too (`annotations.title`), where a
+directory listing reads it. Each answer carries the meeting's page, the town's document (the
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
 server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.

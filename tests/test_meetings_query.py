@@ -371,8 +371,8 @@ def test_server_tools_are_read_only_and_scoped():
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions", "search_documents",
                                                "get_document_text"}
-            assert all(t.title and t.annotations.read_only_hint and t.annotations.destructive_hint is False
-                       and len(t.name) <= 64 for t in tools)
+            assert all(t.title and t.annotations.title == t.title and t.annotations.read_only_hint
+                       and t.annotations.destructive_hint is False for t in tools)
             assert all(len(t.name) <= 64 for t in tools)
             listed = await client.call_tool("list_towns", {})
             assert [t["town"] for t in listed.structured_content["towns"]] == ["gloucester-ma", "salem-ma"]

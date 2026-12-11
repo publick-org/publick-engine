@@ -30,7 +30,13 @@ from mcp.types import ToolAnnotations
 from pipeline.archive_query import Archive
 from pipeline.meetings_query import NETWORK, Meetings, QueryError, Reader, Scope, SiteReader
 
-READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def read_only(title: str) -> ToolAnnotations:
+    """A tool's annotations: read-only, and its title again, since some clients (a directory listing among them)
+    read the title from the annotations rather than the tool's own."""
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                           openWorldHint=False)
+
 
 INSTRUCTIONS = """\
 Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
@@ -83,21 +89,21 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
         except QueryError as error:
             raise ToolError(str(error)) from None
 
-    @server.tool(title="List the towns covered", annotations=READ_ONLY,
+    @server.tool(title="List the towns covered", annotations=read_only("List the towns covered"),
                  description=f"The towns this server covers ({scope.describe()}), each with its site, "
                              "a page at a time (offset, limit up to 500; next_offset for the next page). "
                              "state: a two-letter code (ma) to list one state's towns.")
     async def list_towns(state: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
         return await answer(meetings.list_towns, state, offset, limit)
 
-    @server.tool(title="Upcoming meetings", annotations=READ_ONLY,
+    @server.tool(title="Upcoming meetings", annotations=read_only("Upcoming meetings"),
                  description="A town's meetings from today through the next `days` days (1 to 90, "
                              "14 if left out): board, date, time, place, remote link, agenda. agenda is null "
                              f"when the town hasn't posted one yet. {town_help}")
     async def upcoming_meetings(town: str | None = None, days: int = 14) -> dict[str, Any]:
         return await answer(meetings.upcoming, town, days)
 
-    @server.tool(title="Search a town's meetings", annotations=READ_ONLY,
+    @server.tool(title="Search a town's meetings", annotations=read_only("Search a town's meetings"),
                  description="A town's meetings, newest first, narrowed by any of: all the words in text, "
                              "in the board's name or the summaries and decisions of its agenda, minutes or "
                              "recording; all "
@@ -109,7 +115,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                               limit: int = 20) -> dict[str, Any]:
         return await answer(meetings.search_meetings, town, text, board, date_from, date_to, limit)
 
-    @server.tool(title="One meeting", annotations=READ_ONLY,
+    @server.tool(title="One meeting", annotations=read_only("One meeting"),
                  description="One meeting whole: its agenda and minutes (the town's document, Publick's "
                              "saved copy, and the summary with its decisions), its recording (the recording, its "
                              "length in seconds (all its parts), the machine transcript, and a language model's "
@@ -123,7 +129,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     async def get_meeting(meeting: str, town: str | None = None) -> dict[str, Any]:
         return await answer(meetings.get_meeting, town, meeting)
 
-    @server.tool(title="Search decisions", annotations=READ_ONLY,
+    @server.tool(title="Search decisions", annotations=read_only("Search decisions"),
                  description="Decisions taken at meetings (votes, approvals, recommendations) that "
                              "contain all the words in text, newest first, each with its town, board, "
                              "meeting page and the record it was read from (minutes, agenda or recording). "
@@ -136,7 +142,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                                date_to: str | None = None, limit: int = 25) -> dict[str, Any]:
         return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
 
-    @server.tool(title="Search a town's document archive", annotations=READ_ONLY,
+    @server.tool(title="Search a town's document archive", annotations=read_only("Search a town's document archive"),
                  description="The agendas and minutes in a town's document archive, newest first, which holds "
                              "past meetings' documents beyond what its site saved: narrowed by any of words in their "
                              "text (text), the board (board), kind (agenda or minutes) and dates (date_from, "
@@ -149,7 +155,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                                limit: int = 20) -> dict[str, Any]:
         return await answer(archive.search, town, text, board, kind, date_from, date_to, limit)
 
-    @server.tool(title="One archived document's text", annotations=READ_ONLY,
+    @server.tool(title="One archived document's text", annotations=read_only("One archived document's text"),
                  description="The text of one document in a town's archive: the town's own agenda or minutes "
                              "as read from the PDF (by text extraction, or by OCR for a scan, which it says), not "
                              "a summary, with the town's address for it and the archive's copy. document: its "
