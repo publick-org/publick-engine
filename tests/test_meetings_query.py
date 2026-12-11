@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from datetime import date
 
 import pytest
@@ -312,15 +313,18 @@ def test_server_tools_are_read_only_and_scoped():
 
     async def run():
         async with Client(build_server(FakeReader(), mq.Scope(state="ma"))) as client:
-            # The instructions name the scope, and say the record is all these tools hold.
+            # The instructions name the scope, and say the record is all these tools hold, without sending the
+            # client to other tools.
             assert "the towns in MA" in client.instructions
-            assert "official record only" in client.instructions and "news" in client.instructions
+            assert "official record only" in client.instructions and "nothing more on it" in client.instructions
+            assert not re.search(r"\b(web|news)\b", client.instructions, re.IGNORECASE)
             assert "For what was decided" in client.instructions and "search_decisions" in client.instructions
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions", "search_documents",
                                                "get_document_text"}
-            assert all(t.title and t.annotations.read_only_hint for t in tools)
+            assert all(t.title and t.annotations.read_only_hint and t.annotations.destructive_hint is False
+                       and len(t.name) <= 64 for t in tools)
             assert all(len(t.name) <= 64 for t in tools)
             listed = await client.call_tool("list_towns", {})
             assert [t["town"] for t in listed.structured_content["towns"]] == ["gloucester-ma", "salem-ma"]

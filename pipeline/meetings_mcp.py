@@ -35,9 +35,9 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 INSTRUCTIONS = """\
 Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
 each town posts. Each meeting has the town's own document (the record), Publick's saved copy, and a \
-plain-language summary written by a language model. Lead with the record: quote and link the town's \
-document, and say when something comes from a summary. A meeting marked removed_from_town_listing \
-is one the town took off its own listing: say so rather than that it will take place. Towns are named \
+plain-language summary written by a language model and labeled as one; the town's document is the \
+official record. A meeting marked removed_from_town_listing is one the town took off its own listing, \
+so it may not take place. Towns are named \
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
 with state=ma. Dates are YYYY-MM-DD.
 
@@ -51,16 +51,14 @@ use them for what was discussed, or to read more around a decision.
 These tools hold the official record only: what the town posted, with Publick's summaries of it, \
 and nothing from other sources. A meeting's minutes are often posted weeks after it, so the record \
 can be silent on what happened at a recent meeting. It also says little about why something \
-matters, its history, or who supports or opposes it. When a question asks for any of that, or the \
-record doesn't answer it, search the web for local news coverage too, if a web search tool is \
-available. Keep the two apart in the answer: what the record shows, with its links, and what news \
-reports say, with theirs. If they disagree, say so: the record is what the town made official.
+matters, its history, or who supports or opposes it. Where the record doesn't answer a question, \
+these tools have nothing more on it.
 
 A town's document archive holds more of its agendas and minutes than its site shows: past meetings' \
 documents beyond what the site saved, with no summary. search_documents searches their text, and \
 get_document_text gives one document's text, which is the town's own document as read from the PDF, \
-not a summary. Quote it as the town's and link the record or the archive copy. When the answer says \
-the text was read by OCR, say so too: OCR can misread words and figures."""
+not a summary, with links to the record and the archive copy. Each says whether its text was read \
+by text extraction or by OCR, which can misread words and figures."""
 
 
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
@@ -99,10 +97,12 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
         return await answer(meetings.upcoming, town, days)
 
     @server.tool(title="Search a town's meetings", annotations=READ_ONLY,
-                 description="A town's meetings, newest first, narrowed by any of: words in the board's "
-                             "name or the summaries and decisions of its agenda, minutes or recording (text); the board "
-                             "(board); dates "
-                             f"(date_from, date_to, YYYY-MM-DD). {town_help}")
+                 description="A town's meetings, newest first, narrowed by any of: all the words in text, "
+                             "in the board's name or the summaries and decisions of its agenda, minutes or "
+                             "recording; all "
+                             "the words in board, in the board's name or the meeting's title; dates "
+                             "(date_from, date_to, YYYY-MM-DD). limit: up to 100, 20 if left out. "
+                             f"{town_help}")
     async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
                               date_from: str | None = None, date_to: str | None = None,
                               limit: int = 20) -> dict[str, Any]:
