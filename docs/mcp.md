@@ -18,8 +18,8 @@ about the questions it is asked. The towns come from the network's sitemap index
 |---|---|
 | `list_towns(state?, offset?, limit?)` | The towns covered, each with its site, a page at a time |
 | `upcoming_meetings(town, days?)` | A town's meetings from today through the next 14 days (up to 90): board, time, place, remote link, agenda |
-| `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions, board, and dates |
-| `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions |
+| `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions (the agenda's, the minutes' and the recording's), board, and dates |
+| `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
 | `search_documents(town, text?, board?, kind?, date_from?, date_to?)` | The agendas and minutes in a town's [document archive](storage.md#the-document-archive), newest first, by words in their text, board, kind and dates |
 | `get_document_text(town, document, offset?, max_chars?)` | One archived document's text, as read from the PDF, with the town's address for it and the archive's copy |
@@ -30,7 +30,16 @@ server's instructions say the town's document is the official record. A meeting 
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
 A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
-means the town hasn't posted that document yet.
+means the town hasn't posted that document yet. It has `recording` too: null when there's none, the
+recording's address alone when it isn't transcribed, and `recordings` (each one's address, title, length in seconds and part) when the meeting has any.
+
+A meeting's recording, in `get_meeting`, is the one transcribed: its address, its length (`seconds`,
+all its parts together, null when a part's length isn't known), the machine transcript saved on the site, and a language model's summary of the transcript, labeled as
+such, with the decisions heard in it. Each decision has its `moment` where the summary kept its time and
+the transcript confirms it, where the meeting's page links it: the time in the recording (`at`, as
+`1:02:03`), the part for a meeting recorded in parts, and the recording's address at that time (`url`,
+null on a platform whose links can't start at a time). Until the minutes are summarized, those are the
+meeting's decisions. `recordings` lists every recording matched to the meeting, as its page does.
 
 The server's instructions send a question about what was decided to `search_decisions` first: it reads
 the decisions in `decisions.csv` (from the minutes, or the agenda or recording until the minutes are

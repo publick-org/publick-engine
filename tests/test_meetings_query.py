@@ -36,8 +36,18 @@ def recorded(id, day, board, decision):
     m["recording_url"] = "https://www.youtube.com/watch?v=abc"
     m["changes"] = [{"at": "2026-11-01T05:00:00-04:00", "field": "date", "old": "2026-11-09", "new": day}]
     m["recording"] = {"url": "https://www.youtube.com/watch?v=abc", "transcript_url": "https://x.publick.org/t/abc.txt",
+                      "seconds": 9000,
                       "summary": {"headline": "Town Meeting passed every article.", "summary": None,
-                                  "decisions": [{"kind": "decided", "text": decision}], "ai_generated": True}}
+                                  "decisions": [{"kind": "decided", "text": decision,
+                                                 "moment": {"at": "1:02:03", "part": 2,
+                                                            "url": "https://www.youtube.com/watch?v=def&t=3723s"}}],
+                                  "ai_generated": True}}
+    # Recorded in two parts.
+    m["recordings"] = [
+        {"url": "https://www.youtube.com/watch?v=abc", "title": "Fall Town Meeting, Part 1", "platform": "youtube",
+         "seconds": 5400, "part": 1},
+        {"url": "https://www.youtube.com/watch?v=def", "title": "Fall Town Meeting, Part 2", "platform": "youtube",
+         "seconds": 3600, "part": 2}]
     return m
 
 
@@ -133,6 +143,44 @@ def test_a_meeting_known_from_its_recording_has_its_decisions_and_its_move():
     assert got["moved_from"] == "2026-11-09"
     # A meeting that hasn't moved says nothing of it.
     assert "moved_from" not in m.get_meeting("gloucester-ma", "1")["meeting"]
+
+
+def test_a_recorded_meetings_recordings_and_the_moments_of_its_decisions():
+    """get_meeting gives every recording of a meeting, the transcribed one's length, and each decision heard in it with
+    its moment; a list gives each recording briefly."""
+    m = make()
+    got = m.get_meeting("gloucester-ma", "recording-town-meeting-2026-11-16")["meeting"]
+    assert [(r["part"], r["seconds"]) for r in got["recordings"]] == [(1, 5400), (2, 3600)]
+    assert got["recording"]["seconds"] == 9000
+    assert got["recording"]["summary"]["decisions"][0]["moment"] == {
+        "at": "1:02:03", "part": 2, "url": "https://www.youtube.com/watch?v=def&t=3723s"}
+    found = m.search_meetings("gloucester-ma", text="PFAS settlement")["meetings"]
+    assert [x["id"] for x in found] == ["recording-town-meeting-2026-11-16"]
+    # Recordings' titles aren't searched: they often name the town and the day, which every recorded meeting would match.
+    assert m.search_meetings("gloucester-ma", text="fall town meeting part")["meetings"] == []
+    assert found[0]["recordings"] == [
+        {"url": "https://www.youtube.com/watch?v=abc", "title": "Fall Town Meeting, Part 1", "seconds": 5400, "part": 1},
+        {"url": "https://www.youtube.com/watch?v=def", "title": "Fall Town Meeting, Part 2", "seconds": 3600, "part": 2}]
+    # A meeting with no recordings lists none.
+    assert "recordings" not in m.search_meetings("gloucester-ma", board="planning")["meetings"][0]
+
+
+def test_a_recording_known_only_by_its_address_is_still_given():
+    """An export written before a meeting's recording was in it gives only recording_url: a list still links it."""
+    reader = FakeReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    old = data["meetings"][0]
+    old["recording_url"] = "https://www.youtube.com/watch?v=old"
+    old.pop("recording", None)
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    cancelled = data["meetings"][2]
+    assert cancelled["status"] == "cancelled"
+    cancelled["recording_url"] = "https://www.youtube.com/watch?v=never"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    got = {x["id"]: x for x in mq.Meetings(reader, today=date(2026, 12, 9)).search_meetings("gloucester-ma")["meetings"]}
+    assert got[old["id"]]["recording"] == {"record": "https://www.youtube.com/watch?v=old"}
+    # A cancelled meeting shows no recording, as its page doesn't.
+    assert got[cancelled["id"]]["recording"] is None
 
 
 def test_search_decisions_across_a_state_reads_only_its_towns():

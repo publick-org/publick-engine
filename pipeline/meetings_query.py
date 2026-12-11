@@ -509,8 +509,13 @@ def _brief(m: dict) -> dict:
             record = doc.get("url") or (m.get("recording_url") if kind == "recording" else None)
             out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
                          "headline": s.get("headline")}
-    if m.get("recording_url") and "recording" not in out:
+    # A recording that isn't transcribed (or an export from before "recording"): its address. Not for a cancelled
+    # meeting, whose page shows none.
+    if m.get("recording_url") and not out.get("recording") and m.get("status") != "cancelled":
         out["recording"] = {"record": m["recording_url"]}
+    # Each recording of the meeting (an export written before they were in it has none).
+    if m.get("recordings"):
+        out["recordings"] = [{k: r.get(k) for k in ("url", "title", "seconds", "part")} for r in m["recordings"]]
     if m.get("correction"):
         out["correction"] = m["correction"]
     return out
