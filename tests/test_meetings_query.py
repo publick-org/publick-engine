@@ -151,6 +151,20 @@ def test_search_meetings_without_date_to_leaves_out_later_meetings_with_nothing_
     assert "later_scheduled" not in m.search_meetings("gloucester-ma", text="blasting")
 
 
+def test_a_search_by_words_names_the_fields_they_were_found_in():
+    m = make()
+    got = m.search_meetings("gloucester-ma", text="short-term rental ordinance")["meetings"]
+    # Only a decision holds every word.
+    assert got[0]["matched"] == ["minutes.decisions"]
+    # No one field holds both words: the fields that hold either.
+    got = m.search_meetings("gloucester-ma", text="discussed ordinance")["meetings"]
+    assert got[0]["matched"] == ["minutes.headline", "minutes.summary", "minutes.decisions"]
+    assert m.search_meetings("gloucester-ma", text="planning")["meetings"][0]["matched"] == ["board", "title"]
+    assert m.search_meetings("gloucester-ma", text="PFAS")["meetings"][0]["matched"] == ["recording.decisions"]
+    # Without words, nothing was matched.
+    assert all("matched" not in x for x in m.search_meetings("gloucester-ma", board="planning")["meetings"])
+
+
 def test_get_meeting_by_id_or_address_labels_the_summary():
     m = make()
     got = m.get_meeting("gloucester-ma", "1")["meeting"]

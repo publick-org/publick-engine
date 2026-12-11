@@ -395,7 +395,8 @@ class Meetings:
             found.append(m)
         found.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or ""), reverse=True)
         limit = max(1, min(int(limit), 100))
-        out = {**_about(export), "count": len(found), "meetings": [_brief(m) for m in found[:limit]]}
+        out = {**_about(export), "count": len(found),
+               "meetings": [{**_brief(m), "matched": _matched(words, m)} if words else _brief(m) for m in found[:limit]]}
         if later:
             out["later_scheduled"] = {"count": later, "note": LATER_NOTE}
         return out
@@ -494,14 +495,29 @@ def _documents(m: dict) -> list[dict]:
     return [m[k] for k in DOCUMENTS if m.get(k)]
 
 
-def _meeting_text(m: dict) -> list:
-    out = [m.get("board"), m.get("title")]
-    for doc in _documents(m):
-        s = doc.get("summary") or {}
-        out += [s.get("headline"), s.get("summary")]
-        out += [d.get("text") for d in s.get("decisions") or []]
-        out += [i if isinstance(i, str) else json.dumps(i) for i in s.get("items") or []]
+def _meeting_fields(m: dict) -> list[tuple[str, list]]:
+    """The text a search by words reads, by where it is in the meeting: board, title, and each document's
+    headline, summary, decisions and items (minutes.summary)."""
+    out = [("board", [m.get("board")]), ("title", [m.get("title")])]
+    for kind in DOCUMENTS:
+        s = (m.get(kind) or {}).get("summary") or {}
+        out += [(f"{kind}.headline", [s.get("headline")]), (f"{kind}.summary", [s.get("summary")]),
+                (f"{kind}.decisions", [d.get("text") for d in s.get("decisions") or []]),
+                (f"{kind}.items", [i if isinstance(i, str) else json.dumps(i) for i in s.get("items") or []])]
     return out
+
+
+def _meeting_text(m: dict) -> list:
+    return [t for _, texts in _meeting_fields(m) for t in texts]
+
+
+def _matched(words: list[str], m: dict) -> list[str]:
+    """Where in a meeting the words are found, by field name (minutes.summary), so a meeting whose headline doesn't
+    show why it was found says where to read: the fields that hold every word, or, where no one field does, those
+    that hold any."""
+    fields = _meeting_fields(m)
+    return ([name for name, texts in fields if _has_all(words, *texts)]
+            or [name for name, texts in fields if any(_has_all([w], *texts) for w in words)])
 
 
 def _about(export: dict) -> dict:

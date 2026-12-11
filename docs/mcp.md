@@ -41,6 +41,10 @@ recording's address alone when it isn't transcribed, and `recordings` (each one'
 after today that have nothing posted yet, so a search starting from a past date isn't led by the calendar's
 empty future dates, and counts them in `later_scheduled` with a note. A meeting after today with its agenda
 posted is kept. `date_to`, or `upcoming_meetings`, gives the rest.
+A search by words (`text`) gives each meeting `matched`: the fields that hold every word, or where no one field
+does, those that hold any (`board`,
+`title`, or a document's `headline`, `summary`, `decisions` or `items`, as `minutes.summary`), so a meeting
+whose headline doesn't show why it was found says where to read.
 
 A meeting's recording, in `get_meeting`, is the one transcribed: its address, its length (`seconds`,
 all its parts together, null when a part's length isn't known), the machine transcript saved on the site, and a language model's summary of the transcript, labeled as

@@ -106,7 +106,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="Search a town's meetings", annotations=read_only("Search a town's meetings"),
                  description="A town's meetings, newest first, narrowed by any of: all the words in text, "
                              "in the board's name or the summaries and decisions of its agenda, minutes or "
-                             "recording; all "
+                             "recording (each meeting's matched names the fields they're in, such as "
+                             "minutes.summary); all "
                              "the words in board, in the board's name or the meeting's title; dates "
                              "(date_from, date_to, YYYY-MM-DD). Without date_to (and with no date_from after today), "
                              "meetings after today with nothing posted yet are left out and counted "
