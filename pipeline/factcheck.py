@@ -163,8 +163,9 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # affirmative, none in the negative"). 9: each decision's title, against the document. 10: a PDF's ligatures,
 # Legistar's labels after their values, glyph numbers as no text, a quote's sentences joined without "...", and
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
-# opposed; a recording's misheard street names.
-VERSION = 11
+# opposed; a recording's misheard street names. 12: a symbol font's text in the Private Use Area, read as the letters
+# it shows; numbers with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth").
+VERSION = 12
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -202,6 +203,17 @@ PAGE_MIN_CHARS = 40
 # A font's glyph numbers, where a PDF's text layer has no words: "/i255/1/2/3/4/i255" (Lowell's licensing
 # commission's minutes). A page of them has no text to check against, as a scanned page has none.
 GLYPHS = re.compile(r"/[a-z]?\d+")
+
+
+# A symbol font's characters, where a PDF's text layer puts them in the Private Use Area (U+F020 to U+F0FF): each is the
+# character 0xF000 below it, as the font shows it ("\uf043\uf069\uf074\uf079" is "City": Somerville's committee
+# agendas of December 2026).
+SYMBOL_FONT = re.compile("[\uf020-\uf0ff]")
+
+
+def symbol_letters(text: str) -> str:
+    """Text with a symbol font's characters (SYMBOL_FONT) read as the characters they show."""
+    return SYMBOL_FONT.sub(lambda m: chr(ord(m.group(0)) - 0xF000), text)
 
 
 def readable(page: str) -> bool:
@@ -673,7 +685,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
     # A PDF's ligatures ("ﬁ", "ﬂ") are one character in its text, where a summary has two: "certiﬁcation",
     # "Ofﬁcers" and "Grifﬁn" are read as "certification", "Officers" and "Griffin" (NFKC, which also reads
     # "…" as "...", and a non-breaking space as a space).
-    pages = [LABEL_AFTER.sub(r"\2:\1", unicodedata.normalize("NFKC", p)) for p in pages] if pages else pages
+    pages = [LABEL_AFTER.sub(r"\2:\1", unicodedata.normalize("NFKC", symbol_letters(p))) for p in pages] if pages else pages
     texted = [p for p in pages or [] if readable(p)]
     if kind == "recording":
         source, doc = "recording", "\n".join(pages or [])
@@ -790,13 +802,23 @@ def decision_page(located: Located, quote: str | None, at) -> int | None:
     return found.pop() if len(found) == 1 and None not in found else None
 
 
+# A word broken at a line's end with a hyphen ("Go-\nNorth"), read whole too.
+LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])-[^\S\n]*\n\s*(?=[^\W\d_])")
+
+
 def facts(doc: str) -> tuple:
     """What check_text() looks for in a document (or a passage of one): its numbers, amounts,
     text without spaces, dates, money, and scaled amounts."""
-    # Numbers some PDFs' text breaks up ("$14,000,0 00") are read joined too.
+    # Numbers some PDFs' text breaks up ("$14,000,0 00", "$12, 931, 640", a space after each thousands comma) are
+    # read joined too.
     joined = re.sub(r"(\d,\d{1,2})\s+(\d)", r"\1\2", doc)
+    joined = re.sub(r"(?<=\d,)[^\S\n]+(?=\d{3}(?!\d))", "", joined)
+    # The text without spaces, and again with the words broken at a line's end whole, apart from it by a character no
+    # summary's word has, so nothing is found across the two.
+    unbroken = LINE_BREAK_HYPHEN.sub("", doc)
+    text = squashed(doc) + ("\0" + squashed(unbroken) if unbroken != doc else "")
     return ({v for v, _, _ in numbers(doc)} | {v for v, _, _ in numbers(joined)},
-            sorted(set(amounts(doc)) | set(amounts(joined))), squashed(doc), document_dates(doc),
+            sorted(set(amounts(doc)) | set(amounts(joined))), text, document_dates(doc),
             money(doc) | money(joined), scaled_amounts(doc))
 
 

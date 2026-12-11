@@ -1365,3 +1365,32 @@ def test_an_items_action_isnt_taken_from_words_that_say_another():
     record = agenda_record([a for a, _ in cases], [w for _, w in cases], items=[f"Item {n}" for n in range(len(cases))])
     problems = factcheck.check(record, "agenda", [agenda])["problems"]
     assert [p["entry"] for p in problems if p["kind"] == "action"] == list(range(1, len(cases) + 1))
+
+
+def test_a_symbol_fonts_private_use_characters_are_read_as_the_letters_they_show():
+    # Somerville's committee agendas (December 2026) put every character 0xF000 above its own, in the Private Use Area.
+    shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
+    doc = "".join(chr(ord(c) + 0xF000) if " " <= c <= "~" else c for c in shown)
+    assert factcheck.readable(factcheck.symbol_letters(doc))
+    assert check("Confirming Ashley Tienken to the Affordable Housing Trust.", doc=doc)["result"] == "ok"
+    # A summary with a name the agenda doesn't give still fails.
+    assert ("name", "Richardson") in problems("Confirming Mackenzie Richardson to the Trust.", doc=doc)
+
+
+def test_a_number_with_a_space_after_each_thousands_comma_is_found():
+    # Bangor's council minutes (October 2026): "Amount of$12, 931, 640".
+    doc = ("26-301 ORDER Authorizing the City Manager to Execute a Contract for the Airport Checkpoint in the\n"
+           "Amount of$12, 931, 640\nAction: Passed\n")
+    assert problems("Approved a $12,931,640 airport checkpoint contract.", doc=doc) == []
+    assert problems("Approved a $12,931,000 airport checkpoint contract.", doc=doc) == [("number", "12,931,000")]
+    # Only a group of three figures is joined: "items 3, 45" isn't 345.
+    assert ("number", "345") in problems("Took up item 345.", doc="The board took up items 3, 45 and 6 of the agenda tonight.")
+
+
+def test_a_name_broken_at_a_lines_end_with_a_hyphen_is_found():
+    # Manchester's Committee on Community Improvement agenda (December 2026).
+    doc = ("Amending Resolution and Budget Authorization providing for the acceptance\n"
+           "and expenditure of funds in the amount of $330,000 for CIP C410020427 Go-\nNorth.\n")
+    assert problems("Funding of $330,000 for GoNorth.", doc=doc) == []
+    # The two texts are apart: a name isn't found across where they meet.
+    assert factcheck.facts("Smith\nJones-\nWard")[2].count("\0") == 1
