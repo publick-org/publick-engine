@@ -412,12 +412,31 @@ def test_site_reader_parses_the_town_list_once_while_its_file_is_kept():
 
 def test_minutes_linked_with_no_copy_saved_are_given_as_posted():
     """Minutes the city links where no copy can be saved (a records portal that answers a download with a browser
-    check) are the meeting's, with no saved copy and no summary, rather than null, which says none are posted."""
+    check) are the meeting's, labeled as having no saved copy and no summary, rather than null, which says none are
+    posted. A saved document is given as it was, and a meeting with neither, or an export from before the links were
+    in it, as null."""
     reader = FakeReader()
     linked = meeting("6", "2026-12-01", "Select Board")
     linked["minutes_url"] = "https://portal.example/Portal/DocView.aspx?id=369129&repo=r-1"
     linked["agenda_url"] = "https://town.example/agendas/6.pdf"
-    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma", [linked]))
-    got = mq.Meetings(reader, mq.Scope(), today=date(2026, 12, 9)).search_meetings("gloucester-ma")["meetings"][0]
-    assert got["minutes"] == {"record": linked["minutes_url"], "saved_copy": None, "headline": None}
-    assert got["agenda"] == {"record": linked["agenda_url"], "saved_copy": None, "headline": None}
+    saved = meeting("7", "2026-12-02", "Planning Board", "Discussed short-term rentals.")
+    saved["minutes_url"] = "https://town.example/other-link/7"
+    neither = meeting("8", "2026-12-03", "Board of Health")
+    neither.update(agenda_url=None, minutes_url=None)
+    older = meeting("9", "2026-12-04", "Library Trustees")
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma",
+                                                                          [linked, saved, neither, older]))
+    m = mq.Meetings(reader, mq.Scope(), today=date(2026, 12, 9))
+    got = {x["id"]: x for x in m.search_meetings("gloucester-ma")["meetings"]}
+    assert got["6"]["minutes"] == {"record": linked["minutes_url"], "saved_copy": None, "headline": None,
+                                   "note": mq.LINKED_NOTE}
+    assert got["6"]["agenda"]["record"] == linked["agenda_url"] and got["6"]["agenda"]["saved_copy"] is None
+    assert got["7"]["minutes"] == {"record": "https://town.example/minutes/7.pdf", "saved_copy": "https://files.example/7.pdf",
+                                   "headline": "Discussed short-term rentals."}
+    assert got["8"]["agenda"] is None and got["8"]["minutes"] is None
+    assert got["9"]["agenda"] is None and got["9"]["minutes"] is None
+    whole = m.get_meeting("gloucester-ma", "6")["meeting"]
+    assert whole["minutes"] == {"url": linked["minutes_url"], "saved_copy_url": None, "summary": None,
+                                "note": mq.LINKED_NOTE}
+    assert m.get_meeting("gloucester-ma", "8")["meeting"]["minutes"] is None
+    assert m.get_meeting("gloucester-ma", "7")["meeting"]["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE

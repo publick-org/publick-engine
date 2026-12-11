@@ -35,7 +35,8 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 INSTRUCTIONS = """\
 Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
 each town posts. Each meeting has the town's own document (the record), Publick's saved copy, and a \
-plain-language summary written by a language model and labeled as one; the town's document is the \
+plain-language summary written by a language model and labeled as one, where a copy is saved (a document \
+with no saved copy is labeled so, and has no summary); the town's document is the \
 official record. A meeting marked removed_from_town_listing is one the town took off its own listing, \
 so it may not take place. Towns are named \
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \

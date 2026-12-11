@@ -505,8 +505,9 @@ def test_open_data_export(site_dir, data_dir):
     assert "cost" not in json.dumps(export)
     docs = [(r, kind, r[kind]) for r in rows for kind in ("agenda", "minutes") if r[kind]]
     assert any(d["summary"] for _, _, d in docs)
-    # The city's links, as its listing gives them, beside the documents saved here.
-    assert all("agenda_url" in r and "minutes_url" in r for r in rows)
+    # The city's link to each document, as its listing gives it or else the saved document's own.
+    assert all(r["agenda_url"] == r["agenda"]["url"] for r in rows if r["agenda"])
+    assert all(r["minutes_url"] == r["minutes"]["url"] for r in rows if r["minutes"])
     for r, kind, d in docs:
         assert d["url"].startswith("http")
         # The saved copy is in the site (the tests keep PDFs local), at the address the page links.
@@ -1822,3 +1823,16 @@ def test_llms_txt_says_only_what_the_town_has(tmp_path, config, change, absent):
     body = text.split("\n", 4)[4]  # past the name and the tagline, which are the town's own words
     for word in absent:
         assert word not in body, word
+
+
+def test_export_links_a_document_the_city_posts_where_no_copy_is_saved():
+    """A meeting's agenda_url and minutes_url in the export: the listing's link, or the saved document's, so minutes on
+    a portal that won't let a copy be downloaded are in the file though its minutes are null."""
+    from pipeline.build_site import export_links
+    portal = "https://portal.example/Portal/DocView.aspx?id=369129&repo=r-1"
+    assert export_links({"minutes_url": portal, "agenda": None, "minutes_doc": None}) == {
+        "agenda_url": None, "minutes_url": portal}
+    assert export_links({"agenda": {"source_url": "https://town.example/a.pdf"}, "minutes_doc": None}) == {
+        "agenda_url": "https://town.example/a.pdf", "minutes_url": None}
+    assert export_links({"agenda_url": "https://town.example/listed.pdf", "agenda": {"source_url": "https://town.example/a.pdf"},
+                         "minutes_doc": None})["agenda_url"] == "https://town.example/listed.pdf"

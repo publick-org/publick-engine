@@ -61,6 +61,9 @@ DECISION_KINDS = ("decided", "recommended", "procedural")
 # every town's decisions has no such limit.
 MAX_TOWNS_PER_SEARCH = 100
 
+# A document the town posted and links, of which no copy is saved here, and so no summary.
+LINKED_NOTE = ("Posted by the town, at the link given (the record). No copy is saved here and it has no summary: the "
+               "town's site doesn't let one be downloaded, or it isn't saved yet.")
 SUMMARY_NOTE = ("Written by a language model from the document linked beside it, which is the record. "
                 "Quote and cite the document, not the summary.")
 RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
@@ -511,7 +514,7 @@ def _brief(m: dict) -> dict:
                          "headline": s.get("headline")}
         elif kind != "recording" and m.get(f"{kind}_url"):
             # Posted, and linked, with no copy saved here (yet, or ever, from a portal that won't let one be downloaded).
-            out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None}
+            out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None, "note": LINKED_NOTE}
     # A recording that isn't transcribed (or an export from before "recording"): its address. Not for a cancelled
     # meeting, whose page shows none.
     if m.get("recording_url") and not out.get("recording") and m.get("status") != "cancelled":
@@ -536,6 +539,8 @@ def _whole(m: dict) -> dict:
         doc = out.get(kind)
         if doc and doc.get("summary"):
             doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
+        elif not doc and kind != "recording" and out.get(f"{kind}_url"):
+            out[kind] = {"url": out[f"{kind}_url"], "saved_copy_url": None, "summary": None, "note": LINKED_NOTE}
     return out
 
 
