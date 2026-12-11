@@ -163,8 +163,9 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # affirmative, none in the negative"). 9: each decision's title, against the document. 10: a PDF's ligatures,
 # Legistar's labels after their values, glyph numbers as no text, a quote's sentences joined without "...", and
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
-# opposed; a recording's misheard street names. 12: a symbol font's text in the Private Use Area, read as the letters
-# it shows; numbers with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth").
+# opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
+# they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
+# the town's own name (town_words()).
 VERSION = 12
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
@@ -205,15 +206,11 @@ PAGE_MIN_CHARS = 40
 GLYPHS = re.compile(r"/[a-z]?\d+")
 
 
-# A symbol font's characters, where a PDF's text layer puts them in the Private Use Area (U+F020 to U+F0FF): each is the
-# character 0xF000 below it, as the font shows it ("\uf043\uf069\uf074\uf079" is "City": Somerville's committee
-# agendas of December 2026).
-SYMBOL_FONT = re.compile("[\uf020-\uf0ff]")
-
-
-def symbol_letters(text: str) -> str:
-    """Text with a symbol font's characters (SYMBOL_FONT) read as the characters they show."""
-    return SYMBOL_FONT.sub(lambda m: chr(ord(m.group(0)) - 0xF000), text)
+def town_words(config: dict) -> frozenset[str]:
+    """The words of the town's own name (its config's [town] name), lowercase: a summary names the town its document
+    is from where the document says only "the Town" ("Department budget discussions for the Town of Londonderry"),
+    which is no name to hold to the document."""
+    return frozenset(w.lower() for w in re.findall(r"[^\W\d_]+", (config.get("town") or {}).get("name") or ""))
 
 
 def readable(page: str) -> bool:
@@ -685,7 +682,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
     # A PDF's ligatures ("ﬁ", "ﬂ") are one character in its text, where a summary has two: "certiﬁcation",
     # "Ofﬁcers" and "Grifﬁn" are read as "certification", "Officers" and "Griffin" (NFKC, which also reads
     # "…" as "...", and a non-breaking space as a space).
-    pages = [LABEL_AFTER.sub(r"\2:\1", unicodedata.normalize("NFKC", symbol_letters(p))) for p in pages] if pages else pages
+    pages = [LABEL_AFTER.sub(r"\2:\1", unicodedata.normalize("NFKC", p)) for p in pages] if pages else pages
     texted = [p for p in pages or [] if readable(p)]
     if kind == "recording":
         source, doc = "recording", "\n".join(pages or [])
@@ -802,8 +799,11 @@ def decision_page(located: Located, quote: str | None, at) -> int | None:
     return found.pop() if len(found) == 1 and None not in found else None
 
 
-# A word broken at a line's end with a hyphen ("Go-\nNorth"), read whole too.
-LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])-[^\S\n]*\n\s*(?=[^\W\d_])")
+# A word broken at a line's end with a hyphen ("Go-\nNorth"), a soft one or a hyphen's own character, read whole too.
+LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad\u2010][^\S\n]*\n\s*(?=[^\W\d_])")
+# An amount with a space after each thousands comma ("$12, 931, 640", "$28, 949.06"): after a dollar sign, or with two
+# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one.
+SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+(?!\d)|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
 def facts(doc: str) -> tuple:
@@ -812,11 +812,11 @@ def facts(doc: str) -> tuple:
     # Numbers some PDFs' text breaks up ("$14,000,0 00", "$12, 931, 640", a space after each thousands comma) are
     # read joined too.
     joined = re.sub(r"(\d,\d{1,2})\s+(\d)", r"\1\2", doc)
-    joined = re.sub(r"(?<=\d,)[^\S\n]+(?=\d{3}(?!\d))", "", joined)
+    joined = SPACED_THOUSANDS.sub(lambda m: re.sub(r"[^\S\n]+", "", m.group(0)), joined)
     # The text without spaces, and again with the words broken at a line's end whole, apart from it by a character no
     # summary's word has, so nothing is found across the two.
-    unbroken = LINE_BREAK_HYPHEN.sub("", doc)
-    text = squashed(doc) + ("\0" + squashed(unbroken) if unbroken != doc else "")
+    unbroken, broken = LINE_BREAK_HYPHEN.subn("", doc)
+    text = squashed(doc) + ("\0" + squashed(unbroken) if broken else "")
     return ({v for v, _, _ in numbers(doc)} | {v for v, _, _ in numbers(joined)},
             sorted(set(amounts(doc)) | set(amounts(joined))), text, document_dates(doc),
             money(doc) | money(joined), scaled_amounts(doc))
@@ -1413,11 +1413,35 @@ def unshifted(text: str) -> str:
     return read if shown and sum(c.isalpha() for c in shown) >= UNMAPPED_LETTERS * len(shown) else text
 
 
+# A font's text put in the Private Use Area, each character 0xF000 above the one it shows: a text font's characters a
+# PDF maps there as a symbol font's ("\uf043\uf069\uf074\uf079" is "City": Somerville's committee agendas of December
+# 2026). Only printable ASCII is read back so, and only from a font that isn't a symbol font itself, whose characters
+# there are its own (Symbol's ≥ and ½, Wingdings' icons), never letters.
+PRIVATE_ASCII = {c: c - 0xF000 for c in range(0xF020, 0xF07F)}
+SYMBOL_FONTS = re.compile(r"symbol|dingbat|wingding|webding", re.I)
+
+
+def symbol_letters(text: str, font=None) -> str:
+    """A piece of text in a font that put its characters in the Private Use Area, as the characters it shows: where
+    every one of its characters but spaces is there (PRIVATE_ASCII), its font isn't a symbol font, and it reads as
+    mostly letters (UNMAPPED_LETTERS), as unshifted() takes text. Any other piece is left as it is."""
+    if font is not None and SYMBOL_FONTS.search(str(font.get("/BaseFont") or "")):
+        return text
+    shown = [c for c in text if not c.isspace()]
+    if not shown or any(ord(c) not in PRIVATE_ASCII for c in shown):
+        return text
+    read = text.translate(PRIVATE_ASCII)
+    letters = [c for c in read if not c.isspace()]
+    return read if sum(c.isalpha() for c in letters) >= UNMAPPED_LETTERS * len(letters) else text
+
+
 def page_text(page) -> str:
     """A page's text layer, as pypdf extracts it, with text in a font that has no map to characters read in the standard
-    glyph order (unshifted()). pypdf's text is its pieces as the visitor gets them, joined."""
+    glyph order (unshifted()), and text a font put in the Private Use Area read as the characters it shows
+    (symbol_letters()). pypdf's text is its pieces as the visitor gets them, joined."""
     pieces = []
-    page.extract_text(visitor_text=lambda text, cm, tm, font, size: pieces.append(unshifted(text) if unmapped(font) else text))
+    page.extract_text(visitor_text=lambda text, cm, tm, font, size: pieces.append(
+        unshifted(text) if unmapped(font) else symbol_letters(text, font)))
     return "".join(pieces)
 
 

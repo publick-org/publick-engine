@@ -1355,7 +1355,7 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
         record = votes.read(own_text(record, pdf), pdf, votes.members_for(config, meeting["body"]))
         if record.get("is_minutes") is not False:
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
-            words |= translate.summary_words(record)
+            words |= translate.summary_words(record) | factcheck.town_words(config)
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
@@ -1416,7 +1416,8 @@ def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes
     the transcript with its times (pipeline/moments.py), and kept under the check's "times"."""
     agendas = meeting_agendas(data_dir, meeting, records)
     timed = transcript.decode("utf-8")
-    fc = recording_check(record, transcribe.untimed(timed), words, body_words(config, meeting["body"]),
+    fc = recording_check(record, transcribe.untimed(timed), frozenset(words) | factcheck.town_words(config),
+                         body_words(config, meeting["body"]),
                          town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"])
     # Each decision's time in the recording, where the transcript has it near the decision's quote.
     times = moments.checked(record, timed)
@@ -1755,6 +1756,11 @@ class SummaryRun:
         """The words the fact check and the translations' check take as no one's name (translate.town_words()):
         read when first needed, so a run that finds its batch not ended yet reads none."""
         return translate.town_words(self.data_dir)
+
+    @functools.cached_property
+    def check_words(self) -> frozenset:
+        """The words the fact check takes as no one's name: words, and the town's own name (factcheck.town_words())."""
+        return self.words | factcheck.town_words(self.config)
 
     def out_of_credit(self, e: Exception) -> bool:
         """Whether a request failed for want of credit; if so, the run stops sending them."""
@@ -2098,7 +2104,7 @@ class SummaryRun:
                 record = votes.read(record if text_current else own_text(record, pdf), pdf, members)
                 if record.get("is_minutes") is not False:
                     # A new record: the one read may be the run's (Records), kept as it's saved.
-                    record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.words,
+                    record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.check_words,
                                                                       meeting_date=meeting["date"])}
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
@@ -2232,7 +2238,7 @@ class SummaryRun:
             try:
                 if record.get("is_minutes") is not False:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
-                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.words,
+                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.check_words,
                                                             meeting_date=meeting["date"])
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
