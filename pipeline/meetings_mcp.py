@@ -89,7 +89,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="Search a town's meetings", annotations=READ_ONLY,
                  description="A town's meetings, newest first, narrowed by any of: words in the board's "
-                             "name or the agenda's and minutes' summaries and decisions (text); the board "
+                             "name or the summaries and decisions of its agenda, minutes or recording (text); the board "
                              "(board); dates "
                              f"(date_from, date_to, YYYY-MM-DD). {town_help}")
     async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
@@ -99,8 +99,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="One meeting", annotations=READ_ONLY,
                  description="One meeting whole: its agenda and minutes (the town's document, Publick's "
-                             "saved copy, and the summary with its decisions), place, recording and "
-                             "corrections. meeting: its id or page address, as the other tools give them. "
+                             "saved copy, and the summary with its decisions), its recording (with the summary "
+                             "of its transcript, and the decisions heard in it), place, changes since it was "
+                             "listed (moved_from: the day it was first listed for), and corrections. meeting: its id or page address, as the other tools give them. "
                              f"{town_help}")
     async def get_meeting(meeting: str, town: str | None = None) -> dict[str, Any]:
         return await answer(meetings.get_meeting, town, meeting)

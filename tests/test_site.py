@@ -521,6 +521,30 @@ def test_open_data_export(site_dir, data_dir):
                 for x in d["summary"]["decisions"]}
     assert {(c[0], c[2], c[3]) for c in rows_csv} <= exported
     assert {k for _, k, _ in exported} <= {"decided", "recommended", "procedural"}
+    # The fixture has no recordings; each meeting's changes are its history's, the city's cancellation among them.
+    assert all(r["recording"] is None for r in rows)
+    assert any(c["field"] == "status" and c["new"] == "cancelled" for r in rows for c in r["changes"])
+    assert all(set(c) == {"at", "field", "old", "new"} for r in rows for c in r["changes"])
+
+
+def test_export_says_a_meeting_moved_to_another_day():
+    """A meeting moved to another day keeps its page's address, with the day it was first listed for; the export gives
+    the move among its changes, oldest first, and leaves out changes whose values say nothing read alone."""
+    from pipeline.build_site import export_changes
+    history = [{"at": "2026-11-30T21:27:25-05:00", "field": "location_name", "old": "", "new": "RBSC"},
+               {"at": "2026-11-30T21:27:25-05:00", "field": "date", "old": "2026-12-02", "new": "2026-12-09",
+                "listing": "calendar"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "title", "old": "COA", "new": "Council on Aging"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "agenda", "old": None, "new": "20328"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "listed", "old": True, "new": False}]
+    assert export_changes({"history": history}) == [
+        {"at": "2026-11-30T21:27:25-05:00", "field": "location_name", "old": "", "new": "RBSC"},
+        {"at": "2026-11-30T21:27:25-05:00", "field": "date", "old": "2026-12-02", "new": "2026-12-09"}]
+    assert export_changes({}) == []
+    # In the order they were seen, across a change of UTC offset: 1:30 EST is after 1:45 EDT.
+    fall_back = [{"at": "2026-11-01T01:30:00-05:00", "field": "start_time", "old": "18:00", "new": "19:00"},
+                 {"at": "2026-11-01T01:45:00-04:00", "field": "start_time", "old": "17:00", "new": "18:00"}]
+    assert [c["new"] for c in export_changes({"history": fall_back})] == ["18:00", "19:00"]
 
 
 def test_data_page(site_dir):

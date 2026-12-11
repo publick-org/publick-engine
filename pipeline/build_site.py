@@ -3123,6 +3123,51 @@ def export_document(m: dict, kind: str, document_url) -> dict | None:
     return out
 
 
+def export_recording(m: dict, document_url) -> dict | None:
+    """A meeting's recording for the export, once it's transcribed: the recording, the machine transcript saved here
+    (each part's, for one recorded in parts), and its summary, with the decisions heard in it, as the meeting's page
+    shows them. A meeting whose minutes are summarized has its decisions from them; its recording's summary is then
+    as the page shows it beside the minutes'."""
+    doc = m.get("transcript_doc")
+    if not doc or m["status"] == "cancelled":
+        return None
+    parts = doc.get("parts") or [doc]
+    out = {"url": doc.get("source_url"), "transcript_url": document_url("transcripts", parts[0]["file"]),
+           "saved_at": doc["fetched_at"], "sha256": doc["sha256"],
+           "summary": export_summary(m.get("recording_summary"), "recording", m["withheld"]["recording"]),
+           "summary_withheld": m["withheld"]["recording"]}
+    if len(parts) > 1:
+        out["parts"] = [{"url": p.get("url"), "transcript_url": document_url("transcripts", p["file"])} for p in parts]
+    return out
+
+
+def recording_url(m: dict) -> str | None:
+    """A meeting's recording: the video its listing links, or else the first recording matched to it
+    (pipeline/recordings.py). Its "recording" (export_recording()) is the one transcribed, which can be another."""
+    if m.get("video_id"):
+        return f"https://www.youtube.com/watch?v={m['video_id']}" + (f"&t={m['video_start']}s" if m.get("video_start") else "")
+    return next((r["url"] for r in m.get("recordings") or [] if r.get("url")), None)
+
+
+# The changes to a meeting's listing the export gives: those whose values say something read alone. A revised agenda's
+# or minutes' are the documents' own ids, and the meeting's agenda and minutes are given; a listing taken off and put
+# back can flip from one fetch to the next, and whether it's listed is given.
+EXPORT_CHANGES = ("date", "start_time", "location_name", "address", "status")
+
+
+def export_changes(m: dict) -> list[dict]:
+    """A meeting's changes since its listing was first seen, oldest first: a new date, time, place or status
+    (EXPORT_CHANGES), each with when it was seen and what it was before and after. A meeting moved to another day keeps
+    its page's address, which has the date it was first listed for."""
+    def when(h):
+        try:
+            return datetime.fromisoformat(h["at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+    return [{"at": h["at"], "field": h["field"], "old": h.get("old"), "new": h.get("new")}
+            for h in sorted(m.get("history") or [], key=when) if h.get("field") in EXPORT_CHANGES and h.get("at")]
+
+
 # Each saved agenda's and minutes' address in the town's bucket (files.publick.org), to the page of the meeting it
 # belongs to: pipeline/deploy.py stores the list beside the site rather than publishing it, and the network's Worker
 # names that page as the PDF's canonical address (worker/sites.js), so a search engine lists the meeting's page,
@@ -3152,15 +3197,14 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
     saved_url = lambda folder, name: (lambda url: base_url + url if url.startswith("/") else url)(document_url(folder, name))
     rows = []
     for m in meetings:
-        recording = (f"https://www.youtube.com/watch?v={m['video_id']}" + (f"&t={m['video_start']}s" if m.get("video_start") else "")
-                     if m.get("video_id") else None)
         c = m["correction"]
         rows.append({
             "id": m["id"], "url": base_url + m["url"], "board": m["body_en"], "title": m["title"], "date": m["date"],
             "start_time": m["start_time"], "end_time": m["end_time"], "status": m["status"], "special": m["special"],
             "listed": m["listed"], "location": {"name": m["location_name"] or None, "address": m["address"] or None,
                                                 "description": m["location"] or None},
-            "remote_url": m["remote_url"], "recording_url": recording, "listing_url": m["source_url"],
+            "remote_url": m["remote_url"], "recording_url": recording_url(m), "listing_url": m["source_url"],
+            "changes": export_changes(m),
             "correction": {"note": c["note"], "evidence_url": c["evidence"], "checked": c["checked"],
                            "doubtful": c["doubtful"]} if c else None,
             # Our corrections of its summaries: the minutes' summary below is as corrected.
@@ -3170,6 +3214,7 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
                                     for x in m.get("summary_corrections", [])],
             "agenda": export_document(m, "agenda", saved_url),
             "minutes": export_document(m, "minutes", saved_url),
+            "recording": export_recording(m, saved_url),
         })
     return {
         "format": EXPORT_FORMAT, "version": EXPORT_VERSION, "documentation": f"{base_url}/data/",
