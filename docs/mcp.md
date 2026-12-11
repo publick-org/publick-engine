@@ -26,7 +26,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 
 Every tool is marked read-only. Each answer carries the meeting's page, the town's document (the
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
-server's instructions ask the client to quote and cite the record. A meeting the town has taken off its
+server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
 A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
@@ -37,6 +37,10 @@ the decisions in `decisions.csv` (from the minutes, or the agenda or recording u
 summarized), where `search_meetings` reads the summaries and `search_documents` the archive's text, and
 either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time,
 since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused.
+
+They also say what the record doesn't hold: nothing from other sources, a recent meeting whose minutes
+aren't posted yet, little on why something matters or who supports it. They name no tools but the
+server's own.
 
 A question that can't be answered as asked is an error that says what to change, not an empty answer:
 a `state` with no towns (naming the states covered), a `kind` that isn't one of the tool's (for
