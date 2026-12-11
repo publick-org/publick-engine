@@ -2,6 +2,7 @@
 read by hand, as the site would show it."""
 
 import json
+import re
 
 from pipeline import evaluate_agendas, summarize
 
@@ -54,6 +55,27 @@ def test_right_wrong_and_missing_as_the_page_would_show_them():
     assert judged["expected"][0]["caught"] and not evaluate_agendas.report([judged])[1]
 
 
+def test_an_earlier_meetings_outcome_must_say_that_meetings_date():
+    """An item written down with says (an earlier meeting's outcome the agenda reprints) is unlabeled, and fails the run,
+    where its phrase doesn't find it; labeled where it does."""
+    document = {"name": "worcester", "items": [
+        {"match": "Route 127", "action": ["vote", "information"], "says": "(?i)nov(?:ember|\\.)? 24"}]}
+    for phrase, labeled in (("Route 127 road safety audit, denied", False),
+                            ("Route 127 road safety audit (November 24, 2026, denied)", True)):
+        given = result(("referred", ""), ("referred", "refer B&F"), ("vote", ""), ("hearing", ""))
+        given["items"][2]["item"] = phrase
+        judged = evaluate_agendas.judge(document, given, 0.01, None, [AGENDA])
+        assert judged["expected"][0]["labeled"] is labeled
+        text, failed = evaluate_agendas.report([judged])
+        assert failed is not labeled and f"labeled with their date: {int(labeled)} of 1" in text
+        assert ("**unlabeled**" in text) is not labeled
+    # Left out of the summary, it isn't labeled either.
+    judged = evaluate_agendas.judge({**document, "items": [{**document["items"][0], "match": "Bocce"}]}, given, 0.01, None,
+                                    [AGENDA])
+    assert judged["expected"][0]["status"] == "missing" and judged["expected"][0]["labeled"] is False
+    assert evaluate_agendas.report([judged])[1]
+
+
 def test_without_text_no_action_is_shown():
     judged = evaluate_agendas.judge(DOCUMENT, result(("vote", "FCV"), ("referred", "refer B&F"), ("vote", ""),
                                                      ("hearing", "")), 0.01, None, None)
@@ -67,6 +89,8 @@ def test_the_set_names_actions_the_prompt_gives():
     for d in documents:
         for item in d["items"]:
             assert item["action"] and set(item["action"]) <= set(summarize.ITEM_ACTIONS), item
+            if "says" in item:
+                re.compile(item["says"])
 
 
 COMMENT_AGENDA = AGENDA + ("PUBLIC COMMENT INFORMATION: To submit written public comment on an agenda item, email "

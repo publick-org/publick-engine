@@ -1,5 +1,5 @@
 {
-  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it. Where read by hand, comment: how the agenda says to comment in writing or remotely (summarize.COMMENT_LABELS), each part null where the agenda gives none and left out where it reads either way: deadline (YYYY-MM-DD HH:MM, or YYYY-MM-DD without a time), send_to, remote (whether it takes public comment remotely); comment_agenda, the agenda's words for it. A document may also give short_headline: a pattern (match) its summary's short headline should find, for the main matter it shouldn't drop, and why; every summary's short headline is measured against the length a list's row shows (pipeline/evaluate_short_headlines.py).",
+  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it. Where read by hand, comment: how the agenda says to comment in writing or remotely (summarize.COMMENT_LABELS), each part null where the agenda gives none and left out where it reads either way: deadline (YYYY-MM-DD HH:MM, or YYYY-MM-DD without a time), send_to, remote (whether it takes public comment remotely); comment_agenda, the agenda's words for it. A document may also give short_headline: a pattern (match) its summary's short headline should find, for the main matter it shouldn't drop, and why; every summary's short headline is measured against the length a list's row shows (pipeline/evaluate_short_headlines.py). An item may also give says: a pattern its phrase must find, for an earlier meeting's outcome the agenda reprints for the record, which its phrase ends with, in parentheses, with that meeting's date; a phrase without it is unlabeled, and fails the run.",
   "documents": [
     {
       "name": "gloucester-council-2026-11-24",
@@ -154,6 +154,19 @@
       "comment": {"deadline": null, "send_to": "ccmembers@medford-ma.gov"},
       "comment_agenda": "To submit written comments, please email ccmembers@medford-ma.gov.",
       "items": []
+    },
+    {
+      "name": "worcester-council-2026-12-08",
+      "url": "https://files.publick.org/worcester-ma/agendas/primegov-22883-20261204204342.pdf",
+      "sha256": "a150017205e24199e9783a83f38d04e2bd97e925ee9f88de309f981bd37e8b3d",
+      "title": "City Council",
+      "date": "2026-12-08",
+      "items": [
+        {"match": "[Ll]ibrary [Bb]oard", "action": ["vote"], "agenda": "7. ELECTION OF FOUR RESIDENTS TO THE LIBRARY BOARD OF DIRECTORS"},
+        {"match": "13\\.28", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\bdenied\\)\\s*$", "agenda": "16. BUSINESS UNDER SUSPENSION OF RULES - Items brought forth under suspension at the November 24, 2026 City Council meeting. 16c. ORDER of Councilor Kathleen M. Toomey – That the Tax Rate for Fiscal Year 2027 (FY27) be set at $13.28 for Residential Property and $26.85 for Commercial, Industrial and Personal Property. – Item #24c CC Order denied on a roll call vote of 4 Yeas and 7 Nays"},
+        {"match": "12\\.87", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\badopted\\)\\s*$", "agenda": "16e. ORDER of Councilor John P. Fresolo – That the Tax Rate for Fiscal Year 2027 (FY27) be set at $12.87 for Residential Property and $28.35 for Commercial, Industrial and Personal Property. – Item #24e CC Order adopted on a roll call vote of 6 Yeas and 5 Nays"},
+        {"match": "[Tt]ax [Tt]ables|443,061,368|16\\.22", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\badopted\\)\\s*$", "agenda": "16b. ORDER of Councilor Tony Economou – That the City Council of the City of Worcester shall hereby use the Fiscal Year 2027 (FY27) Version 2 Tax Tables ... – Item #24b CC Order adopted on a roll call vote of 10 Yeas and 1 Nay"}
+      ]
     }
   ]
 }
