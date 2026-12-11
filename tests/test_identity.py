@@ -166,6 +166,64 @@ def test_a_meeting_moved_only_to_another_day_keeps_its_address_beside_the_boards
                                                         "2026-10-08-planning-board": ["agendacenter-9"]}
 
 
+def test_minutes_redated_to_the_boards_meeting_on_another_day_join_it():
+    """An Archive Center's minutes first titled for the 16th, a meeting of their own, are retitled for the 10th
+    (fetch_minutes): they join the calendar's meeting that day, which keeps its address, and their own leads
+    there, from run to run."""
+    calendar = record("12353", "City Council", date="2026-11-10", time="18:30", seen="2026-11-01T07:00:00")
+    minutes = record("archive-20307", "City Council", date="2026-11-16", source="archive", title="City Council",
+                     seen="2026-11-26T04:18:04")
+    store, ledger = arrive([calendar], [minutes])
+    assert grouping(ledger) == {"2026-11-10-city-council": ["12353"], "2026-11-16-city-council": ["archive-20307"]}
+    store["archive-20307"]["date"] = "2026-11-10"
+    after = identity.assign(store, ledger)
+    assert grouping(after) == {"2026-11-10-city-council": ["12353", "archive-20307"]}
+    assert after["meetings"]["2026-11-10-city-council"]["addresses"] == ["2026-11-16-city-council"]
+    assert identity.assign(store, after) == after
+    # Put together, the meeting is at the calendar's address, and the minutes' old one leads there.
+    meetings, moved = listings.combined(store, ledger=after)
+    assert meetings["12353"]["slug"] == "2026-11-10-city-council"
+    assert meetings["12353"]["addresses"] == ["2026-11-16-city-council"] and moved == {"archive-20307": "12353"}
+
+
+def test_redated_minutes_recorded_first_still_take_the_days_meeting_address():
+    """The day's meeting keeps its address even where the misdated minutes were recorded before its listing."""
+    minutes = record("archive-20307", "City Council", date="2026-11-16", source="archive", title="City Council",
+                     seen="2026-10-20T07:00:00")
+    calendar = record("12353", "City Council", date="2026-11-10", time="18:30", seen="2026-11-01T07:00:00")
+    store, ledger = arrive([minutes], [calendar])
+    store["archive-20307"]["date"] = "2026-11-10"
+    after = identity.assign(store, ledger)
+    assert grouping(after) == {"2026-11-10-city-council": ["12353", "archive-20307"]}
+    assert after["meetings"]["2026-11-10-city-council"]["addresses"] == ["2026-11-16-city-council"]
+
+
+def test_a_meeting_kept_for_two_boards_names_moved_to_another_day_stays_apart():
+    """A meeting without a time kept for two names of a board (rule 5) is kept under each: moved to a day each
+    board has a meeting, it stays apart rather than be joined twice."""
+    store = store_of(record("c1", time="19:00", date="2026-10-08", seen="2026-09-01T07:00:00"),
+                     record("c2", "Planning Commission", time="18:00", date="2026-10-08", seen="2026-09-01T07:00:01"),
+                     record("agendacenter-1", source="agendacenter", title="Planning Board Agenda", date="2026-10-08"),
+                     record("drive-1", "Planning Commission", source="drive", title="Planning Commission Agenda",
+                            date="2026-10-08"))
+    ledger = {"meetings": {
+        "2026-10-08-planning-board": {"date": "2026-10-08", "board": "planning board", "listings": ["c1"]},
+        "2026-10-08-planning-commission": {"date": "2026-10-08", "board": "planning commission", "listings": ["c2"]},
+        "2026-10-06-planning-board": {"date": "2026-10-06", "board": "planning board",
+                                      "also_boards": ["planning commission"], "listings": ["agendacenter-1", "drive-1"]}}}
+    assert grouping(identity.assign(store, ledger)) == {"2026-10-06-planning-board": ["agendacenter-1", "drive-1"],
+                                                        "2026-10-08-planning-board": ["c1"],
+                                                        "2026-10-08-planning-commission": ["c2"]}
+
+
+def test_a_meeting_with_a_time_moved_to_another_day_stays_beside_the_boards_meeting_there():
+    """A meeting the calendar moves to a day the board has a meeting already is another meeting: it gives a time."""
+    store, ledger = arrive([record("1", time="17:00"), record("2", time="19:00", date="2026-10-08")])
+    store["2"]["date"] = DAY
+    assert grouping(identity.assign(store, ledger)) == {"2026-10-06-planning-board": ["1"],
+                                                        "2026-10-08-planning-board": ["2"]}
+
+
 def test_a_meeting_moved_to_another_board_leaves_the_boards_it_was_also_kept_for():
     """A meeting kept for two names of a board (rule 5) whose listings all move to a third board is that board's
     only: it isn't joined with a meeting of either earlier name that day."""
