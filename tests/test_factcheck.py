@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from pipeline import factcheck, i18n
+from pipeline import factcheck, i18n, summarize
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1434,3 +1434,67 @@ def test_the_towns_own_name_is_no_name_to_hold_to_the_document():
     assert factcheck.check(record, "agenda", [doc], words)["result"] == "ok"
     assert factcheck.town_words({"town": {"name": "South Burlington"}}) == {"south", "burlington"}
     assert factcheck.town_words({}) == frozenset()
+
+
+def test_a_recording_decision_put_off_to_a_date_before_the_meeting_isnt_shown():
+    # The chair's slip, said and corrected (Gloucester's City Council, 2026-12-08): the transcript has both years.
+    doc = ("[0:45:20] Public hearing regarding flagpoles. And this will be continued to January 12th, 2007. "
+           "Next up Madam Clerk. 2027. [0:46:05] So we'll open and continue to January 12th, 2027. All in favor? Aye. "
+           "[0:46:47] I'll open and continue this public hearing to January 26, 2027. All in favor? Aye.")
+    record = {"kind": "recording", "headline": "Two hearings continued.", "summary": "Two hearings were continued.",
+              "decisions": ["Continued the flagpole zoning hearing to January 12th, 2007.",
+                            "Continued the multifamily hearing to January 26, 2027."],
+              "discussion": []}
+    fc = factcheck.check(record, "recording", [doc], meeting_date="2026-12-08")
+    assert fc["result"] == "failed"
+    assert [(p["field"], p.get("entry"), p["kind"], p["what"]) for p in fc["problems"]] == [
+        ("decisions", 1, "date", "January 12th, 2007")]
+    record["fact_check"] = fc
+    assert factcheck.shown(record, record, "recording")["decisions"] == ["Continued the multifamily hearing to January 26, 2027."]
+    # Without the meeting's date, as before: the date is in the transcript.
+    assert factcheck.check(record, "recording", [doc])["result"] == "ok"
+
+
+def test_put_off_before_reads_only_dates_with_their_year_put_off_to():
+    for text in ("Tabled until March 3, 2025.", "Continued to the meeting of Monday, March 3, 2025.",
+                 "Postponed to 3/3/2025."):
+        assert [p["kind"] for p in factcheck.put_off_before(text, "2026-12-08")] == ["date"], text
+    # A later date, a date without its year, the meeting's own date, or a date not put off to, is not one.
+    for text in ("Continued to January 12, 2027.", "Continued to December 1.", "Continued to December 8, 2026.",
+                 "Continued from November 24, 2025.", "Approved the March 3, 2025 minutes.",
+                 "Continued the hearing to January 27, 2027, and the March 25, 2026 minutes were approved.",
+                 "Continued the fencing amendment to Article 7, Section 7.4.23(A)."):
+        assert factcheck.put_off_before(text, "2026-12-08") == [], text
+    # Only a recording's summary is held to it: minutes say what the clerk wrote.
+    record = {"headline": "", "summary": "", "decisions": ["Continued the hearing to January 12, 2007."]}
+    page = "PUBLIC HEARINGS: The hearing was opened and continued to January 12, 2007."
+    assert factcheck.check(record, "minutes", [page], meeting_date="2026-12-08")["result"] == "ok"
+
+
+def test_a_put_off_date_is_checked_beside_the_agenda_and_only_where_the_item_is_put_off():
+    # Held to the agenda as well: a date problem has no town spelling to apply before the agenda's check.
+    record = {"kind": "recording", "headline": "One hearing continued.", "summary": "The 12 Main Street hearing was continued.",
+              "decisions": ["Continued the Main Street hearing to January 12th, 2007."],
+              "short_headline": "Continued to January 12, 2007", "discussion": []}
+    doc = "Public hearing, 12 Main Street. We will continue to January 12th, 2007. I mean January 12, 2027."
+    fc = factcheck.check(record, "recording", [doc], agenda="1. Public hearing, 12 Main Street, $500",
+                         meeting_date="2026-12-08")
+    assert sorted((p["field"], p["kind"]) for p in fc["problems"]) == [("decisions", "date"), ("short_headline", "date")]
+    assert fc["result"] == "failed"
+    # A postponement told in passing, or an earlier meeting's, isn't this meeting's.
+    for text in ("The hearing, continued to November 10, 2026 at the last meeting, was closed.",
+                 "Previously tabled until October 1, 2026, the item was approved.",
+                 "Continued to November 10, 2026 at the previous meeting, the hearing was closed."):
+        assert factcheck.put_off_before(text, "2026-12-08") == [], text
+    for text in ("Voted to continue the hearing to January 12, 2007.", "Approved the plan; tabled the fee until May 1, 2026."):
+        assert [p["kind"] for p in factcheck.put_off_before(text, "2026-12-08")] == ["date"], text
+
+
+def test_a_recordings_check_is_given_its_meetings_date(tmp_path):
+    record = {"kind": "recording", "headline": "", "summary": "",
+              "decisions": ["Continued the hearing to January 12th, 2007."], "discussion": []}
+    fc = summarize.recording_check(record, "We continue to January 12th, 2007.", frozenset(), set(), frozenset(), "",
+                                   "City Council", "2026-12-08")
+    assert [p["kind"] for p in fc["problems"]] == ["date"]
+    saved = {"kind": "recording", "fact_check": {**fc, "recording_version": 2}}
+    assert not factcheck.current(saved)
