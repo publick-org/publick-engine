@@ -9130,6 +9130,16 @@ msgstr ""
 "Los datos de la ciudad no tienen dirección, ubicación en el mapa ni la hora en que se confirmó "
 "una solicitud, así que este sitio no tiene mapas, lugares repetidos ni tiempo de confirmación."
 
+#: site/pages/data/index.html
+msgid ""
+"The city's links to its agenda and minutes, as its listing gives them, or null. They're here even"
+" where no copy is saved, such as minutes on a records portal that doesn't let this site download "
+"one."
+msgstr ""
+"Los enlaces de la ciudad a su agenda y sus actas, como los da su lista, o null. Están aquí aunque"
+" no se guarde una copia, como las actas de un portal de documentos que no deja que este sitio las"
+" descargue."
+
 #: site/templates/meeting.html
 #, python-format
 msgid ""

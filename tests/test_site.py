@@ -505,6 +505,8 @@ def test_open_data_export(site_dir, data_dir):
     assert "cost" not in json.dumps(export)
     docs = [(r, kind, r[kind]) for r in rows for kind in ("agenda", "minutes") if r[kind]]
     assert any(d["summary"] for _, _, d in docs)
+    # The city's links, as its listing gives them, beside the documents saved here.
+    assert all("agenda_url" in r and "minutes_url" in r for r in rows)
     for r, kind, d in docs:
         assert d["url"].startswith("http")
         # The saved copy is in the site (the tests keep PDFs local), at the address the page links.

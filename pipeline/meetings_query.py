@@ -509,6 +509,9 @@ def _brief(m: dict) -> dict:
             record = doc.get("url") or (m.get("recording_url") if kind == "recording" else None)
             out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
                          "headline": s.get("headline")}
+        elif kind != "recording" and m.get(f"{kind}_url"):
+            # Posted, and linked, with no copy saved here (yet, or ever, from a portal that won't let one be downloaded).
+            out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None}
     # A recording that isn't transcribed (or an export from before "recording"): its address. Not for a cancelled
     # meeting, whose page shows none.
     if m.get("recording_url") and not out.get("recording") and m.get("status") != "cancelled":

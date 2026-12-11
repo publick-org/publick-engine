@@ -408,3 +408,16 @@ def test_site_reader_parses_the_town_list_once_while_its_file_is_kept():
     assert len(calls) == 1 and reader.session.gets == 1
     first.clear()
     assert reader.towns() != []
+
+
+def test_minutes_linked_with_no_copy_saved_are_given_as_posted():
+    """Minutes the city links where no copy can be saved (a records portal that answers a download with a browser
+    check) are the meeting's, with no saved copy and no summary, rather than null, which says none are posted."""
+    reader = FakeReader()
+    linked = meeting("6", "2026-12-01", "Select Board")
+    linked["minutes_url"] = "https://portal.example/Portal/DocView.aspx?id=369129&repo=r-1"
+    linked["agenda_url"] = "https://town.example/agendas/6.pdf"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma", [linked]))
+    got = mq.Meetings(reader, mq.Scope(), today=date(2026, 12, 9)).search_meetings("gloucester-ma")["meetings"][0]
+    assert got["minutes"] == {"record": linked["minutes_url"], "saved_copy": None, "headline": None}
+    assert got["agenda"] == {"record": linked["agenda_url"], "saved_copy": None, "headline": None}

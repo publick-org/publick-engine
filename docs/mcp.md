@@ -30,7 +30,9 @@ server's instructions say the town's document is the official record. A meeting 
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
 A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
-means the town hasn't posted that document yet. It has `recording` too: null when there's none, the
+means the town hasn't posted that document yet. One the town links where no copy is saved (minutes on a
+records portal that answers a download with a browser check, or one not saved yet) has its `record` and no
+`saved_copy` or `headline`, from the export's `agenda_url` and `minutes_url`. It has `recording` too: null when there's none, the
 recording's address alone when it isn't transcribed, and `recordings` (each one's address, title, length in seconds and part) when the meeting has any.
 
 A meeting's recording, in `get_meeting`, is the one transcribed: its address, its length (`seconds`,

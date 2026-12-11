@@ -3245,6 +3245,9 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
                                      "replaced": x.get("replaced"), "replaced_with": x.get("replaced_with"),
                                      "removed_decision": x.get("removed"), "added_decision": x.get("added")}
                                     for x in m.get("summary_corrections", [])],
+            # The city's links to them, as its listing gives them, saved here or not: a records portal that won't let a
+            # copy be downloaded (a browser check) has its minutes here, and nowhere else in the file.
+            "agenda_url": m.get("agenda_url"), "minutes_url": m.get("minutes_url"),
             "agenda": export_document(m, "agenda", saved_url),
             "minutes": export_document(m, "minutes", saved_url),
             "recording": export_recording(m, saved_url),
