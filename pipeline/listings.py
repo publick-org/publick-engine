@@ -28,7 +28,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from pipeline import dates, identity, meeting_sources, recordings
+from pipeline import dates, identity, meeting_sources, recordings, remote_links
 
 # Listings that give a meeting's time and place, before ones that give only its documents.
 DOCUMENT_SOURCES = ("agendacenter", *meeting_sources.DOCUMENTS, "archive")
@@ -111,10 +111,12 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     newest = sorted(records, key=posted)
     for field in ("start_time", "end_time"):
         out[field] = next((m[field] for m in placed if m.get("start_time") and m.get(field)), None)
-    for field in ("location_name", "address", "location", "remote_url"):
+    for field in ("location_name", "address", "location"):
         value = next((m[field] for m in placed if m.get(field)), None)
         if value:
             out[field] = value
+    # The first listing's link that's an address (remote_links): one mistyped doesn't hide another listing's.
+    out["remote_url"] = next((url for m in placed if (url := remote_links.cleaned(m.get("remote_url")))), None)
     for field in ("documents_url", "agenda_url", "minutes_url", "notice_url"):
         out[field] = next((m[field] for m in newest[::-1] if m.get(field)), None)
     rank = {m["id"]: i for i, m in enumerate(newest)}
@@ -167,14 +169,14 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
 
 
 def combined(store: dict, listing_of=lambda m: m.get("source", "calendar"), ledger: dict | None = None,
-             town: str = "", times: dict[str, str] | None = None) -> tuple[dict, dict]:
+             town: str = "", times: dict[str, str] | None = None, items=None) -> tuple[dict, dict]:
     """The store with each meeting as one record (under its first recorded listing's id), at its page
     address (slug) with its other addresses (addresses), and the other records' ids, each to that id.
     ledger is the kept identities (identity.load); without any, every meeting keeps the address of
     its first recorded listing, as before identities were kept. times: the start times listings'
-    agendas give (identity.agenda_times)."""
+    agendas give (identity.agenda_times); items, their agendas' items (identity.AgendaItems)."""
     out, moved = {}, {}
-    for meeting in identity.meetings(store, ledger, town, times):
+    for meeting in identity.meetings(store, ledger, town, times, items):
         records = meeting["records"]
         if len(records) > 1:
             why = "joined" if meeting.get("joined") else reason(records, meeting["kinds_differ"], times, meeting["kinds_apart"])
@@ -183,6 +185,8 @@ def combined(store: dict, listing_of=lambda m: m.get("source", "calendar"), ledg
                 moved[r["id"]] = records[0]["id"]
         else:
             m = dict(records[0])
+            if "remote_url" in m:
+                m["remote_url"] = remote_links.cleaned(m["remote_url"])
         m.update(slug=meeting["id"], addresses=meeting["addresses"], unplaced=meeting["unplaced"], body=meeting["body"],
                  body_names=meeting["body_names"])
         if m.get("minutes"):
@@ -231,7 +235,8 @@ def read(data_dir: Path, listing_of=lambda m: m.get("source", "calendar"), town:
     path = data_dir / "meetings" / "meetings.json"
     store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     meetings, moved = combined(store, listing_of, identity.load(data_dir), town,
-                               identity.agenda_times(store, data_dir, records))
+                               identity.agenda_times(store, data_dir, records),
+                               identity.AgendaItems(identity.with_ids(store), data_dir, records))
     recordings.attach(meetings, data_dir, moved)
     return meetings, moved
 
@@ -244,7 +249,8 @@ def main() -> int:
     path = args.data / "meetings" / "meetings.json"
     store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     times = identity.agenda_times(store, args.data)
-    for meeting in sorted(identity.meetings(store, identity.load(args.data), times=times), key=lambda m: (m["records"][0]["date"], m["id"])):
+    items = identity.AgendaItems(identity.with_ids(store), args.data)
+    for meeting in sorted(identity.meetings(store, identity.load(args.data), times=times, items=items), key=lambda m: (m["records"][0]["date"], m["id"])):
         records = meeting["records"]
         if len(records) < 2 and not meeting["unplaced"]:
             continue
