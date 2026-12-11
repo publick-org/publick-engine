@@ -114,7 +114,7 @@ LAYER_KEYS = {
                   "digest_model": str, "digest_input_price": NUMBER, "digest_output_price": NUMBER,
                   "digest_effort": EFFORT},
     "freshness": {"summary_grace_days": NUMBER, "grace_months": NUMBER},
-    "digest": {"signup": bool, "provider": str, "privacy_url": str},
+    "digest": {"signup": bool, "provider": str, "privacy_url": str, "kept_by": str},
     "alerts": {"provider": str, "privacy_url": str},
     "seeclickfix": {"open311_base": str, "api_base": str, "request_delay": NUMBER, "recent_days": int,
                     "max_details_per_run": int, "time_budget_seconds": NUMBER, "catch_up_requests": int,

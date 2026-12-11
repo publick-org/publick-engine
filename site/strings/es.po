@@ -9532,6 +9532,27 @@ msgid ""
 "isn't kept."
 msgstr ""
 
+#. %(provider)s is the email service that sends the digest, such as "Amazon SES".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"The one exception is the weekly digest by email, if you sign up: your email address and the town "
+"and language you chose are kept in this site's own database until you unsubscribe, which every "
+"email links, with a record of each issue sent to it for %(kept)s days. A signup you don't confirm"
+" is deleted after %(unconfirmed)s days, and an address that bounces or is marked as spam is kept "
+"only so it isn't emailed again. The emails are sent by %(provider)s (<a href=\"%(url)s\">its "
+"privacy policy</a>), and don't record whether you open them or which links you click. Your IP "
+"address isn't kept."
+msgstr ""
+"La única excepción es el resumen semanal por correo electrónico, si se suscribe: su dirección de "
+"correo y la ciudad y el idioma que eligió se guardan en la base de datos de este sitio hasta que "
+"cancele la suscripción, con el enlace que trae cada correo, junto con un registro de cada número "
+"enviado durante %(kept)s días. Una suscripción que no confirme se borra después de "
+"%(unconfirmed)s días, y una dirección que rebota, o cuyo dueño marca un correo como spam, se "
+"guarda solo para no volver a escribirle. Los correos los envía %(provider)s (<a "
+"href=\"%(url)s\">su política de privacidad</a>) y no registran si usted los abre ni en qué "
+"enlaces hace clic. Su dirección IP no se guarda."
+
 #. %(provider)s is the email service that sends the digest, such as "Buttondown".
 #: site/pages/about/index.html
 #, python-format
@@ -9858,6 +9879,13 @@ msgid ""
 msgstr ""
 "Este sitio todavía no ha podido revisar las listas de reuniones de la ciudad, así que puede que "
 "falten reuniones aquí."
+
+#: site/templates/digest_form.html
+#, python-format
+msgid "This site keeps your address until you unsubscribe. <a href=\"%(url)s\">What's kept</a>."
+msgstr ""
+"Este sitio guarda su dirección hasta que cancele la suscripción. <a href=\"%(url)s\">Qué se "
+"guarda</a>."
 
 #: site/templates/macros.html
 msgid "This summary hasn't been compared with the city's document."
