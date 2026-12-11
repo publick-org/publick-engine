@@ -119,14 +119,14 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     storage = open_documents(config, data_dir)
     known = {doc["id"] for m in store.values() for doc in m.get("minutes", [])}
 
-    added, created, redated, errors = 0, 0, 0, []
-    for collection in collections:
-        if civicplus.collection_body(collection["name"])[1] != "minutes":
-            continue
+    minutes = [c for c in collections if civicplus.collection_body(c["name"])[1] == "minutes"]
+    # Retitled items first, so new minutes posted with them find their meetings on the right days.
+    redated = sum(redate(store, item, stamp) for c in minutes for item in c["items"]
+                  if item["id"] in known and item["date"] and item["date"] >= since)
+    added, created, errors = 0, 0, []
+    for collection in minutes:
         body = body_for(collection["name"], config)
         for item in collection["items"]:
-            if item["id"] in known and item["date"] and item["date"] >= since:
-                redated += redate(store, item, stamp)
             if not item["date"] or item["date"] < since or item["id"] in known:
                 continue
             try:
