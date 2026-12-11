@@ -209,6 +209,16 @@ def test_new_minutes_and_their_decisions(with_new_minutes):
     assert "more meeting decided" not in body
 
 
+def test_signup_says_who_keeps_the_addresses():
+    """[digest] kept_by is "provider" unless it's "site"; anything else stops the config."""
+    base = {"signup": True, "provider": "Buttondown", "privacy_url": "https://p.example"}
+    assert digest.signup({"digest": base})["kept_by"] == "provider"
+    assert digest.signup({"digest": {**base, "kept_by": "site"}})["kept_by"] == "site"
+    with pytest.raises(SystemExit, match="kept_by"):
+        digest.signup({"digest": {**base, "kept_by": "us"}})
+    assert digest.signup({"digest": {**base, "signup": False}}) is None
+
+
 def test_the_signup_form_posts_to_the_site_itself(site_dir):
     """[digest] signup in the test town's config: the form on /digest/, which the network's Worker answers."""
     index = (site_dir / "digest" / "index.html").read_text()

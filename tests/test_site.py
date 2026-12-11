@@ -1627,6 +1627,32 @@ def test_about_page_for_a_calendar_without_an_archive_center(tmp_path, monkeypat
     assert "Archive Center" not in about
 
 
+def test_about_page_and_signup_for_a_digest_the_site_keeps(tmp_path, monkeypatch):
+    """With [digest] kept_by = "site" (the forms' Lambda, which keeps the addresses in its own database and sends
+    with Amazon SES), the About page and the signup form say the site keeps the address and the provider only sends,
+    with nothing about an IP address passed on or a site that keeps none of it."""
+    from conftest import BUILT_AT
+    from pipeline.config import load_config
+    town = load_config("gloucester")
+    town["sections"] = [s for s in town["sections"] if s["slug"] in ("meetings", "digest", "about")]
+    for table in ("seeclickfix", "permits", "finance", "schools", "housing", "labor", "freshness", "storage",
+                  "officials"):
+        town.pop(table, None)
+    town["digest"] = {"signup": True, "provider": "Amazon SES", "privacy_url": "https://aws.amazon.com/privacy/",
+                      "kept_by": "site"}
+    monkeypatch.setattr(build_site, "load_config", lambda slug: town)
+    build_site.build("gloucester", tmp_path / "site", data_dir=tmp_path / "data", now=BUILT_AT)
+    about = " ".join((tmp_path / "site" / "about" / "index.html").read_text().split())
+    assert ("your email address and the town and language you chose are kept in this site's own database until you "
+            "unsubscribe") in about
+    assert "with a record of each issue sent to it for 30 days. A signup you don't confirm is deleted after 7 days" in about
+    assert "The emails are sent by Amazon SES" in about
+    assert 'href="https://aws.amazon.com/privacy/"' in about
+    assert "keeps none of it" not in about and "the IP address you signed up from" not in about
+    form = (tmp_path / "site" / "digest" / "index.html").read_text()
+    assert "This site keeps your address until you unsubscribe." in form and "Amazon SES" not in form
+
+
 def test_a_public_hearing_is_said_once_on_the_home_page(tmp_path):
     """The hearings box has each hearing's short date and summary line; the hearing's row under "Coming up" has a
     "Public hearing" flag in place of that line, so no meeting's text is on the home page twice (Worcester's and

@@ -28,11 +28,14 @@ the week ahead, and each meeting's and board's page links to it, when the town's
 
     [digest]
     signup = true
-    provider = "Buttondown"                                # who keeps the addresses, named on the form and the About page
+    provider = "Buttondown"                                # who sends the emails (and keeps the addresses), named on the form and the About page
     privacy_url = "https://buttondown.com/legal/privacy"   # their privacy policy, linked from the About page
+    kept_by = "provider"                                   # or "site": the site's own database keeps them (KEPT_BY)
 
-The form posts to the site's own /digest/subscribe, which only the network's Worker answers
-(worker/digest.js), so a town turns it on only where that Worker serves it.
+The form posts to the site's own /digest/subscribe, which only the network answers: its Worker
+(worker/digest.js, passing each signup on to Buttondown) or, behind CloudFront, the forms' Lambda
+(worker/edge/forms.mjs, keeping it in its own tables; kept_by = "site"). So a town turns it on only where
+one of them serves it.
 """
 
 from __future__ import annotations
@@ -263,6 +266,13 @@ def headline(entry: dict, limit: int = SUBJECT_LENGTH) -> str | None:
     return f"{entry['name']} {first.lower()}{line[len(first):]}"
 
 
+# Who keeps the signup's addresses ([digest] kept_by): "provider", the email service that sends the digest
+# (the network's Worker passes each signup on to Buttondown, worker/digest.js), or "site", the site's own database
+# (the forms' Lambda keeps them in DynamoDB and sends with Amazon SES, worker/edge/forms.mjs and digest-sender.mjs).
+# The form and the About page say which.
+KEPT_BY = ("provider", "site")
+
+
 def signup(config: dict) -> dict | None:
     """The email signup's settings ([digest] in the town's config), or None when it's off."""
     settings = config.get("digest", {})
@@ -271,8 +281,12 @@ def signup(config: dict) -> dict | None:
     missing = [key for key in ("provider", "privacy_url") if not settings.get(key)]
     if missing:
         raise SystemExit(f"[digest] signup in config/{config.get('slug', 'the town')}.toml needs {' and '.join(missing)}: "
-                         "who keeps the addresses, and their privacy policy, for the form and the About page.")
-    return {"provider": settings["provider"], "privacy_url": settings["privacy_url"]}
+                         "the email service, and its privacy policy, for the form and the About page.")
+    kept_by = settings.get("kept_by", "provider")
+    if kept_by not in KEPT_BY:
+        raise SystemExit(f"[digest] kept_by in config/{config.get('slug', 'the town')}.toml is {kept_by!r}: "
+                         f"it's one of {', '.join(repr(k) for k in KEPT_BY)}.")
+    return {"provider": settings["provider"], "privacy_url": settings["privacy_url"], "kept_by": kept_by}
 
 
 def first_collected(docs: list[dict], tz: ZoneInfo) -> date | None:
