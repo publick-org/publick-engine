@@ -68,6 +68,8 @@ SUMMARY_NOTE = ("Written by a language model from the document linked beside it,
                 "Quote and cite the document, not the summary.")
 RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
                   "is the record until the minutes are posted. Cite the recording, not the summary.")
+LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, minutes or recording posted yet, "
+              "left out of this list. Give date_to to include them, or use upcoming_meetings for the coming weeks.")
 # A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
 DOCUMENTS = ("agenda", "minutes", "recording")
 
@@ -373,7 +375,12 @@ class Meetings:
         export = self.export(place)
         words = _words(text)
         board_words = _words(board)
-        found = []
+        # With no end date, meetings after the town's today that have nothing posted yet are left out (and
+        # counted), so they don't come ahead of the meetings that have something to read; unless the dates
+        # asked for start today or later. date_to, or upcoming_meetings, gives them.
+        today = self.today(export).isoformat()
+        hide_later = not end and not (start and start >= today)
+        found, later = [], 0
         for m in export.get("meetings", []):
             day = m.get("date") or ""
             if (start and day < start) or (end and day > end):
@@ -382,10 +389,17 @@ class Meetings:
                 continue
             if words and not _has_all(words, *_meeting_text(m)):
                 continue
+            if hide_later and day > today and not _posted(m):
+                later += 1
+                continue
             found.append(m)
         found.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or ""), reverse=True)
         limit = max(1, min(int(limit), 100))
-        return {**_about(export), "count": len(found), "meetings": [_brief(m) for m in found[:limit]]}
+        out = {**_about(export), "count": len(found),
+               "meetings": [{**_brief(m), "matched": _matched(words, m)} if words else _brief(m) for m in found[:limit]]}
+        if later:
+            out["later_scheduled"] = {"count": later, "note": LATER_NOTE}
+        return out
 
     def get_meeting(self, town: str | None, meeting: str) -> dict:
         place = self.town(town)
@@ -472,18 +486,40 @@ def _has_all(words: list[str], *fields) -> bool:
     return all(re.search(r"(?<![\w'])" + re.escape(w), haystack) for w in words)
 
 
+def _posted(m: dict) -> bool:
+    """Whether anything of a meeting is posted: its agenda, minutes or recording, saved or only linked (a cancelled
+    meeting's recording address aside, which _brief doesn't give)."""
+    return bool(_documents(m) or m.get("agenda_url") or m.get("minutes_url")
+                or (m.get("recording_url") and m.get("status") != "cancelled"))
+
+
 def _documents(m: dict) -> list[dict]:
     return [m[k] for k in DOCUMENTS if m.get(k)]
 
 
-def _meeting_text(m: dict) -> list:
-    out = [m.get("board"), m.get("title")]
-    for doc in _documents(m):
-        s = doc.get("summary") or {}
-        out += [s.get("headline"), s.get("summary")]
-        out += [d.get("text") for d in s.get("decisions") or []]
-        out += [i if isinstance(i, str) else json.dumps(i) for i in s.get("items") or []]
+def _meeting_fields(m: dict) -> list[tuple[str, list]]:
+    """The text a search by words reads, by where it is in the meeting: board, title, and each document's
+    headline, summary, decisions and items (minutes.summary)."""
+    out = [("board", [m.get("board")]), ("title", [m.get("title")])]
+    for kind in DOCUMENTS:
+        s = (m.get(kind) or {}).get("summary") or {}
+        out += [(f"{kind}.headline", [s.get("headline")]), (f"{kind}.summary", [s.get("summary")]),
+                (f"{kind}.decisions", [d.get("text") for d in s.get("decisions") or []]),
+                (f"{kind}.items", [i if isinstance(i, str) else json.dumps(i) for i in s.get("items") or []])]
     return out
+
+
+def _meeting_text(m: dict) -> list:
+    return [t for _, texts in _meeting_fields(m) for t in texts]
+
+
+def _matched(words: list[str], m: dict) -> list[str]:
+    """Where in a meeting the words are found, by field name (minutes.summary), so a meeting whose headline doesn't
+    show why it was found says where to read: the fields that hold every word, or, where no one field does, those
+    that hold any."""
+    fields = _meeting_fields(m)
+    return ([name for name, texts in fields if _has_all(words, *texts)]
+            or [name for name, texts in fields if any(_has_all([w], *texts) for w in words)])
 
 
 def _about(export: dict) -> dict:
