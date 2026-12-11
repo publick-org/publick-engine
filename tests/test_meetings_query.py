@@ -145,6 +145,8 @@ def test_search_meetings_without_date_to_leaves_out_later_meetings_with_nothing_
     assert [x["id"] for x in got["meetings"]] == ["4", "7", "6", "2", "8"] and "later_scheduled" not in got
     assert [x["id"] for x in m.search_meetings("gloucester-ma", board="City Council",
                                                date_from="2026-12-10")["meetings"]] == ["4", "7", "6", "2"]
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="City Council",
+                                               date_from="2026-12-09")["meetings"]] == ["4", "7", "6", "2"]
     # A search by words keeps a later meeting whose agenda matches.
     assert [x["id"] for x in m.search_meetings("gloucester-ma", text="harbor plan")["meetings"]] == ["6"]
     # Nothing left out: no later_scheduled.

@@ -68,8 +68,8 @@ SUMMARY_NOTE = ("Written by a language model from the document linked beside it,
                 "Quote and cite the document, not the summary.")
 RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
                   "is the record until the minutes are posted. Cite the recording, not the summary.")
-LATER_NOTE = ("Meetings after today with no agenda, minutes or recording posted yet, left out of this list. Give "
-              "date_to to include them, or use upcoming_meetings for the coming weeks.")
+LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, minutes or recording posted yet, "
+              "left out of this list. Give date_to to include them, or use upcoming_meetings for the coming weeks.")
 # A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
 DOCUMENTS = ("agenda", "minutes", "recording")
 
@@ -377,9 +377,9 @@ class Meetings:
         board_words = _words(board)
         # With no end date, meetings after the town's today that have nothing posted yet are left out (and
         # counted), so they don't come ahead of the meetings that have something to read; unless the dates
-        # asked for start after today. date_to, or upcoming_meetings, gives them.
+        # asked for start today or later. date_to, or upcoming_meetings, gives them.
         today = self.today(export).isoformat()
-        hide_later = not end and not (start and start > today)
+        hide_later = not end and not (start and start >= today)
         found, later = [], 0
         for m in export.get("meetings", []):
             day = m.get("date") or ""
@@ -487,8 +487,10 @@ def _has_all(words: list[str], *fields) -> bool:
 
 
 def _posted(m: dict) -> bool:
-    """Whether anything of a meeting is posted: its agenda, minutes or recording, saved or only linked."""
-    return bool(_documents(m) or m.get("agenda_url") or m.get("minutes_url") or m.get("recording_url"))
+    """Whether anything of a meeting is posted: its agenda, minutes or recording, saved or only linked (a cancelled
+    meeting's recording address aside, which _brief doesn't give)."""
+    return bool(_documents(m) or m.get("agenda_url") or m.get("minutes_url")
+                or (m.get("recording_url") and m.get("status") != "cancelled"))
 
 
 def _documents(m: dict) -> list[dict]:

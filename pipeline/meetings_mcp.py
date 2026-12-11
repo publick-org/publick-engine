@@ -109,7 +109,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "recording (each meeting's matched names the fields they're in, such as "
                              "minutes.summary); all "
                              "the words in board, in the board's name or the meeting's title; dates "
-                             "(date_from, date_to, YYYY-MM-DD). Without date_to (and with no date_from after today), "
+                             "(date_from, date_to, YYYY-MM-DD). Without date_to (and with no date_from of today or later), "
                              "meetings after today with nothing posted yet are left out and counted "
                              "(later_scheduled): give date_to, or use "
                              "upcoming_meetings, for those. limit: up to 100, 20 if left out. "
