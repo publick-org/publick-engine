@@ -1365,3 +1365,72 @@ def test_an_items_action_isnt_taken_from_words_that_say_another():
     record = agenda_record([a for a, _ in cases], [w for _, w in cases], items=[f"Item {n}" for n in range(len(cases))])
     problems = factcheck.check(record, "agenda", [agenda])["problems"]
     assert [p["entry"] for p in problems if p["kind"] == "action"] == list(range(1, len(cases) + 1))
+
+
+def test_a_text_fonts_characters_in_the_private_use_area_are_read_as_the_letters_they_show():
+    # Somerville's committee agendas (December 2026) put every character 0xF000 above its own, in the Private Use Area.
+    shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
+    piece = "".join(chr(ord(c) + 0xF000) for c in shown)
+    assert factcheck.symbol_letters(piece, {"/BaseFont": "/CIDFont+F1"}) == shown
+    # A symbol font's own characters there are its symbols, never letters or figures: Symbol's "≥" (U+F0B3) and "½"
+    # (U+F0BD), out of printable ASCII, and any piece in a font named a symbol font.
+    for symbols in ("\uf0b3", "\uf0bd", "\uf0b3 10,000"):
+        assert factcheck.symbol_letters(symbols, None) == symbols
+    assert factcheck.symbol_letters(piece, {"/BaseFont": "/ABCDEF+Wingdings-Regular"}) == piece
+    # A Word bullet alone (U+F0B7) is left as it is, and so is a piece that wouldn't read as mostly letters.
+    assert factcheck.symbol_letters("\uf0b7", None) == "\uf0b7"
+    figures = "".join(chr(ord(c) + 0xF000) for c in "12 34 56 78")
+    assert factcheck.symbol_letters(figures, None) == figures
+
+
+def test_a_text_fonts_private_use_characters_are_checked_from_the_page():
+    # page_text() reads each piece of a page's text with its font, as pypdf's visitor gives them.
+    shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
+
+    class Page:
+        def extract_text(self, visitor_text):
+            visitor_text("".join(chr(ord(c) + 0xF000) for c in shown), None, None, {"/BaseFont": "/CIDFont+F1"}, 10)
+            visitor_text("\n\uf0b7 \uf0b3 10,000", None, None, {"/BaseFont": "/Symbol"}, 10)
+
+    text = factcheck.page_text(Page())
+    assert text == shown + "\n\uf0b7 \uf0b3 10,000"
+    record = {"kind": "agenda", "headline": "Confirming Ashley Tienken to the Affordable Housing Trust.", "summary": "",
+              "items": []}
+    assert factcheck.check(record, "agenda", [text])["result"] == "ok"
+
+
+def test_an_amount_with_a_space_after_each_thousands_comma_is_found():
+    # Bangor's council minutes (October 2026): "Amount of$12, 931, 640".
+    doc = ("26-301 ORDER Authorizing the City Manager to Execute a Contract for the Airport Checkpoint in the\n"
+           "Amount of$12, 931, 640\nAction: Passed\n")
+    assert problems("Approved a $12,931,640 airport checkpoint contract.", doc=doc) == []
+    assert problems("Approved a $12,931,000 airport checkpoint contract.", doc=doc) == [("number", "12,931,000")]
+    assert problems("Spent $28,949.06 in all.", doc="The committee's total expenditures were $28, 949.06 for the year.") == []
+    # A list's numbers aren't one amount, nor are two across a line's end.
+    listed = "The board took up items 3, 456 and 6 of the agenda tonight, and heard from March 3, 100 residents."
+    assert ("number", "3456") in problems("Took up item 3456.", doc=listed)
+    assert ("number", "3100") in problems("Heard from 3100 residents.", doc=listed)
+    assert ("number", "12,931,640") in problems("Approved $12,931,640.", doc="The amount voted tonight was $12,\n931, 640 in all.")
+
+
+def test_a_name_broken_at_a_lines_end_with_a_hyphen_is_found():
+    # Manchester's Committee on Community Improvement agenda (December 2026).
+    doc = ("Amending Resolution and Budget Authorization providing for the acceptance\n"
+           "and expenditure of funds in the amount of $330,000 for CIP C410020427 Go-\nNorth.\n")
+    assert problems("Funding of $330,000 for GoNorth.", doc=doc) == []
+    assert problems("Funding of $330,000 for GoNorth.", doc=doc.replace("Go-\n", "Go\u00ad\n")) == []
+    # The text as written and with its words whole are apart: nothing is found across where they meet.
+    assert "wardsmith" not in factcheck.facts("Smith\nJones-\nWard")[2]
+
+
+def test_the_towns_own_name_is_no_name_to_hold_to_the_document():
+    # Londonderry's Budget Committee agenda (December 2026) says only "the Town's".
+    doc = ("Budget Committee Agenda\n4. New Committee Business\na. Department Budget Discussions\n"
+           "Budget documents and related information are available on the Town's Budget webpage.\n")
+    words = factcheck.town_words({"town": {"name": "Londonderry"}})
+    record = {"kind": "agenda", "headline": "Department budget discussions for the Town of Londonderry.", "summary": "",
+              "items": []}
+    assert factcheck.check(record, "agenda", [doc])["result"] == "failed"
+    assert factcheck.check(record, "agenda", [doc], words)["result"] == "ok"
+    assert factcheck.town_words({"town": {"name": "South Burlington"}}) == {"south", "burlington"}
+    assert factcheck.town_words({}) == frozenset()
