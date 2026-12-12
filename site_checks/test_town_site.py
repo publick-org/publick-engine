@@ -15,7 +15,7 @@ import pytest
 
 from pipeline import build_site, digest
 from pipeline import search_index as site_search
-from site_checks.conftest import BROWSER_PATHS, PREFIXES
+from site_checks.conftest import BROWSER_PATHS, PREFIXES, time_limit
 
 WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]
 VIEWPORTS = {"desktop": {"width": 1280, "height": 900}, "phone": {"width": 320, "height": 640}}
@@ -135,10 +135,13 @@ axe_module = pytest.importorskip("axe_playwright_python.sync_playwright")
 
 @pytest.fixture(scope="module")
 def browser():
-    with playwright_api.sync_playwright() as p:
+    with time_limit("Starting the browser"):
+        p = playwright_api.sync_playwright().start()
         b = p.chromium.launch()
-        yield b
+    yield b
+    with time_limit("Closing the browser"):
         b.close()
+        p.stop()
 
 
 @pytest.fixture(scope="module")
