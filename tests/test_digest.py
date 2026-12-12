@@ -137,8 +137,8 @@ def test_digest_feed(site_dir):
     # Buttondown's tag for each reader's unsubscribe link (worker/digest.js sends it without Buttondown's
     # template, which would add its own), as the signup form promises.
     assert site_links and set(links) - set(site_links) == {"https://gloucester-ma.gov", digest.UNSUBSCRIBE_TAG}
-    # The postal address the law on commercial email asks for.
-    assert f"Publick · {digest.MAILING_ADDRESS}</p>" in body
+    # No postal address in the footer.
+    assert "Publick · " not in body
     # Each of the site's says it's from the email, for the page counts (count.js).
     assert all(link.endswith("?ref=digest-email") for link in site_links)
     # Styled inline, in the town's own colors, as email apps drop a stylesheet; headed with the site's name.
@@ -209,6 +209,16 @@ def test_new_minutes_and_their_decisions(with_new_minutes):
     assert "more meeting decided" not in body
 
 
+def test_signup_says_who_keeps_the_addresses():
+    """[digest] kept_by is "provider" unless it's "site"; anything else stops the config."""
+    base = {"signup": True, "provider": "Buttondown", "privacy_url": "https://p.example"}
+    assert digest.signup({"digest": base})["kept_by"] == "provider"
+    assert digest.signup({"digest": {**base, "kept_by": "site"}})["kept_by"] == "site"
+    with pytest.raises(SystemExit, match="kept_by"):
+        digest.signup({"digest": {**base, "kept_by": "us"}})
+    assert digest.signup({"digest": {**base, "signup": False}}) is None
+
+
 def test_the_signup_form_posts_to_the_site_itself(site_dir):
     """[digest] signup in the test town's config: the form on /digest/, which the network's Worker answers."""
     index = (site_dir / "digest" / "index.html").read_text()
@@ -219,12 +229,18 @@ def test_the_signup_form_posts_to_the_site_itself(site_dir):
     assert re.search(r'<div hidden>\s*<label for="signup-website">', form)
     assert "Buttondown, the service that sends the digest, keeps your address until you unsubscribe." in form
     assert 'href="/digest/#signup"' in (site_dir / "digest" / "2026-09-28" / "index.html").read_text()
-    for outcome, title in (("thanks", "Check your email"), ("problem", "That didn't go through")):
+    for outcome, title in (("thanks", "Check your email"), ("problem", "That didn't go through"),
+                           ("confirm", "Confirm your weekly digest"), ("unsubscribe", "Stop the weekly digest")):
         page = (site_dir / "digest" / outcome / "index.html").read_text()
         assert f"<h1>{title}</h1>" in page
-        # Pages a form leads to aren't for search engines.
+        # Pages a form or an email leads to aren't for search engines.
         assert '<meta name="robots" content="noindex">' in page
-    assert "/digest/thanks/" not in (site_dir / "sitemap.xml").read_text()
+        # The emails' pages post their link's token with a button, so a mail scanner opening one does nothing.
+        has_button = 'id="digest-answer-form"' in page and "/static/js/digest.js?v=" in page
+        assert has_button == (outcome in ("confirm", "unsubscribe"))
+    sitemap = (site_dir / "sitemap.xml").read_text()
+    assert not any(f"/digest/{outcome}/" in sitemap for outcome in ("thanks", "problem", "confirm", "unsubscribe"))
+    assert (site_dir / "static" / "js" / "digest.js").is_file()
     assert "noindex" not in (site_dir / "digest" / "index.html").read_text()
 
 
@@ -492,7 +508,6 @@ def test_an_email_that_cant_be_sent_is_caught(with_new_minutes, monkeypatch):
     check = lambda b: digest.email_problems(b, base, with_new_minutes)
     assert check(body.replace(digest.UNSUBSCRIBE_TAG, "#")) == [f"it has no unsubscribe link ({digest.UNSUBSCRIBE_TAG})",
                                                                  "a link that isn't in full: #"]
-    assert check(body.replace(digest.MAILING_ADDRESS, "")) == ["it has no postal address (MAILING_ADDRESS)"]
     gone = body.replace(f"{base}/meetings/2026-08-25-city-council/", f"{base}/meetings/2026-08-25-gone/")
     assert check(gone) and all(p.startswith("a link to a page the site doesn't have: ") for p in check(gone))
     assert check(body.replace(f"{base}/digest/2026-10-05/?ref=digest-email", f"{base}/digest/2026-10-05/?ref=digest-email#nowhere")) == \

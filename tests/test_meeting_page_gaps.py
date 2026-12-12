@@ -35,7 +35,7 @@ def built(tmp_path_factory, data_dir, config):
     town = copy.deepcopy(config)
     # Any calendar meeting with a saved agenda small enough to summarize, as the model for the ones added.
     model = next(m for m in store.values() if m.get("agendas") and not m.get("source") and m.get("source_url")
-                 and not summarize.too_large(m["agendas"][-1]))
+                 and (m["agendas"][-1].get("bytes") or 0) <= summarize.MAX_BYTES)
     town["site"]["languages"] = ["en", "es"]
 
     held = copy.deepcopy(model)

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from pipeline import factcheck, i18n
+from pipeline import factcheck, i18n, summarize
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1365,3 +1365,136 @@ def test_an_items_action_isnt_taken_from_words_that_say_another():
     record = agenda_record([a for a, _ in cases], [w for _, w in cases], items=[f"Item {n}" for n in range(len(cases))])
     problems = factcheck.check(record, "agenda", [agenda])["problems"]
     assert [p["entry"] for p in problems if p["kind"] == "action"] == list(range(1, len(cases) + 1))
+
+
+def test_a_text_fonts_characters_in_the_private_use_area_are_read_as_the_letters_they_show():
+    # Somerville's committee agendas (December 2026) put every character 0xF000 above its own, in the Private Use Area.
+    shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
+    piece = "".join(chr(ord(c) + 0xF000) for c in shown)
+    assert factcheck.symbol_letters(piece, {"/BaseFont": "/CIDFont+F1"}) == shown
+    # A symbol font's own characters there are its symbols, never letters or figures: Symbol's "≥" (U+F0B3) and "½"
+    # (U+F0BD), out of printable ASCII, and any piece in a font named a symbol font.
+    for symbols in ("\uf0b3", "\uf0bd", "\uf0b3 10,000"):
+        assert factcheck.symbol_letters(symbols, None) == symbols
+    assert factcheck.symbol_letters(piece, {"/BaseFont": "/ABCDEF+Wingdings-Regular"}) == piece
+    # A Word bullet alone (U+F0B7) is left as it is, and so is a piece that wouldn't read as mostly letters.
+    assert factcheck.symbol_letters("\uf0b7", None) == "\uf0b7"
+    figures = "".join(chr(ord(c) + 0xF000) for c in "12 34 56 78")
+    assert factcheck.symbol_letters(figures, None) == figures
+
+
+def test_a_text_fonts_private_use_characters_are_checked_from_the_page():
+    # page_text() reads each piece of a page's text with its font, as pypdf's visitor gives them.
+    shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
+
+    class Page:
+        def extract_text(self, visitor_text):
+            visitor_text("".join(chr(ord(c) + 0xF000) for c in shown), None, None, {"/BaseFont": "/CIDFont+F1"}, 10)
+            visitor_text("\n\uf0b7 \uf0b3 10,000", None, None, {"/BaseFont": "/Symbol"}, 10)
+
+    text = factcheck.page_text(Page())
+    assert text == shown + "\n\uf0b7 \uf0b3 10,000"
+    record = {"kind": "agenda", "headline": "Confirming Ashley Tienken to the Affordable Housing Trust.", "summary": "",
+              "items": []}
+    assert factcheck.check(record, "agenda", [text])["result"] == "ok"
+
+
+def test_an_amount_with_a_space_after_each_thousands_comma_is_found():
+    # Bangor's council minutes (October 2026): "Amount of$12, 931, 640".
+    doc = ("26-301 ORDER Authorizing the City Manager to Execute a Contract for the Airport Checkpoint in the\n"
+           "Amount of$12, 931, 640\nAction: Passed\n")
+    assert problems("Approved a $12,931,640 airport checkpoint contract.", doc=doc) == []
+    assert problems("Approved a $12,931,000 airport checkpoint contract.", doc=doc) == [("number", "12,931,000")]
+    assert problems("Spent $28,949.06 in all.", doc="The committee's total expenditures were $28, 949.06 for the year.") == []
+    # A list's numbers aren't one amount, nor are two across a line's end.
+    listed = "The board took up items 3, 456 and 6 of the agenda tonight, and heard from March 3, 100 residents."
+    assert ("number", "3456") in problems("Took up item 3456.", doc=listed)
+    assert ("number", "3100") in problems("Heard from 3100 residents.", doc=listed)
+    assert ("number", "12,931,640") in problems("Approved $12,931,640.", doc="The amount voted tonight was $12,\n931, 640 in all.")
+
+
+def test_a_name_broken_at_a_lines_end_with_a_hyphen_is_found():
+    # Manchester's Committee on Community Improvement agenda (December 2026).
+    doc = ("Amending Resolution and Budget Authorization providing for the acceptance\n"
+           "and expenditure of funds in the amount of $330,000 for CIP C410020427 Go-\nNorth.\n")
+    assert problems("Funding of $330,000 for GoNorth.", doc=doc) == []
+    assert problems("Funding of $330,000 for GoNorth.", doc=doc.replace("Go-\n", "Go\u00ad\n")) == []
+    # The text as written and with its words whole are apart: nothing is found across where they meet.
+    assert "wardsmith" not in factcheck.facts("Smith\nJones-\nWard")[2]
+
+
+def test_the_towns_own_name_is_no_name_to_hold_to_the_document():
+    # Londonderry's Budget Committee agenda (December 2026) says only "the Town's".
+    doc = ("Budget Committee Agenda\n4. New Committee Business\na. Department Budget Discussions\n"
+           "Budget documents and related information are available on the Town's Budget webpage.\n")
+    words = factcheck.town_words({"town": {"name": "Londonderry"}})
+    record = {"kind": "agenda", "headline": "Department budget discussions for the Town of Londonderry.", "summary": "",
+              "items": []}
+    assert factcheck.check(record, "agenda", [doc])["result"] == "failed"
+    assert factcheck.check(record, "agenda", [doc], words)["result"] == "ok"
+    assert factcheck.town_words({"town": {"name": "South Burlington"}}) == {"south", "burlington"}
+    assert factcheck.town_words({}) == frozenset()
+
+
+def test_a_recording_decision_put_off_to_a_date_before_the_meeting_isnt_shown():
+    # The chair's slip, said and corrected (Gloucester's City Council, 2026-12-08): the transcript has both years.
+    doc = ("[0:45:20] Public hearing regarding flagpoles. And this will be continued to January 12th, 2007. "
+           "Next up Madam Clerk. 2027. [0:46:05] So we'll open and continue to January 12th, 2027. All in favor? Aye. "
+           "[0:46:47] I'll open and continue this public hearing to January 26, 2027. All in favor? Aye.")
+    record = {"kind": "recording", "headline": "Two hearings continued.", "summary": "Two hearings were continued.",
+              "decisions": ["Continued the flagpole zoning hearing to January 12th, 2007.",
+                            "Continued the multifamily hearing to January 26, 2027."],
+              "discussion": []}
+    fc = factcheck.check(record, "recording", [doc], meeting_date="2026-12-08")
+    assert fc["result"] == "failed"
+    assert [(p["field"], p.get("entry"), p["kind"], p["what"]) for p in fc["problems"]] == [
+        ("decisions", 1, "date", "January 12th, 2007")]
+    record["fact_check"] = fc
+    assert factcheck.shown(record, record, "recording")["decisions"] == ["Continued the multifamily hearing to January 26, 2027."]
+    # Without the meeting's date, as before: the date is in the transcript.
+    assert factcheck.check(record, "recording", [doc])["result"] == "ok"
+
+
+def test_put_off_before_reads_only_dates_with_their_year_put_off_to():
+    for text in ("Tabled until March 3, 2025.", "Continued to the meeting of Monday, March 3, 2025.",
+                 "Postponed to 3/3/2025."):
+        assert [p["kind"] for p in factcheck.put_off_before(text, "2026-12-08")] == ["date"], text
+    # A later date, a date without its year, the meeting's own date, or a date not put off to, is not one.
+    for text in ("Continued to January 12, 2027.", "Continued to December 1.", "Continued to December 8, 2026.",
+                 "Continued from November 24, 2025.", "Approved the March 3, 2025 minutes.",
+                 "Continued the hearing to January 27, 2027, and the March 25, 2026 minutes were approved.",
+                 "Continued the fencing amendment to Article 7, Section 7.4.23(A)."):
+        assert factcheck.put_off_before(text, "2026-12-08") == [], text
+    # Only a recording's summary is held to it: minutes say what the clerk wrote.
+    record = {"headline": "", "summary": "", "decisions": ["Continued the hearing to January 12, 2007."]}
+    page = "PUBLIC HEARINGS: The hearing was opened and continued to January 12, 2007."
+    assert factcheck.check(record, "minutes", [page], meeting_date="2026-12-08")["result"] == "ok"
+
+
+def test_a_put_off_date_is_checked_beside_the_agenda_and_only_where_the_item_is_put_off():
+    # Held to the agenda as well: a date problem has no town spelling to apply before the agenda's check.
+    record = {"kind": "recording", "headline": "One hearing continued.", "summary": "The 12 Main Street hearing was continued.",
+              "decisions": ["Continued the Main Street hearing to January 12th, 2007."],
+              "short_headline": "Continued to January 12, 2007", "discussion": []}
+    doc = "Public hearing, 12 Main Street. We will continue to January 12th, 2007. I mean January 12, 2027."
+    fc = factcheck.check(record, "recording", [doc], agenda="1. Public hearing, 12 Main Street, $500",
+                         meeting_date="2026-12-08")
+    assert sorted((p["field"], p["kind"]) for p in fc["problems"]) == [("decisions", "date"), ("short_headline", "date")]
+    assert fc["result"] == "failed"
+    # A postponement told in passing, or an earlier meeting's, isn't this meeting's.
+    for text in ("The hearing, continued to November 10, 2026 at the last meeting, was closed.",
+                 "Previously tabled until October 1, 2026, the item was approved.",
+                 "Continued to November 10, 2026 at the previous meeting, the hearing was closed."):
+        assert factcheck.put_off_before(text, "2026-12-08") == [], text
+    for text in ("Voted to continue the hearing to January 12, 2007.", "Approved the plan; tabled the fee until May 1, 2026."):
+        assert [p["kind"] for p in factcheck.put_off_before(text, "2026-12-08")] == ["date"], text
+
+
+def test_a_recordings_check_is_given_its_meetings_date(tmp_path):
+    record = {"kind": "recording", "headline": "", "summary": "",
+              "decisions": ["Continued the hearing to January 12th, 2007."], "discussion": []}
+    fc = summarize.recording_check(record, "We continue to January 12th, 2007.", frozenset(), set(), frozenset(), "",
+                                   "City Council", "2026-12-08")
+    assert [p["kind"] for p in fc["problems"]] == ["date"]
+    saved = {"kind": "recording", "fact_check": {**fc, "recording_version": 2}}
+    assert not factcheck.current(saved)

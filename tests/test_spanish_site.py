@@ -48,11 +48,12 @@ def page(site: Path, url: str) -> str:
 
 def test_every_page_in_both_languages(built, site_dir):
     """Every page but the weekly digest's and the address alerts', which are in English for now, except the pages
-    its signup form leads to, as the form is on every language's pages."""
+    its signup form leads to, as the form is on every language's pages, and the pages its emails link, in the
+    language the reader signed up from."""
     out, urls, _ = built
     english = sorted(p.relative_to(site_dir) for p in site_dir.rglob("*.html"))
     assert english
-    answers = {("digest", "thanks", "index.html"), ("digest", "problem", "index.html")}
+    answers = {("digest", page, "index.html") for page in ("thanks", "problem", "confirm", "unsubscribe")}
     for rel in english:
         assert (out / rel).exists(), rel
         assert (out / "es" / rel).exists() == (rel.parts[0] not in build_site.ENGLISH_ONLY_FOLDERS or rel.parts in answers), f"es/{rel}"

@@ -1,0 +1,8 @@
+# What the meetings MCP server needs on AWS Lambda (pipeline/meetings_lambda.py, docs/mcp.md): the MCP SDK and
+# requests, and nothing else of the engine's, so the function's package stays small. CI's mcp-lambda job installs it
+# for the function's platform and the release attaches the package (mcp-lambda.zip).
+mcp==2.3.0
+requests==2.34.2
+
+# At the versions requirements-mcp.txt locks them to, which the tests run with.
+-c requirements-mcp.txt

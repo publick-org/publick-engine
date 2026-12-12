@@ -4,7 +4,12 @@
   "description": "Builds the edge's release files (build.mjs): the CloudFront Function and the Lambda package.",
   "devDependencies": {
     "@aws-sdk/client-cloudfront-keyvaluestore": "3.1187.0",
+    "@aws-sdk/client-dynamodb": "3.1187.0",
     "@aws-sdk/client-s3": "3.1187.0",
+    "@aws-sdk/client-sesv2": "3.1187.0",
+    "@aws-sdk/client-sqs": "3.1187.0",
+    "@aws-sdk/client-ssm": "3.1187.0",
+    "@aws-sdk/lib-dynamodb": "3.1187.0",
     "@aws-sdk/signature-v4a": "3.1138.0",
     "esbuild": "0.28.2"
   }

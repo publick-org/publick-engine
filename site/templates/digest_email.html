@@ -1,8 +1,8 @@
 {# One issue of the weekly digest as an email's body, in the feed (/digest/feed.xml): HTML with its
    styles inline, in the town's own colors (palette, from [site.colors]), as email apps drop a
    stylesheet; every link in full. It's sent with none of the email provider's template around it
-   (worker/digest.js), so its footer has what the law asks for: a link to unsubscribe (unsubscribe,
-   the provider's tag for each reader's own) and a postal address (mailing_address, pipeline/digest.py).
+   (worker/digest.js, worker/edge/digest-sender.mjs), so its footer has what the law asks for: a link to
+   unsubscribe (unsubscribe, the tag the sender fills in with each reader's own).
    It opens with a preheader, the line an inbox shows beside the subject, hidden in the email itself: the model's
    (digest_subject.subject()), or a count of the week's meetings, hearings and decisions. Then the top story, where the issue
    has one (issue.top: the candidate the subject is about, digest_subject.subject()), said once as written by AI. Then
@@ -151,7 +151,7 @@
       <tr><td bgcolor="{{ palette.primary }}" style="background:{{ palette.primary }};border-radius:4px;"><a href="{{ issue_url }}" style="display:inline-block;padding:10px 16px;color:#ffffff;font-weight:700;text-decoration:none;"><span style="color:#ffffff;">{{ _("Read this week's digest on the site") }}</span></a></td></tr>
     </table>
     <p style="margin:0;font-size:13px;line-height:1.5;color:#545c65;">{% trans town=town.name, url=town.official_site, site=town.official_site | replace("https://", "") %}An independent project. Not affiliated with or endorsed by the City of {{ town }}. Official information: <a href="{{ url }}">{{ site }}</a>.{% endtrans %} {{ _("Each meeting's page has its agenda, its minutes, and any correction.") }}</p>
-    <p style="margin:10px 0 0;font-size:13px;line-height:1.5;color:#545c65;">{% trans url=unsubscribe %}You get this email because you signed up for the weekly digest. <a href="{{ url }}">Unsubscribe</a>.{% endtrans %}<br>Publick · {{ mailing_address }}</p>
+    <p style="margin:10px 0 0;font-size:13px;line-height:1.5;color:#545c65;">{% trans url=unsubscribe %}You get this email because you signed up for the weekly digest. <a href="{{ url }}">Unsubscribe</a>.{% endtrans %}</p>
   </td></tr>
 </table>
 </div>

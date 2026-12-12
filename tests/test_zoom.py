@@ -536,7 +536,7 @@ def test_an_agenda_center_title_names_its_categorys_board_and_a_rows_parts():
     assert zoom.agenda_center_title({"category": "Health, Board of", "title": "Agenda"}) == "Board of Health - Agenda"
 
 
-def test_an_agenda_center_is_read_with_one_search():
+def test_an_agenda_center_is_read_with_one_search_a_month():
     class Search:
         urls = []
 
@@ -547,9 +547,27 @@ def test_an_agenda_center_is_read_with_one_search():
     client = Search()
     found = zoom.find(client, {**AGENDA_CENTER, "agenda_center": f"{BANGOR}/AgendaCenter/"}, "2026-11-15",
                       "America/New_York", today=date(2026, 12, 8))
-    assert client.urls == [f"{BANGOR}/AgendaCenter/Search/?term=&CIDs=all&startDate=11/15/2026&endDate=12/08/2026"
+    assert client.urls == [f"{BANGOR}/AgendaCenter/Search/?term=&CIDs=all&startDate=11/15/2026&endDate=11/30/2026"
+                           "&dateRange=&dateSelector=",
+                           f"{BANGOR}/AgendaCenter/Search/?term=&CIDs=all&startDate=12/01/2026&endDate=12/08/2026"
                            "&dateRange=&dateSelector="]
+    # Both months' searches list the same rows here: each recording is found once.
     assert [f["date"] for f in found] == ["2026-11-17"]
+
+
+def test_an_agenda_center_in_one_month_is_one_search():
+    class Search:
+        urls = []
+
+        def get(self, url):
+            self.urls.append(url)
+            return FakeResponse((FIXTURES / "agendacenter_media.html").read_bytes())
+
+    client = Search()
+    zoom.find(client, {**AGENDA_CENTER, "agenda_center": f"{BANGOR}/AgendaCenter/"}, "2026-12-01",
+              "America/New_York", today=date(2026, 12, 8))
+    assert client.urls == [f"{BANGOR}/AgendaCenter/Search/?term=&CIDs=all&startDate=12/01/2026&endDate=12/08/2026"
+                           "&dateRange=&dateSelector="]
 
 
 def test_check_an_agenda_center_source():

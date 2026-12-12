@@ -49,6 +49,21 @@ def test_board_pages_alone(tmp_path):
     assert "<h1>Concejo Municipal</h1>" in (tmp_path / "es/meetings/boards/city-council/index.html").read_text()
 
 
+def test_a_boards_old_addresses_each_say_which_they_were(tmp_path):
+    """A board with more than one other address has a moved page at each, told apart by which it was, so no two
+    pages share a title (moved.html); with one, none is needed."""
+    board = {"name": "City Council", "url": "/meetings/boards/city-council/", "meetings": [meeting("2026-09-15")],
+             "also_urls": ["/meetings/boards/council/", "/meetings/boards/the-council/"]}
+    pages = language_pages(tmp_path, "en", {"board.html": "", "moved.html": "{{ moved_to }} {{ part }}"},
+                           {"all": board["meetings"], "boards": [board]})
+    build_site.board_pages(pages)
+    assert (tmp_path / "meetings/boards/council/index.html").read_text().endswith(" 1")
+    assert (tmp_path / "meetings/boards/the-council/index.html").read_text().endswith(" 2")
+    board["also_urls"] = ["/meetings/boards/council/"]
+    build_site.board_pages(pages)
+    assert (tmp_path / "meetings/boards/council/index.html").read_text().endswith(" None")
+
+
 def test_311_pages_alone(tmp_path):
     """A page for each ward with its population, but none for requests outside the wards, and one for each
     category; both dated the day of the build."""

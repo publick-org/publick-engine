@@ -1,0 +1,34 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "org.publick/meetings",
+  "title": "Publick",
+  "description": "Agendas, minutes and decisions from town public meetings, with links to each town's own record.",
+  "websiteUrl": "https://publick.org/mcp-server/",
+  "icons": [
+    {
+      "src": "https://publick.org/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    },
+    {
+      "src": "https://publick.org/apple-touch-icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "180x180"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/publick-org/publick-engine",
+    "source": "github"
+  },
+  "version": "1.0.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://publick.org/mcp"
+    }
+  ]
+}

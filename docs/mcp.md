@@ -7,7 +7,8 @@ on Gloucester's agendas this week", "what has the Planning Board decided about s
 towns' own documents.
 
 It reads only what each site already publishes ([Open data](site.md#open-data)):
-`/data/meetings.json` and `/meetings/data/decisions.csv`. It makes no model calls and keeps nothing
+`/data/meetings.json` and `/meetings/data/decisions.csv`, and, for two tools, the town's document archive
+on its files host (below). It makes no model calls and keeps nothing
 about the questions it is asked. The towns come from the network's sitemap index
 (`https://publick.org/sitemap.xml`), so a town is covered from its first build.
 
@@ -17,14 +18,131 @@ about the questions it is asked. The towns come from the network's sitemap index
 |---|---|
 | `list_towns(state?, offset?, limit?)` | The towns covered, each with its site, a page at a time |
 | `upcoming_meetings(town, days?)` | A town's meetings from today through the next 14 days (up to 90): board, time, place, remote link, agenda |
-| `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions, board, and dates |
-| `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions |
-| `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town |
+| `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions (the agenda's, the minutes' and the recording's), board, and dates |
+| `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
+| `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
+| `search_documents(town, text?, board?, kind?, date_from?, date_to?, sort?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), newest first or best match first, by words or "a phrase" in their text, board, kind and dates, with a snippet marking the words |
+| `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
 
-Every tool is marked read-only. Each answer carries the meeting's page, the town's document (the
+Every tool is marked read-only, and carries its title in its annotations too (`annotations.title`), where a
+directory listing reads it. Each answer carries the meeting's page, the town's document (the
 record) and Publick's saved copy; each summary is labeled as written by a language model, and the
-server's instructions ask the client to quote and cite the record. A meeting the town has taken off its
+server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
+
+A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
+means the town hasn't posted that document yet. One the town links where no copy is saved (minutes on a
+records portal that answers a download with a browser check, or one not saved yet) has its `record` and no
+`saved_copy` or `headline`, from the export's `agenda_url` and `minutes_url`, and a `note` that says so;
+`get_meeting` gives it the same way. The document archive (`search_documents`) may hold a copy of it. It has `recording` too: null when there's none, the
+recording's address alone when it isn't transcribed, and `recordings` (each one's address, title, length in seconds and part) when the meeting has any.
+
+`search_meetings` without `date_to` (and without a `date_from` of the town's today or later) leaves out
+the meetings after today that have nothing posted yet, cancelled ones too, so a search starting from a past
+date isn't led by the calendar's empty future dates, and counts them in `later_scheduled` with a note. A
+meeting after today with its agenda posted is kept. `date_to`, or `upcoming_meetings`, gives the rest.
+
+A search by words (`text`) gives each meeting `matched`: the fields that hold every word, or, where no one
+field does, those that hold any. A field is `board`, `title`, or a document's `headline`, `summary`,
+`decisions` or `items`, as `minutes.summary`. So a meeting whose headline doesn't show why it was found
+says where to read.
+
+A meeting's recording, in `get_meeting`, is the one transcribed: its address, its length (`seconds`,
+all its parts together, null when a part's length isn't known), the machine transcript saved on the site, and a language model's summary of the transcript, labeled as
+such, with the decisions heard in it. Each decision has its `moment` where the summary kept its time and
+the transcript confirms it, where the meeting's page links it: the time in the recording (`at`, as
+`1:02:03`), the part for a meeting recorded in parts, and the recording's address at that time (`url`,
+null on a platform whose links can't start at a time). Until the minutes are summarized, those are the
+meeting's decisions. `recordings` lists every recording matched to the meeting, as its page does.
+
+The server's instructions send a question about what was decided to `search_decisions` first: it reads
+the decisions in `decisions.csv` (from the minutes, or the agenda or recording until the minutes are
+summarized), where `search_meetings` reads the summaries and `search_documents` the documents' full text, and
+either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time,
+since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused. Each decision carries the `document` it was
+read from (`decisions.csv`'s `document_sha256`: the minutes', or the recording's transcript file's), for
+`get_document_text`, which finds it where the town's archive lists it with its text (a meeting from the archive's
+`since` on, once a run has read it); a recording in parts, and a town whose `decisions.csv` was written before the
+column, give none. A recording's `document` in `search_meetings` and `get_meeting` is the same transcript file's
+(the export's `transcript_sha256`), not the summary's `sha256`, which differs for a recording matched to another
+meeting since it was transcribed.
+
+They also say what the record doesn't hold: nothing from other sources, a recent meeting whose minutes
+aren't posted yet, little on why something matters or who supports it. They name no tools but the
+server's own.
+
+A question that can't be answered as asked is an error that says what to change, not an empty answer:
+a `state` with no towns (naming the states covered), a `kind` that isn't one of the tool's (for
+`search_decisions`, `decided`, `recommended` or `procedural`; for `search_documents`, `agenda`,
+`minutes` or `transcript`), a `sort` that isn't `newest` or `best match`, or a `date_from` after `date_to`.
+
+Each agenda, minutes and recording that `search_meetings` and `get_meeting` give carries its `document`
+(its sha256), for `get_document_text`, and a summary's note says to quote and cite the document, which
+`get_document_text` gives whole. The server's instructions say the same: summaries and decisions are an
+index; the record is the town's document, to be read before a figure, a date, a name or a vote is quoted.
+
+## The search file
+
+A word search (`search_documents` with `text`) reads the town's search file where it has one
+(`pipeline/document_search.py`): `archive/search/fulltext.sqlite.gz`, which the archive run builds each
+night from every document the archive lists with text ([storage](storage.md#the-document-archive)), with
+`archive/search/fulltext.json` beside it giving its format, version and digest. The server fetches the file
+once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` on Lambda) and keeps it there
+until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
+first. A search there matches every word as the start of a word (porter-stemmed: "rental" finds "rentals")
+and each "quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
+`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». An answer
+from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
+documents the town's export has saved since then. At most 5,000 matches are counted.
+
+A town with no search file yet, a file in another format, one that can't be fetched, or a Python whose SQLite
+lacks FTS5 is searched as before, one text at a time from the archive (below), with `full_text.searched`
+false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
+
+## The document archive
+
+A town's [document archive](storage.md#the-document-archive) keeps the agendas and minutes its listings
+link beyond what its site saved, with their text. `search_documents` and `get_document_text`
+(`pipeline/archive_query.py`) read it from the files host over HTTPS, as anyone can, with no keys:
+
+- **Where it is** comes from the town's own export: each saved copy there is at
+  `<public_url>/<prefix>/<folder>/<file>`, so the archive is `<public_url>/<prefix>/archive/`. No list of
+  towns or prefixes is kept, and a town is covered once it has a saved copy in a bucket and its archive
+  has run. A town whose copies are in its site has no archive.
+- **Which years** are the years of the town's meetings in the export (and the dates asked for): each is
+  `archive/manifests/<year>.json` (`"format": "publick-archive"`, version 1, `ARCHIVE_VERSIONS`), and a
+  year with none is no error. A missing file is kept as missing for the reader's ten minutes. A town
+  whose archive has no manifest yet is answered with no documents and a note that says so; one whose
+  manifests are all empty (no document and no failed link: its listings link nothing its site doesn't
+  hold, and its site holds none from the archive's `since` on) with a note that the archive has run and holds none (for dates asked for, none for those dates). A
+  town whose links are refused or left linked only has no manifest until one is archived, and keeps the
+  first note.
+- **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
+  dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
+  those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
+  so a search doesn't push the towns' files out of the reader's. A file the site already holds (`held`) is
+  searched by the text the archive keeps for it; one listed twice for a meeting (the link and the held file) is
+  given once, with its text. Held files are the newest, so the 200 texts a search reads reach less far back
+  in a busy town: narrow the dates to search further. A held file whose text isn't read yet, and a scan that couldn't be read, are counted
+  under `without_archive_text`, and search by board and dates still lists them.
+- **A document withheld by hand** (its town's `[full_text] withheld`, [storage](storage.md#the-document-archive))
+  is listed with `text_withheld` and no text, is left out of the search file, and `get_document_text` gives a note
+  to read the record instead; a withheld transcript has no copy pointed to, its copy being its text.
+- **A document** is named by its sha256. Its text comes 30,000 characters at a time (`max_chars` from
+  1,000 to 100,000, `next_offset` for the next part). A held file's text is given as any other's, with the
+  site's copy, as the export gives it; until its text is read it points to the meeting it's saved for
+  (`same_as`), whose summary `get_meeting` gives.
+
+Each document carries the town's address for it (`record`), the archive's copy (`archive_copy`), its
+meeting's page where the site lists the meeting, and `text_read_by`: `text extraction` (the PDF's text,
+laid out by `pipeline/pdftext.py` or as its text layer has it), `OCR` (a scan, with `ocr_pages` when OCR
+read only some of its pages), `a language model's reading of a scan` (a scan OCR couldn't read, whose
+summary's reading is kept, and whose note says to check the PDF before quoting it), `machine transcript` (a
+recording's speech-to-text transcript, `kind` `transcript`, whose note says it isn't the official record and to
+check the recording before quoting it; a word search reads transcripts only when asked for them, with
+`kind=transcript`, since each runs to a hundred thousand characters or more), or null where the archive has no text. A Word file the town posted is
+marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
+read by OCR says so and that it may misread words and figures.
 
 ## Scope
 
@@ -71,12 +189,71 @@ Over Streamable HTTP, on this machine: `python -m pipeline.meetings_mcp --http -
 `http://127.0.0.1:8000/mcp` (stateless, JSON answers). Try it with the MCP Inspector:
 `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8000/mcp --transport http --method tools/list`.
 
+## Hosted on AWS Lambda
+
+`pipeline/meetings_lambda.py` runs the same server on AWS Lambda, behind a function URL that the sites'
+CloudFront distribution sends `/mcp` and `/mcp/*` to on every site. The address sets the scope:
+
+| Address | Answers about |
+|---|---|
+| `https://publick.org/mcp` | every town |
+| `https://publick.org/mcp/<state>` | one state's towns: `https://publick.org/mcp/ma` |
+| `https://<town>.publick.org/mcp` | one town: `https://gloucester-ma.publick.org/mcp` |
+
+A state or town is served only when the network's town list (the sitemap index) has it, so a new town is
+served from its first build and any other address is a 404. If the list can't be read, a state's address is
+a 503, and a town's is served (its server reads only its own files). Any MCP client that speaks Streamable HTTP
+adds it by its address alone; it needs no login.
+
+Each request is one stateless Streamable HTTP request, answered with JSON, so any instance answers any
+request. Only `POST` is answered; anything else is a 405, as the spec allows a server with no event
+stream. Each request is handed to the SDK as accepting JSON only, so a client that also offers to take an
+event stream (a notifications stream it asks to listen on) is refused one rather than held open. Browser
+clients that need a CORS preflight aren't served: the distribution answers only `POST`.
+
+Each read of a site's file waits at most `READ_TIMEOUT_SECONDS` (10), and a whole request at most
+`DEADLINE_SECONDS` (45, or less when the function has less time left): past that it's answered with a 504
+and `Retry-After`, and logged with `"timeout": true`. A search across towns that a slow site holds up is
+cut off rather than left to the function's timeout. One `SiteReader` is shared by every scope an instance serves (with the town list parsed once while its
+file is kept), and the servers are kept built, one
+a scope, up to `MAX_SERVERS` (64). The function reads two settings from its environment: `NETWORK` (the
+network's address) and `ORIGIN_SECRET`, which it requires in the `x-publick-origin-secret` header, so it
+answers only through the distribution. The site's hostname comes in `x-publick-host`, put there by the
+distribution's viewer function, since the function URL is asked by its own hostname. The SDK's guard
+against DNS rebinding, which it turns on for a server on localhost, is off: the server is on public
+addresses, and reached only through the distribution.
+
+Each request is logged as one JSON line: the scope, the status, the JSON-RPC method, the tool's name for a
+tool call, and the time taken. A tool's arguments, and so the question, are never logged. A failure the
+function caught is logged on a line that starts `FAILED`, and answered with a 500.
+
+### The package
+
+`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK and requests, nothing else of the
+engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
+arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
+`mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
+nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`, and
+its SQLite has FTS5; and it checks the same again in Lambda's own Python 3.12 image, pinned by digest.
+Each release attaches the package as `mcp-lambda.zip`, with its SHA-256 in the release notes. The
+function's handler is `pipeline.meetings_lambda.handler`.
+
+### The registry's file
+
+`server.json`, at the repository's root, describes the hosted server in the
+[MCP Registry](https://registry.modelcontextprotocol.io)'s format: its name (`org.publick/meetings`, under
+the reverse of the network's domain), a description of at most 100 characters, the page that describes
+the server (`websiteUrl`), its icons (the network's own, as the server also gives them when a client
+connects), and the address that answers about every town. Its `version` is the listing's own, moved up
+when the file changes, not the engine's. `mcp-publisher validate` checks it against the schema it names.
+
 ## How it reads
 
 `pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list
-(`towns()`), a town's file (`read()`), and the decisions of a list of towns (`decisions()`).
-`SiteReader` reads the live sites over HTTPS and keeps each file for ten minutes. Another reader (the
-sites' bucket, for one) gives the same three methods.
+(`towns()`), a town's file (`read()`), the decisions of a list of towns (`decisions()`), and a file at a
+public address the town's files give (`fetch()`, the archive's). `SiteReader` reads the live sites over
+HTTPS and keeps each file for ten minutes, and an archive file that's missing as missing. Another reader (the sites'
+bucket, for one) gives the same four methods.
 
 `SiteReader.decisions()` reads each town's `decisions.csv`, eight at a time; a town with a year of
 minutes has about 200 KB. It refuses a search over more than `max_towns` towns at once
@@ -92,5 +269,8 @@ version moves up, add it there once the queries read it.
 
 ## Tests
 
+`tests/test_meetings_lambda.py` sends function URL events through the hosted server: each address's
+scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
-can't be read, and the server through the MCP SDK's in-process client.
+can't be read, and the server through the MCP SDK's in-process client. `tests/test_archive_query.py` runs the
+archive's tools against a made-up town's archive.

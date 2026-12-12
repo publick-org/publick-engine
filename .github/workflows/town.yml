@@ -56,6 +56,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       - name: Fetch minutes
         if: inputs.sources != '311'
@@ -64,6 +65,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # School Committee agendas and minutes, from a school district's Google Drive.
       - name: Fetch School Committee documents
@@ -73,6 +75,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A school board's meetings, agendas, and minutes, from its page on a Finalsite district website.
       - name: Fetch school board meetings
@@ -82,6 +85,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A school board's agendas and minutes, from a page of the district's website that links each one.
       - name: Fetch school board documents
@@ -91,6 +95,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A school board's meetings, agendas and minutes, from its Diligent Community portal.
       - name: Fetch Diligent Community meetings
@@ -100,6 +105,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A school board's meetings, agendas and minutes, from its organization's page on BoardBook Premier.
       - name: Fetch BoardBook meetings
@@ -109,6 +115,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Public bodies' meetings, agendas and minutes, from Rhode Island's Open Meetings portal.
       - name: Fetch Open Meetings portal meetings
@@ -118,6 +125,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A board's meetings, agendas and minutes, from the city's listing of its events' documents.
       - name: Fetch the city's meeting documents
@@ -127,6 +135,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Every board's meetings, agendas and minutes, from the city's ProudCity website.
       - name: Fetch the city website's meetings
@@ -136,6 +145,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Every board's meetings from the city's WordPress calendar, and their agendas and minutes from its document library.
       - name: Fetch the city's WordPress meetings
@@ -145,6 +155,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Every board's agendas and minutes, from the town's repository on a Laserfiche portal.
       - name: Fetch the town's Laserfiche documents
@@ -154,6 +165,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A board's minutes, from a library of them on the school district's SharpSchool website.
       - name: Fetch the school district's minutes library
@@ -163,6 +175,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Readable text and summaries of new agendas and minutes (skipped if no API key).
       - name: Summarize agendas
@@ -175,6 +188,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
           PRIVATE_ENDPOINT: ${{ secrets.PRIVATE_ENDPOINT }}
           PRIVATE_BUCKET: ${{ secrets.PRIVATE_BUCKET }}
           PRIVATE_ACCESS_KEY_ID: ${{ secrets.PRIVATE_ACCESS_KEY_ID }}
@@ -262,6 +276,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # Commit meetings first so they are not held up by the longer 311 step. Everything under
       # data/ but 311 (summary-costs.json without the private store, strings/, place.json, checks.json too), named as one
@@ -277,6 +292,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       # A town's 311 requests from its Socrata open data portal, instead of SeeClickFix.
       - name: Fetch 311 requests from an open data portal
@@ -286,6 +302,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       - name: Compute 311 scorecard
         if: inputs.sources != 'meetings'
@@ -293,6 +310,7 @@ jobs:
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
       - name: Commit 311
         if: inputs.sources != 'meetings'

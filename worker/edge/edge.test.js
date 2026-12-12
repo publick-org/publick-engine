@@ -42,6 +42,10 @@ test("the viewer function stays within CloudFront Functions' limits", () => {
   // No modules but CloudFront's, and nothing a CloudFront Function hasn't got.
   assert.deepEqual(SOURCE.match(/^import .*$/gm), ['import cf from "cloudfront";']);
   for (const missing of ["setTimeout", "process.", "require(", "fetch("]) assert.ok(!SOURCE.includes(missing), missing);
+  // Syntax Node runs but cloudfront-js-2.0 doesn't: CloudFront answers every request with FunctionExecutionError.
+  const code = SOURCE.replace(/^\s*\/\/.*$/gm, "");
+  assert.ok(!/\bfor\s*\([^;]*?\bof\b/.test(code), "for...of");
+  assert.ok(!code.includes("?."), "optional chaining");
 });
 
 // What the response headers policy adds to every answer from the cache or the origin.
@@ -378,6 +382,13 @@ test("the notices name the sites whose current.json changed, and nothing else", 
     { messageId: "6", body: "not json" },
   ]);
   assert.deepEqual([...sites].map(([host, ids]) => [host, [...ids]]), [["a.publick.org", ["1"]]]);
+});
+
+test("the engine's queue command's notice names its site (pipeline/deploy.py, store_notice)", () => {
+  const body = JSON.stringify({ Records: [{ eventSource: "aws:s3",
+    s3: { bucket: { name: "b" }, object: { key: "sites/t.publick.org/current.json" } } }] });
+  const sites = changedSites([{ messageId: "1", body }]);
+  assert.deepEqual([...sites].map(([host, ids]) => [host, [...ids]]), [["t.publick.org", ["1"]]]);
 });
 
 test("the updater writes each site as the bucket has it now, in as few writes as hold them", async () => {

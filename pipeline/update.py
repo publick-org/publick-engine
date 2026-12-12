@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 
 from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
+from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.http import (
     ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
     PLATFORMS_ENV, REFUSED_AS, parse_note,
@@ -85,12 +86,12 @@ class Source:
 
 # The document bucket's keys (pipeline/documents.py), for the steps that save or read agendas and minutes,
 # and the 311 steps, which save the requests and scorecard there (pipeline/bucket_data.py).
-STORAGE = ("STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY")
+STORAGE = ("STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", "STORAGE_SESSION_TOKEN")
 # The private store's, where the summaries' costs are kept, and the network's budget for them
 # (pipeline/cost_log.py): for the summaries alone.
 COSTS = (*cost_log.PRIVATE_KEYS, *cost_log.BUDGET_KEYS)
-# The sites bucket's (pipeline/deploy.py): no step here publishes, so none is given them.
-SITES = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
+# The sites buckets' (pipeline/deploy.py): no step here publishes, so none is given them.
+SITES = (*SITES_SETTINGS, *MIRROR_SETTINGS)
 
 SOURCES = [
     Source("Fetch meetings", "pipeline.fetch_meetings", "meetings", secrets=STORAGE, table="meetings", dry_run=True),
@@ -131,7 +132,10 @@ SOURCES = [
 
 GROUPS = {"all": ("meetings", "figures", "311"), "meetings": ("meetings", "figures"), "figures": ("figures",),
           "311": ("311",)}
-SECRETS = {key for source in SOURCES for key in source.secrets} | set(SITES)
+# Not a key, but it lets a step use the job's own AWS credentials for the document bucket (pipeline/documents.py):
+# given with the bucket's keys, and to no other step.
+STORAGE_SETTING = "STORAGE_CREDENTIALS"
+SECRETS = {key for source in SOURCES for key in source.secrets} | set(SITES) | {STORAGE_SETTING}
 # The only keys a dry run's steps are given, each still only to its own step: they read, and write nowhere.
 DRY_RUN_KEYS = ("BLS_API_KEY",)
 # In a dry run, any other variable named like a credential is left out too, whoever set it (a token, a cloud
@@ -147,7 +151,8 @@ def step_env(source: Source, dry_run: bool = False) -> dict:
     """The environment for one step: everything but the keys other steps are given, and in a dry run
     only those that read."""
     if not dry_run:
-        return {k: v for k, v in os.environ.items() if k not in SECRETS or k in source.secrets}
+        own = set(source.secrets) | ({STORAGE_SETTING} if STORAGE[0] in source.secrets else set())
+        return {k: v for k, v in os.environ.items() if k not in SECRETS or k in own}
     given = [k for k in source.secrets if k in DRY_RUN_KEYS]
     return {k: v for k, v in os.environ.items() if (k not in SECRETS and not CREDENTIAL.search(k)) or k in given}
 

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import worker from "./scheduler-index.js";
 import {
-  ALERT_LABEL, DIGEST_LABEL, DOWN_LABEL, ENGINE_CRON, RECORDINGS_CRON, RELEASE_CRON, STALE_HOURS, UPTIME_CRON, downSites,
-  lastDailyRun, onSchedule, siteHosts, startRun, watch, watchSites,
+  ALERT_LABEL, DIGEST_LABEL, DOWN_LABEL, DOWN_LIST_LINES, ENGINE_CRON, RECORDINGS_CRON, RELEASE_CRON, STALE_HOURS, UPTIME_CRON,
+  downSites, lastDailyRun, onSchedule, reportDown, siteHosts, startRun, watch, watchSites,
 } from "./scheduler.js";
 import {
   DIGEST_CRON, DIGEST_DEAD_LETTER_QUEUE, DIGEST_QUEUE_NAME, REPORTED_KEY, markReported, TEST_PREFIX, TOWNS_KEY, deleteTests, digestTowns,
@@ -172,6 +172,40 @@ test("a refused release start fails the invocation, naming the repository", asyn
   routes["POST /repos/publick-org/publick-engine/actions/workflows/release.yml/dispatches"] = [403, { message: "Resource not accessible" }];
   await assert.rejects(onSchedule({ scheduledTime: NOW.getTime(), cron: RELEASE_CRON }, env()),
     /publick-org\/publick-engine's release\.yml: HTTP 403/);
+});
+
+test("a long list of sites down is cut short, within GitHub's limit, and not rewritten while it's the same", async () => {
+  const down = Array.from({ length: 3000 }, (_, i) => ({ host: `town-${i}.publick.org`, problem: "x".repeat(500) }));
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, []];
+  await reportDown(env(), down, NOW);
+  const opened = calls.find((c) => c.method === "POST" && c.path === "/repos/publick-org/publick.org/issues").body;
+  assert.ok(opened.body.length < 65_536);
+  assert.match(opened.body, new RegExp(`^- and ${3000 - DOWN_LIST_LINES} more$`, "m"));
+  calls.length = 0;
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, [{ number: 3, body: opened.body }]];
+  await reportDown(env(), down, NOW);
+  assert.ok(!calls.some((c) => c.method === "PATCH"));
+  await reportDown(env(), down.slice(1), NOW);
+  assert.ok(calls.some((c) => c.method === "PATCH"));
+});
+
+test("STARTS off: the daily runs' crons only check on the runs, and the other starts do nothing", async () => {
+  const off = { ...env(), STARTS: " Off " };
+  for (const cron of [RELEASE_CRON, ENGINE_CRON, UPTIME_CRON, RECORDINGS_CRON]) {
+    assert.deepEqual(await onSchedule({ scheduledTime: NOW.getTime(), cron }, off), { skipped: "STARTS is off" });
+  }
+  assert.deepEqual(calls, []);
+  const result = await onSchedule({ scheduledTime: NOW.getTime(), cron: "5 9-14 * * *" }, off);
+  assert.equal(result.stopped, false);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path.split("?")[0]}`), ["GET /repos/publick-org/publick.org/issues"]);
+});
+
+test("STARTS off: a network that stopped still opens its issue", async () => {
+  routes["GET /repos/publick-org/publick.org/issues"] = [200, []];
+  await onSchedule({ scheduledTime: NOW.getTime(), cron: "5 9-14 * * *" },
+    { ...env(statusPage("2026-09-30T09:00:00+00:00")), STARTS: "off" });
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/repos/publick-org/publick.org/issues"));
+  assert.ok(!calls.some((c) => c.path.endsWith("/dispatches")));
 });
 
 // ---- The weekly digest's send (digest.js) ----
@@ -373,9 +407,8 @@ test("a town no one has signed up for yet sends nothing", async () => {
   assert.ok(!calls.some((c) => c.method === "POST"));
 });
 
-test("an issue without an unsubscribe link, or a mailing address, isn't sent", async () => {
-  for (const [body, error] of [[BODY.replace("{{ unsubscribe_url }}", "#"), /no unsubscribe link/],
-                               [BODY.replace("PO Box 1, Gloucester, MA 01930", "[mailing address]"), /no mailing address/]]) {
+test("an issue without an unsubscribe link isn't sent", async () => {
+  for (const [body, error] of [[BODY.replace("{{ unsubscribe_url }}", "#"), /no unsubscribe link/]]) {
     withButtondown({ "GET /tags": [200, TAGS], "POST /emails": [201, {}] });
     const feeds = { "https://gloucester-ma.publick.org/digest/feed.xml": [200, digestFeed("Gloucester Publick",
       "Week of October 5, 2026", "https://gloucester-ma.publick.org/digest/2026-10-05/", DUE, body)] };

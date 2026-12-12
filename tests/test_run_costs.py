@@ -15,6 +15,8 @@ from pipeline import cost_log, network
 
 MONTH = "2026-09"
 STARTED = datetime(2026, 9, 15, 13, 0, tzinfo=timezone.utc)
+# A request's made-up cost in the run below: an amount no run's seconds (rounded to a tenth) can show.
+COST = 0.4321
 
 
 def test_a_line_written_in_a_run_names_it(tmp_path, monkeypatch):
@@ -57,7 +59,7 @@ def spending(monkeypatch):
             for month in (datetime.now(timezone.utc).strftime("%Y-%m"),):
                 log = cost_log.Log(store, month)
                 for i in range(2 if name == "Fetch new data" else 1):
-                    log.add("summary", f"{name}-{month}-{i}", 0.5, doc=f"{name}-{i}",
+                    log.add("summary", f"{name}-{month}-{i}", COST, doc=f"{name}-{i}",
                             usage={"input_tokens": 100, "output_tokens": 10})
                 log.close()
         return {"name": name, "ok": True, "error": None, "seconds": 0.0}
@@ -74,12 +76,12 @@ def test_a_runs_costs_are_kept_out_of_its_public_run_record(tmp_path, monkeypatc
     # The run record: its seconds, start to end, and no amount, token or request count.
     assert record["seconds"] >= 0 and record == result
     assert not {"cost", "requests", "usage", "input_tokens", "kinds"} & set(record)
-    assert "0.5" not in (data / network.RUN_RECORD).read_text()
+    assert str(COST) not in (data / network.RUN_RECORD).read_text()
     # Its costs, with the town's, out of git: every step's requests, named for the run.
     run = calls[0][cost_log.RUN_ENV]
     assert all(c[cost_log.RUN_ENV] == run for c in calls)
     kept = json.loads((data / "costs" / "runs" / f"{run}.json").read_text())
-    assert kept["run"] == run and kept["requests"] == len(calls) + 1 and kept["cost"] == pytest.approx(0.5 * (len(calls) + 1))
+    assert kept["run"] == run and kept["requests"] == len(calls) + 1 and kept["cost"] == pytest.approx(COST * (len(calls) + 1))
     assert kept["input_tokens"] == 100 * kept["requests"] and kept["started_at"] <= kept["finished_at"]
     assert (data / "costs" / ".gitignore").exists()
 

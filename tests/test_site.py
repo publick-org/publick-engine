@@ -462,8 +462,13 @@ def test_decisions_page_and_csv(site_dir):
     decisions = (site_dir / "meetings" / "decisions" / "index.html").read_text()
     assert "<h1>Decisions</h1>" in decisions
     rows = list(csv.reader((site_dir / "meetings" / "data" / "decisions.csv").open()))
-    assert rows[0] == ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source", "recording_url"]
+    assert rows[0] == ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source", "recording_url",
+                       "document_sha256"]
     assert {r[2] for r in rows[1:]} <= {"decided", "recommended", "procedural"}
+    # Each decision names the document it was read from, by the sha256 the open data export gives it.
+    export = json.loads((site_dir / "data" / "meetings.json").read_text())
+    shas = {d["sha256"] for m in export["meetings"] for k in ("minutes", "recording") if (d := m.get(k)) and d.get("sha256")}
+    assert rows[1:] and all(r[8] in shas for r in rows[1:] if r[6] == "minutes")
     # The download is on the Decisions page, not the Past meetings page.
     assert 'href="/meetings/data/decisions.csv" download' in decisions and "decisions.csv" not in page
     # The home page's "What happened" links every past meeting, those without decisions too.
@@ -505,6 +510,9 @@ def test_open_data_export(site_dir, data_dir):
     assert "cost" not in json.dumps(export)
     docs = [(r, kind, r[kind]) for r in rows for kind in ("agenda", "minutes") if r[kind]]
     assert any(d["summary"] for _, _, d in docs)
+    # The city's link to each document, as its listing gives it or else the saved document's own.
+    assert all(r["agenda_url"] == r["agenda"]["url"] for r in rows if r["agenda"])
+    assert all(r["minutes_url"] == r["minutes"]["url"] for r in rows if r["minutes"])
     for r, kind, d in docs:
         assert d["url"].startswith("http")
         # The saved copy is in the site (the tests keep PDFs local), at the address the page links.
@@ -521,6 +529,30 @@ def test_open_data_export(site_dir, data_dir):
                 for x in d["summary"]["decisions"]}
     assert {(c[0], c[2], c[3]) for c in rows_csv} <= exported
     assert {k for _, k, _ in exported} <= {"decided", "recommended", "procedural"}
+    # The fixture has no recordings; each meeting's changes are its history's, the city's cancellation among them.
+    assert all(r["recording"] is None for r in rows)
+    assert any(c["field"] == "status" and c["new"] == "cancelled" for r in rows for c in r["changes"])
+    assert all(set(c) == {"at", "field", "old", "new"} for r in rows for c in r["changes"])
+
+
+def test_export_says_a_meeting_moved_to_another_day():
+    """A meeting moved to another day keeps its page's address, with the day it was first listed for; the export gives
+    the move among its changes, oldest first, and leaves out changes whose values say nothing read alone."""
+    from pipeline.build_site import export_changes
+    history = [{"at": "2026-11-30T21:27:25-05:00", "field": "location_name", "old": "", "new": "RBSC"},
+               {"at": "2026-11-30T21:27:25-05:00", "field": "date", "old": "2026-12-02", "new": "2026-12-09",
+                "listing": "calendar"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "title", "old": "COA", "new": "Council on Aging"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "agenda", "old": None, "new": "20328"},
+               {"at": "2026-10-04T05:10:00-04:00", "field": "listed", "old": True, "new": False}]
+    assert export_changes({"history": history}) == [
+        {"at": "2026-11-30T21:27:25-05:00", "field": "location_name", "old": "", "new": "RBSC"},
+        {"at": "2026-11-30T21:27:25-05:00", "field": "date", "old": "2026-12-02", "new": "2026-12-09"}]
+    assert export_changes({}) == []
+    # In the order they were seen, across a change of UTC offset: 1:30 EST is after 1:45 EDT.
+    fall_back = [{"at": "2026-11-01T01:30:00-05:00", "field": "start_time", "old": "18:00", "new": "19:00"},
+                 {"at": "2026-11-01T01:45:00-04:00", "field": "start_time", "old": "17:00", "new": "18:00"}]
+    assert [c["new"] for c in export_changes({"history": fall_back})] == ["18:00", "19:00"]
 
 
 def test_data_page(site_dir):
@@ -1627,6 +1659,32 @@ def test_about_page_for_a_calendar_without_an_archive_center(tmp_path, monkeypat
     assert "Archive Center" not in about
 
 
+def test_about_page_and_signup_for_a_digest_the_site_keeps(tmp_path, monkeypatch):
+    """With [digest] kept_by = "site" (the forms' Lambda, which keeps the addresses in its own database and sends
+    with Amazon SES), the About page and the signup form say the site keeps the address and the provider only sends,
+    with nothing about an IP address passed on or a site that keeps none of it."""
+    from conftest import BUILT_AT
+    from pipeline.config import load_config
+    town = load_config("gloucester")
+    town["sections"] = [s for s in town["sections"] if s["slug"] in ("meetings", "digest", "about")]
+    for table in ("seeclickfix", "permits", "finance", "schools", "housing", "labor", "freshness", "storage",
+                  "officials"):
+        town.pop(table, None)
+    town["digest"] = {"signup": True, "provider": "Amazon SES", "privacy_url": "https://aws.amazon.com/privacy/",
+                      "kept_by": "site"}
+    monkeypatch.setattr(build_site, "load_config", lambda slug: town)
+    build_site.build("gloucester", tmp_path / "site", data_dir=tmp_path / "data", now=BUILT_AT)
+    about = " ".join((tmp_path / "site" / "about" / "index.html").read_text().split())
+    assert ("your email address and the town and language you chose are kept in this site's own database until you "
+            "unsubscribe") in about
+    assert "with a record of each issue sent to it for 30 days. A signup you don't confirm is deleted after 7 days" in about
+    assert "The emails are sent by Amazon SES" in about and "don't record whether you open them" in about
+    assert 'href="https://aws.amazon.com/privacy/"' in about
+    assert "keeps none of it" not in about and "the IP address you signed up from" not in about
+    form = (tmp_path / "site" / "digest" / "index.html").read_text()
+    assert "This site keeps your address until you unsubscribe." in form and "Amazon SES" not in form
+
+
 def test_a_public_hearing_is_said_once_on_the_home_page(tmp_path):
     """The hearings box has each hearing's short date and summary line; the hearing's row under "Coming up" has a
     "Public hearing" flag in place of that line, so no meeting's text is on the home page twice (Worcester's and
@@ -1770,3 +1828,16 @@ def test_llms_txt_says_only_what_the_town_has(tmp_path, config, change, absent):
     body = text.split("\n", 4)[4]  # past the name and the tagline, which are the town's own words
     for word in absent:
         assert word not in body, word
+
+
+def test_export_links_a_document_the_city_posts_where_no_copy_is_saved():
+    """A meeting's agenda_url and minutes_url in the export: the listing's link, or the saved document's, so minutes on
+    a portal that won't let a copy be downloaded are in the file though its minutes are null."""
+    from pipeline.build_site import export_links
+    portal = "https://portal.example/Portal/DocView.aspx?id=369129&repo=r-1"
+    assert export_links({"minutes_url": portal, "agenda": None, "minutes_doc": None}) == {
+        "agenda_url": None, "minutes_url": portal}
+    assert export_links({"agenda": {"source_url": "https://town.example/a.pdf"}, "minutes_doc": None}) == {
+        "agenda_url": "https://town.example/a.pdf", "minutes_url": None}
+    assert export_links({"agenda_url": "https://town.example/listed.pdf", "agenda": {"source_url": "https://town.example/a.pdf"},
+                         "minutes_doc": None})["agenda_url"] == "https://town.example/listed.pdf"
