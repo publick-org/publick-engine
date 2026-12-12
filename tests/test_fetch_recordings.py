@@ -1012,6 +1012,8 @@ def test_a_stream_renamed_once_it_ran_is_matched_again(config, data_dir, monkeyp
     # Its transcript is a new document of the meeting it went to, summarized for it.
     assert recording["rematched_to"] == "ac-1"
     assert recordings.transcript_doc([recording])["sha256"] != "x"
+    # Its transcript file is the same file, by which a reader finds it in the town's archive.
+    assert recordings.transcript_doc([recording])["transcript_sha256"] == "x"
 
 
 def test_a_recording_matched_through_its_listing_stays_matched(config, data_dir, monkeypatch):

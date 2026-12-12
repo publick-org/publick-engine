@@ -462,8 +462,13 @@ def test_decisions_page_and_csv(site_dir):
     decisions = (site_dir / "meetings" / "decisions" / "index.html").read_text()
     assert "<h1>Decisions</h1>" in decisions
     rows = list(csv.reader((site_dir / "meetings" / "data" / "decisions.csv").open()))
-    assert rows[0] == ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source", "recording_url"]
+    assert rows[0] == ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source", "recording_url",
+                       "document_sha256"]
     assert {r[2] for r in rows[1:]} <= {"decided", "recommended", "procedural"}
+    # Each decision names the document it was read from, by the sha256 the open data export gives it.
+    export = json.loads((site_dir / "data" / "meetings.json").read_text())
+    shas = {d["sha256"] for m in export["meetings"] for k in ("minutes", "recording") if (d := m.get(k)) and d.get("sha256")}
+    assert rows[1:] and all(r[8] in shas for r in rows[1:] if r[6] == "minutes")
     # The download is on the Decisions page, not the Past meetings page.
     assert 'href="/meetings/data/decisions.csv" download' in decisions and "decisions.csv" not in page
     # The home page's "What happened" links every past meeting, those without decisions too.

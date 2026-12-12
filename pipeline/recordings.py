@@ -674,6 +674,9 @@ def transcript_doc(parts: list[dict]) -> dict:
         sha = hashlib.sha256(" ".join([sha, *moved_to]).encode()).hexdigest()
     return {"id": first["id"], "title": first.get("title"), "source_url": first.get("url"),
             "file": ts[0]["file"], "sha256": sha, "bytes": sum(t["bytes"] for t in ts),
+            # The transcript file's own sha256, for a recording in one part: the document as the town's archive lists
+            # it (sha256 above is the summary's, and differs for a recording matched to another meeting since).
+            **({"transcript_sha256": ts[0]["sha256"]} if len(ts) == 1 else {}),
             "fetched_at": max(t["transcribed_at"] for t in ts), "seconds": sum(t.get("seconds") or 0 for t in ts),
             "platform": first["platform"],
             **({"parts": [{"file": t["file"], "title": r.get("title"), "url": r.get("url"), "part": r.get("part")}

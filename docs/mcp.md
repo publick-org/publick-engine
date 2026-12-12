@@ -57,9 +57,15 @@ meeting's decisions. `recordings` lists every recording matched to the meeting, 
 
 The server's instructions send a question about what was decided to `search_decisions` first: it reads
 the decisions in `decisions.csv` (from the minutes, or the agenda or recording until the minutes are
-summarized), where `search_meetings` reads the summaries and `search_documents` the archive's text, and
+summarized), where `search_meetings` reads the summaries and `search_documents` the documents' full text, and
 either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time,
-since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused.
+since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused. Each decision carries the `document` it was
+read from (`decisions.csv`'s `document_sha256`: the minutes', or the recording's transcript file's), for
+`get_document_text`, which finds it where the town's archive lists it with its text (a meeting from the archive's
+`since` on, once a run has read it); a recording in parts, and a town whose `decisions.csv` was written before the
+column, give none. A recording's `document` in `search_meetings` and `get_meeting` is the same transcript file's
+(the export's `transcript_sha256`), not the summary's `sha256`, which differs for a recording matched to another
+meeting since it was transcribed.
 
 They also say what the record doesn't hold: nothing from other sources, a recent meeting whose minutes
 aren't posted yet, little on why something matters or who supports it. They name no tools but the

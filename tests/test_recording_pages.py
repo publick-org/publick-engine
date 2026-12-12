@@ -123,8 +123,12 @@ def test_the_decisions_page_lists_a_recordings_decisions_until_the_minutes(built
     assert "Checked against the recording&#39;s transcript" in entry or "Checked against the recording's transcript" in entry
     assert "supplemental appropriation for the Fire Department." in entry and '<span class="tally">10–0</span>' in entry
     rows = (out / "meetings" / "data" / "decisions.csv").read_text().splitlines()
-    assert rows[0] == "meeting_date,board,kind,decision,meeting_url,minutes_url,source,recording_url"
-    assert any("Fire Department" in r and r.endswith(",recording,https://videoplayer.telvue.com/player/x/media/1") for r in rows)
+    assert rows[0] == "meeting_date,board,kind,decision,meeting_url,minutes_url,source,recording_url,document_sha256"
+    # Each names the transcript it was heard in, by the sha256 the open data export gives the recording.
+    export = {m["id"]: m for m in json.loads((out / "data" / "meetings.json").read_text())["meetings"]}
+    heard_in = export[before["id"]]["recording"]["transcript_sha256"]
+    assert any("Fire Department" in r and r.endswith(f",recording,https://videoplayer.telvue.com/player/x/media/1,{heard_in}")
+               for r in rows)
     assert all("Fire Department" not in r for r in rows if after["url"] in r)
 
 
