@@ -127,6 +127,9 @@ TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "applicat
          ".pagefind": "application/octet-stream", ".pf_meta": "application/octet-stream",
          ".pf_index": "application/octet-stream", ".pf_fragment": "application/octet-stream",
          ".pf_filter": "application/octet-stream"}
+# Files under .well-known/ with no extension whose type isn't plain text.
+WELL_KNOWN = {"http-message-signatures-directory": "application/http-message-signatures-directory+json",
+              "apple-app-site-association": "application/json"}
 TEXT = ("text/", "application/json", "application/geo+json", "application/manifest+json", "application/xml",
         "image/svg+xml")
 # A blob nothing uses is kept this long before prune deletes it, so a publish
@@ -137,7 +140,13 @@ UPLOAD_THREADS = 16
 
 
 def content_type(path: str) -> str:
-    kind = TYPES.get(Path(path).suffix.lower()) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+    """The type a file is served with. A file under .well-known/ with no extension is the type its name is known
+    by (WELL_KNOWN), or else plain text, as a domain-verification token is: the services that read one expect
+    text, and a guess would make it a download."""
+    suffix = Path(path).suffix.lower()
+    if not suffix and path.startswith(".well-known/"):
+        return WELL_KNOWN.get(path[len(".well-known/"):], "text/plain; charset=utf-8")
+    kind = TYPES.get(suffix) or mimetypes.guess_type(path)[0] or "application/octet-stream"
     return f"{kind}; charset=utf-8" if kind.startswith(TEXT) else kind
 
 
