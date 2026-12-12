@@ -340,3 +340,18 @@ def test_a_transcript_is_searched_and_labeled_as_a_machine_transcript():
     assert tx not in [d["document"] for d in archive.search("gloucester-ma", text="harbor plan")["documents"]]
     tx_text = archive.text("gloucester-ma", tx)
     assert tx_text["text"].startswith("[1:02:03]")
+
+
+def test_a_withheld_documents_text_isnt_given():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["m-2026-02-03|agenda|y"].update(text=None, withheld=True)
+    manifest["documents"]["m-2026-12-08|transcript|youtube-a"] = entry(
+        "e" * 64, "2026-12-08", "Planning Board", "transcript", held="transcripts/youtube-a.txt", text=None,
+        withheld=True)
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    archive = make(reader)
+    got = archive.text("gloucester-ma", TEXT_SHA)
+    assert got["text"] is None and got["note"] == aq.WITHHELD_NOTE and got["text_withheld"]
+    # A transcript's copy is its text: none is pointed to.
+    assert archive.text("gloucester-ma", "e" * 64)["archive_copy"] is None

@@ -125,6 +125,9 @@ link beyond what its site saved, with their text. `search_documents` and `get_do
   given once, with its text. Held files are the newest, so the 200 texts a search reads reach less far back
   in a busy town: narrow the dates to search further. A held file whose text isn't read yet, and a scan that couldn't be read, are counted
   under `without_archive_text`, and search by board and dates still lists them.
+- **A document withheld by hand** (its town's `[full_text] withheld`, [storage](storage.md#the-document-archive))
+  is listed with `text_withheld` and no text, is left out of the search file, and `get_document_text` gives a note
+  to read the record instead; a withheld transcript has no copy pointed to, its copy being its text.
 - **A document** is named by its sha256. Its text comes 30,000 characters at a time (`max_chars` from
   1,000 to 100,000, `next_offset` for the next part). A held file's text is given as any other's, with the
   site's copy, as the export gives it; until its text is read it points to the meeting it's saved for

@@ -1,8 +1,10 @@
 """The archive of agendas and minutes the meetings link but the town's data doesn't hold (pipeline/document_archive.py)."""
 
 import copy
+import gzip
 import io
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -51,7 +53,7 @@ class Bucket:
         start = int(ContinuationToken or 0)
         page = keys[start:start + self.page_size]
         more = start + self.page_size < len(keys)
-        return {"Contents": [{"Key": k} for k in page], "IsTruncated": more,
+        return {"Contents": [{"Key": k, "Size": len(self.objects[k]["body"])} for k in page], "IsTruncated": more,
                 **({"NextContinuationToken": str(start + self.page_size)} if more else {})}
 
     def manifest(self, year: str) -> dict:
@@ -1139,3 +1141,191 @@ def test_a_meeting_whose_date_cant_be_read_keeps_its_minutes_as_they_are():
     m = meeting("1", "not a date", minutes=[{"id": "m", "file": "m.pdf", "sha256": "2" * 64}],
                 agendas=[{"id": "a", "file": "a.pdf", "sha256": "1" * 64}])
     assert archive.site_meetings(store_of(m))["1"]["minutes"] == m["minutes"]
+
+
+# Documents whose text is withheld by hand ([full_text] withheld).
+
+def withholding(*shas):
+    return {**town(), "full_text": {"withheld": list(shas)}}
+
+
+def test_a_withheld_documents_text_is_taken_down_and_not_listed_again(tmp_path, bucket):
+    store = store_of(held_meeting())
+    record = {"transcript": "Planning Board agenda, laid out.", "transcript_source": "pdf"}
+    run_held(town(), store, tmp_path, records={HELD_SHA: record})
+    assert bucket.manifest("2026")["documents"]["9|agenda|held"]["text"]
+    summary = run_held(withholding(HELD_SHA.upper()), store, tmp_path, records={HELD_SHA: record})
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert entry["withheld"] and entry["text"] is None and summary["withheld"] == 1
+    blank = bucket.objects[f"{PREFIX}/archive/text/{HELD_SHA}.txt"]
+    assert blank["body"] == b"" and blank["cache"] == archive.BLANK_CACHE
+    again = run_held(withholding(HELD_SHA), store, tmp_path, records={HELD_SHA: record})
+    assert again["withheld"] == 0 and again["manifests_written"] == []
+
+
+def test_a_withheld_document_is_listed_without_text_from_the_first(tmp_path, bucket):
+    put_held(bucket, "agendas", "9.pdf", OTHER)
+    summary = run_held(withholding(HELD_SHA), store_of(held_meeting()), tmp_path)
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert entry["withheld"] and entry["text"] is None and summary["held_read"] == 0
+    assert f"{PREFIX}/archive/text/{HELD_SHA}.txt" not in bucket.objects
+
+
+def test_a_linked_document_withheld_is_archived_without_its_text_and_none_read(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "text_of", lambda content: pytest.fail("a withheld document's text was read"))
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    storage = documents.open_documents(withholding(archive.sha256(AGENDA)), tmp_path)
+    summary = archive.run(withholding(archive.sha256(AGENDA)), Client({"https://city.example/a1": AGENDA}), store,
+                          archive.ArchiveStore(storage), NOW, 200)
+    entry = bucket.manifest("2026")["documents"]["1|agenda|https://city.example/a1"]
+    assert entry["withheld"] and entry["text"] is None and entry["pdf"] and summary["withheld"] == 1
+
+
+def test_a_linked_document_given_again_gets_its_text_from_the_archives_pdf_under_a_new_name(tmp_path, bucket):
+    sha = archive.sha256(AGENDA)
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(withholding(sha), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    # The town's link is gone since: the archive's own PDF gives the text again.
+    summary, client = run(town(), {}, store, tmp_path)
+    entry = bucket.manifest("2026")["documents"]["1|agenda|https://city.example/a1"]
+    assert summary["restored"] == 1 and not entry.get("withheld") and client.asked == []
+    assert entry["text"] == f"text/{sha}.{archive.version_of(NOW.isoformat(timespec='seconds'))}.txt"
+    assert b"Approval of the minutes" in bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"]
+
+
+def test_another_meeting_linking_a_file_given_again_gets_its_text(tmp_path, bucket):
+    sha = archive.sha256(AGENDA)
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(withholding(sha), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    store["2"] = meeting("2", "2026-04-06", agenda_url="https://city.example/a2")
+    run(town(), {"https://city.example/a2": AGENDA}, store, tmp_path)
+    docs = bucket.manifest("2026")["documents"]
+    assert docs["2|agenda|https://city.example/a2"]["text"] == docs["1|agenda|https://city.example/a1"]["text"]
+    assert docs["2|agenda|https://city.example/a2"]["text"]
+
+
+def test_a_held_document_given_again_is_listed_again_under_a_new_name(tmp_path, bucket):
+    store = store_of(held_meeting())
+    record = {"transcript": "Planning Board agenda, laid out.", "transcript_source": "pdf"}
+    run_held(withholding(HELD_SHA), store, tmp_path, records={HELD_SHA: record})
+    summary = run_held(town(), store, tmp_path, records={HELD_SHA: record})
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert summary["restored"] == 1 and not entry.get("withheld") and not entry.get("restored")
+    assert entry["text"] != f"text/{HELD_SHA}.txt" and entry["text"].startswith(f"text/{HELD_SHA}.")
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == b"Planning Board agenda, laid out."
+
+
+def test_a_withheld_sha256_no_listing_has_is_reported_and_its_texts_blanked(tmp_path, bucket):
+    # An earlier version's text, no longer listed, and one given again under a version: both written over.
+    put_held(bucket, "archive/text", f"{'e' * 64}.txt", b"old text")
+    put_held(bucket, "archive/text", f"{'e' * 64}.202612110000.txt", b"given again")
+    summary = run_held(withholding("e" * 64), store_of(), tmp_path)
+    assert summary["withheld_unlisted"] == ["e" * 64]
+    assert bucket.objects[f"{PREFIX}/archive/text/{'e' * 64}.txt"]["body"] == b""
+    assert bucket.objects[f"{PREFIX}/archive/text/{'e' * 64}.202612110000.txt"]["body"] == b""
+    # Blank, they aren't written again.
+    puts = []
+    put = bucket.put_object
+    bucket.put_object = lambda **kw: (puts.append(kw["Key"]), put(**kw))[1]
+    run_held(withholding("e" * 64), store_of(), tmp_path)
+    assert not any("/archive/text/" in k for k in puts)
+
+
+@pytest.mark.parametrize("table", [{"withheld": ["not a sha"]}, {"withheld": "x"}, "x", True])
+def test_a_withheld_list_that_isnt_one_of_sha256s_is_an_error(table):
+    with pytest.raises(ValueError):
+        archive.withheld_shas({"full_text": table})
+    assert archive.withheld_shas({}) == set()
+
+
+def test_a_night_takes_down_withheld_text_and_rebuilds_the_search_file_first(tmp_path, bucket, monkeypatch, capsys):
+    store = store_of(held_meeting())
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (tmp_path / "summaries").mkdir()
+    (tmp_path / "summaries" / f"{HELD_SHA}.json").write_text(json.dumps({"transcript": "Agenda text.",
+                                                                        "transcript_source": "pdf"}))
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    assert archive.main() == 0
+    def searched():
+        body = gzip.decompress(bucket.objects[f"{PREFIX}/archive/search/fulltext.sqlite.gz"]["body"])
+        db = sqlite3.connect(":memory:")
+        db.deserialize(body)
+        return db.execute("SELECT count(*) FROM entries JOIN fulltext ON fulltext.rowid = entries.text_id WHERE fulltext MATCH 'agenda'").fetchone()[0]
+
+    assert searched() == 1
+    order, found = [], []
+    real_update = archive.fulltext_index.update
+    monkeypatch.setattr(archive.fulltext_index, "update",
+                        lambda *a: (order.append("search"), real_update(*a), found.append(searched()))[1])
+    real_run = archive.run
+    monkeypatch.setattr(archive, "run", lambda *a, **k: (order.append("run"), real_run(*a, **k))[1])
+    monkeypatch.setattr(archive, "load_config", lambda name: withholding(HELD_SHA))
+    assert archive.main() == 0
+    assert order[:2] == ["search", "run"] and found[0] == 0
+    assert bucket.manifest("2026")["documents"]["9|agenda|held"]["withheld"]
+    monkeypatch.setattr(archive, "load_config", lambda name: {**town(), "full_text": {"withheld": ["x"]}})
+    assert archive.main() == 1 and "isn't a sha256" in capsys.readouterr().out
+
+
+def test_an_archived_pdf_that_cant_be_read_again_is_tried_then_downloaded_again(tmp_path, bucket):
+    sha = archive.sha256(AGENDA)
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(withholding(sha), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    del bucket.objects[f"{PREFIX}/archive/pdf/{sha}.pdf"]
+    key = "1|agenda|https://city.example/a1"
+    for n in range(1, archive.MAX_TRIES):
+        summary, _ = run(town(), {}, store, tmp_path)
+        assert bucket.manifest("2026")["documents"][key]["restore_tries"] == n and summary["errors"]
+    # Let go on the last try, it's downloaded again from its link in the same run.
+    summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    doc = bucket.manifest("2026")["documents"][key]
+    assert client.asked == ["https://city.example/a1"] and doc["text"] and "restore_tries" not in doc
+
+
+def test_a_link_to_a_file_the_site_holds_given_again_keeps_no_marker(tmp_path, bucket):
+    held = {"id": "77", "file": "77.pdf", "sha256": archive.sha256(AGENDA)}
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"), meeting("2", "2026-03-09", agendas=[held]))
+    put_held(bucket, "agendas", "77.pdf", AGENDA)
+    run(withholding(held["sha256"]), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    run(town(), {}, store, tmp_path)
+    link = bucket.manifest("2026")["documents"]["1|agenda|https://city.example/a1"]
+    assert not link.get("withheld") and not link.get("restored") and link["held"] == "agendas/77.pdf"
+
+
+def test_a_take_down_that_doesnt_take_fails_the_job(tmp_path, bucket, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text("{}")
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    sha = archive.sha256(AGENDA)
+    manifest_ = archive.new_manifest("gloucester", "2026")
+    manifest_["documents"]["1|agenda|x"] = {"sha256": sha, "date": "2026-03-02", "kind": "agenda", "meeting": "1",
+                                            "pdf": f"pdf/{sha}.pdf", "text": None, "withheld": True}
+    bucket.objects[f"{PREFIX}/archive/manifests/2026.json"] = {"body": json.dumps(manifest_).encode(), "type": "",
+                                                               "cache": ""}
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    # Its PDF is gone: given back, its text can't be read again tonight.
+    assert archive.main() == 1
+
+
+def test_every_listing_of_a_pdf_that_cant_be_read_again_is_let_go_together(tmp_path, bucket):
+    sha = archive.sha256(AGENDA)
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(withholding(sha), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    del bucket.objects[f"{PREFIX}/archive/pdf/{sha}.pdf"]
+    run(town(), {}, store, tmp_path)
+    # A second link to the same file, archived after the first failed try, copies its listing.
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"),
+                     meeting("2", "2026-03-09", agenda_url="https://city.example/a2"))
+    run(town(), {"https://city.example/a2": AGENDA}, store, tmp_path)
+    keys = ["1|agenda|https://city.example/a1", "2|agenda|https://city.example/a2"]
+    assert bucket.manifest("2026")["documents"][keys[1]]["withheld"]
+    files = {"https://city.example/a1": AGENDA, "https://city.example/a2": AGENDA}
+    run(town(), files, store, tmp_path)
+    docs = bucket.manifest("2026")["documents"]
+    assert all(docs[k]["text"] and not docs[k].get("withheld") for k in keys)

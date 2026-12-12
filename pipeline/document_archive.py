@@ -92,6 +92,7 @@ import functools
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -237,9 +238,30 @@ class ArchiveStore:
         self.storage.put(f"{FOLDER}/pdf", f"{sha}.pdf", content)
         return f"pdf/{sha}.pdf"
 
-    def put_text(self, sha: str, text: str) -> str:
-        self.storage.put(f"{FOLDER}/text", f"{sha}.txt", text.encode("utf-8"))
-        return f"text/{sha}.txt"
+    def put_text(self, sha: str, text: str, version: str | None = None) -> str:
+        """Save a document's text, at text/<sha256>.txt, or text/<sha256>.<version>.txt for a text given again
+        after it was withheld: a name of its own, since a cache may still hold the first name's empty file."""
+        name = f"{sha}.{version}.txt" if version else f"{sha}.txt"
+        self.storage.put(f"{FOLDER}/text", name, text.encode("utf-8"))
+        return f"text/{name}"
+
+    def text_files(self, sha: str) -> list[str]:
+        """The names of a document's text files that aren't empty yet (text/<sha256>.txt and any version of it).
+        A dry run's bucket can't be listed: it names the first alone."""
+        if isinstance(self.storage, DryRunDocuments):
+            return [f"{sha}.txt"]
+        prefix = self.storage.key(f"{FOLDER}/text", sha)
+        try:
+            page = self.storage.client.list_objects_v2(Bucket=self.storage.bucket, Prefix=prefix)
+        except Exception as e:
+            raise FetchError(f"storage: could not list {sha}'s texts: {e}") from e
+        names = [item["Key"].rsplit("/", 1)[-1] for item in page.get("Contents", []) if item.get("Size", 1)]
+        return [n for n in names if n == f"{sha}.txt" or (n.startswith(f"{sha}.") and n.endswith(".txt"))]
+
+    def blank_text(self, path: str) -> None:
+        """Write a text file over, empty and never to be cached (the archive's role writes and never deletes)."""
+        folder, _, name = f"{FOLDER}/{path}".rpartition("/")
+        self.storage.put(folder, name, b"", cache_control=BLANK_CACHE)
 
 
 def clock() -> float:
@@ -305,6 +327,98 @@ def held_documents(meetings: dict, since: str) -> list[dict]:
                           "meeting": meeting})
     found.sort(key=lambda h: (h["meeting"]["date"], h["meeting"]["id"], h["kind"]), reverse=True)
     return found
+
+
+WITHHELD_TABLE = "full_text"
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# A withheld document's text file, written over: served to no cache.
+BLANK_CACHE = "no-store"
+
+
+def withheld_shas(config: dict) -> set[str]:
+    """The documents whose text is withheld by hand ([full_text] withheld: their sha256s, as get_document_text names
+    them). A list that isn't one of sha256s is an error (ValueError), as a takedown that might not take shouldn't
+    pass unseen."""
+    table = config.get(WITHHELD_TABLE)
+    if table is None:
+        return set()
+    listed = table.get("withheld", []) if isinstance(table, dict) else None
+    if not isinstance(listed, list):
+        raise ValueError(f"[{WITHHELD_TABLE}] withheld must be a list of sha256s.")
+    shas = [str(x).strip().lower() for x in listed]
+    bad = [x for x, sha in zip(listed, shas) if not SHA256_HEX.match(sha)]
+    if bad:
+        raise ValueError(f"[{WITHHELD_TABLE}] withheld: {', '.join(repr(x) for x in bad)} isn't a sha256.")
+    return set(shas)
+
+
+def version_of(stamp: str) -> str:
+    """A text file's version, from a run's time: its digits (202612120241)."""
+    return re.sub(r"\D", "", stamp)[:12]
+
+
+def withhold(archive: "ArchiveStore", manifests: dict, withheld: set[str], stamp: str) -> dict:
+    """Apply [full_text] withheld to the manifests, in place: each listing of a withheld document keeps no text
+    ("withheld": true), and each of its text files (any version) is written over, empty; a listing withheld no longer
+    is given its text again: an archived file's, read again from the archive's PDF, under a new name (put_text()'s
+    version), a held file's by the held pass ("restored"). An archived file whose PDF can't be read again after
+    MAX_TRIES runs is let go, to be downloaded again from its link. Gives what it did: withheld, restored, the years
+    changed, the withheld sha256s no listing has (unlisted), and errors."""
+    out = {"withheld": 0, "restored": 0, "changed": set(), "unlisted": [], "errors": []}
+    read, listed, given_up = {}, set(), set()
+    for sha in sorted(withheld):
+        for name in archive.text_files(sha):
+            archive.blank_text(f"text/{name}")
+    for year, manifest in manifests.items():
+        for key, doc in list(manifest["documents"].items()):
+            sha = doc.get("sha256")
+            if sha in withheld:
+                listed.add(sha)
+                if doc.get("withheld"):
+                    continue
+                doc.update(text=None, withheld=True)
+                for k in ("short_text", "restored", "restore_tries"):
+                    doc.pop(k, None)
+                out["withheld"] += 1
+            elif doc.get("withheld"):
+                if doc.get("pdf"):
+                    if sha not in read:
+                        try:
+                            text, how, pages = text_of(archive.storage.get(FOLDER, doc["pdf"]))
+                            read[sha] = (archive.put_text(sha, text, version_of(stamp)) if text else None, how, pages)
+                        except Exception as e:
+                            read[sha] = None
+                            out["errors"].append(f"{FOLDER}/{doc['pdf']}: its text couldn't be read again ({e})")
+                    if read[sha] is None:
+                        doc["restore_tries"] = doc.get("restore_tries", 0) + 1
+                        if doc["restore_tries"] >= MAX_TRIES:
+                            given_up.add(sha)
+                        out["changed"].add(year)
+                        continue
+                    path, how, pages = read[sha]
+                    doc.update(text=path, text_from=how)
+                    if pages:
+                        doc["ocr_pages"] = pages
+                    else:
+                        doc.pop("ocr_pages", None)
+                elif is_held_key(key):
+                    doc.update(text=None, restored=stamp)
+                # A link to a file the site holds has no text of its own: its held listing has it.
+                doc.pop("withheld")
+                doc.pop("restore_tries", None)
+                out["restored"] += 1
+            else:
+                continue
+            out["changed"].add(year)
+    # Every listing of a file whose text can't be read again is let go together, to be downloaded again from its
+    # link as any document the archive doesn't list: one left would be copied by the next (run()'s by_sha).
+    for year, manifest in manifests.items():
+        for key, doc in list(manifest["documents"].items()):
+            if doc.get("sha256") in given_up and doc.get("withheld") and doc.get("pdf"):
+                del manifest["documents"][key]
+                out["changed"].add(year)
+    out["unlisted"] = sorted(withheld - listed)
+    return out
 
 
 def is_held_key(key: str) -> bool:
@@ -466,7 +580,8 @@ def vendor_of(meeting: dict, url: str) -> str:
 
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
-        records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None) -> dict:
+        records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
+        withheld: set[str] | None = None, taken_down: dict | None = None) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
     from since on beyond that, newest first, within the run's limits; then list the held documents with their text
     (records: a held document's summary record by sha256, or None; max_texts: held documents read from their files;
@@ -477,7 +592,15 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     since, today = str(settings["since"]), now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
     town = config["slug"]
-    manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+    withheld = withheld_shas(config) if withheld is None else withheld
+    if taken_down is not None:
+        # take_down() has read the manifests and applied the list this night: its manifests are as saved.
+        manifests, took_down = taken_down["manifests"], {**taken_down, "withheld": 0, "restored": 0, "errors": [],
+                                                         "changed": set()}
+    else:
+        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        # Before anything is read from the manifests: a withheld text is never reused.
+        took_down = withhold(archive, manifests, withheld, stamp)
     by_url, by_sha, text_by_sha = {}, {}, {}
     for manifest in manifests.values():
         for key, doc in manifest["documents"].items():
@@ -507,7 +630,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0}
     max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
-    errors, changed, written = [], set(), set()
+    errors, changed, written = list(took_down["errors"]), set(took_down["changed"]), set()
+    counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
     # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
     refused_hosts, unreachable_hosts = set(), set()
     saved_at, unsaved, downloads = clock(), 0, 0
@@ -547,6 +671,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         doc = manifests.get(held["meeting"]["date"][:4], {}).get("documents", {}).get(held["key"])
         if not doc or doc.get("sha256") != held["doc"]["sha256"] or "text_from" not in doc:
             return False
+        if doc["sha256"] in withheld:
+            return bool(doc.get("withheld"))
+        if doc.get("withheld") or doc.get("restored"):
+            return False
         record = records(doc["sha256"]) if records else None
         if doc.get("text"):
             # A text layer too short to be the document's (a scan's stamp) gives way to a reading made since.
@@ -582,6 +710,18 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                       "board": meeting.get("body"), "title": meeting.get("title"),
                       "source_url": doc.get("source_url") or meeting.get(f"{held['kind']}_url"), "sha256": sha,
                       "held": f"{held['field']}/{doc['file']}", "archived_at": stamp}
+            if sha in withheld:
+                # Withheld by hand: listed, with no text, and none read.
+                record.update(text=None, text_from=None, withheld=True)
+                manifest["documents"][held["key"]] = record
+                manifest["failed"].pop(held["key"], None)
+                counts["withheld"] += 1
+                changed.add(year)
+                unsaved += 1
+                continue
+            previous = manifest["documents"].get(held["key"]) or {}
+            # A text given again after it was withheld goes under a name of its own (put_text()).
+            version = version_of(stamp) if previous.get("restored") and previous.get("sha256") == sha else None
             summary_record = records(sha) if records else None
             text, how, pages = free_text(sha, summary_record)
             if text is None:
@@ -638,7 +778,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 if text and how in ("layout", "text layer") and letters(text) < MIN_TEXT:
                     record["short_text"] = True
                 try:
-                    record["text"] = archive.put_text(sha, text) if text else None
+                    record["text"] = archive.put_text(sha, text, version) if text else None
                 except FetchError as e:
                     errors.append(str(e))
                     counts["held_waiting"] += len(todo_held) - i
@@ -647,7 +787,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 # The archive's text for the same file is already saved; a record's is saved now.
                 known = text_by_sha.get(sha)
                 try:
-                    record["text"] = known["text"] if known else archive.put_text(sha, text)
+                    record["text"] = known["text"] if known else archive.put_text(sha, text, version)
                 except FetchError as e:
                     errors.append(str(e))
                     counts["held_waiting"] += len(todo_held) - i
@@ -711,11 +851,13 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 record["held"] = held[sha]
                 counts["held"] += 1
             elif sha in by_sha:
-                record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages")
+                # Its withheld flag too, so a listing of a file whose text is given again gets it with the rest.
+                record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages", "withheld")
                                if k in by_sha[sha]})
                 counts["already_archived"] += 1
             else:
-                text, how, pages = text_of(content)
+                # A withheld document's text isn't read.
+                text, how, pages = text_of(content) if sha not in withheld else (None, None, None)
                 try:
                     record["pdf"] = archive.put_pdf(sha, content)
                     record["text"] = archive.put_text(sha, text) if text else None
@@ -729,11 +871,14 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 if pages:
                     record["ocr_pages"] = pages
                 counts["ocr"] += how == "ocr"
-                counts["no_text"] += text is None
+                counts["no_text"] += text is None and sha not in withheld
                 by_sha[sha] = record
                 if record["text"]:
                     text_by_sha[sha] = record
                 counts["archived"] += 1
+            if sha in withheld:
+                record.update(text=None, withheld=True)
+                counts["withheld"] += 1
             manifest["documents"][item["key"]] = record
             manifest["failed"].pop(item["key"], None)
             by_url[item["key"]] = record
@@ -767,6 +912,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "kept": sum(len(m["documents"]) for m in manifests.values()),
             # A run now would have documents to download: what this run's cap, deadline or bucket left.
             "more_now": bool(counts["waiting"] or counts["held_waiting"]),
+            # Withheld sha256s no listing has: a mistyped one, or a document the archive no longer lists.
+            "withheld_unlisted": took_down["unlisted"],
             # Nothing left but links and held files given up.
             "done": not left and not any(counts[k] for k in ("held_waiting", "held_retry_later", "held_failed",
                                                              "held_host_down")),
@@ -779,6 +926,32 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "listed": sum(1 for w in listed if w["key"] not in by_url),
             "listing_complete": (listing or {}).get("complete") if listing else None,
             "errors": errors}
+
+
+def take_down(archive: ArchiveStore, config: dict, withheld: set[str], now: datetime) -> dict:
+    """withhold() on the archive's manifests as they are, saving those it changed, and the search file brought up to
+    date while any text is withheld or one was given again (each night the list isn't empty, so a rebuild that failed
+    is tried again, and fails the job, until it's done); a search file that can't be rebuilt then is an error. A
+    text the rebuild couldn't read, some other document's, is only a warning, as at the end of the run."""
+    manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+    done = withhold(archive, manifests, withheld, now.isoformat(timespec="seconds"))
+    for year in sorted(done["changed"]):
+        archive.write_manifest(year, manifests[year])
+    out = {**{k: done[k] for k in ("withheld", "restored", "unlisted", "errors")}, "manifests": manifests}
+    if withheld or done["restored"]:
+        try:
+            for error in fulltext_index.update(archive, config["slug"], now)["errors"]:
+                print(f"::warning::{config['slug']}: search file: {error}", flush=True)
+        except Exception as e:
+            print(f"::error::{config['slug']}: the search file couldn't be rebuilt after a text was withheld or "
+                  f"given again ({type(e).__name__}: {e}); it still holds the texts it had.", flush=True)
+            out["errors"].append(f"search file: {type(e).__name__}: {e}")
+    for error in out["errors"]:
+        print(f"::warning::{error}", flush=True)
+    for sha in out["unlisted"]:
+        print(f"::warning::{config['slug']}: [{WITHHELD_TABLE}] withheld {sha} names no document the archive lists.",
+              flush=True)
+    return out
 
 
 def held_meetings(data_dir: Path, config: dict) -> tuple[dict, dict, dict]:
@@ -837,6 +1010,14 @@ def main() -> int:
     try:
         skip_vendors = tuple(gate_slug(v) for v in args.skip_vendors.split(",") if v.strip())
         archive = ArchiveStore(storage, config["site"]["user_agent"])
+        try:
+            withheld = withheld_shas(config)
+        except ValueError as e:
+            print(f"::error::{config['slug']}: {e}")
+            return 1
+        # A document's text withheld, or given again, at the start of the night and in the search file at once: not
+        # after the listing pass and the night's downloads.
+        took_down = take_down(archive, config, withheld, now)
         store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
         if archive_listing.due(listing, since, now, config):
@@ -863,7 +1044,9 @@ def main() -> int:
                   f"{e}); its held documents are listed from its records as they are.", flush=True)
             site = site_meetings(store, town_recordings(args.data))
         summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
-                      records=functools.partial(summary_record, args.data), site=site)
+                      records=functools.partial(summary_record, args.data), site=site, withheld=withheld,
+                      taken_down=took_down)
+        summary["taken_down"] = {k: took_down[k] for k in ("withheld", "restored", "unlisted", "errors")}
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
@@ -878,6 +1061,11 @@ def main() -> int:
         print(f"::warning::{error}")
     if dry_run():
         print(f"Dry run: what would be archived is in {args.data / 'meetings' / FOLDER}.")
+    if summary["taken_down"]["errors"]:
+        # A text withheld or given again whose step didn't take: the job fails, so it's seen, as a warning isn't.
+        print(f"::error::{config['slug']}: withholding or giving back a document's text didn't take: "
+              f"{'; '.join(summary['taken_down']['errors'])}")
+        return 1
     return 0
 
 

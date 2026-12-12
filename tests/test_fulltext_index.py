@@ -203,3 +203,16 @@ def test_a_search_file_that_fails_is_a_warning_not_a_failed_run(tmp_path, bucket
     monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
     assert archive.main() == 0
     assert "::warning::The search file could not be built or saved: ZeroDivisionError" in capsys.readouterr().out
+
+
+def test_a_withheld_document_is_left_out_of_the_search_file(tmp_path, bucket):
+    setup(bucket)
+    fi.update(store(tmp_path), "gloucester", NOW)
+    data = json.loads(bucket.objects[f"{PREFIX}/archive/manifests/2026.json"]["body"])
+    data["documents"]["1|minutes|held"].update(text=None, withheld=True)
+    manifest(bucket, "2026", data["documents"])
+    summary = fi.update(store(tmp_path), "gloucester", NOW)
+    assert summary["written"] and summary["documents"] == 2
+    db = opened(bucket)
+    assert db.execute("SELECT count(*) FROM texts WHERE sha256 = ?", (A,)).fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM fulltext WHERE fulltext MATCH 'ordinance'").fetchone() == (1,)
