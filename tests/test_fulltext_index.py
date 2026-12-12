@@ -125,7 +125,10 @@ def test_a_text_that_cant_be_read_is_left_out_and_read_again_next_night(tmp_path
     assert second["written"] and second["texts_read"] == 1 and second["documents"] == 3
 
 
-@pytest.mark.parametrize("body", [b"not gzip", gzip.compress(b"x" * 1000)[:12] + b"\xff" * 40, gzip.compress(b"not sqlite")])
+# Gzipped with no time in their header, and named, so every worker collects the same tests.
+@pytest.mark.parametrize("body", [b"not gzip", gzip.compress(b"x" * 1000, mtime=0)[:12] + b"\xff" * 40,
+                                  gzip.compress(b"not sqlite", mtime=0)],
+                         ids=["not gzip", "damaged", "not sqlite"])
 def test_a_last_file_that_cant_be_read_is_built_again_from_the_texts(tmp_path, bucket, body):
     setup(bucket)
     put(bucket, "archive/search/fulltext.sqlite.gz", body)
