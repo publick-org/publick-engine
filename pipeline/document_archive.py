@@ -227,11 +227,11 @@ class ArchiveStore:
         return found if isinstance(found, dict) and found.get("format") == archive_listing.FORMAT else None
 
     def write_listing(self, listing: dict) -> None:
-        body = json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
-        body = json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(MANIFESTS, f"{year}.json", body, cache_control=MANIFEST_CACHE)
 
     def put_pdf(self, sha: str, content: bytes) -> str:
@@ -242,7 +242,7 @@ class ArchiveStore:
         """Save a document's text, at text/<sha256>.txt, or text/<sha256>.<version>.txt for a text given again
         after it was withheld: a name of its own, since a cache may still hold the first name's empty file."""
         name = f"{sha}.{version}.txt" if version else f"{sha}.txt"
-        self.storage.put(f"{FOLDER}/text", name, text.encode("utf-8"))
+        self.storage.put(f"{FOLDER}/text", name, utf8(text))
         return f"text/{name}"
 
     def text_files(self, sha: str) -> list[str]:
@@ -419,6 +419,12 @@ def withhold(archive: "ArchiveStore", manifests: dict, withheld: set[str], stamp
                 out["changed"].add(year)
     out["unlisted"] = sorted(withheld - listed)
     return out
+
+
+def utf8(text: str) -> bytes:
+    """A text as UTF-8, a character UTF-8 can't hold (a lone surrogate, which a PDF's text or a summary's JSON can
+    carry) as "?", so that one document's text can't stop a town's run."""
+    return text.encode("utf-8", "replace")
 
 
 def is_held_key(key: str) -> bool:
