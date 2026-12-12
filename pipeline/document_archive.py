@@ -30,22 +30,23 @@ A document is archived for a past meeting (from `since` to yesterday, not cancel
 (agenda_url, minutes_url) and holds none of that kind in the town's data, or that the town's listings gave when read
 back to since by the listing pass, run once a town before its first run with that since
 (pipeline/archive_listing.py), and the data doesn't hold or link; a link to a viewer (a Laserfiche portal's
-DocView.aspx) is downloaded from its file's address (FILE_LINKS), unless the town's reader doesn't download from its
-portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never worked around), when
-it's left linked and not asked for ("linked_only"). A file whose sha256 the town's data already holds isn't uploaded
-again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One already in the manifests
-(another meeting's, or a link under a new address) is listed for its meeting and not uploaded again. A town whose
-listings link nothing its data doesn't hold, with no manifest yet, gets an empty one for its newest past meeting's
-year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run; no download
-starts after --hours, and the document being read then takes its download's retries and at most OCR_SECONDS of OCR
-more. What's left is the next run's. The summary's "kept" counts the documents the archive lists in all; "data_from"
-gives the first meeting in the town's data, "listed_from" how far back its listings were read, and "listed" the
-links that gave still wanted; "more_now" says a run now would have more to do; "done" that nothing is left but links
-given up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is tried again on
-a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a browser check, a
-network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that costs no try: such
-a town isn't done until the host lets the reader in. A host that times out or can't be reached costs the link asked
-a try, and isn't asked again in the run.
+DocView.aspx, a Google Drive file's or Doc's) is downloaded from its file's address (FILE_LINKS; Google's page for a
+large file is confirmed once, and its sign-in for a private one is said as such), unless the town's reader doesn't
+download from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never
+worked around), when it's left linked and not asked for ("linked_only"). A file whose sha256 the town's data already
+holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One already in
+the manifests (another meeting's, or a link under a new address) is listed for its meeting and not uploaded again. A
+town whose listings link nothing its data doesn't hold, with no manifest yet, gets an empty one for its newest past
+meeting's year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run; no
+download starts after --hours, and the document being read then takes its download's retries and at most OCR_SECONDS
+of OCR more. What's left is the next run's. The summary's "kept" counts the documents the archive lists in all;
+"data_from" gives the first meeting in the town's data, "listed_from" how far back its listings were read, and
+"listed" the links that gave still wanted; "more_now" says a run now would have more to do; "done" that nothing is
+left but links given up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is
+tried again on a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a
+browser check, a network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that
+costs no try: such a town isn't done until the host lets the reader in. A host that times out or can't be reached
+costs the link asked a try, and isn't asked again in the run.
 
 The documents the town's data holds (each meeting's latest agenda and minutes, from `since` on, upcoming meetings
 included) are listed too, keyed <meeting>|<kind>|held, with the town's own file (held) and their text under
@@ -92,6 +93,7 @@ import functools
 import importlib
 import json
 import os
+import html
 import re
 import shutil
 import subprocess
@@ -100,13 +102,13 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (archive_listing, browser_checks, fulltext_index, laserfiche, listings, meeting_sources, pdftext,
-                      recordings, rhythms, wordfile)
+from pipeline import (archive_listing, browser_checks, finalsite, fulltext_index, laserfiche, listings, meeting_sources,
+                      pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -551,7 +553,71 @@ def retry_due(failed: dict | None, now: datetime) -> bool:
 
 # A meeting's link that opens a viewer rather than the file (a Laserfiche portal's DocView.aspx, as a daily run links
 # it): each gives the file's address for a link of its form, else None. The manifest keeps the meeting's link.
-FILE_LINKS = (laserfiche.file_url_of,)
+def google_file_of(url: str) -> str | None:
+    """A Google Drive file's download, or a Google Doc's PDF export, from the address a meeting links it by (its
+    viewer: drive.google.com/file/d/<id>/view, open?id=<id>, docs.google.com/document/d/<id>/...), as a Finalsite
+    reader downloads them (pipeline/finalsite.py download_url); None for any other address."""
+    found = finalsite.download_url(url)
+    return found if found != url else None
+
+
+FILE_LINKS = (laserfiche.file_url_of, google_file_of)
+# Google's hosts, whose answer for a file can be a page instead: a sign-in (a file that isn't public), or, for a large
+# Drive file, a form asking to confirm its download without a virus scan (fetch_file).
+GOOGLE_HOSTS = ("drive.google.com", "docs.google.com", "drive.usercontent.google.com", "accounts.google.com")
+# The sign-in Google sends a reader to for a file that isn't public.
+GOOGLE_SIGN_IN = "accounts.google.com"
+FORM = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.S | re.I)
+INPUT = re.compile(r"<input\b([^>]*)>", re.I)
+ATTRIBUTE = re.compile(r'([\w-]+)\s*=\s*"([^"]*)"')
+
+
+def attributes(tag: str) -> dict:
+    return {name.lower(): html.unescape(value) for name, value in ATTRIBUTE.findall(tag)}
+
+
+def drive_confirmation(page: str, where: str) -> str | None:
+    """The download a large Drive file's page offers once its virus-scan warning is accepted (the form
+    id="download-form", its hidden inputs as the query), as a reader's browser asks for it; None for a page without
+    that form."""
+    for form in FORM.finditer(page):
+        tag = attributes(form.group(1))
+        if tag.get("id") != "download-form" or not tag.get("action"):
+            continue
+        inputs = [attributes(i) for i in INPUT.findall(form.group(2))]
+        query = urlencode([(i["name"], i.get("value", "")) for i in inputs
+                           if i.get("type", "").lower() == "hidden" and i.get("name")])
+        action = urljoin(where, tag["action"])
+        return f"{action}{'&' if '?' in action else '?'}{query}" if query else action
+    return None
+
+
+def is_page(content: bytes) -> bool:
+    return content[:256].lstrip()[:1] == b"<"
+
+
+def fetch_file(client, url: str) -> bytes:
+    """A file's content from its address. Where Google answers with a page instead of the file: a large Drive file's
+    confirmation form is followed once (the download a reader's browser offers after the same page); a sign-in (where
+    Google sends a reader for a file that isn't public) is a failed try saying so; any other page is a failed try
+    saying it was a page, not "not a PDF"."""
+    response = client.get(url)
+    content = response.content
+    where = getattr(response, "url", None) or url
+    host = urlsplit(where).hostname or ""
+    if host not in GOOGLE_HOSTS or not is_page(content):
+        return content
+    if host == GOOGLE_SIGN_IN:
+        raise FetchError(f"{url}: not public: Google asks to sign in")
+    confirmed = drive_confirmation(content.decode("utf-8", "replace"), where)
+    if confirmed:
+        answer = client.get(confirmed)
+        if urlsplit(getattr(answer, "url", None) or confirmed).hostname == GOOGLE_SIGN_IN:
+            raise FetchError(f"{url}: not public: Google asks to sign in")
+        if not is_page(answer.content):
+            return answer.content
+        raise FetchError(f"{url}: Google's download of a large file, confirmed, still answered with a page")
+    raise FetchError(f"{url}: Google answered with a page, not the file")
 
 
 def linked_only(config: dict, url: str) -> bool:
@@ -835,7 +901,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             downloads += 1
             try:
                 url = file_link(item["url"])
-                content, converted = wordfile.as_pdf(client.get(url).content, url)
+                content, converted = wordfile.as_pdf(fetch_file(client, url), url)
             except FetchError as e:
                 if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) == VENDOR_BUSY_KIND:
                     # The host refused the reader: not asked again this run, and the link isn't charged a try.
