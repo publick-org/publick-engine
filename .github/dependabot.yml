@@ -26,6 +26,11 @@ updates:
         update-types: [minor, patch]
     commit-message:
       prefix: Requirements
+    # A requirements update changes what the towns install, so it's released as a patch (release.yml
+    # releases a pull request without a label as a minor version). A major version's pull request that
+    # needs the engine's code changed too takes the label off. Labels set here replace Dependabot's own,
+    # so its two (dependencies, python) are listed too.
+    labels: [dependencies, python, patch]
   # The edge's build (worker/edge/package.json): the AWS SDK's packages move together, in one pull request.
   - package-ecosystem: npm
     directory: /worker/edge
