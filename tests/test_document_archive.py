@@ -1067,3 +1067,75 @@ def test_only_the_transcripts_the_site_uses_are_listed(tmp_path, bucket):
                                   matched_at="2026-03-12")}
     run_with_recordings(town(), store_of(meeting("9", "2026-03-09")), tmp_path, recordings)
     assert list(bucket.manifest("2026")["documents"]) == ["9|transcript|youtube-abc"]
+
+
+# The held documents are those the site shows: its minutes, and its recordings' meetings.
+
+def test_an_agenda_posted_again_where_the_minutes_go_isnt_held_as_the_minutes():
+    agenda = {"id": "a", "file": "a.pdf", "sha256": "1" * 64}
+    minutes = {"id": "m", "file": "m.pdf", "sha256": "2" * 64, "original_filename": "Minutes March 2 2026.pdf"}
+    # The city posted its agenda again in the minutes' place after the minutes (the site leaves it out).
+    store = store_of(meeting("1", "2026-03-02", agendas=[agenda], minutes=[minutes, {**agenda, "id": "a2"}]))
+    held = archive.held_documents(archive.site_meetings(store), "2026-01-01")
+    assert [(h["kind"], h["doc"]["sha256"]) for h in held] == [("minutes", "2" * 64), ("agenda", "1" * 64)]
+    # Raw, the store's latest minutes would be the agenda.
+    assert [h["doc"]["sha256"] for h in archive.held_documents(store, "2026-01-01")] == ["1" * 64, "1" * 64]
+
+
+def test_a_recording_of_a_record_put_together_with_another_is_held_for_the_site_meeting():
+    store = store_of(meeting("1", "2026-03-09"))
+    recs = recordings_of(meeting_id="1-b", platform="youtube", found_at="2026-03-10")
+    held = archive.held_documents(archive.site_meetings(store, recs, moved={"1-b": "1"}), "2026-01-01")
+    assert [h["key"] for h in held] == ["1|transcript|youtube-abc"] and held[0]["doc"]["sha256"] == TX_SHA
+
+
+def test_a_recording_not_every_part_of_which_is_transcribed_isnt_held_yet():
+    store = store_of(meeting("9", "2026-03-09"))
+    recs = {**recordings_of(rec_id="p1", platform="youtube", part=1, source=0),
+            "p2": {"id": "p2", "meeting": "9", "platform": "youtube", "part": 2, "source": 0,
+                   "url": "https://www.youtube.com/watch?v=p2"}}
+    assert archive.held_documents(archive.site_meetings(store, recs), "2026-01-01") == []
+
+
+def test_held_meetings_reads_the_towns_meetings_as_the_site_does(tmp_path):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store_of(meeting("1", "2026-03-02"))))
+    recs = recordings_of(meeting_id="1", platform="youtube")
+    recs["youtube-abc"]["transcript"].update(bytes=10, transcribed_at="2026-03-03T00:00:00-05:00")
+    (tmp_path / "meetings" / "recordings.json").write_text(json.dumps(recs))
+    meetings, recs, moved = archive.held_meetings(tmp_path, town())
+    assert list(meetings) == ["1"] and list(recs) == ["youtube-abc"] and moved == {}
+
+
+def test_run_lists_the_held_documents_of_the_meetings_it_is_given(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02"), meeting("ac-2", "2026-03-02"))
+    put_held(bucket, "transcripts", "youtube-abc.txt", TRANSCRIPT)
+    # The site's meeting 1, put together from records 1 and ac-2, whose recording was found for ac-2.
+    site = archive.site_meetings(store_of(meeting("1", "2026-03-02")),
+                                 recordings_of(meeting_id="ac-2", platform="youtube"), moved={"ac-2": "1"})
+    run_with_recordings(town(), store, tmp_path, None, site=site)
+    assert list(bucket.manifest("2026")["documents"]) == ["1|transcript|youtube-abc"]
+
+
+def test_a_town_whose_meetings_cant_be_read_as_the_site_reads_them_is_archived_from_its_records(
+        tmp_path, bucket, monkeypatch, capsys):
+    config = town()
+    monkeypatch.setattr(archive, "load_config", lambda name: config)
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store_of(held_meeting())))
+    (tmp_path / "meetings" / "recordings.json").write_text(json.dumps({"x": None}))
+    (tmp_path / "summaries").mkdir()
+    (tmp_path / "summaries" / f"{HELD_SHA}.json").write_text(json.dumps({"transcript": "Agenda.",
+                                                                        "transcript_source": "pdf"}))
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    assert archive.main() == 0
+    assert "couldn't be read as the site reads them" in capsys.readouterr().out
+    assert "9|agenda|held" in bucket.manifest("2026")["documents"]
+
+
+def test_a_meeting_whose_date_cant_be_read_keeps_its_minutes_as_they_are():
+    m = meeting("1", "not a date", minutes=[{"id": "m", "file": "m.pdf", "sha256": "2" * 64}],
+                agendas=[{"id": "a", "file": "a.pdf", "sha256": "1" * 64}])
+    assert archive.site_meetings(store_of(m))["1"]["minutes"] == m["minutes"]

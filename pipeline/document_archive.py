@@ -104,8 +104,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (archive_listing, browser_checks, fulltext_index, laserfiche, meeting_sources, pdftext, recordings,
-                      rhythms, wordfile)
+from pipeline import (archive_listing, browser_checks, fulltext_index, laserfiche, listings, meeting_sources, pdftext,
+                      recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -260,29 +260,37 @@ def held_files(store: dict) -> dict[str, str]:
 TRANSCRIPTS = "transcripts"
 
 
-def held_documents(store: dict, since: str, town_recordings: dict | None = None) -> list[dict]:
-    """Each meeting's latest agenda and minutes the town's data holds, from since on (upcoming meetings too), and
-    the machine transcripts of its recordings that the site uses (pipeline/recordings.py chosen(), from
-    data/meetings/recordings.json), newest meeting first:
+def site_meetings(meetings: dict, town_recordings: dict | None = None, moved: dict | None = None) -> dict:
+    """The meetings as the site shows them, for the documents it holds: each one's minutes less any that aren't its
+    own (listings.its_minutes(): an agenda posted again where the minutes go, or another meeting's), and the
+    recordings its transcript is made from ("held_transcripts": pipeline/recordings.py chosen(), once every part is
+    transcribed, as recordings.attach() gives the site its transcript). meetings: listings.read()'s, put together
+    as the site's are (moved, its records' ids to theirs), or the store's records as they are."""
+    out = {}
+    for key, meeting in meetings.items():
+        meeting = dict(meeting)
+        if meeting.get("minutes"):
+            try:
+                meeting["minutes"] = listings.its_minutes(meeting)
+            except (KeyError, TypeError, ValueError):  # a meeting whose date can't be read: its minutes as they are
+                pass
+        out[key] = meeting
+    store = {rid: {"id": rid, "platform": "", **r} for rid, r in (town_recordings or {}).items() if isinstance(r, dict)}
+    for meeting_id, group in recordings.by_meeting(store, out, moved).items():
+        parts = recordings.chosen(group)
+        if parts and all((r.get("transcript") or {}).get("file") and r["transcript"].get("sha256") for r in parts):
+            out[meeting_id]["held_transcripts"] = parts
+    return out
+
+
+def held_documents(meetings: dict, since: str) -> list[dict]:
+    """Each meeting's latest agenda and minutes, as the site shows them (site_meetings()), from since on (upcoming
+    meetings too), and the machine transcript of each recording its transcript is made from, newest meeting first:
     {"key", "kind", "field", "doc", "meeting"}, keyed <meeting>|<kind>|held, or <meeting>|transcript|<recording> for
-    a transcript (a meeting's recording can come in parts). Only the latest agenda and minutes, as the site and its
-    export give them."""
+    a transcript (a meeting's recording can come in parts). So each document a meeting's page, the open data export
+    and decisions.csv name is the one listed."""
     found = []
-    groups: dict[str, list[dict]] = {}
-    for rec_id, recording in (town_recordings or {}).items():
-        if isinstance(recording, dict) and recording.get("meeting") in store:
-            groups.setdefault(recording["meeting"], []).append({"id": rec_id, "platform": "", **recording})
-    for meeting_id, group in groups.items():
-        meeting = store[meeting_id]
-        if (meeting.get("date") or "") < since:
-            continue
-        for recording in recordings.chosen(group):
-            transcript = recording.get("transcript") or {}
-            if transcript.get("file") and transcript.get("sha256"):
-                found.append({"key": f"{meeting['id']}|transcript|{recording['id']}", "kind": "transcript",
-                              "field": TRANSCRIPTS, "doc": {**transcript, "source_url": recording.get("url")},
-                              "meeting": meeting})
-    for meeting in store.values():
+    for meeting in meetings.values():
         if (meeting.get("date") or "") < since:
             continue
         for kind, field, _ in KINDS:
@@ -291,6 +299,10 @@ def held_documents(store: dict, since: str, town_recordings: dict | None = None)
             if docs and docs[-1].get("sha256") and docs[-1].get("file"):
                 found.append({"key": f"{meeting['id']}|{kind}|held", "kind": kind, "field": field, "doc": docs[-1],
                               "meeting": meeting})
+        for recording in meeting.get("held_transcripts") or []:
+            found.append({"key": f"{meeting['id']}|transcript|{recording['id']}", "kind": "transcript",
+                          "field": TRANSCRIPTS, "doc": {**recording["transcript"], "source_url": recording.get("url")},
+                          "meeting": meeting})
     found.sort(key=lambda h: (h["meeting"]["date"], h["meeting"]["id"], h["kind"]), reverse=True)
     return found
 
@@ -454,11 +466,12 @@ def vendor_of(meeting: dict, url: str) -> str:
 
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
-        records=None, max_texts: int | None = None, recordings: dict | None = None) -> dict:
+        records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
     from since on beyond that, newest first, within the run's limits; then list the held documents with their text
     (records: a held document's summary record by sha256, or None; max_texts: held documents read from their files;
-    recordings: the town's recordings, whose transcripts are listed too);
+    recordings: the town's recordings, whose transcripts are listed too; site: the held documents' meetings as the
+    site shows them, site_meetings(); without it, the store's records as they are);
     give the run's summary."""
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
@@ -549,7 +562,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         """List each held document with its text: the archive's for the same file, its record's, or read now. A
         text that costs no read is listed whatever the cap or the deadline; a read waits for them."""
         nonlocal unsaved
-        current = held_documents(store, since, recordings)
+        current = held_documents(site if site is not None else site_meetings(store, recordings), since)
         # An entry for a meeting no longer held, or whose date moved to another year, is let go.
         keep = {(h["meeting"]["date"][:4], h["key"]) for h in current}
         for year, manifest in manifests.items():
@@ -768,6 +781,13 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "errors": errors}
 
 
+def held_meetings(data_dir: Path, config: dict) -> tuple[dict, dict, dict]:
+    """The town's meetings put together as the site's are (listings.read()), its recordings, and the records' ids
+    to their meetings', for site_meetings()."""
+    meetings, moved = listings.read(data_dir, town=(config.get("town") or {}).get("name", ""))
+    return meetings, town_recordings(data_dir), moved
+
+
 def town_recordings(data_dir: Path) -> dict:
     """The town's recordings (data/meetings/recordings.json, pipeline/recordings.py), or none."""
     path = meetings_dir(data_dir) / "recordings.json"
@@ -836,8 +856,14 @@ def main() -> int:
                 if not step["ok"]:
                     print(f"::warning::Listing {config['slug']}: {name}: {step.get('error')}", flush=True)
             archive.write_listing(listing)
+        try:
+            site = site_meetings(*held_meetings(args.data, config))
+        except Exception as e:  # the town's data as the site reads it couldn't be: its records as they are
+            print(f"::warning::{config['slug']}'s meetings couldn't be read as the site reads them ({type(e).__name__}: "
+                  f"{e}); its held documents are listed from its records as they are.", flush=True)
+            site = site_meetings(store, town_recordings(args.data))
         summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
-                      records=functools.partial(summary_record, args.data), recordings=town_recordings(args.data))
+                      records=functools.partial(summary_record, args.data), site=site)
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
