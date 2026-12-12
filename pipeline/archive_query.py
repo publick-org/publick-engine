@@ -54,6 +54,8 @@ TRANSCRIPT_NOTE = ("A machine transcript of the meeting's recording (speech to t
 HELD_NOTE = ("The town's site already holds this file, for the meeting named in same_as: get_meeting gives it "
              "with its summary. The archive has no text for it yet.")
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
+WITHHELD_NOTE = ("Publick doesn't give this document's text here. The town's own document (record) is the record; "
+                 "read it there.")
 
 
 def read_by(entry: dict) -> str | None:
@@ -150,6 +152,9 @@ class Archive:
             copy_url = saved.get(entry["sha256"]) or base.removesuffix("archive/") + held
         else:
             copy_url = base + copy if copy else None
+        if entry.get("withheld") and entry.get("kind") == "transcript":
+            # A transcript's copy is its text.
+            copy_url = None
         return {
             "document": entry["sha256"], "date": entry.get("date"), "board": entry.get("board"),
             "title": entry.get("title"), "kind": entry.get("kind"), "meeting": entry.get("meeting"),
@@ -160,6 +165,7 @@ class Archive:
             **({"ocr_pages": {"read": entry["ocr_pages"][0], "of": entry["ocr_pages"][1]}}
                if entry.get("ocr_pages") else {}),
             **({"held_by_site": True} if held else {}),
+            **({"text_withheld": True} if entry.get("withheld") else {}),
             # A Word file is kept as a PDF Publick made of its text: the town's own file is the record.
             **({"converted_from": entry["converted_from"]} if entry.get("converted_from") else {}),
         }
@@ -314,7 +320,8 @@ class Archive:
                 out["without_archive_text"] = {
                     "documents": without,
                     "why": "files the site holds with no text in the archive (not read yet, or an earlier "
-                           "version; search_meetings searches their summaries) or scans whose text couldn't be read"}
+                           "version; search_meetings searches their summaries), scans whose text couldn't be read, or "
+                           "texts withheld by hand"}
         results = []
         for e in found[:limit]:
             d = self.describe(e, base, pages, saved)
@@ -354,6 +361,9 @@ class Archive:
                                                                                    "meeting_page", "record")}
                                    for d in reversed([self.describe(e, base, pages, saved) for e in listed])}.values())[::-1]}
         entry = listed[0]
+        if entry.get("withheld"):
+            out.update(text=None, note=WITHHELD_NOTE)
+            return out
         if entry.get("kind") == "transcript" and not entry.get("text"):
             out.update(text=None, note="The recording's machine transcript is empty: the recording (record) has it all.")
             return out
