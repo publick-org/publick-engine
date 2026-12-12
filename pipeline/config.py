@@ -382,6 +382,12 @@ def load_config(town: str) -> dict:
     recordings.check(config)
     # And a 311 source's.
     socrata.check(config)
+    from pipeline.http import LISTING_ENV
+    if os.environ.get(LISTING_ENV):
+        # A step of the document archive's listing pass: the readers' windows opened back to the archive's since
+        # (pipeline/archive_listing.py).
+        from pipeline import archive_listing
+        config = archive_listing.open_window(config, os.environ[LISTING_ENV])
     return config
 
 

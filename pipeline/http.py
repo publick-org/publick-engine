@@ -95,6 +95,68 @@ def dry_run() -> bool:
     return bool(os.environ.get(DRY_RUN_ENV))
 
 
+# Set by the document archive's listing pass (pipeline/archive_listing.py) for the readers it runs, to the date
+# their windows open back to: a document a reader asks for is answered with a stub (Session.send), never
+# downloaded, so the pass learns each document's address and nothing more. Unset everywhere else.
+LISTING_ENV = "PUBLICK_LISTING_SINCE"
+# What a document's answer is: a file of one of these types, or one of a type for any file (GENERIC_TYPES) named as a
+# PDF or Word file, by its answer or its address (a feed or a listing served as a plain file is read as usual).
+DOCUMENT_TYPES = ("application/pdf", "application/x-pdf", "application/msword", "application/vnd.openxmlformats",
+                  "application/vnd.ms-word", "application/rtf")
+GENERIC_TYPES = ("application/octet-stream", "binary/octet-stream", "application/download",
+                 "application/force-download")
+DOCUMENT_NAME = re.compile(r"\.(pdf|docx?)\b", re.I)
+
+
+# The addresses of a document on the platforms the readers read (CivicPlus's Agenda Center, Archive Center and
+# Document Center, CivicClerk's file stream, a file named .pdf or .doc): a listing pass answers these with a stub
+# before asking, and before waiting the host's turn (PoliteClient._send). Any other document is stubbed once its
+# answer's headers show it is one (Session.send).
+DOCUMENT_ADDRESS = re.compile(r"GetMeetingFileStream|/AgendaCenter/ViewFile/|/ArchiveCenter/ViewFile/|"
+                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|"
+                              r"\.pdf($|\?)|\.docx?($|\?)", re.I)
+
+
+def listing() -> bool:
+    return bool(os.environ.get(LISTING_ENV))
+
+
+def stub_response(url: str) -> requests.Response:
+    """A listing pass's answer for a document it doesn't download: a stub PDF (stub_pdf)."""
+    response = requests.Response()
+    response.status_code, response.url, response.encoding = 200, url, None
+    response._content, response._content_consumed = stub_pdf(url), True
+    response.headers["Content-Type"] = "application/pdf"
+    return response
+
+
+def is_document(response) -> bool:
+    """Whether a response is a document (a PDF or Word file): by its type, or, for a type any file may have, by the
+    name its answer gives it or its address."""
+    kind = (response.headers.get("Content-Type") or "").lower()
+    if kind.startswith(DOCUMENT_TYPES):
+        return True
+    named = response.headers.get("Content-Disposition") or ""
+    where = urlsplit(getattr(response, "url", "") or "").path
+    return (not kind or kind.startswith(GENERIC_TYPES)) and bool(DOCUMENT_NAME.search(named) or
+                                                              DOCUMENT_NAME.search(where))
+
+
+def stub_pdf(url: str) -> bytes:
+    """A blank one-page PDF naming the address it stands for, so no two stubs have the same sha256 (a reader
+    takes two files with the same one for the same document)."""
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.add_metadata({"/Subject": url})
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 # Set to "off", a client reads no robots.txt (so waits no Crawl-delay): for tests whose fake server answers a fixed list of
 # requests (tests/conftest.py). Unset everywhere else.
 ROBOTS_ENV = "PUBLICK_ROBOTS"
@@ -528,7 +590,21 @@ class Session(requests.Session):
             self.before_send(request)
         if self.signer:
             request.headers.update(self.signer.headers(request.url))
-        return super().send(request, **kwargs)
+        if not (listing() and request.method == "GET"):
+            return super().send(request, **kwargs)
+        # A listing pass (LISTING_ENV): the answer's headers are read first, and a document's body is never
+        # downloaded. Each hop of a redirect comes through here too, so the last one is stubbed where it's a file.
+        stream = kwargs.get("stream", False)
+        response = super().send(request, **{**kwargs, "stream": True})
+        if response.status_code == 200 and not response._content_consumed and is_document(response):
+            response.close()
+            response._content = stub_pdf(request.url)
+            response._content_consumed = True
+            response.headers["Content-Type"] = "application/pdf"
+            response.headers.pop("Content-Length", None)
+        elif not stream:
+            response.content
+        return response
 
 
 def new_session() -> Session:
@@ -739,6 +815,9 @@ class PoliteClient:
     def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
               headers: dict | None = None, timeout: float | None = None,
               retries: int | None = None, answer_errors: bool = False) -> requests.Response:
+        if listing() and body is None and method == "GET" and follow and DOCUMENT_ADDRESS.search(url):
+            # A listing pass learns a document's address, and asks nothing of its host for it (LISTING_ENV).
+            return stub_response(requests.Request("GET", url, params=params).prepare().url if params else url)
         timeout = self.timeout if timeout is None else timeout
         parts = urlsplit(url)
         host = parts.hostname or ""

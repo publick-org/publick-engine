@@ -591,3 +591,79 @@ def test_a_laserfiche_link_the_towns_reader_doesnt_download_isnt_asked_for(tmp_p
     summary, client = run(config, {"https://city.example/a2": AGENDA}, store, tmp_path)
     assert client.asked == ["https://city.example/a2"]
     assert summary["linked_only"] == 1 and summary["archived"] == 1 and summary["done"]
+
+
+# The listing pass's findings (pipeline/archive_listing.py).
+
+def listed(id, day, url, kind="agenda"):
+    return {"key": f"{id}|{kind}|{url}", "kind": kind, "url": url,
+            "meeting": {"id": id, "date": day, "body": "Planning Board", "title": "Planning Board"}}
+
+
+def test_the_listings_links_are_archived_with_the_datas_newest_first(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    found = {"listed_from": "2025-01-01", "links": [listed("old", "2025-04-07", "https://city.example/old")]}
+    storage = documents.open_documents(town(since="2025-01-01"), tmp_path)
+    minutes = text_pdf("Minutes of the Planning Board. Members present. The board voted to approve the plan.")
+    client = Client({"https://city.example/a1": AGENDA, "https://city.example/old": minutes})
+    summary = archive.run(town(since="2025-01-01"), client, store, archive.ArchiveStore(storage), NOW, 200,
+                          listing=found)
+    assert client.asked == ["https://city.example/a1", "https://city.example/old"]
+    # listed counts what's left of the listing's links: none, once archived.
+    assert summary["archived"] == 2 and summary["listed"] == 0 and summary["listed_from"] == "2025-01-01"
+    assert summary["data_from"] == "2026-03-02" and summary["manifests_written"] == ["2025", "2026"]
+    record = bucket.manifest("2025")["documents"]["old|agenda|https://city.example/old"]
+    assert record["board"] == "Planning Board" and record["date"] == "2025-04-07"
+    # A second run downloads nothing again.
+    summary = archive.run(town(since="2025-01-01"), Client({}), store, archive.ArchiveStore(storage), NOW, 200,
+                          listing=found)
+    assert summary["wanted"] == 0 and summary["listed"] == 0
+
+
+def test_a_listed_link_the_data_has_since_held_isnt_downloaded(tmp_path, bucket):
+    store = store_of(meeting("old", "2025-04-07", agendas=[{"id": "9", "file": "9.pdf", "sha256": "a" * 64}]))
+    found = {"listed_from": "2025-01-01", "links": [listed("old", "2025-04-07", "https://city.example/old")]}
+    storage = documents.open_documents(town(since="2025-01-01"), tmp_path)
+    summary = archive.run(town(since="2025-01-01"), Client({}), store, archive.ArchiveStore(storage), NOW, 200,
+                          listing=found)
+    assert summary["wanted"] == 0 and summary["listed"] == 0
+
+
+def test_listed_links_count_against_the_runs_cap(tmp_path, bucket):
+    found = {"listed_from": "2025-01-01",
+             "links": [listed(str(i), f"2025-0{i}-01", f"https://city.example/{i}") for i in range(1, 6)]}
+    storage = documents.open_documents(town(since="2025-01-01"), tmp_path)
+    client = Client({f"https://city.example/{i}": AGENDA for i in range(1, 6)})
+    summary = archive.run(town(since="2025-01-01"), client, {}, archive.ArchiveStore(storage), NOW, 2,
+                          listing=found)
+    assert client.asked == ["https://city.example/5", "https://city.example/4"] and summary["more_now"]
+
+
+def test_the_listing_is_kept_in_the_archive(tmp_path, bucket):
+    store = archive.ArchiveStore(documents.open_documents(town(), tmp_path))
+    assert store.read_listing() is None
+    found = {"format": "publick-archive-listing", "version": 1, "listed_from": "2025-01-01", "links": []}
+    store.write_listing(found)
+    assert store.read_listing() == found
+    assert bucket.objects[f"{PREFIX}/archive/listing.json"]["cache"] == archive.MANIFEST_CACHE
+    # One that can't be read is read again from the start, never stopping the town.
+    bucket.objects[f"{PREFIX}/archive/listing.json"]["body"] = b"{not json"
+    assert store.read_listing() is None
+
+
+def test_the_backfill_goes_newest_to_oldest_across_nights(tmp_path, bucket):
+    # The town's own links (2026) and the listing pass's (2025), more than one night's cap: each night takes the newest
+    # still missing, so the 2026 backlog is done before any of 2025, and 2025 from December back.
+    store = store_of(*(meeting(f"own{m}", f"2026-0{m}-02", agenda_url=f"https://city.example/own{m}")
+                       for m in (2, 5, 3)))
+    found = {"listed_from": "2025-01-01",
+             "links": [listed(f"old{m}", f"2025-{m:02d}-01", f"https://city.example/old{m}") for m in (3, 11, 7)]}
+    files = {f"https://city.example/{name}": AGENDA for name in ("own2", "own3", "own5", "old3", "old7", "old11")}
+    storage = documents.open_documents(town(since="2025-01-01"), tmp_path)
+    nights = []
+    for night in range(3):
+        client = Client(files)
+        archive.run(town(since="2025-01-01"), client, store, archive.ArchiveStore(storage), NOW + timedelta(days=night),
+                    2, listing=found)
+        nights.append([url.rsplit("/", 1)[-1] for url in client.asked])
+    assert nights == [["own5", "own3"], ["own2", "old11"], ["old7", "old3"]]
