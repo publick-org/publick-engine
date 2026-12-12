@@ -92,6 +92,11 @@ class MeetingSource:
     # grouped across towns by it. None for a reader of any site (a page of links, a calendar feed), whose
     # table can name the site's platform itself (platform = "Finalsite").
     platform: str | None = None
+    # Who runs the platform's service, where that isn't the platform's own name ("Google" for Google Drive), and
+    # whether the platform hosts the sites on it: False for software a town runs on its own server (WordPress,
+    # Laserfiche), whose refusal is the town's own host's. A refusal says who hosts the refused site (operator()).
+    operator: str | None = None
+    hosts_site: bool = True
 
     @property
     def table(self) -> str:
@@ -104,7 +109,7 @@ class MeetingSource:
 
 SOURCES = (
     MeetingSource("drive", N_("school district's Google Drive"), "Fetch School Committee documents",
-                  "pipeline.fetch_drive_meetings", platform="Google Drive",
+                  "pipeline.fetch_drive_meetings", platform="Google Drive", operator="Google",
                   # The board the folders are kept for ("School Committee"), else the district.
                   note=N_('on the <a href="%(url)s">%(name)s website</a>'), note_names=("body", "source_name")),
     MeetingSource("finalsite", N_("school district's website"), "Fetch school board meetings",
@@ -126,10 +131,10 @@ SOURCES = (
                   platform="ProudCity"),
     MeetingSource("wordpress", N_("city's website"), "Fetch the city's WordPress meetings",
                   "pipeline.fetch_wordpress_meetings", "pipeline.tribe", page_key="site_url", school=False,
-                  platform="WordPress"),
+                  platform="WordPress", hosts_site=False),
     MeetingSource("laserfiche", N_("city's records portal"), "Fetch the town's Laserfiche documents",
                   "pipeline.fetch_laserfiche_meetings", "pipeline.laserfiche", school=False,
-                  platform="Laserfiche"),
+                  platform="Laserfiche", hosts_site=False),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
                   "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
                   platform="SharpSchool"),
@@ -160,6 +165,30 @@ READERS = tuple(s for s in SOURCES if s.module)
 CITY_READERS = {"agenda_center": "CivicPlus", "civicplus": "CivicPlus", "calendar_feed": "CivicPlus",
                 "civicclerk": "CivicClerk", "legistar": "Legistar", "primegov": "PrimeGov", "dnn": "DotNetNuke",
                 "file_list": None}
+# Who runs each city reader's platform, as a source's operator and hosts_site say for its own: the operator, where
+# it isn't the platform's name, or None for software a town runs on its own server. A city reader's platform not
+# named here is a hosted service of that name.
+CITY_OPERATORS = {"Legistar": "Granicus", "CivicClerk": "CivicPlus", "DotNetNuke": None}
+# Where each listing the city's readers name (pipeline/fetch_meetings.py Calendar.name) is read from, for a run
+# status from before its refused listings named their table: "city calendar" is read by whichever of these the
+# town's [meetings] has.
+CITY_LISTINGS = {"Agenda Center": ("agenda_center",), "CivicClerk": ("civicclerk",), "Legistar": ("legistar",),
+                 "PrimeGov": ("primegov",), "town website": ("file_list",),
+                 "city calendar": ("civicplus", "dnn", "calendar_feed")}
+
+
+def operator(platform: str | None) -> str | None:
+    """Who hosts a site on this platform, for a refusal's words: the platform's operator, else its own name; None
+    for software a town runs on its own server, or no platform. A platform no reader declares (a table's own
+    platform = "...") is taken as a hosted service of that name."""
+    if not platform:
+        return None
+    for source in SOURCES:
+        if source.platform == platform:
+            return (source.operator or platform) if source.hosts_site else None
+    if platform in CITY_OPERATORS:
+        return CITY_OPERATORS[platform]
+    return platform
 
 
 def check(config: dict) -> None:

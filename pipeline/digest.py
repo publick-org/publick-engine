@@ -28,11 +28,14 @@ the week ahead, and each meeting's and board's page links to it, when the town's
 
     [digest]
     signup = true
-    provider = "Buttondown"                                # who keeps the addresses, named on the form and the About page
+    provider = "Buttondown"                                # who sends the emails (and keeps the addresses), named on the form and the About page
     privacy_url = "https://buttondown.com/legal/privacy"   # their privacy policy, linked from the About page
+    kept_by = "provider"                                   # or "site": the site's own database keeps them (KEPT_BY)
 
-The form posts to the site's own /digest/subscribe, which only the network's Worker answers
-(worker/digest.js), so a town turns it on only where that Worker serves it.
+The form posts to the site's own /digest/subscribe, which only the network answers: its Worker
+(worker/digest.js, passing each signup on to Buttondown) or, behind CloudFront, the forms' Lambda
+(worker/edge/forms.mjs, keeping it in its own tables; kept_by = "site"). So a town turns it on only where
+one of them serves it.
 """
 
 from __future__ import annotations
@@ -71,13 +74,9 @@ PUT_OFF = ("referred", "tabled", "continued")
 FEED_ISSUES = 12
 # Links in the email say where the reader came from, for the page counts (site/static/js/count.js).
 EMAIL_REF = "digest-email"
-# The email's footer, as the law on commercial email asks: a postal address, and a link to unsubscribe.
-# The email goes without Buttondown's template around it (worker/digest.js), so nothing else adds them.
-# The address is Buttondown's, which it offers its newsletters for this, as its
-# privacy policy gives it (https://buttondown.com/legal/privacy, updated 2026-04-01). Left as
-# "[mailing address]", the scheduler refuses to send the email (tests still go).
-MAILING_ADDRESS = "c/o Buttondown, LLC, 406 W Franklin St. #201, Richmond, VA 23221"
-# Buttondown's tag for each reader's own unsubscribe link, filled in as it sends.
+# The email's footer has each reader's own link to unsubscribe, filled in as it's sent: by Buttondown, whose tag this
+# is (worker/digest.js), or by the SES sender (worker/edge/digest-sender.mjs). The email goes without a provider's
+# template around it, so nothing else adds one.
 UNSUBSCRIBE_TAG = "{{ unsubscribe_url }}"
 # The largest an issue's email may be, in bytes of HTML. Gmail cuts an email off at 102 KB and hides the rest, which
 # would hide the footer with the unsubscribe link; this leaves room for what the provider adds as it sends.
@@ -267,6 +266,13 @@ def headline(entry: dict, limit: int = SUBJECT_LENGTH) -> str | None:
     return f"{entry['name']} {first.lower()}{line[len(first):]}"
 
 
+# Who keeps the signup's addresses ([digest] kept_by): "provider", the email service that sends the digest
+# (the network's Worker passes each signup on to Buttondown, worker/digest.js), or "site", the site's own database
+# (the forms' Lambda keeps them in DynamoDB and sends with Amazon SES, worker/edge/forms.mjs and digest-sender.mjs).
+# The form and the About page say which.
+KEPT_BY = ("provider", "site")
+
+
 def signup(config: dict) -> dict | None:
     """The email signup's settings ([digest] in the town's config), or None when it's off."""
     settings = config.get("digest", {})
@@ -275,8 +281,12 @@ def signup(config: dict) -> dict | None:
     missing = [key for key in ("provider", "privacy_url") if not settings.get(key)]
     if missing:
         raise SystemExit(f"[digest] signup in config/{config.get('slug', 'the town')}.toml needs {' and '.join(missing)}: "
-                         "who keeps the addresses, and their privacy policy, for the form and the About page.")
-    return {"provider": settings["provider"], "privacy_url": settings["privacy_url"]}
+                         "the email service, and its privacy policy, for the form and the About page.")
+    kept_by = settings.get("kept_by", "provider")
+    if kept_by not in KEPT_BY:
+        raise SystemExit(f"[digest] kept_by in config/{config.get('slug', 'the town')}.toml is {kept_by!r}: "
+                         f"it's one of {', '.join(repr(k) for k in KEPT_BY)}.")
+    return {"provider": settings["provider"], "privacy_url": settings["privacy_url"], "kept_by": kept_by}
 
 
 def first_collected(docs: list[dict], tz: ZoneInfo) -> date | None:
@@ -367,7 +377,7 @@ def issues(meetings: list[dict], tracking_since: str | None, today: date, tz: Zo
 def email_problems(body: str, base_url: str, site_dir: Path) -> list[str]:
     """What would keep an issue's email (its feed item's HTML) from being sent as it should, checked in each town's
     build before it's published (site_checks/test_town_site.py), so a town whose email fails is held back: past
-    EMAIL_MAX_BYTES; without its unsubscribe link or postal address, which the law on commercial email asks for; a
+    EMAIL_MAX_BYTES; without its unsubscribe link, which the law on commercial email asks for; a
     section (an <h2>) that links no meeting; a link to the site whose page, or its anchor, isn't in the build
     (site_dir); a link or image that isn't in full, which an email app can't follow. An empty list when it's fine."""
     problems = []
@@ -376,8 +386,6 @@ def email_problems(body: str, base_url: str, site_dir: Path) -> list[str]:
         problems.append(f"it's {size:,} bytes, past {EMAIL_MAX_BYTES:,}: Gmail would cut it off before its unsubscribe link")
     if UNSUBSCRIBE_TAG not in body:
         problems.append(f"it has no unsubscribe link ({UNSUBSCRIBE_TAG})")
-    if MAILING_ADDRESS not in body:
-        problems.append("it has no postal address (MAILING_ADDRESS)")
     sections = re.split(r"<h2\b", body)[1:]
     for section in sections:
         heading = re.sub(r"<[^>]+>", "", section.split("</h2>", 1)[0].split(">", 1)[-1]).strip()

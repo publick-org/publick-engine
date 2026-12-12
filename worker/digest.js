@@ -73,12 +73,10 @@ export const TEST_PREFIX = "[Test] ";
 // Buttondown's email template: "naked", none at all. Its others end each email with the issue's
 // number, counted across every town, and a link to subscribe on Buttondown's own page, where a
 // signup gets no town's tag and so is never sent an issue. The issue's own footer (the engine's
-// digest_email.html) has the unsubscribe link and postal address in their place.
+// digest_email.html) has the unsubscribe link in their place.
 export const TEMPLATE = "naked";
 // Buttondown's tag for each reader's own unsubscribe link: without it an email has none.
 export const UNSUBSCRIBE_TAG = "{{ unsubscribe_url }}";
-// The footer's postal address until it's filled in (MAILING_ADDRESS, the engine's pipeline/digest.py).
-export const ADDRESS_PLACEHOLDER = "[mailing address]";
 // A test's draft is deleted by the next test made this long after it, by when it's sent.
 const TEST_KEEP_MINUTES = 10;
 // Subscribers Buttondown won't send to, or who asked not to be added again: left as they are.
@@ -324,6 +322,7 @@ export function newestIssue(feed) {
   // The channel is "<site name>: <the feed's name>".
   const site = unescapeXml(channel[1]).replace(/: [^:]*$/, "");
   return {
+    site,
     subject: `${site}: ${unescapeXml(item[1])}`,
     link: unescapeXml(item[2]),
     due: new Date(item[3]),
@@ -344,11 +343,15 @@ async function listAll(key, path, what, maxPages = 20) {
   return results;
 }
 
-// Where an issue's sending is recorded in DIGEST_STORE: its town and its week (its Monday, from its link),
-// or its due date for a link without one.
-export function sentKey(host, issue) {
+// An issue's week: its Monday, from its link, or its due date for a link without one.
+export function issueWeek(issue) {
   const monday = issue.link.match(/\/digest\/(\d{4}-\d{2}-\d{2})\/?$/);
-  return `sent/${host}/${monday ? monday[1] : issue.due.toISOString().slice(0, 10)}`;
+  return monday ? monday[1] : issue.due.toISOString().slice(0, 10);
+}
+
+// Where an issue's sending is recorded in DIGEST_STORE: its town and its week.
+export function sentKey(host, issue) {
+  return `sent/${host}/${issueWeek(issue)}`;
 }
 
 // A tag's ID in Buttondown, from DIGEST_STORE, or else from Buttondown's tags, listed once a run and stored;
@@ -401,9 +404,6 @@ export async function sendTown(env, host, now, cache) {
   if (late > window) {
     throw new Error(`this week's issue ("${issue.subject}") wasn't sent within ${SEND_WINDOW_HOURS} hours of its time, ` +
       "so it isn't sent: it came late (the town's Saturday and Sunday builds were late or failed), or each try failed");
-  }
-  if (issue.body.includes(ADDRESS_PLACEHOLDER)) {
-    throw new Error("the issue's footer has no mailing address yet (MAILING_ADDRESS in the engine's pipeline/digest.py)");
   }
   const monday = issue.link.match(/\/digest\/(\d{4}-\d{2}-\d{2})\/?$/);
   const email = {

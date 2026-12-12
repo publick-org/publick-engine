@@ -64,6 +64,13 @@ msgstr "%(board)s: reuniones"
 msgid "%(board)s meetings: moved"
 msgstr "%(board)s: reuniones (página trasladada)"
 
+#. the title of a board's page that has moved; %(board)s is a board's name, such as "City Council", and
+#. %(part)s which of the board's other addresses it was, such as "2".
+#: site/templates/moved.html
+#, python-format
+msgid "%(board)s meetings: moved (address %(part)s)"
+msgstr "%(board)s: reuniones (página trasladada, dirección %(part)s)"
+
 #. %(board)s is a board's name, such as "Planning Board", in the page title of a meeting whose minutes
 #. are posted.
 #: site/templates/meeting.html
@@ -1320,6 +1327,16 @@ msgid ""
 msgstr ""
 "<strong>Reuniones y agendas (%(board)s):</strong> %(source)s, de su <a href=\"%(url)s\">página de"
 " BoardBook</a>, desde %(since)s."
+
+#. %(board)s is a board's name, such as "City Council". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(board)s meetings, agendas, and minutes the city's other listings don't have:</strong> "
+"the city's <a href=\"%(url)s\">events calendar</a>, from %(since)s on."
+msgstr ""
+"<strong>Reuniones, agendas y actas (%(board)s) que no están en los otros listados de la "
+"ciudad:</strong> el <a href=\"%(url)s\">calendario de eventos</a> de la ciudad, desde %(since)s."
 
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
@@ -3185,7 +3202,7 @@ msgstr "No se incluyen los eventos comunitarios."
 msgid "Condominiums"
 msgstr "Condominios"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "Confirm"
 msgstr ""
 
@@ -3195,8 +3212,16 @@ msgid ""
 "and only when it comes up."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Confirm to get the weekly digest: one email each Sunday morning with the week's meetings."
+msgstr ""
+
 #: site/templates/alerts.html
 msgid "Confirm your alert"
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Confirm your weekly digest"
 msgstr ""
 
 #: site/states/ct/budget.html
@@ -3497,9 +3522,17 @@ msgstr ""
 msgid "Done. You won't get any more alerts, and nothing about you is kept."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Done. You won't get this town's digest any more."
+msgstr ""
+
 #: site/templates/alerts.html
 #, python-brace-format
 msgid "Done. You'll get an email when {address} comes up."
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Done. Your first digest comes on the next Sunday."
 msgstr ""
 
 #: site/templates/charts.html
@@ -3975,6 +4008,16 @@ msgid "Every public request since %(since)s, plus older ones still open, checked
 msgstr ""
 "Todas las solicitudes públicas desde %(since)s, más las más antiguas que siguen abiertas, "
 "revisadas a diario."
+
+#: site/pages/data/index.html
+msgid ""
+"Every recording of the meeting, as its page lists them, or none for a cancelled meeting: each "
+"with its address (url), platform, title, length in seconds (seconds) and, for a meeting recorded "
+"in parts, its part, the last three null where not known."
+msgstr ""
+"Cada grabación de la reunión, como las lista su página, o ninguna para una reunión cancelada: "
+"cada una con su dirección (url), plataforma, título, duración en segundos (seconds) y, para una "
+"reunión grabada en partes, su parte; estos tres últimos son null donde no se conocen."
 
 #: site/pages/311/methodology/index.html
 #, python-format
@@ -5033,6 +5076,21 @@ msgstr "Sus otras tasas, lo que recauda el impuesto a la propiedad y el valor de
 #: site/pages/data/index.html
 msgid "Its recording, and where the city lists it."
 msgstr "Su grabación, y dónde la publica la ciudad."
+
+#: site/pages/data/index.html
+msgid ""
+"Its recording, once it's transcribed, or null: the recording (url), its length in seconds, all "
+"its parts together (seconds, null where a part's length isn't known), the machine transcript "
+"saved here (transcript_url, and for a meeting recorded in parts, each part's in parts), when it "
+"was transcribed (saved_at), and the AI summary of the transcript, as described below, with the "
+"decisions heard in it. Until the minutes are summarized, those are the meeting's decisions."
+msgstr ""
+"Su grabación, una vez transcrita, o null: la grabación (url), su duración en segundos, con todas "
+"sus partes (seconds, null donde no se conoce la de una parte), la transcripción automática "
+"guardada aquí (transcript_url y, para una reunión grabada en partes, la de cada parte en parts), "
+"cuándo se transcribió (saved_at) y el resumen con IA de la transcripción, como se describe abajo,"
+" con las decisiones que se oyen en ella. Hasta que se resumen las actas, esas son las decisiones "
+"de la reunión."
 
 #: pipeline/i18n.py
 msgctxt "month, short"
@@ -6951,6 +7009,11 @@ msgstr "Seguridad pública"
 msgid "Public works"
 msgstr "Obras públicas"
 
+#. added to why a source is behind, once Publick has asked the site for access.
+#: pipeline/browser_checks.py
+msgid "Publick has asked for access"
+msgstr "Publick ha pedido acceso"
+
 #: site/templates/macros.html
 msgid "Put off or sent to committee"
 msgstr "Pospuesto o enviado a un comité"
@@ -8384,6 +8447,18 @@ msgstr ""
 msgid "Stop every alert"
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "Stop getting this town's weekly digest by email."
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Stop the digest"
+msgstr ""
+
+#: site/templates/digest_answer.html
+msgid "Stop the weekly digest"
+msgstr ""
+
 #: site/pages/search/index.html
 msgctxt "search answer"
 msgid "Street"
@@ -8645,7 +8720,7 @@ msgstr ""
 msgid "That didn't go through"
 msgstr "No se pudo completar"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "That didn't go through. Please try again later."
 msgstr ""
 
@@ -9062,6 +9137,16 @@ msgstr ""
 "Los datos de la ciudad no tienen dirección, ubicación en el mapa ni la hora en que se confirmó "
 "una solicitud, así que este sitio no tiene mapas, lugares repetidos ni tiempo de confirmación."
 
+#: site/pages/data/index.html
+msgid ""
+"The city's links to its agenda and minutes, or null where it has none. They're here even where no"
+" copy is saved, such as minutes on a records portal that doesn't let this site download one, and "
+"agenda and minutes are then null."
+msgstr ""
+"Los enlaces de la ciudad a su agenda y sus actas, o null si no tiene. Están aquí aunque no se "
+"guarde una copia, como las actas de un portal de documentos que no deja que este sitio las "
+"descargue, y entonces agenda y minutes son null."
+
 #: site/templates/meeting.html
 #, python-format
 msgid ""
@@ -9476,6 +9561,27 @@ msgid ""
 "isn't kept."
 msgstr ""
 
+#. %(provider)s is the email service that sends the digest, such as "Amazon SES".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"The one exception is the weekly digest by email, if you sign up: your email address and the town "
+"and language you chose are kept in this site's own database until you unsubscribe, which every "
+"email links, with a record of each issue sent to it for %(kept)s days. A signup you don't confirm"
+" is deleted after %(unconfirmed)s days, and an address that bounces or is marked as spam is kept "
+"only so it isn't emailed again. The emails are sent by %(provider)s (<a href=\"%(url)s\">its "
+"privacy policy</a>), and don't record whether you open them or which links you click. Your IP "
+"address isn't kept."
+msgstr ""
+"La única excepción es el resumen semanal por correo electrónico, si se suscribe: su dirección de "
+"correo y la ciudad y el idioma que eligió se guardan en la base de datos de este sitio hasta que "
+"cancele la suscripción, con el enlace que trae cada correo, junto con un registro de cada número "
+"enviado durante %(kept)s días. Una suscripción que no confirme se borra después de "
+"%(unconfirmed)s días, y una dirección que rebota, o cuyo dueño marca un correo como spam, se "
+"guarda solo para no volver a escribirle. Los correos los envía %(provider)s (<a "
+"href=\"%(url)s\">su política de privacidad</a>) y no registran si usted los abre ni en qué "
+"enlaces hace clic. Su dirección IP no se guarda."
+
 #. %(provider)s is the email service that sends the digest, such as "Buttondown".
 #: site/pages/about/index.html
 #, python-format
@@ -9635,6 +9741,10 @@ msgstr "La página de esta junta cambió de lugar"
 msgid "This link has expired or was already used. Follow the address again from the street lookup."
 msgstr ""
 
+#: site/templates/digest_answer.html
+msgid "This link has expired or was already used. Sign up again from the weekly digest's page."
+msgstr ""
+
 #: site/pages/311/repeat-locations/index.html
 msgid "This list will appear after the next data update."
 msgstr "Esta lista aparecerá después de la próxima actualización de datos."
@@ -9744,7 +9854,7 @@ msgstr "Esta página no existe. Puede que se haya movido o que el enlace tenga u
 msgid "This page has moved"
 msgstr "Esta página cambió de lugar"
 
-#: site/templates/alerts.html
+#: site/templates/alerts.html site/templates/digest_answer.html
 msgid "This page needs JavaScript."
 msgstr ""
 
@@ -9798,6 +9908,13 @@ msgid ""
 msgstr ""
 "Este sitio todavía no ha podido revisar las listas de reuniones de la ciudad, así que puede que "
 "falten reuniones aquí."
+
+#: site/templates/digest_form.html
+#, python-format
+msgid "This site keeps your address until you unsubscribe. <a href=\"%(url)s\">What's kept</a>."
+msgstr ""
+"Este sitio guarda su dirección hasta que cancele la suscripción. <a href=\"%(url)s\">Qué se "
+"guarda</a>."
 
 #: site/templates/macros.html
 msgid "This summary hasn't been compared with the city's document."
@@ -10339,6 +10456,18 @@ msgstr ""
 "Lo que la ciudad presupuesta, su tasa del impuesto a la propiedad y adónde va el impuesto, según "
 "la ciudad y el Departamento de Administración de Ingresos de New Hampshire (DRA)."
 
+#: site/pages/data/index.html
+msgid ""
+"What the city has changed in its listing since it was first posted, oldest first: its date, time,"
+" place or status. Each gives when the change was seen (at), what changed (field), and the value "
+"before and after (old, new). A meeting moved to another day keeps its page's address, which has "
+"the day it was first listed for."
+msgstr ""
+"Lo que la ciudad ha cambiado en su anuncio desde que lo publicó, de lo más antiguo a lo más "
+"reciente: su fecha, hora, lugar o estado. Cada cambio da cuándo se vio (at), qué cambió (field) y"
+" el valor antes y después (old, new). Una reunión trasladada a otro día conserva la dirección de "
+"su página, que lleva el día para el que se anunció primero."
+
 #: site/states/ri/schools.html
 msgid ""
 "What the district spends for each student, from local, state, and federal funds together, as RIDE"
@@ -10860,13 +10989,14 @@ msgstr "permisos de construcción"
 msgid ""
 "checked: how the summary was checked, as the line under it on its page says. \"pdf\": against the"
 " city's PDF. \"partial\": against the pages of the PDF that have text. \"ai\": against an AI "
-"transcription of a scanned PDF. \"none\": not checked, or minutes summarized before each decision"
-" was matched to the minutes' own words."
+"transcription of a scanned PDF. \"recording\": against the recording's transcript. \"none\": not "
+"checked, or minutes summarized before each decision was matched to the minutes' own words."
 msgstr ""
 "checked: cómo se verificó el resumen, como dice la línea debajo de él en su página. “pdf”: con el"
 " PDF de la ciudad. “partial”: con las páginas del PDF que tienen texto. “ai”: con una "
-"transcripción hecha con IA de un PDF escaneado. “none”: sin verificar, o actas resumidas antes de"
-" que cada decisión se comparara con las palabras de las actas."
+"transcripción hecha con IA de un PDF escaneado. “recording”: con la transcripción de la "
+"grabación. “none”: sin verificar, o actas resumidas antes de que cada decisión se comparara con "
+"las palabras de las actas."
 
 #: pipeline/build_site.py
 msgid "city calendar"
@@ -10943,11 +11073,16 @@ msgstr "en una agenda, items: los puntos principales de la agenda;"
 
 #: site/pages/data/index.html
 msgid ""
-"for minutes, decisions: each with its kind (\"decided\", \"recommended\", or \"procedural\") and "
-"its text;"
+"for minutes and a recording, decisions: each with its kind (\"decided\", \"recommended\", or "
+"\"procedural\") and its text; for a recording's, each also with its moment, where its time was "
+"kept and its page links it: the time in the recording (at), the part for a meeting recorded in "
+"parts, and the recording's address at that time (url, null on a platform that has none);"
 msgstr ""
-"en las actas, decisions: cada una con su tipo (“decided”, decidida; “recommended”, recomendada; o"
-" “procedural”, de trámite) y su texto;"
+"en las actas y una grabación, decisions: cada una con su tipo (“decided”, decidida; "
+"“recommended”, recomendada; o “procedural”, de trámite) y su texto; las de una grabación, cada "
+"una además con su momento, donde se conservó su minuto y su página lo enlaza: el minuto en la "
+"grabación (at), la parte para una reunión grabada en partes y la dirección de la grabación en ese"
+" minuto (url, null en una plataforma que no la tiene);"
 
 #: site/templates/digest.html site/templates/digest_email.html
 msgid "from its recording"
@@ -11189,71 +11324,16 @@ msgstr "la votación en el minuto %(time)s de la parte %(part)s de la grabación
 msgid "the vote at %(time)s in the recording"
 msgstr "la votación en el minuto %(time)s de la grabación"
 
-#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#. a source named in why it's behind, when it's known only by its address.
 #: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the website ({host}) has not let automated readers in since {date}, so what it posts isn't "
-"updated here"
-msgstr ""
-"el sitio web ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que "
-"publica no se actualiza aquí"
+msgid "the website"
+msgstr "el sitio web"
 
-#. why a source is behind. {host} is a website, such as "www.example.org", and {date} a date.
+#. a school board's source named in why it's behind, such as "the school district's website".
 #: pipeline/browser_checks.py
 #, python-brace-format
-msgid ""
-"the website ({host}) has refused automated readers since {date}, so what it posts isn't updated "
-"here"
-msgstr ""
-"el sitio web ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
-"no se actualiza aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has not let automated readers in since {date}, so new school board "
-"documents aren't shown here"
-msgstr ""
-"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}, así que los "
-"documentos nuevos de la junta escolar no aparecen aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
-#. the documents come from instead, such as "school district's meeting portal".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has not let automated readers in since {date}; school board documents come "
-"from the {listing} instead"
-msgstr ""
-"el {source} ({host}) no deja entrar a lectores automáticos desde el {date}; los documentos de la "
-"junta escolar vienen del {listing}"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has refused automated readers since {date}, so new school board documents "
-"aren't shown here"
-msgstr ""
-"el {source} ({host}) rechaza a los lectores automáticos desde el {date}, así que los documentos "
-"nuevos de la junta escolar no aparecen aquí"
-
-#. why a source is behind. {source} is where the documents were read, such as "school
-#. district's website", {host} a website, such as "www.example.org", {date} a date, and {listing} where
-#. the documents come from instead, such as "school district's meeting portal".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"the {source} ({host}) has refused automated readers since {date}; school board documents come "
-"from the {listing} instead"
-msgstr ""
-"el {source} ({host}) rechaza a los lectores automáticos desde el {date}; los documentos de la "
-"junta escolar vienen del {listing}"
+msgid "the {source}"
+msgstr "el {source}"
 
 #: pipeline/meeting_sources.py
 msgid "video channel"
@@ -11345,6 +11425,12 @@ msgstr "{first} y {last}"
 msgid "{first} or {last}"
 msgstr "{first} o {last}"
 
+#. a website and the company that hosts it, such as "webapi.legistar.com, hosted by Granicus".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid "{host}, hosted by {operator}"
+msgstr "{host}, alojado por {operator}"
+
 #. a recording's length, such as "3 h 19 min".
 #: pipeline/build_site.py
 #, python-brace-format
@@ -11361,50 +11447,6 @@ msgstr "{i} de {n}"
 #, python-brace-format
 msgid "{label} {n}"
 msgstr "{label} {n}"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host}
-#. a website, such as "www.example.org", {date} a date, and {boards} the boards it lists, such as "City
-#. Council and Planning Board".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has not let automated readers in since {date}, so what it posts for the "
-"{boards} isn't updated here"
-msgstr ""
-"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
-"para {boards} no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "city calendar", {host} a
-#. website, such as "www.example.org", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has not let automated readers in since {date}, so what it posts isn't updated "
-"here"
-msgstr ""
-"{listing} ({host}) no deja entrar a lectores automáticos desde el {date}, así que lo que publica "
-"no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host}
-#. a website, such as "webapi.legistar.com", {date} a date, and {boards} the boards it lists, such as
-#. "City Council and Planning Board".
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid ""
-"{listing} ({host}) has refused automated readers since {date}, so what it posts for the {boards} "
-"isn't updated here"
-msgstr ""
-"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica "
-"para {boards} no se actualiza aquí"
-
-#. why a source is behind. {listing} is where meetings are listed, such as "Legistar", {host} a
-#. website, such as "webapi.legistar.com", and {date} a date.
-#: pipeline/browser_checks.py
-#, python-brace-format
-msgid "{listing} ({host}) has refused automated readers since {date}, so what it posts isn't updated here"
-msgstr ""
-"{listing} ({host}) rechaza a los lectores automáticos desde el {date}, así que lo que publica no "
-"se actualiza aquí"
 
 #: pipeline/build_site.py
 #, python-brace-format
@@ -11571,6 +11613,76 @@ msgstr "{weekday}, {day} {month}"
 #, python-brace-format
 msgid "{weekday}, {month} {day}, {year}"
 msgstr "{weekday}, {day} de {month} de {year}"
+
+#. why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
+#. its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
+#. the boards it lists, such as "City Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" for the {boards} may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica para {boards}"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}, so what it posts"
+" may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date},"
+" así que puede faltar aquí lo que publica"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
+#. {listing} where the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, since {date}; school board "
+"documents come from the {listing} instead"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, desde el {date};"
+" los documentos de la junta escolar vienen del {listing}"
+
+#. why a source is behind. {what} is where meetings are listed, such as "Legistar", {where}
+#. its address and host, such as "webapi.legistar.com, hosted by Granicus", {date} a date, and {boards}
+#. the boards it lists, such as "City Council and Planning Board".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted for the {boards} since then may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado para {boards} desde entonces"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", and {date} a date.
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}, "
+"so what it has posted since then may be missing here"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}, así que puede faltar aquí lo que ha publicado desde entonces"
+
+#. why a source is behind. {what} is a website, such as "the school district's website",
+#. {where} its address and host, such as "www.example.org, hosted by Finalsite", {date} a date, and
+#. {listing} where the documents come from instead, such as "school district's meeting portal".
+#: pipeline/browser_checks.py
+#, python-brace-format
+msgid ""
+"{what} ({where}) has blocked automated readers, including Publick, which last read it on {date}; "
+"school board documents come from the {listing} instead"
+msgstr ""
+"{what} ({where}) ha bloqueado a los lectores automatizados, entre ellos Publick, que lo leyó por "
+"última vez el {date}; los documentos de la junta escolar vienen del {listing}"
 
 #: pipeline/states/ct/schools.py pipeline/states/ma/schools.py pipeline/states/ri/schools.py
 #: pipeline/states/vt/schools.py

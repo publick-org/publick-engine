@@ -42,6 +42,7 @@ def config(monkeypatch):
     monkeypatch.delenv("DOCUMENTS_LOCAL", raising=False)
     monkeypatch.delenv("STORAGE_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("STORAGE_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("STORAGE_CREDENTIALS", raising=False)
     return load_config("gloucester")
 
 
@@ -145,3 +146,14 @@ def test_scorecard_never_computed_from_nothing(config, keys, tmp_path, monkeypat
     assert stopped.value.code == 1
     assert "::error::311 scorecard: the town's 114 saved 311 requests are missing" in capsys.readouterr().out
     assert keys.objects[scorecard] == before
+
+
+def test_a_bucket_on_s3_is_read_with_the_jobs_own_credentials(config, tmp_path, monkeypatch):
+    config["storage"] = {"region": "us-east-2", "bucket": "documents", "public_url": "https://files.publick.org"}
+    bucket = FakeBucket()
+    monkeypatch.setattr(bucket_data.documents, "make_client", lambda settings: bucket)
+    monkeypatch.setattr(bucket_data.requests, "get", lambda *a, **k: pytest.fail("read from the public address"))
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "default")
+    bucket.put_object("documents", bucket_data.key(config, "311/requests.json"), b'{"b": 2}', "application/json", "no-store")
+    assert bucket_data.pull(config, tmp_path) == ["311/requests.json"]
+    assert json.loads((tmp_path / "311" / "requests.json").read_text()) == {"b": 2}

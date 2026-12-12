@@ -32,6 +32,24 @@ Recording is the meeting's recording. The board comes from the title, as
 longest found wins), then `body`; a title with none is reported, not guessed at. "CANCELLED"
 in a title cancels the meeting.
 
+The page filters by one department at a time, so a town that reads two departments (the School
+Committee's and the City Council's) gives each its own listing: [meetingdocs_meetings] page_url,
+with its body, bodies, exclude_pattern and fallback, is the first, and each
+[[meetingdocs_meetings.listings]] another, with its own (listings()). source_name, since, days_ahead
+and max_documents_per_run are the table's, for every listing; max_pages and the agenda patterns are
+the table's unless a listing sets its own (LISTING_KEYS). An event two listings both show is kept as
+the first that names it does; one that a listing leaves out or can't name, a later listing may.
+
+A listing with fallback = true posts boards another of the town's sources already lists (a city's
+Legistar): its meetings rank below every other source's, so their links stay the other source's, and
+its agenda or minutes are the meeting's only where posted after every other listing's of the kind
+(pipeline/listings.py combine()). A board known only from such a listing isn't named as a school
+district's source.
+
+With a default `body`, a title `bodies` doesn't name that is named for another body (names_another())
+is reported, not filed under the default: a new committee is added to `bodies`, not shown as the
+default board's meeting.
+
 This module has the parts that need no network or storage; the run is
 pipeline/fetch_meetingdocs_meetings.py.
 """
@@ -74,6 +92,23 @@ TYPES = (("Agenda", re.compile(r"\bagendas?\b", re.I)),
 
 def text(fragment: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+# A listing's own keys: never shared with the town's other listings, so one department's boards can't name
+# another's events, and one listing's fallback isn't another's.
+OWN_KEYS = ("page_url", "body", "bodies", "exclude_pattern", "fallback")
+# The keys a [[meetingdocs_meetings.listings]] table may set: its own, and those it may set for itself rather
+# than take from the table. Every other key (source_name, since, days_ahead, max_documents_per_run) is the table's.
+LISTING_KEYS = (*OWN_KEYS, "max_pages", "agenda_pattern", "not_agenda_pattern")
+
+
+def listings(settings: dict) -> list[dict]:
+    """The listings a town's [meetingdocs_meetings] reads, each as settings of its own: the table's page_url (with
+    its body, bodies and exclude_pattern) first, if it has one, then each of its listings. The table's other keys
+    are every listing's, unless a listing sets its own (OWN_KEYS never are; check() allows only LISTING_KEYS)."""
+    shared = {k: v for k, v in settings.items() if k not in OWN_KEYS and k != "listings"}
+    first = {**shared, **{k: settings[k] for k in OWN_KEYS if k in settings}}
+    return [first] + [{**shared, **listing} for listing in settings.get("listings") or []]
 
 
 def listing_url(settings: dict, since: str, page: int = 0) -> str:
@@ -240,15 +275,35 @@ def pick_documents(docs: list[dict], settings: dict) -> dict:
     return picked
 
 
+# Words that name a body of its own in a title ("Zoning Board of Appeals", "Council on Aging", "Housing Authority").
+BODY_WORDS = ("subcommittee", "committee", "commission", "board", "council", "authority", "task force", "trustees")
+# Where a title turns to its subject ("Public Hearing on ...", "Hearing Regarding ...", "Public Hearing: ..."): a
+# body named after it is what the meeting is about, not who holds it.
+SUBJECT = re.compile(r"\b(?:on|regarding|about|concerning|re)\b|:", re.I)
+
+
+def names_another(title: str, default: str) -> bool:
+    """Whether a title is named for a body besides the listing's default one ("Committee of the Whole" or "Zoning
+    Board of Appeals" under "City Council"), so it's reported rather than filed under the default: a body word
+    (BODY_WORDS, less the default's own words) before the title turns to its subject (SUBJECT). "City Council hearing
+    on Conservation Commission appointments" is the council's."""
+    own = set(default.lower().split())
+    words = [w for w in BODY_WORDS if not set(w.split()) & own]
+    head = SUBJECT.split(re.sub(re.escape(default), " ", title, flags=re.I), maxsplit=1)[0]
+    return bool(words) and bool(re.search(r"\b(?:" + "|".join(w.replace(" ", r"\s+") for w in words) + r")\b", head, re.I))
+
+
 def to_meetings(events: list[dict], settings: dict) -> tuple[list[dict], list[str]]:
-    """The events as meetings of the town's boards, and the titles with no board."""
+    """The events as meetings of the town's boards, and the titles with no board. A title `bodies` doesn't name
+    is the default `body`'s, unless it names another committee or commission (names_another())."""
     bodies, default = settings.get("bodies", {}), settings.get("body")
     exclude = settings.get("exclude_pattern")
     found, unrecognized = [], []
     for e in events:
         if exclude and re.search(exclude, e["title"], re.I):
             continue
-        body = find_board(e["title"], [], bodies) or default
+        body = find_board(e["title"], [], bodies) or (default if default and not names_another(e["title"], default)
+                                                       else None)
         if not body:
             unrecognized.append(e["title"])
             continue
@@ -259,26 +314,46 @@ def to_meetings(events: list[dict], settings: dict) -> tuple[list[dict], list[st
 
 
 def check(config: dict) -> None:
-    """A town's [meetingdocs_meetings] table, checked when its config is loaded."""
+    """A town's [meetingdocs_meetings] table, checked when its config is loaded: the table itself, then each listing
+    (listings())."""
     settings = config.get("meetingdocs_meetings")
     if settings is None:
         return
     where = f"[meetingdocs_meetings] in config/{config['slug']}.toml"
     missing = [key for key in ("page_url", "source_name", "since") if not settings.get(key)]
+    extra = settings.get("listings")
+    if extra is not None and (not isinstance(extra, list) or not all(isinstance(e, dict) for e in extra)):
+        raise SystemExit(f"{where}: listings must be [[meetingdocs_meetings.listings]] tables, each with its own "
+                         "page_url and body or bodies.")
+    for number, listing in enumerate(extra or [], start=1):
+        stray = sorted(set(listing) - set(LISTING_KEYS))
+        if stray:
+            raise SystemExit(f"{where}, listing {number} of its listings: {', '.join(stray)} can't be set for one "
+                             f"listing (only {', '.join(LISTING_KEYS)}); set it in [meetingdocs_meetings] for all.")
     if missing:
         raise SystemExit(f"{where} needs {', '.join(missing)}: the listing's address (with its department "
                          "filter), who posts it, and the first meeting date to collect.")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
+        raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
+    for number, listing in enumerate(listings(settings)):
+        check_listing(listing, f"{where}, listing {number} of its listings" if number else where)
+
+
+def check_listing(settings: dict, where: str) -> None:
+    """One listing's own keys (listings()): its address, its boards, and its patterns."""
+    if not settings.get("page_url"):
+        raise SystemExit(f"{where} needs page_url: the listing's address, with its department filter.")
     if not re.match(r"https://[\w.-]+/", str(settings["page_url"])):
         raise SystemExit(f'{where}: page_url must be the listing\'s address, like '
                          '"https://www.somervillema.gov/meetingdocs?title_1=School+Committee".')
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
-        raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
     bodies = settings.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
         raise SystemExit(f'{where}: bodies must map meeting titles, or words in them, to board names, like '
                          '"Regular Meeting" = "School Committee".')
     if not bodies and not settings.get("body"):
         raise SystemExit(f"{where} needs bodies, body, or both: the board each meeting is of.")
+    if not isinstance(settings.get("fallback", False), bool):
+        raise SystemExit(f"{where}: fallback must be true or false.")
     for key in ("exclude_pattern", "agenda_pattern", "not_agenda_pattern"):
         if key in settings:
             try:

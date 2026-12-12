@@ -13,7 +13,8 @@ after requests.json is saved here, so it's never ahead of it).
   public address, so a pull request's build or a local one gets the network's
   latest. A file not in the bucket yet (a town whose files are still in git)
   is left as it is.
-- Writing needs the bucket's keys: fetch_311 and compute_311 upload what they
+- Writing needs the bucket's keys (or, on Amazon S3, the job's own credentials:
+  pipeline/documents.py): fetch_311 and compute_311 upload what they
   saved. fetch_311 first replaces any local copy with the bucket's, so a run
   never builds on an older copy. Each of them refuses to start from nothing
   when the town's last status says it had requests (the bucket unreachable,
@@ -56,9 +57,9 @@ def url(config: dict, name: str) -> str:
 
 
 def download(config: dict, name: str) -> bytes | None:
-    """The bucket's copy, or None when it has none. With the keys, from the bucket itself (what a run
-    just wrote); without them, or in a dry run, from its public address."""
-    if os.environ.get("STORAGE_ACCESS_KEY_ID") and os.environ.get("STORAGE_SECRET_ACCESS_KEY") and not dry_run():
+    """The bucket's copy, or None when it has none. With the keys or credentials, from the bucket itself (what
+    a run just wrote); without them, or in a dry run, from its public address."""
+    if documents.credentials(config["storage"]) and not dry_run():
         client = documents.make_client(config["storage"])
         try:
             return client.get_object(Bucket=config["storage"]["bucket"], Key=key(config, name))["Body"].read()

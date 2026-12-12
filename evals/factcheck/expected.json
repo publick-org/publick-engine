@@ -17,29 +17,17 @@
  "bangor-me b3a93e9e3b11": {
   "document": "b3a93e9e3b118265c3d34eab1bdf6acac70e452e8639a40f2bf86bdbbfd5dc6b",
   "hidden": [
-   "headline",
-   "decisions 10",
-   "decisions 11",
-   "decisions 13",
-   "decisions 14"
+   "decisions 10"
   ],
   "kind": "minutes",
   "meeting": "City Council, 2026-09-14",
   "problems": [
-   "decisions 10: number 5,534,795",
-   "decisions 10: number 145,652.50",
-   "decisions 10: number 575,578.50",
-   "decisions 11: number 7,000",
-   "decisions 13: number 1,400,000",
-   "decisions 14: number 126,000",
-   "decisions 14: number 300,000",
-   "headline: number 1,400,000",
-   "headline: number 300,000"
+   "decisions 10: number 575,578.50"
   ],
   "result": "failed",
   "shown": {
    "decisions": {},
-   "headline": "",
+   "headline": "Postponed vote on $300,000 Project HOPE funding, advanced $1,400,000 bond for 103 Maine Avenue, and approved three special amusement permits.",
    "summary": "The Council heard public comments on homelessness, opioid funding, and the 103 Main Street property, then acted on routine items and new business. It postponed a vote on accepting MaineHousing funds for Project HOPE, gave first readings to several ordinances and resolves including a data center moratorium and a bond for land at 103 Maine Avenue, and approved three special amusement permits."
   },
   "source": "pdf",
@@ -1021,11 +1009,8 @@
   "hidden": [],
   "kind": "minutes",
   "meeting": "Public Celebrations Committee, 2026-07-20",
-  "problems": [
-   "summary: number 28,949.06",
-   "summary: number 32,215"
-  ],
-  "result": "weak",
+  "problems": [],
+  "result": "ok",
   "shown": {
    "decisions": {},
    "headline": "Reviewed treasurer's report showing budget surplus and discussed volunteer tasks for upcoming events.",

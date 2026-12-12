@@ -166,6 +166,64 @@ def test_a_meeting_moved_only_to_another_day_keeps_its_address_beside_the_boards
                                                         "2026-10-08-planning-board": ["agendacenter-9"]}
 
 
+def test_minutes_redated_to_the_boards_meeting_on_another_day_join_it():
+    """An Archive Center's minutes first titled for the 16th, a meeting of their own, are retitled for the 10th
+    (fetch_minutes): they join the calendar's meeting that day, which keeps its address, and their own leads
+    there, from run to run."""
+    calendar = record("12353", "City Council", date="2026-11-10", time="18:30", seen="2026-11-01T07:00:00")
+    minutes = record("archive-20307", "City Council", date="2026-11-16", source="archive", title="City Council",
+                     seen="2026-11-26T04:18:04")
+    store, ledger = arrive([calendar], [minutes])
+    assert grouping(ledger) == {"2026-11-10-city-council": ["12353"], "2026-11-16-city-council": ["archive-20307"]}
+    store["archive-20307"]["date"] = "2026-11-10"
+    after = identity.assign(store, ledger)
+    assert grouping(after) == {"2026-11-10-city-council": ["12353", "archive-20307"]}
+    assert after["meetings"]["2026-11-10-city-council"]["addresses"] == ["2026-11-16-city-council"]
+    assert identity.assign(store, after) == after
+    # Put together, the meeting is at the calendar's address, and the minutes' old one leads there.
+    meetings, moved = listings.combined(store, ledger=after)
+    assert meetings["12353"]["slug"] == "2026-11-10-city-council"
+    assert meetings["12353"]["addresses"] == ["2026-11-16-city-council"] and moved == {"archive-20307": "12353"}
+
+
+def test_redated_minutes_recorded_first_still_take_the_days_meeting_address():
+    """The day's meeting keeps its address even where the misdated minutes were recorded before its listing."""
+    minutes = record("archive-20307", "City Council", date="2026-11-16", source="archive", title="City Council",
+                     seen="2026-10-20T07:00:00")
+    calendar = record("12353", "City Council", date="2026-11-10", time="18:30", seen="2026-11-01T07:00:00")
+    store, ledger = arrive([minutes], [calendar])
+    store["archive-20307"]["date"] = "2026-11-10"
+    after = identity.assign(store, ledger)
+    assert grouping(after) == {"2026-11-10-city-council": ["12353", "archive-20307"]}
+    assert after["meetings"]["2026-11-10-city-council"]["addresses"] == ["2026-11-16-city-council"]
+
+
+def test_a_meeting_kept_for_two_boards_names_moved_to_another_day_stays_apart():
+    """A meeting without a time kept for two names of a board (rule 5) is kept under each: moved to a day each
+    board has a meeting, it stays apart rather than be joined twice."""
+    store = store_of(record("c1", time="19:00", date="2026-10-08", seen="2026-09-01T07:00:00"),
+                     record("c2", "Planning Commission", time="18:00", date="2026-10-08", seen="2026-09-01T07:00:01"),
+                     record("agendacenter-1", source="agendacenter", title="Planning Board Agenda", date="2026-10-08"),
+                     record("drive-1", "Planning Commission", source="drive", title="Planning Commission Agenda",
+                            date="2026-10-08"))
+    ledger = {"meetings": {
+        "2026-10-08-planning-board": {"date": "2026-10-08", "board": "planning board", "listings": ["c1"]},
+        "2026-10-08-planning-commission": {"date": "2026-10-08", "board": "planning commission", "listings": ["c2"]},
+        "2026-10-06-planning-board": {"date": "2026-10-06", "board": "planning board",
+                                      "also_boards": ["planning commission"], "listings": ["agendacenter-1", "drive-1"]}}}
+    assert grouping(identity.assign(store, ledger)) == {"2026-10-06-planning-board": ["agendacenter-1", "drive-1"],
+                                                        "2026-10-08-planning-board": ["c1"],
+                                                        "2026-10-08-planning-commission": ["c2"]}
+
+
+def test_a_meeting_with_a_time_moved_to_another_day_stays_beside_the_boards_meeting_there():
+    """A meeting the calendar moves to a day the board has a meeting already is another meeting: it gives a time."""
+    store, ledger = arrive([record("1", time="17:00"), record("2", time="19:00", date="2026-10-08")])
+    store["2"]["date"] = DAY
+    assert grouping(identity.assign(store, ledger)) == {"2026-10-06-planning-board": ["1"],
+                                                        "2026-10-08-planning-board": ["2"]}
+
+
 def test_a_meeting_moved_to_another_board_leaves_the_boards_it_was_also_kept_for():
     """A meeting kept for two names of a board (rule 5) whose listings all move to a third board is that board's
     only: it isn't joined with a meeting of either earlier name that day."""
@@ -177,6 +235,160 @@ def test_a_meeting_moved_to_another_board_leaves_the_boards_it_was_also_kept_for
     assert grouping(after) == {"2026-10-06-planning-board": ["1"], "2026-10-06-planning-commission": ["2"]}
     assert after["meetings"]["2026-10-06-planning-board"]["board"] == "zoning board"
     assert "also_boards" not in after["meetings"]["2026-10-06-planning-board"]
+
+
+# Beverly's school district, 2026-10-09: its Curriculum subcommittee's calendar event for 2026-12-02 was edited into
+# the Finance and Facilities subcommittee's, and a new event posted for the Curriculum subcommittee.
+SC_CURRICULUM = "School Committee Curriculum, Instruction and Student Life Subcommittee"
+SC_FINANCE = "School Committee Finance and Facilities Subcommittee"
+DEC_2 = "2026-12-02"
+SC_CURRICULUM_ADDRESS = "2026-12-02-school-committee-curriculum-instruction-and-student-life-subcommittee"
+SC_FINANCE_ADDRESS = "2026-12-02-school-committee-finance-and-facilities-subcommittee"
+
+
+def school_event(id, body, seen, **fields):
+    return record(id, body, date=DEC_2, time="18:00", source="ical", seen=seen, title=f"{body} Meeting", **fields)
+
+
+def answers(ledger: dict) -> dict:
+    """Each address the ledger gives, a page's or a moved page's, to the listings of the meeting it shows or leads to."""
+    out = {}
+    for mid, e in ledger["meetings"].items():
+        for address in [mid, *e.get("addresses", [])]:
+            out[address] = sorted(e["listings"])
+    return out
+
+
+def test_an_address_goes_back_to_the_board_it_names_when_its_listing_is_made_another_boards():
+    edited = school_event("ical-54210361", SC_CURRICULUM, "2026-10-04T05:07:25")
+    store, ledger = arrive([edited], town="Beverly")
+    assert grouping(ledger) == {SC_CURRICULUM_ADDRESS: ["ical-54210361"]}
+    # The district makes the event the Finance subcommittee's, and posts the Curriculum subcommittee's anew.
+    store["ical-54210361"].update(body=SC_FINANCE, title=f"{SC_FINANCE} Meeting")
+    store["ical-58741407"] = school_event("ical-58741407", SC_CURRICULUM, "2026-10-09T08:52:37")
+    after = identity.assign(store, ledger, "Beverly")
+    assert grouping(after) == {SC_CURRICULUM_ADDRESS: ["ical-58741407"], SC_FINANCE_ADDRESS: ["ical-54210361"]}
+    # The address the Curriculum meeting was given first, this run, with its start time, leads to its page.
+    assert after["meetings"][SC_CURRICULUM_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS + "-1800"]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+def test_an_address_already_kept_for_another_board_goes_back_on_the_next_run():
+    """Beverly's ledger as it is: the edited event's meeting kept at the Curriculum address, under the Finance board,
+    and the Curriculum subcommittee's new event at -2. The listing's history says its title named the Curriculum
+    subcommittee."""
+    finance = school_event("ical-54210361", SC_FINANCE, "2026-10-04T05:07:25", history=[
+        {"at": "2026-10-09T08:52:37", "field": "title", "old": f"{SC_CURRICULUM} Meeting", "new": f"{SC_FINANCE} Meeting"}])
+    curriculum = school_event("ical-58741407", SC_CURRICULUM, "2026-10-09T08:52:37")
+    ledger = {"meetings": {
+        SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE), "addresses": [], "listings": [finance["id"]]},
+        SC_CURRICULUM_ADDRESS + "-2": {"date": DEC_2, "board": identity.board_key(SC_CURRICULUM), "addresses": [],
+                                    "listings": [curriculum["id"]]}}}
+    store = store_of(finance, curriculum)
+    before = answers(ledger)
+    after = identity.assign(store, ledger, "Beverly")
+    assert grouping(after) == {SC_CURRICULUM_ADDRESS: [curriculum["id"]], SC_FINANCE_ADDRESS: [finance["id"]]}
+    assert after["meetings"][SC_CURRICULUM_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS + "-2"]
+    # Every old address still answers, now with the board it names.
+    assert set(before) <= set(answers(after))
+    assert answers(after)[SC_CURRICULUM_ADDRESS + "-2"] == [curriculum["id"]]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+@pytest.mark.parametrize("curriculum_days", [0, 2])
+def test_where_the_board_it_names_has_no_meeting_that_day_or_several_the_old_address_leads_to_the_moved_meeting(
+        curriculum_days):
+    finance = school_event("ical-54210361", SC_FINANCE, "2026-10-04T05:07:25", history=[
+        {"at": "2026-10-09T08:52:37", "field": "title", "old": f"{SC_CURRICULUM} Meeting", "new": f"{SC_FINANCE} Meeting"}])
+    # The Curriculum subcommittee still has listings (another day's), so it's another board, not one renamed.
+    others = [record("ical-1", SC_CURRICULUM, date="2026-12-09", time="18:00", source="ical")]
+    others += [school_event(f"ical-{n}", SC_CURRICULUM, "2026-10-09T08:52:37", start_time=t)
+               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"))]
+    ledger = {"meetings": {SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE),
+                                                "listings": [finance["id"]]}}}
+    store = store_of(finance, *others)
+    after = identity.assign(store, ledger, "Beverly")
+    assert after["meetings"][SC_FINANCE_ADDRESS]["listings"] == [finance["id"]]
+    assert after["meetings"][SC_FINANCE_ADDRESS]["addresses"] == [SC_CURRICULUM_ADDRESS]
+    assert answers(after)[SC_CURRICULUM_ADDRESS] == [finance["id"]]
+    assert identity.assign(store, after, "Beverly") == after
+
+
+@pytest.mark.parametrize("board, old, new, body", [
+    ("School Committee", "School Committee-Reorganizational Meeting", "School Committee-Organizational Meeting",
+     "School Committee-Organizational"),
+    ("Economic Development Committee", "Economic Development Committee Meeting",
+     "DECEMBER Economic Development Committee Meeting", "DECEMBER Economic Development Committee"),
+    ("Rules & Ordinance Committee", "Rules & Ordinance Committee Meeting", "Rules & Ordinance Committee Meeting (Revised)",
+     "Rules & Ordinance Committee"),
+])
+def test_a_board_retitled_keeps_its_address(board, old, new, body):
+    """A listing retitled with words beyond its board's name (Bangor's, South Burlington's, Malden's) is the same
+    board's: its meeting keeps its address, even where its source's board name took the new words, and the board has
+    other meetings under its plain name."""
+    retitled = record("1", body, title=new, history=[{"at": "2026-10-02T07:00", "field": "title", "old": old, "new": new}])
+    plain = record("2", board, date="2026-10-20")
+    address = f"{DAY}-{identity.slugify(board)}"
+    ledger = {"meetings": {address: {"date": DAY, "board": identity.board_key(body), "listings": ["1"]}}}
+    after = identity.assign(store_of(retitled, plain), ledger)
+    assert after["meetings"][address]["listings"] == ["1"]
+
+
+def test_a_board_renamed_from_a_day_on_keeps_its_addresses():
+    """A board whose source names it anew from a day on has listings under its old name only before: its meetings from
+    that day keep their addresses."""
+    past = record("p", "Finance Committee", date="2026-09-01")
+    renamed = record("f", "Budget Committee", title="Budget Committee Meeting", history=[
+        {"at": "2026-10-02T07:00", "field": "title", "old": "Finance Committee Meeting", "new": "Budget Committee Meeting"}])
+    ledger = {"meetings": {f"{DAY}-finance-committee": {"date": DAY, "board": "budget committee", "listings": ["f"]},
+                           "2026-09-01-finance-committee": {"date": "2026-09-01", "board": "finance committee",
+                                                            "listings": ["p"]}}}
+    store = store_of(past, renamed)
+    assert grouping(identity.assign(store, ledger)) == {f"{DAY}-finance-committee": ["f"],
+                                                         "2026-09-01-finance-committee": ["p"]}
+
+
+def test_a_meeting_joined_to_by_a_moved_listing_keeps_its_own_address():
+    """A listing made another board's that joins that board's meeting (join_moved) leaves that meeting at its own
+    address; the address the listing had leads there."""
+    selectmen = record("s", "Board of Selectmen", source="agendacenter", seen="2026-10-01T07:00:00")
+    store, ledger = arrive([selectmen])
+    store["c"] = record("c", "Finance Committee", time="19:00", seen="2026-10-02T07:00:00")
+    store["s2"] = record("s2", "Board of Selectmen", date="2026-10-20", seen="2026-10-02T07:00:00")
+    ledger = identity.assign(store, ledger)
+    store["s"].update(body="Finance Committee", title="Finance Committee Agenda")
+    after = identity.assign(store, ledger)
+    page = next(k for k, e in after["meetings"].items() if "c" in e["listings"])
+    assert page == f"{DAY}-finance-committee" and sorted(after["meetings"][page]["listings"]) == ["c", "s"]
+    assert f"{DAY}-board-of-selectmen" in after["meetings"][page]["addresses"]
+    assert identity.assign(store, after) == after
+
+
+def test_two_meetings_whose_listings_swap_boards_swap_addresses():
+    a = record("a", "Planning Board", time="18:00", seen="2026-10-01T07:00:00")
+    b = record("b", "Zoning Board", time="19:00", seen="2026-10-01T07:00:00")
+    store, ledger = arrive([a, b])
+    for i, board in (("a", "Zoning Board"), ("b", "Planning Board")):
+        old = store[i]["title"]
+        store[i].update(body=board, title=f"{board} Meeting",
+                        history=[{"at": "2026-10-02T07:00", "field": "title", "old": old, "new": f"{board} Meeting"}])
+    store["a2"] = record("a2", "Planning Board", date="2026-11-03")
+    store["b2"] = record("b2", "Zoning Board", date="2026-11-03")
+    after = identity.assign(store, ledger)
+    assert after["meetings"][f"{DAY}-planning-board"]["listings"] == ["b"]
+    assert after["meetings"][f"{DAY}-zoning-board"]["listings"] == ["a"]
+    assert identity.assign(store, after) == after
+
+
+def test_a_board_renamed_everywhere_keeps_its_addresses():
+    """A board whose listings all take a new name (the town's board mapping changed) has no listings under its old
+    name: its meetings keep their addresses."""
+    ledger = {"meetings": {f"{DAY}-finance-committee": {"date": DAY, "board": "city council finance committee",
+                                                         "listings": ["1"]}}}
+    store = store_of(record("1", "City Council Finance Committee", history=[
+        {"at": "2026-10-02T07:00", "field": "title", "old": "Finance Committee Meeting",
+         "new": "City Council Finance Committee Meeting"}]))
+    assert grouping(identity.assign(store, ledger)) == {f"{DAY}-finance-committee": ["1"]}
 
 
 def test_a_moved_meeting_stays_apart_from_another_meeting_of_the_board():
@@ -630,6 +842,134 @@ def test_a_board_named_another_way_that_could_be_either_of_two_meetings_is_left_
     evening = record("c2", body="Financial Forecasting Committee", source="agendacenter", time="18:30", agendas=AGENDA_DOC,
                      seen="2026-10-02T07:00:00")
     assert len(meetings_of(scheduled, morning, evening)) == 3
+
+
+# ---- Rule 6: two boards' meetings with one agenda --------------------------------
+
+# Gloucester, 2026-12-09: the district posted the subcommittee's agenda to its Drive, under its schedule's name, and
+# the city calendar the same meeting's agenda (another file) as the "Gloucester Public Schools B&F Subcommittee".
+# Both agendas' summaries list the same items, and both say 5 PM.
+BF_ITEMS = ["Chief Financial Officer's report", "Substitute rates, follow-up", "Bus patrol, follow-up",
+            "FY27 budget update", "FY28 budget calendar, follow-up", "Budget transfers"]
+DRIVE_AGENDA = [{"id": "d1", "sha256": "4" * 64}]
+CITY_AGENDA = [{"id": "20344", "sha256": "5" * 64}]
+DISTRICT_BF = record("schedule-school-committee-building-and-finance-subcommittee-2026-12-09",
+                     body="School Committee Building & Finance Subcommittee", date="2026-12-09", source="drive",
+                     from_schedule=True, agendas=DRIVE_AGENDA, seen="2026-10-03T05:08:06")
+CITY_BF = record("13098", body="Gloucester Public Schools B&F Subcommittee", date="2026-12-09", time="17:00",
+                 agendas=CITY_AGENDA, seen="2026-12-05T04:15:35")
+BF_TIMES = {DISTRICT_BF["id"]: "17:00"}
+
+
+def items_of(by_id: dict):
+    """A listing's agenda items, as identity.AgendaItems gives them, from lists of items by listing id."""
+    return lambda i: identity.agenda_items(by_id.get(i))
+
+
+def test_two_boards_meetings_with_one_agenda_are_one_meeting():
+    store = store_of(DISTRICT_BF, CITY_BF)
+    items = items_of({DISTRICT_BF["id"]: BF_ITEMS, CITY_BF["id"]: BF_ITEMS[:5] + ["Budget transfers (FY27)"] + BF_ITEMS[5:]})
+    ledger = identity.assign(store, {"meetings": {}}, "Gloucester", BF_TIMES, items)
+    home = "2026-12-09-school-committee-building-and-finance-subcommittee"
+    assert grouping(ledger) == {home: sorted([DISTRICT_BF["id"], CITY_BF["id"]])}
+    assert ledger["meetings"][home]["also_boards"] == ["public school b and f subcommittee"]
+    # Kept so from run to run, with no agendas read again.
+    assert identity.assign(store, ledger, "Gloucester", BF_TIMES) == ledger
+
+
+def test_meetings_identified_apart_are_joined_once_both_agendas_are_summarized():
+    """As Gloucester's were: the district's meeting identified first, from its schedule, keeps its address; the
+    city's leads there."""
+    store = store_of(DISTRICT_BF, CITY_BF)
+    before = identity.assign(store, {"meetings": {}}, "Gloucester", BF_TIMES)
+    assert len(grouping(before)) == 2
+    city = "2026-12-09-gloucester-public-schools-bandf-subcommittee"
+    assert city in before["meetings"]
+    after = identity.assign(store, before, "Gloucester", BF_TIMES,
+                            items_of({DISTRICT_BF["id"]: BF_ITEMS, CITY_BF["id"]: BF_ITEMS}))
+    home = "2026-12-09-school-committee-building-and-finance-subcommittee"
+    assert grouping(after) == {home: sorted([DISTRICT_BF["id"], CITY_BF["id"]])}
+    assert after["meetings"][home]["addresses"] == [city]
+
+
+def test_the_items_are_read_from_the_agendas_summaries_only_for_meetings_that_could_be_one(tmp_path):
+    (tmp_path / "summaries").mkdir()
+    for sha in ("4" * 64, "5" * 64, "6" * 64):
+        (tmp_path / "summaries" / f"{sha}.json").write_text(json.dumps({"kind": "agenda", "items": BF_ITEMS}))
+    other = record("13099", body="Library Board of Trustees", date="2026-12-09", time="17:00",
+                   agendas=[{"id": "x", "sha256": "6" * 64}], seen="2026-12-05T04:15:35")
+    store = store_of(DISTRICT_BF, CITY_BF, other)
+    items = identity.AgendaItems(store, tmp_path)
+    ledger = identity.assign(store, {"meetings": {}}, "Gloucester", BF_TIMES, items)
+    assert sorted(map(sorted, grouping(ledger).values())) == sorted([["13099"], sorted([DISTRICT_BF["id"], CITY_BF["id"]])])
+    # A board of another kind (a board, not a subcommittee) isn't compared, so its agenda isn't read.
+    assert "13099" not in items.read
+
+
+@pytest.mark.parametrize("why, change", [
+    ("agendas that differ", {"items": ["Superintendent's report", "School calendar", "Field trips", "Budget transfers"]}),
+    ("too few items to tell", {"items": BF_ITEMS[:2], "district_items": BF_ITEMS[:2]}),
+    ("another time", {"start_time": "18:30"}),
+    ("another kind of body", {"body": "Gloucester Public Schools B&F Committee"}),
+    ("the same source", {"source": "drive"}),
+    ("no agenda summarized", {"items": None}),
+])
+def test_two_boards_meetings_arent_joined_by_their_agendas_when(why, change):
+    city = {**CITY_BF, **{k: v for k, v in change.items() if k in ("start_time", "body", "source")}}
+    city_items = change.get("items", BF_ITEMS)
+    items = items_of({DISTRICT_BF["id"]: change.get("district_items", BF_ITEMS), city["id"]: city_items})
+    ledger = identity.assign(store_of(DISTRICT_BF, city), {"meetings": {}}, "Gloucester", BF_TIMES, items)
+    assert len(grouping(ledger)) == 2, why
+
+
+def test_two_meetings_with_only_the_items_any_meeting_has_stay_apart():
+    """Two subcommittees at one time whose short agendas are the items any meeting has aren't one meeting."""
+    generic = ["Public comment", "Superintendent's report", "Other business", "Correspondence"]
+    policy = record("p", body="School Committee Policy Subcommittee", date="2026-12-09", time="18:00", source="drive",
+                    agendas=DRIVE_AGENDA)
+    personnel = record("q", body="School Committee Personnel Subcommittee", date="2026-12-09", time="18:00",
+                       agendas=CITY_AGENDA, seen="2026-12-05T04:15:35")
+    ledger = identity.assign(store_of(policy, personnel), {"meetings": {}}, "Gloucester", None,
+                             items_of({"p": generic, "q": generic}))
+    assert len(grouping(ledger)) == 2
+
+
+def test_a_third_listing_with_the_agenda_found_later_stays_apart():
+    """A meeting two boards' listings were joined into by their agenda takes no third board's listing found later, as
+    the three found at once would each have been left apart (could be either)."""
+    third = record("13100", body="Gloucester Public Schools Finance Subcommittee", date="2026-12-09", time="17:00",
+                   source="agendacenter", agendas=[{"id": "y", "sha256": "7" * 64}], seen="2026-12-06T04:15:35")
+    items = items_of({DISTRICT_BF["id"]: BF_ITEMS, CITY_BF["id"]: BF_ITEMS, "13100": BF_ITEMS})
+    store = store_of(DISTRICT_BF, CITY_BF)
+    ledger = identity.assign(store, {"meetings": {}}, "Gloucester", BF_TIMES, items)
+    store["13100"] = copy.deepcopy(third)
+    after = identity.assign(store, ledger, "Gloucester", BF_TIMES, items)
+    assert sorted(map(sorted, grouping(after).values())) == sorted([["13100"], sorted([DISTRICT_BF["id"], CITY_BF["id"]])])
+
+
+def test_a_meeting_whose_agenda_could_be_either_of_two_is_left_apart():
+    """The same agenda posted for two other boards' meetings at its time: which it is isn't told by its agenda."""
+    second = record("13100", body="Gloucester Public Schools Finance Subcommittee", date="2026-12-09", time="17:00",
+                    source="agendacenter", agendas=[{"id": "y", "sha256": "7" * 64}], seen="2026-12-06T04:15:35")
+    items = items_of({DISTRICT_BF["id"]: BF_ITEMS, CITY_BF["id"]: BF_ITEMS, "13100": BF_ITEMS})
+    ledger = identity.assign(store_of(DISTRICT_BF, CITY_BF, second), {"meetings": {}}, "Gloucester", BF_TIMES, items)
+    assert len(grouping(ledger)) == 3
+
+
+def test_a_run_joins_meetings_by_their_agendas_summaries(tmp_path):
+    """identity.update reads the agendas' items, as listings.read does, from the town's summaries."""
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "summaries").mkdir()
+    for sha in ("4" * 64, "5" * 64):
+        (tmp_path / "summaries" / f"{sha}.json").write_text(
+            json.dumps({"kind": "agenda", "items": BF_ITEMS, "start_time": "17:00"}))
+    store = store_of(DISTRICT_BF, CITY_BF)
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    identity.update(tmp_path, store, "Gloucester", previous={})
+    assert grouping(identity.load(tmp_path)) == {
+        "2026-12-09-school-committee-building-and-finance-subcommittee": sorted([DISTRICT_BF["id"], CITY_BF["id"]])}
+    meetings, moved = listings.read(tmp_path, town="Gloucester")
+    assert list(meetings) == [DISTRICT_BF["id"]] and moved == {CITY_BF["id"]: DISTRICT_BF["id"]}
 
 
 # ---- Meetings a person has found to be one ([[meetings.joins]]) -----------------

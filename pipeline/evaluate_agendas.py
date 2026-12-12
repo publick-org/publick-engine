@@ -17,8 +17,11 @@ says, for the whole set and each agenda:
   written down, null where the agenda gives none), what the page would show of each (factcheck.comment_shown()):
   right, missed (not shown), or wrong (shown, and not what the agenda says), and what the check took away.
 
-A wrong action the page would show (the item in a group it doesn't belong in) fails the run (exit status 1), and so
-do a wrong comment part the page would show, a summary cut off at the prompt's max_tokens, and fewer than
+An item written down with says (a pattern its phrase must find: an earlier meeting's outcome the agenda lists for
+the record, labeled with that meeting's date and the outcome) is unlabeled where its phrase doesn't, or where no item
+is found for it. A wrong action the page would
+show (the item in a group it doesn't belong in) fails the run (exit status 1), and so do an unlabeled item, a wrong
+comment part the page would show, a summary cut off at the prompt's max_tokens, and fewer than
 RIGHT_AT_LEAST of the items written down given a right action (a prompt that stopped giving actions would otherwise
 pass). "unstated" is never wrong for the page: the item is shown with the items the agenda says nothing of, or in the
 list of all of them; nor is a comment part missed: the page says nothing of it.
@@ -100,9 +103,11 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
     rows = []
     for expected in document["items"]:
         i = found(expected, items)
-        row = {"match": expected["match"], "expected": expected["action"], "entry": None if i is None else i + 1}
+        row = {"match": expected["match"], "expected": expected["action"], "entry": None if i is None else i + 1,
+               **({"says": expected["says"]} if expected.get("says") else {})}
         if i is None:
-            rows.append({**row, "status": "missing"})
+            # An earlier meeting's outcome left out isn't labeled either.
+            rows.append({**row, "status": "missing", **({"labeled": False, "item": ""} if expected.get("says") else {})})
             continue
         given = actions[i] if i < len(actions) else None
         status = "right" if given in expected["action"] else "wrong"
@@ -111,6 +116,9 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
         # A wrong action is caught where the page doesn't show it: taken away by the check, or "unstated" given.
         row["caught"] = status == "wrong" and row["on_page"] in (None, "unstated")
         row["taken_away"] = status == "right" and given != "unstated" and row["on_page"] in (None, "unstated")
+        if expected.get("says"):
+            # Its phrase must say what the pattern finds (an earlier meeting's date beside its outcome).
+            row["labeled"] = bool(re.search(expected["says"], items[i]))
         rows.append(row)
     return {"name": document["name"], "source": record["fact_check"]["source"], "cost": round(paid, 4),
             "items": items, "actions": actions, "action_words": record.get("item_action_words") or [],
@@ -149,7 +157,7 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
 def totals_of(results: list[dict]) -> dict:
     out = {"agendas": len(results), "stopped": 0, "items": 0, "given": 0, "taken_away": 0, "right": 0, "wrong": 0,
            "missing": 0, "wrong_caught": 0, "wrong_shown": 0, "right_taken_away": 0, "grouped": 0, "cost": 0.0,
-           "comment_right": 0, "comment_missed": 0, "comment_wrong": 0}
+           "comment_right": 0, "comment_missed": 0, "comment_wrong": 0, "labeled": 0, "unlabeled": 0}
     for r in results:
         out["cost"] += r.get("cost", 0.0)
         if "stopped" in r:
@@ -164,6 +172,8 @@ def totals_of(results: list[dict]) -> dict:
             out["wrong_caught"] += bool(row.get("caught"))
             out["wrong_shown"] += row["status"] == "wrong" and not row.get("caught")
             out["right_taken_away"] += bool(row.get("taken_away"))
+            if "labeled" in row:
+                out["labeled" if row["labeled"] else "unlabeled"] += 1
         for row in r.get("comment", []):
             out[f"comment_{row['status']}"] += 1
     out["cost"] = round(out["cost"], 4)
@@ -197,6 +207,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
                 note = " — caught" if row["caught"] else " — **shown**"
             elif row.get("taken_away"):
                 note = " — right, but taken away"
+            if row.get("labeled") is False:
+                note += f" — **unlabeled** (should find `{row.get('says', '')}`): {row['item'][:120]}"
             given = f", given {row['given']} (\"{row['words']}\")" if row["status"] != "missing" else ""
             lines.append(f"- `{row['match']}`: {row['status']} (expected {'/'.join(row['expected'])}{given}){note}")
         for p in r["problems"]:
@@ -215,6 +227,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Written down by hand: {t['right']} right, {t['wrong']} wrong ({t['wrong_caught']} caught, {t['wrong_shown']} "
         f"shown), {t['missing']} missing; right but taken away: {t['right_taken_away']}.",
         f"- Agendas the page would group: {t['grouped']} of {t['agendas'] - t['stopped']}.",
+        f"- Earlier meetings' outcomes labeled with their date: {t['labeled']} of {t['labeled'] + t['unlabeled']}.",
         f"- How to comment, written down by hand: {t['comment_right']} right, {t['comment_missed']} missed, "
         f"{t['comment_wrong']} wrong and shown.",
         short_headlines.total_line(t["short_headlines"]),
@@ -223,7 +236,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} an agenda).",
         "",
     ]
-    return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["stopped"] or t["right"] < RIGHT_AT_LEAST * written)
+    return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["unlabeled"] or t["stopped"]
+                                  or t["right"] < RIGHT_AT_LEAST * written)
 
 
 def main(argv: list[str] | None = None) -> int:

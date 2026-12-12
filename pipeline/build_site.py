@@ -93,8 +93,11 @@ STATIC_DIR = SITE_DIR / "static"
 
 # Where address alerts' follow form and emails lead (alert_pages); noindex.
 ALERT_PAGES = ("thanks", "problem", "confirm", "manage", "wrong")
+# Where the digest's signup form leads, and the pages its emails link (digest_answer_pages); noindex.
+DIGEST_ANSWER_PAGES = ("thanks", "problem", "confirm", "unsubscribe")
 # Built but kept out of the sitemap: pages search engines are told not to index.
-UNLISTED_PAGES = {"/404.html", "/digest/thanks/", "/digest/problem/", *(f"/alerts/{page}/" for page in ALERT_PAGES)}
+UNLISTED_PAGES = {"/404.html", *(f"/digest/{page}/" for page in DIGEST_ANSWER_PAGES),
+                  *(f"/alerts/{page}/" for page in ALERT_PAGES)}
 # Page folders built for every town, whether or not they are in the navigation.
 SHARED_FOLDERS = {"streets", "data", "search"}
 # The site's search (site/pages/search/, pipeline/search_index.py), the last item in the menu, and the open data
@@ -104,8 +107,9 @@ DATA_PAGE = "/data/"
 # Page folders built in English only, for now, on a site in more languages: they link no other version.
 ENGLISH_ONLY_FOLDERS = {"digest", "alerts"}
 # Their pages built in every language all the same: where the digest's signup form leads, as the form is on
-# every language's pages (site/templates/digest_line.html).
-EVERY_LANGUAGE_PAGES = {"/digest/thanks/", "/digest/problem/"}
+# every language's pages (site/templates/digest_line.html), and the confirm and unsubscribe pages its emails link, in
+# the language the reader signed up from.
+EVERY_LANGUAGE_PAGES = {f"/digest/{page}/" for page in DIGEST_ANSWER_PAGES}
 
 
 def content_version(path: Path) -> str:
@@ -972,6 +976,18 @@ def decisions_kind(m: dict, minutes_en: dict | None, recording_en: dict | None) 
     return None
 
 
+def decision_document(m: dict) -> str:
+    """The sha256 of the document a meeting's decisions were read from: its minutes (the export's minutes sha256), or
+    its recording's transcript file (the export's recording transcript_sha256), by which a reader finds its full
+    text; "" for a transcript in parts, which has no one document."""
+    if m["decisions_from"] == "minutes":
+        return m["minutes_doc"].get("sha256") or ""
+    doc = m.get("transcript_doc") or {}
+    if m["decisions_from"] == "recording":
+        return doc.get("transcript_sha256") or ""
+    return ""
+
+
 def squeezed(text: str) -> str:
     return " ".join(str(text).split())
 
@@ -1329,10 +1345,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             m["roll_calls_read"] = found is not None
             if found:
                 m["roll_calls"], m["roll_calls_held"] = found
-        m["minutes_too_large"] = bool(m["minutes_doc"]) and (summarize.too_large(m["minutes_doc"])
-                                                             or summarize.too_long(data_dir, m["minutes_doc"], long_pages))
-        m["agenda_too_large"] = bool(m["agenda"]) and (summarize.too_large(m["agenda"])
-                                                       or summarize.too_long(data_dir, m["agenda"], long_pages))
+        m["minutes_too_large"] = bool(m["minutes_doc"]) and summarize.too_long(data_dir, m["minutes_doc"], long_pages)
+        m["agenda_too_large"] = bool(m["agenda"]) and summarize.too_long(data_dir, m["agenda"], long_pages)
         # A document whose summary stopped early too many times waits for none (summarize.MAX_TRIES).
         m["minutes_gave_up"] = bool(m["minutes_doc"] and summary_model) and summarize.summary_gave_up(
             data_dir, m["minutes_doc"], "minutes", summary_model, stopped)
@@ -2781,8 +2795,8 @@ def board_pages(pages: LanguagePages) -> None:
     """Each board's page, and a page at each other address it had, sending readers there."""
     for b in pages.meetings["boards"]:
         pages.render("board.html", b["url"], lastmod=max(pages.changed[id(m)] for m in b["meetings"]), board=b)
-        for also in b["also_urls"]:
-            pages.render("moved.html", also, canonical=b["url"], board=b)
+        for n, also in enumerate(b["also_urls"], 1):
+            pages.render("moved.html", also, canonical=b["url"], board=b, part=n if len(b["also_urls"]) > 1 else None)
 
 
 def digest_pages(pages: LanguagePages) -> list[dict]:
@@ -2811,16 +2825,17 @@ def digest_pages(pages: LanguagePages) -> list[dict]:
         issue["email"] = pages.env.get_template("digest_email.html").render(**pages.common, issue=issue, ref=digest.EMAIL_REF,
                                                                             palette=contrast.email_palette(config), shown=digest.EMAIL_MEETINGS,
                                                                             shown_decisions=digest.EMAIL_DECISIONS,
-                                                                            mailing_address=digest.MAILING_ADDRESS,
                                                                             unsubscribe=digest.UNSUBSCRIBE_TAG)
     pages.render("digest_index.html", "/digest/", lastmod=issues[0]["lastmod"] if issues else None, issues=issues)
     return issues
 
 
 def digest_answer_pages(pages: LanguagePages) -> None:
-    """Where the digest's signup form leads (worker/digest.js), in each language, as the form is on every
-    language's pages; not for search engines."""
-    for outcome in ("thanks", "problem"):
+    """Where the digest's signup form leads ("thanks", "problem"), and the pages its emails link: confirming an
+    address ("confirm") and leaving a town's digest ("unsubscribe"), whose buttons post the link's token
+    (site/static/js/digest.js) to the forms' function (worker/edge/forms.mjs). In each language, as the form is
+    on every language's pages; not for search engines."""
+    for outcome in DIGEST_ANSWER_PAGES:
         pages.render("digest_answer.html", f"/digest/{outcome}/", outcome=outcome)
 
 
@@ -2876,11 +2891,12 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
     export described on the Data page (/data/), the saved agendas, minutes and transcripts, and the digest's feed."""
     config, meetings, out_dir, base_url = pages.config, pages.meetings, pages.out_dir, pages.base_url
     if pages.documents:
-        # "source": where the decision was read, the minutes or, until they're summarized, the meeting's recording.
+        # "source": where the decision was read, the minutes or, until they're summarized, the meeting's recording;
+        # "document_sha256": that document's sha256, as the open data export gives it (decision_document()).
         write_csv(out_dir / "meetings" / "data" / "decisions.csv", ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url",
-                                                                     "source", "recording_url"],
+                                                                     "source", "recording_url", "document_sha256"],
                   [[m["date"], m["body"], kind, d, base_url + m["url"], m["minutes_doc"]["source_url"] if m["decisions_from"] == "minutes" else "",
-                    m["decisions_from"], m["recordings"][0]["url"] if m["recordings"] else ""]
+                    m["decisions_from"], m["recordings"][0]["url"] if m["recordings"] else "", decision_document(m)]
                    for m in meetings["decided"] for kind, ds in m["decisions"].items() for d in ds])
     export = meetings_export(meetings["all"], config, base_url, pages.built_at, pages.env.globals["document_url"])
     (out_dir / "data").mkdir(parents=True, exist_ok=True)
@@ -3086,9 +3102,11 @@ EXPORT_FORMAT = "publick-meetings"
 EXPORT_VERSION = 1
 
 
-def export_summary(record: dict | None, kind: str, withheld: bool) -> dict | None:
+def export_summary(record: dict | None, kind: str, withheld: bool, recording: dict | None = None) -> dict | None:
     """A summary as the site shows it (after the fact check), for the export: nothing for one
-    taken down by hand, or for minutes that turned out to be another document. Costs are left out."""
+    taken down by hand, or for minutes that turned out to be another document. Costs are left out. A recording's
+    decisions each have their moment in it (recording: the meeting's transcript_doc), as its page links them, where
+    the time was kept."""
     if withheld or not record or (kind == "minutes" and record.get("is_minutes") is False):
         return None
     fc = record.get("fact_check")
@@ -3097,7 +3115,14 @@ def export_summary(record: dict | None, kind: str, withheld: bool) -> dict | Non
         out["items"] = list(record.get("items") or [])
     else:
         # Each with its kind, as decisions.csv gives it.
-        out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in record.get("decisions") or []]
+        texts = record.get("decisions") or []
+        out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in texts]
+        times = record.get("decision_times") or []
+        if kind == "recording" and recording and len(times) == len(texts):
+            for decision, time in zip(out["decisions"], times):
+                at = moments.moment(recording, time)
+                if at:
+                    decision["moment"] = at
     out.update({"not_shown": record.get("not_shown", 0), "ai_generated": True, "model": record.get("model"),
                 "generated_at": record.get("generated_at"), "fact_check": fc["result"] if fc else None,
                 "checked": factcheck.how_checked(record, kind)})
@@ -3116,6 +3141,84 @@ def export_document(m: dict, kind: str, document_url) -> dict | None:
     if kind == "minutes":
         out["is_minutes"] = not (record and record.get("is_minutes") is False)
     return out
+
+
+def export_links(m: dict) -> dict:
+    """A meeting's agenda_url and minutes_url for the export: the city's link to each, as its listing gives it, or else
+    the saved document's own (its url), saved here or not. A records portal that won't let a copy be downloaded (a
+    browser check) has its minutes here, and nowhere else in the file."""
+    saved = {"agenda": m.get("agenda"), "minutes": m.get("minutes_doc")}
+    return {f"{kind}_url": m.get(f"{kind}_url") or (saved[kind] or {}).get("source_url") for kind in ("agenda", "minutes")}
+
+
+def export_recording(m: dict, document_url) -> dict | None:
+    """A meeting's recording for the export, once it's transcribed: the recording, the machine transcript saved here
+    (each part's, for one recorded in parts), and its summary, with the decisions heard in it, as the meeting's page
+    shows them. A meeting whose minutes are summarized has its decisions from them; its recording's summary is then
+    as the page shows it beside the minutes'."""
+    doc = m.get("transcript_doc")
+    if not doc or m["status"] == "cancelled":
+        return None
+    parts = doc.get("parts") or [doc]
+    out = {"url": doc.get("source_url"), "transcript_url": document_url("transcripts", parts[0]["file"]),
+           "seconds": recording_seconds(m, doc), "saved_at": doc["fetched_at"], "sha256": doc["sha256"],
+           **({"transcript_sha256": doc["transcript_sha256"]} if doc.get("transcript_sha256") else {}),
+           "summary": export_summary(m.get("recording_summary"), "recording", m["withheld"]["recording"], doc),
+           "summary_withheld": m["withheld"]["recording"]}
+    if len(parts) > 1:
+        out["parts"] = [{"url": p.get("url"), "transcript_url": document_url("transcripts", p["file"])} for p in parts]
+    return out
+
+
+def recording_seconds(m: dict, doc: dict) -> int | None:
+    """A transcribed recording's length in seconds, all its parts together; None where a part's length isn't known
+    (a transcript read rather than made can have none), rather than a part's length given as the whole."""
+    parts = doc.get("parts")
+    if not parts:
+        return doc.get("seconds") or None
+    known = {r["url"]: r.get("seconds") for r in m.get("recordings") or [] if r.get("url")}
+    lengths = [known.get(p.get("url")) for p in parts]
+    return sum(lengths) if all(lengths) else None
+
+
+# What the export gives of each recording matched to a meeting (pipeline/recordings.py's meeting["recordings"]).
+EXPORT_RECORDING_FIELDS = ("url", "title", "platform", "seconds", "part")
+
+
+def export_recordings(m: dict) -> list[dict]:
+    """Every recording matched to a meeting, as its page lists them: its address, title, platform, length in seconds
+    and, for a meeting recorded in parts, its part, each where known. The one transcribed is "recording". None for a
+    cancelled meeting, whose page lists none."""
+    if m["status"] == "cancelled":
+        return []
+    return [{k: r.get(k) for k in EXPORT_RECORDING_FIELDS} for r in m.get("recordings") or [] if r.get("url")]
+
+
+def recording_url(m: dict) -> str | None:
+    """A meeting's recording: the video its listing links, or else the first recording matched to it
+    (pipeline/recordings.py). Its "recording" (export_recording()) is the one transcribed, which can be another."""
+    if m.get("video_id"):
+        return f"https://www.youtube.com/watch?v={m['video_id']}" + (f"&t={m['video_start']}s" if m.get("video_start") else "")
+    return next((r["url"] for r in m.get("recordings") or [] if r.get("url")), None)
+
+
+# The changes to a meeting's listing the export gives: those whose values say something read alone. A revised agenda's
+# or minutes' are the documents' own ids, and the meeting's agenda and minutes are given; a listing taken off and put
+# back can flip from one fetch to the next, and whether it's listed is given.
+EXPORT_CHANGES = ("date", "start_time", "location_name", "address", "status")
+
+
+def export_changes(m: dict) -> list[dict]:
+    """A meeting's changes since its listing was first seen, oldest first: a new date, time, place or status
+    (EXPORT_CHANGES), each with when it was seen and what it was before and after. A meeting moved to another day keeps
+    its page's address, which has the date it was first listed for."""
+    def when(h):
+        try:
+            return datetime.fromisoformat(h["at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+    return [{"at": h["at"], "field": h["field"], "old": h.get("old"), "new": h.get("new")}
+            for h in sorted(m.get("history") or [], key=when) if h.get("field") in EXPORT_CHANGES and h.get("at")]
 
 
 # Each saved agenda's and minutes' address in the town's bucket (files.publick.org), to the page of the meeting it
@@ -3147,15 +3250,14 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
     saved_url = lambda folder, name: (lambda url: base_url + url if url.startswith("/") else url)(document_url(folder, name))
     rows = []
     for m in meetings:
-        recording = (f"https://www.youtube.com/watch?v={m['video_id']}" + (f"&t={m['video_start']}s" if m.get("video_start") else "")
-                     if m.get("video_id") else None)
         c = m["correction"]
         rows.append({
             "id": m["id"], "url": base_url + m["url"], "board": m["body_en"], "title": m["title"], "date": m["date"],
             "start_time": m["start_time"], "end_time": m["end_time"], "status": m["status"], "special": m["special"],
             "listed": m["listed"], "location": {"name": m["location_name"] or None, "address": m["address"] or None,
                                                 "description": m["location"] or None},
-            "remote_url": m["remote_url"], "recording_url": recording, "listing_url": m["source_url"],
+            "remote_url": m["remote_url"], "recording_url": recording_url(m), "listing_url": m["source_url"],
+            "changes": export_changes(m),
             "correction": {"note": c["note"], "evidence_url": c["evidence"], "checked": c["checked"],
                            "doubtful": c["doubtful"]} if c else None,
             # Our corrections of its summaries: the minutes' summary below is as corrected.
@@ -3163,8 +3265,11 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
                                      "replaced": x.get("replaced"), "replaced_with": x.get("replaced_with"),
                                      "removed_decision": x.get("removed"), "added_decision": x.get("added")}
                                     for x in m.get("summary_corrections", [])],
+            **export_links(m),
             "agenda": export_document(m, "agenda", saved_url),
             "minutes": export_document(m, "minutes", saved_url),
+            "recording": export_recording(m, saved_url),
+            "recordings": export_recordings(m),
         })
     return {
         "format": EXPORT_FORMAT, "version": EXPORT_VERSION, "documentation": f"{base_url}/data/",

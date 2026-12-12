@@ -185,3 +185,86 @@ def test_a_dry_run_never_makes_a_bucket_client(monkeypatch):
     monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
     with pytest.raises(FetchError, match="dry run"):
         documents.make_client(with_storage(load_config("gloucester"))["storage"])
+
+
+def on_s3(config: dict) -> dict:
+    town = copy.deepcopy(config)
+    town["storage"] = {"region": "us-east-2", "bucket": "documents", "public_url": PUBLIC_URL}
+    return town
+
+
+@pytest.fixture
+def clients(monkeypatch):
+    """boto3.client's arguments, for each client made."""
+    import boto3
+
+    made = []
+    monkeypatch.setattr(boto3, "client", lambda service, **options: made.append((service, options)) or object())
+    for name in ("STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", "STORAGE_SESSION_TOKEN", "STORAGE_CREDENTIALS"):
+        monkeypatch.delenv(name, raising=False)
+    return made
+
+
+def test_a_bucket_on_s3_is_named_by_its_region_and_takes_the_jobs_own_credentials(clients, monkeypatch):
+    settings = on_s3(load_config("gloucester"))["storage"]
+    assert documents.credentials(settings) is None
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "default")
+    # Used even where the keys are set too: the job's role, not keys left in its environment for another store.
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    assert documents.credentials(settings) == "default"
+    documents.make_client(settings)
+    assert clients == [("s3", {"endpoint_url": None, "region_name": "us-east-2"})]
+
+
+def test_a_bucket_on_s3_takes_a_roles_keys_with_its_session_token(clients, monkeypatch):
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("STORAGE_SESSION_TOKEN", "token")
+    documents.make_client(on_s3(load_config("gloucester"))["storage"])
+    assert clients == [("s3", {"endpoint_url": None, "region_name": "us-east-2", "aws_access_key_id": "id",
+                               "aws_secret_access_key": "secret", "aws_session_token": "token"})]
+
+
+def test_an_endpoints_store_takes_its_keys_in_the_region_auto(clients, monkeypatch):
+    settings = with_storage(load_config("gloucester"))["storage"]
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    documents.make_client(settings)
+    assert clients == [("s3", {"endpoint_url": "https://account.r2.example", "region_name": "auto",
+                               "aws_access_key_id": "id", "aws_secret_access_key": "secret"})]
+    # The job's own credentials are Amazon's, never an endpoint's: its keys are still used.
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "default")
+    assert documents.credentials(settings) == "keys"
+    documents.make_client(settings)
+    assert clients[1] == clients[0]
+
+
+@pytest.mark.parametrize("storage, env, error", [
+    ({"region": "us-east-2"}, {}, "STORAGE_CREDENTIALS=default"),
+    ({}, {"STORAGE_CREDENTIALS": "default"}, "region"),
+    ({"region": "auto"}, {"STORAGE_CREDENTIALS": "default"}, "region"),
+    ({"region": "us-east-2"}, {"STORAGE_CREDENTIALS": "yes"}, "may only be"),
+])
+def test_a_bucket_it_cant_reach_is_an_error_saying_why(clients, monkeypatch, storage, env, error):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(FetchError, match=error):
+        documents.make_client({"bucket": "documents", "public_url": PUBLIC_URL, **storage})
+    assert not clients
+
+
+def test_an_endpoints_store_is_signed_for_auto_whatever_region_it_inherits(clients, monkeypatch):
+    monkeypatch.setenv("STORAGE_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("STORAGE_SECRET_ACCESS_KEY", "secret")
+    documents.make_client({**with_storage(load_config("gloucester"))["storage"], "region": "us-east-2"})
+    assert clients[0][1]["region_name"] == "auto"
+    # A town that moves alone clears the network's endpoint.
+    documents.make_client({**on_s3(load_config("gloucester"))["storage"], "endpoint": ""})
+    assert clients[1][1]["endpoint_url"] is None and clients[1][1]["region_name"] == "us-east-2"
+
+
+def test_a_wrong_storage_credentials_is_an_error_even_where_only_reading(monkeypatch):
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "Default")
+    with pytest.raises(FetchError, match="may only be"):
+        documents.credentials(on_s3(load_config("gloucester"))["storage"])

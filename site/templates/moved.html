@@ -7,8 +7,13 @@
 {# A page that sends readers on has nothing to say about itself. #}
 {% block about_page %}{% endblock %}
 {% block title %}{% if board is defined %}
+{#- Which of the board's other addresses, where it had more than one, so their pages never share a title. -#}
+{%- if part %}
+{#- Translators: the title of a board's page that has moved; %(board)s is a board's name, such as "City Council", and %(part)s which of the board's other addresses it was, such as "2". -#}
+{% trans board=board.name, part=part %}{{ board }} meetings: moved (address {{ part }}){% endtrans %}
+{%- else %}
 {#- Translators: the title of a board's page that has moved; %(board)s is a board's name, such as "City Council". -#}
-{% trans board=board.name %}{{ board }} meetings: moved{% endtrans %}
+{% trans board=board.name %}{{ board }} meetings: moved{% endtrans %}{% endif %}
 {%- elif page_name is defined %}
 {#- Translators: the title of a page that has moved; %(page)s is its name, such as "Search". -#}
 {% trans page=page_name %}{{ page }}: moved{% endtrans %}

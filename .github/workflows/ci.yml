@@ -51,7 +51,7 @@ jobs:
         run: python -m pytest -n auto
 
       - name: Test Worker
-        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js
+        run: node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js worker/edge/documents.test.js
 
       # Every town's colors in the Publick network (its towns' configs and shared defaults, nothing else) against
       # each pair in site/color-pairs.toml, so a pairing a change adds is checked against every town, not only
@@ -69,6 +69,42 @@ jobs:
 
       - name: Town colors
         run: python -m pipeline.contrast .network
+
+  # The meetings MCP server's package for AWS Lambda (.github/scripts/mcp_lambda.sh, docs/mcp.md), built and run on
+  # arm64 as the function is: unpacked, with nothing but the package and Python's own library, it answers an MCP
+  # request. A push to main keeps it for 90 days: the release of that commit attaches it (release.yml).
+  mcp-lambda:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the package
+        run: bash .github/scripts/mcp_lambda.sh dist/mcp-lambda/mcp-lambda.zip
+
+      - name: Answer from the package alone
+        run: python -I -S .github/scripts/mcp_lambda_check.py dist/mcp-lambda/mcp-lambda.zip
+
+      # Again in the function's own runtime, the image Lambda runs, whose Python and SQLite are its own: a town's
+      # search file needs that SQLite's FTS5 (pipeline/document_search.py).
+      - name: Answer in the Lambda runtime
+        run: >-
+          docker run --rm -v "$PWD:/w:ro" -w /w --entrypoint python3.12
+          public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa
+          -I -S .github/scripts/mcp_lambda_check.py dist/mcp-lambda/mcp-lambda.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: mcp-lambda
+          path: dist/mcp-lambda/
+          if-no-files-found: error
+          retention-days: 90
 
   # The edge's release files (worker/edge/build.mjs), in a job of their own: nothing but the checkout, Node and the
   # locked packages (without their install scripts) runs before the build, and the job can't write. A push to
@@ -90,9 +126,13 @@ jobs:
           node worker/edge/build.mjs dist/edge
           node --input-type=module -e '
             const lambda = await import("./dist/edge/lambda.mjs");
-            for (const name of ["originRequest", "updateStore"]) {
+            for (const name of ["originRequest", "updateStore", "documentsResponse"]) {
               if (typeof lambda[name] !== "function") throw new Error(`dist/edge/lambda.mjs has no ${name}`);
-            }'
+            }
+            const forms = await import("./dist/edge/forms-lambda.mjs");
+            if (typeof forms.handler !== "function") throw new Error("dist/edge/forms-lambda.mjs has no handler");
+            const scheduler = await import("./dist/edge/scheduler-lambda.mjs");
+            if (typeof scheduler.handler !== "function") throw new Error("dist/edge/scheduler-lambda.mjs has no handler");'
           sha256sum dist/edge/*
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

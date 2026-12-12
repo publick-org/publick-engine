@@ -29,6 +29,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.ssl_ import create_urllib3_context
 
+from pipeline import robots, web_bot_auth
 from pipeline.request_log import STEP_ENV
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -92,6 +93,77 @@ DRY_RUN_ENV = "PUBLICK_DRY_RUN"
 
 def dry_run() -> bool:
     return bool(os.environ.get(DRY_RUN_ENV))
+
+
+# Set by the document archive's listing pass (pipeline/archive_listing.py) for the readers it runs, to the date
+# their windows open back to: a document a reader asks for is answered with a stub (Session.send), never
+# downloaded, so the pass learns each document's address and nothing more. Unset everywhere else.
+LISTING_ENV = "PUBLICK_LISTING_SINCE"
+# What a document's answer is: a file of one of these types, or one of a type for any file (GENERIC_TYPES) named as a
+# PDF or Word file, by its answer or its address (a feed or a listing served as a plain file is read as usual).
+DOCUMENT_TYPES = ("application/pdf", "application/x-pdf", "application/msword", "application/vnd.openxmlformats",
+                  "application/vnd.ms-word", "application/rtf")
+GENERIC_TYPES = ("application/octet-stream", "binary/octet-stream", "application/download",
+                 "application/force-download")
+DOCUMENT_NAME = re.compile(r"\.(pdf|docx?)\b", re.I)
+
+
+# The addresses of a document on the platforms the readers read (CivicPlus's Agenda Center, Archive Center and
+# Document Center, CivicClerk's file stream, a file named .pdf or .doc): a listing pass answers these with a stub
+# before asking, and before waiting the host's turn (PoliteClient._send). Any other document is stubbed once its
+# answer's headers show it is one (Session.send).
+DOCUMENT_ADDRESS = re.compile(r"GetMeetingFileStream|/AgendaCenter/ViewFile/|/ArchiveCenter/ViewFile/|"
+                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|"
+                              r"\.pdf($|\?)|\.docx?($|\?)", re.I)
+
+
+def listing() -> bool:
+    return bool(os.environ.get(LISTING_ENV))
+
+
+def stub_response(url: str) -> requests.Response:
+    """A listing pass's answer for a document it doesn't download: a stub PDF (stub_pdf)."""
+    response = requests.Response()
+    response.status_code, response.url, response.encoding = 200, url, None
+    response._content, response._content_consumed = stub_pdf(url), True
+    response.headers["Content-Type"] = "application/pdf"
+    return response
+
+
+def is_document(response) -> bool:
+    """Whether a response is a document (a PDF or Word file): by its type, or, for a type any file may have, by the
+    name its answer gives it or its address."""
+    kind = (response.headers.get("Content-Type") or "").lower()
+    if kind.startswith(DOCUMENT_TYPES):
+        return True
+    named = response.headers.get("Content-Disposition") or ""
+    where = urlsplit(getattr(response, "url", "") or "").path
+    return (not kind or kind.startswith(GENERIC_TYPES)) and bool(DOCUMENT_NAME.search(named) or
+                                                              DOCUMENT_NAME.search(where))
+
+
+def stub_pdf(url: str) -> bytes:
+    """A blank one-page PDF naming the address it stands for, so no two stubs have the same sha256 (a reader
+    takes two files with the same one for the same document)."""
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.add_metadata({"/Subject": url})
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+# Set to "off", a client reads no robots.txt (so waits no Crawl-delay): for tests whose fake server answers a fixed list of
+# requests (tests/conftest.py). Unset everywhere else.
+ROBOTS_ENV = "PUBLICK_ROBOTS"
+
+
+def robots_on() -> bool:
+    return os.environ.get(ROBOTS_ENV, "").lower() != "off"
 
 
 def is_browser_check(response) -> bool:
@@ -191,6 +263,28 @@ class HostLimiter:
         """The host refused a lane: no process asks it again for this many seconds."""
         self._update(host, lambda state: {**state, "refused": {**state.get("refused", {}), lane: time.time() + seconds}})
 
+    def _robots_file(self, key: str) -> Path:
+        return self.directory / "robots" / (re.sub(r"[^A-Za-z0-9.-]+", "_", key) + ".json")
+
+    def robots(self, key: str) -> tuple[float, robots.Rules] | None:
+        """The robots.txt a process on the machine read for a scheme and host (robots.key()), and when."""
+        try:
+            data = json.loads(self._robots_file(key).read_text(encoding="utf-8"))
+            return float(data["read"]), robots.Rules.from_json(data["rules"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def keep_robots(self, key: str, read: float, rules: robots.Rules) -> None:
+        """Keep a robots.txt read for the machine's other processes: written whole, then moved into place."""
+        path = self._robots_file(key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
+                json.dump({"read": read, "rules": rules.to_json()}, f)
+            os.replace(f.name, path)
+        except OSError:
+            pass
+
     def refused_until(self, host: str, lane: str) -> float | None:
         """When the host's refusal of a lane ends (a time.time()), or None if it isn't refused."""
         found = []
@@ -248,6 +342,17 @@ def mount_extra_certificates(session: requests.Session) -> None:
     """Give each host in EXTRA_CERTIFICATES its certificate, on this session only."""
     for host, name in EXTRA_CERTIFICATES.items():
         session.mount(f"https://{host}/", ExtraCertificate((CERTS_DIR / name).read_text(encoding="ascii")))
+
+
+def robots_text(response) -> str:
+    """A robots.txt's text, read no further than robots.MAX_BYTES of it, whatever its size. The caller closes it."""
+    chunks, size = [], 0
+    for chunk in response.iter_content(64 * 1024):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size >= robots.MAX_BYTES:
+            break
+    return robots.decode(b"".join(chunks))
 
 
 def answer_text(response) -> str | None:
@@ -470,6 +575,43 @@ def vendor_gate() -> VendorGate | None:
     return _GATE[0]
 
 
+class Session(requests.Session):
+    """A client's session. Each request it sends, each hop of a redirect included, is first shown to before_send
+    (the client's spacing of a hop, with its host's Crawl-delay), then signed where a signer is set
+    (pipeline/web_bot_auth.py)."""
+
+    def __init__(self, signer: web_bot_auth.Signer | None = None):
+        super().__init__()
+        self.signer = signer
+        self.before_send = None
+
+    def send(self, request, **kwargs):
+        if self.before_send:
+            self.before_send(request)
+        if self.signer:
+            request.headers.update(self.signer.headers(request.url))
+        if not (listing() and request.method == "GET"):
+            return super().send(request, **kwargs)
+        # A listing pass (LISTING_ENV): the answer's headers are read first, and a document's body is never
+        # downloaded. Each hop of a redirect comes through here too, so the last one is stubbed where it's a file.
+        stream = kwargs.get("stream", False)
+        response = super().send(request, **{**kwargs, "stream": True})
+        if response.status_code == 200 and not response._content_consumed and is_document(response):
+            response.close()
+            response._content = stub_pdf(request.url)
+            response._content_consumed = True
+            response.headers["Content-Type"] = "application/pdf"
+            response.headers.pop("Content-Length", None)
+        elif not stream:
+            response.content
+        return response
+
+
+def new_session() -> Session:
+    """A client's session: signing its requests where a signing key is set (web_bot_auth.SIGNING_KEY_ENV)."""
+    return Session(web_bot_auth.signer())
+
+
 class PoliteClient:
     def __init__(self, user_agent: str, delay: float = 3.0, retries: int = 3, timeout: float = 30.0,
                  limiter: HostLimiter | None = None, lanes: tuple[Lane, ...] = (), vendor: str | None = None):
@@ -478,7 +620,8 @@ class PoliteClient:
         refusals. Without one, they're kept by this client alone. `vendor` names the one service the
         client reads, if it reads one (vendor_client(), vendor_of())."""
         self.vendor = vendor
-        self.session = requests.Session()
+        self.session = new_session()
+        self.session.before_send = self._before_hop
         self.session.headers["User-Agent"] = user_agent
         mount_extra_certificates(self.session)
         self.delay = delay
@@ -492,6 +635,12 @@ class PoliteClient:
         self.request_count = 0
         self.held = browser_check_hold()
         self._answered: set[str] = set()
+        # Each host's robots.txt, by robots.key(), and when it was read (pipeline/robots.py).
+        self._robots: dict[str, tuple[float, robots.Rules]] = {}
+        # The request _send is sending (a redirect's later hops are spaced as they're sent: _before_hop), and
+        # whether robots.txt itself is being read.
+        self._sending: tuple[str, str, float] | None = None
+        self._reading_robots = False
 
     def _refused_until(self, host: str, lane: Lane) -> float | None:
         if self.limiter:
@@ -507,16 +656,110 @@ class PoliteClient:
         # The host and path only: never the query, which may carry a key.
         return Refused(f"{host}{lane.path}: HTTP {status}", status)
 
-    def _wait(self, host: str, lane: Lane | None) -> None:
+    def _wait(self, host: str, lane: Lane | None, crawl_delay: float | None = None) -> None:
+        """Wait the client's delay since the last request (to the host, with a limiter), or the host's Crawl-delay
+        where that's longer, and the lane's interval."""
+        delay = max(self.delay, crawl_delay or 0.0)
         if self.limiter:
-            self.limiter.wait(host, self.delay, lane.path if lane else None, lane.interval if lane else 0.0)
+            self.limiter.wait(host, delay, lane.path if lane else None, lane.interval if lane else 0.0)
             return
-        ready = max(self._last + self.delay, self._lane_last.get(lane.path, 0.0) + lane.interval if lane else 0.0)
+        ready = max(self._last + delay, self._lane_last.get(lane.path, 0.0) + lane.interval if lane else 0.0)
         wait = ready - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         if lane:
             self._lane_last[lane.path] = time.monotonic()
+
+    def _robots_for(self, url: str, host: str, timeout: float) -> robots.Rules:
+        """The Crawl-delay of the robots.txt a URL is under, read once before the first request there and kept
+        (robots.KEEP), by this client and, with a limiter, for every process on the machine. Asked once, not
+        retried: a file that can't be read (an error, a 429, no answer) gives no Crawl-delay and blocks nothing,
+        kept for robots.KEEP_UNREACHABLE, or the last good copy's while there is one. A 429's Retry-After is
+        still waited."""
+        key = robots.key(url)
+        kept = self._fresh_robots(key)
+        if kept:
+            return kept[1]
+        where = robots.robots_url(url)
+        rules, problem = None, None
+        self._reading_robots = True
+        try:
+            self._wait(host, None)
+            # Another process may have read it while this one waited its turn.
+            if kept := self._fresh_robots(key):
+                return kept[1]
+            self._last = time.monotonic()
+            self.request_count += 1
+            response = None
+            try:
+                response = self.session.get(where, timeout=timeout, stream=True)
+                if response.status_code >= 500 or response.status_code == 429:
+                    problem = f"HTTP {response.status_code}"
+                    asked = retry_after(response.headers.get("Retry-After", ""))
+                    if asked and self.limiter:
+                        self.limiter.hold(host, asked)
+                    elif asked:
+                        # No limiter to keep it: waited here, before the request it was read for.
+                        time.sleep(asked)
+                else:
+                    rules = robots.Rules() if response.status_code >= 400 else robots.parse(robots_text(response))
+            except requests.TooManyRedirects:
+                rules = robots.Rules()
+            except requests.RequestException as e:
+                # No answer, or a body that broke off (a dropped connection, a read timeout).
+                problem = type(e).__name__
+            finally:
+                close = getattr(response, "close", None)
+                if close:
+                    close()
+        finally:
+            self._reading_robots = False
+        if rules is None:
+            stale = self._robots.get(key) or (self.limiter.robots(key) if self.limiter else None)
+            if stale and not stale[1].unreachable:
+                # The last copy is kept while the file can't be read (RFC 9309): by this process for
+                # KEEP_UNREACHABLE, never written over the machine's good copy.
+                self._robots[key] = (time.time() - robots.KEEP + robots.KEEP_UNREACHABLE, stale[1])
+                return stale[1]
+            rules = robots.Rules(unreachable=f"{where} couldn't be read ({problem})")
+        if rules.crawl_delay and rules.crawl_delay > robots.MAX_CRAWL_DELAY:
+            rules.crawl_delay = robots.MAX_CRAWL_DELAY
+        kept = (time.time(), rules)
+        self._robots[key] = kept
+        if self.limiter:
+            self.limiter.keep_robots(key, *kept)
+        return rules
+
+    def _fresh_robots(self, key: str) -> tuple[float, robots.Rules] | None:
+        """The robots.txt kept for a scheme and host, this client's or the machine's, while it's fresh (robots.KEEP,
+        or KEEP_UNREACHABLE for one that couldn't be read): the newer of the two."""
+        found = [k for k in (self._robots.get(key), self.limiter.robots(key) if self.limiter else None) if k]
+        for read, rules in sorted(found, key=lambda k: k[0], reverse=True):
+            if time.time() - read < (robots.KEEP_UNREACHABLE if rules.unreachable else robots.KEEP):
+                self._robots[key] = (read, rules)
+                return read, rules
+        return None
+
+    def _crawl_delay(self, url: str, host: str, timeout: float) -> float | None:
+        """The host's Crawl-delay to wait before a request, if its robots.txt gives one. robots.txt never stops a
+        request (pipeline/robots.py); a documented API (robots.EXCEPTIONS) doesn't have its file read."""
+        if not robots_on():
+            return None
+        if robots.exception_for(*robots.target(url)):
+            return None
+        return self._robots_for(url, host, timeout).crawl_delay
+
+    def _before_hop(self, request) -> None:
+        """Before each request the session sends: a redirect's later hops wait their turn at their own host, with
+        its Crawl-delay, when it's another host (Session.before_send)."""
+        if self._reading_robots or not self._sending or request.url == self._sending[0]:
+            return
+        host = (urlsplit(request.url).hostname or "").lower()
+        crawl_delay = self._crawl_delay(request.url, host, self._sending[2])
+        if host != self._sending[1]:
+            self._wait(host, None, crawl_delay)
+            self._last = time.monotonic()
+            self.request_count += 1
 
     def vendor_of(self, url: str) -> str:
         """The service a request to `url` is made to: the client's vendor, for a client of one service, else the
@@ -572,7 +815,9 @@ class PoliteClient:
     def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
               headers: dict | None = None, timeout: float | None = None,
               retries: int | None = None, answer_errors: bool = False) -> requests.Response:
-        last_error, asked = None, None
+        if listing() and body is None and method == "GET" and follow and DOCUMENT_ADDRESS.search(url):
+            # A listing pass learns a document's address, and asks nothing of its host for it (LISTING_ENV).
+            return stub_response(requests.Request("GET", url, params=params).prepare().url if params else url)
         timeout = self.timeout if timeout is None else timeout
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -594,11 +839,27 @@ class PoliteClient:
             # The vendor's turn, taken once a process, before its first request to the vendor (_request notes a
             # busy vendor as the request's error).
             gate.enter(self.vendor_of(url))
+        # An API that reads its own errors (answer_errors) is a service for programs: no Crawl-delay applies.
+        first = requests.Request("GET", url, params=params).prepare().url if params else url
+        crawl_delay = None if answer_errors else self._crawl_delay(first, host, timeout)
+        # Later hops of a redirect are spaced as they're sent (_before_hop); a call made for a program's API
+        # (answer_errors) isn't, at any hop.
+        self._sending = None if answer_errors else (requests.Request("GET", first).prepare().url, host.lower(), timeout)
+        try:
+            return self._send_checked(url, body, method, follow, params, headers, timeout, retries, answer_errors,
+                                      host, parts, lane, crawl_delay)
+        finally:
+            # Only this request's later hops are spaced as its own (_before_hop).
+            self._sending = None
+
+    def _send_checked(self, url, body, method, follow, params, headers, timeout, retries, answer_errors,
+                      host, parts, lane, crawl_delay) -> requests.Response:
+        last_error, asked = None, None
         for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
                 time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
-            self._wait(host, lane)
+            self._wait(host, lane, crawl_delay)
             self._last = time.monotonic()
             self.request_count += 1
             try:

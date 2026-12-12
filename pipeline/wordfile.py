@@ -116,9 +116,14 @@ def paragraphs(content: bytes) -> list[str]:
     return found
 
 
-def text_pdf(texts: list[str], creator: str) -> bytes:
+# The font sizes a page's text is set in, largest first, with pages (text_pdf()): the first it fits on one page in.
+PAGE_SIZES = (11, 10, 9, 8, 7, 6, 5)
+
+
+def text_pdf(texts: list[str], creator: str, pages: bool = False) -> bytes:
     """A letter-size PDF of paragraphs of text, one after another, made by `creator` ("Publick (from a Word
-    document)")."""
+    document)"); with pages, each text a page of its own, set as large as it fits in (PAGE_SIZES), so the PDF's pages
+    are the original's (only a text too long for the smallest runs on to another)."""
     from fpdf import FPDF
 
     pdf = FPDF(format="letter")
@@ -129,7 +134,21 @@ def text_pdf(texts: list[str], creator: str) -> bytes:
     pdf.set_auto_page_break(True, margin=25)
     pdf.add_page()
     pdf.set_font("helvetica", size=11)
-    for text in texts:
+    for i, text in enumerate(texts):
+        if pages and i:
+            pdf.add_page()
+        if pages:
+            # Each text on its page alone: in the largest of PAGE_SIZES it fits in, so the PDF's pages are the original's.
+            fitted = text.translate(PLAIN).replace("\t", "    ").encode("latin-1", "replace").decode("latin-1")
+            room = pdf.h - pdf.t_margin - pdf.b_margin
+            for size in PAGE_SIZES:
+                pdf.set_font("helvetica", size=size)
+                lines = len(pdf.multi_cell(0, size / 2, fitted or " ", dry_run=True, output="LINES"))
+                if lines * size / 2 <= room:
+                    break
+            if fitted.strip():
+                pdf.multi_cell(0, size / 2, fitted, new_x="LMARGIN", new_y="NEXT")
+            continue
         text = text.translate(PLAIN).replace("\t", "    ").encode("latin-1", "replace").decode("latin-1")
         if text.strip():
             pdf.multi_cell(0, 5.5, text, new_x="LMARGIN", new_y="NEXT")

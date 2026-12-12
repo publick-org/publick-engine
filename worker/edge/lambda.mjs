@@ -6,6 +6,9 @@
 //                         {"bucket": the sites bucket, "region": its region}.
 //   lambda.updateStore    the store's updater, on the queue of the bucket's current.json notices, with the
 //                         environment variables SITES_BUCKET, SITES_REGION and KVS_ARN (the store's ARN).
+//   lambda.documentsResponse  the documents host's Lambda@Edge function, on origin response (documents.mjs): its
+//                         config.json is {"bucket": the sites bucket, "region": its region, "host": the documents'
+//                         hostname}, and it needs s3:GetObject on the bucket's files/<host>/*.
 //
 // The origin function needs s3:GetObject on the bucket's builds and blobs. The updater needs it on each site's
 // current.json, and ListBucket on the bucket, without a prefix condition (S3 checks it for a missing key with no
@@ -14,7 +17,9 @@
 // with SigV4A, which @aws-sdk/signature-v4a adds to the SDK.
 import { readFileSync } from "node:fs";
 
+import { makeDocumentsHandler } from "./documents.mjs";
 import { makeHandler } from "./origin.mjs";
+import { bucketReader } from "./s3.mjs";
 import { makeUpdater } from "./updater.mjs";
 
 function packaged() {
@@ -25,21 +30,6 @@ function packaged() {
   }
 }
 
-async function bucketReader(bucket, region) {
-  if (!bucket || !region) throw new Error("the sites bucket and its region are needed");
-  const { S3Client, GetObjectCommand } = await import("@aws-sdk/client-s3");
-  const s3 = new S3Client({ region });
-  return async (key) => {
-    try {
-      const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-      return await object.Body.transformToString();
-    } catch (error) {
-      if (error.name === "NoSuchKey" || error.$metadata?.httpStatusCode === 404) return null;
-      throw error;
-    }
-  };
-}
-
 let origin = null;
 export async function originRequest(event) {
   if (!origin) {
@@ -47,6 +37,32 @@ export async function originRequest(event) {
     origin = makeHandler({ getObject: await bucketReader(config.bucket, config.region) });
   }
   return origin(event);
+}
+
+// The Link header is never worth a file: whatever fails here (the package's config, the bucket's reader), the
+// bucket's answer goes on as it came. A list the function may not read (S3's 403 without ListBucket on the
+// bucket) is no list.
+let documents = null;
+export async function documentsResponse(event) {
+  try {
+    if (!documents) {
+      const config = packaged();
+      const read = await bucketReader(config.bucket, config.region);
+      const getObject = async (key) => {
+        try {
+          return await read(key);
+        } catch (error) {
+          if (error.name === "AccessDenied" || error.$metadata?.httpStatusCode === 403) return null;
+          throw error;
+        }
+      };
+      documents = makeDocumentsHandler({ getObject, host: config.host });
+    }
+    return await documents(event);
+  } catch (error) {
+    console.error(`documents: ${error.stack || error.message}`);
+    return event.Records[0].cf.response;
+  }
 }
 
 async function keyValueStore(arn) {

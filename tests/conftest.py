@@ -16,6 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 # Saved PDFs stay in the test's data folder, never the town's real bucket.
 os.environ["DOCUMENTS_LOCAL"] = "1"
+# Fake servers answer a fixed list of requests: no robots.txt is asked for (pipeline/http.py ROBOTS_ENV).
+# tests/test_robots.py turns it back on.
+os.environ["PUBLICK_ROBOTS"] = "off"
 # The tests' town: Gloucester's config, ward file, and share image, run against saved source data.
 os.environ["PUBLICK_TOWN_DIR"] = str(Path(__file__).parent / "fixtures" / "town")
 os.environ.pop("TOWN", None)

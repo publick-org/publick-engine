@@ -33,8 +33,12 @@ class FakeBucket:
             raise ClientError({"Error": {"Code": "NoSuchKey" if operation == "GetObject" else "404"}}, operation)
         return self.objects[key]
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, Range=None):
         body = self._get(Key, "GetObject")["body"]
+        if Range:
+            first, last = Range.removeprefix("bytes=").split("-")
+            body = body[int(first):int(last) + 1]
+        self.reads = getattr(self, "reads", []) + [(Key, Range)]
         return {"Body": type("Body", (), {"read": lambda self: body})()}
 
     def head_object(self, Bucket, Key):
@@ -665,8 +669,10 @@ def test_prune_of_a_bucket_of_both_layouts_keeps_each_build_s_files(bucket, tmp_
 
 
 class FakeClient:
-    def __init__(self, endpoint_url=None, region_name=None, **keys):
+    def __init__(self, service="s3", endpoint_url=None, region_name=None, config=None, **keys):
+        self.service = service
         self.kwargs = {"endpoint_url": endpoint_url, "region_name": region_name, **keys}
+        self.config = config
         self.meta = type("Meta", (), {"endpoint_url": endpoint_url or f"https://s3.{region_name}.amazonaws.com"})()
 
 
@@ -675,8 +681,10 @@ def clients(monkeypatch):
     import boto3
 
     made = []
-    monkeypatch.setattr(boto3, "client", lambda service, **kwargs: made.append(FakeClient(**kwargs)) or made[-1])
-    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_REGION", "SITES_CREDENTIALS"):
+    monkeypatch.setattr(boto3, "client",
+                        lambda service, **kwargs: made.append(FakeClient(service=service, **kwargs)) or made[-1])
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY", "SITES_SESSION_TOKEN", "SITES_REGION",
+                "SITES_CREDENTIALS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SITES_BUCKET", "sites")
     return made
@@ -752,11 +760,73 @@ def test_make_client_names_the_endpoint_boto3_chose(clients, monkeypatch, capsys
 def test_main_refuses_a_prune_that_would_be_the_whole_bucket_s_by_mistake(bucket, monkeypatch):
     monkeypatch.setattr(deploy, "make_client", lambda: pytest.fail("reached the bucket"))
     monkeypatch.setenv("SITES_BUCKET", "b")
-    for argv, message in ((["prune", "--domain", ""], "--domain is empty"),
-                          (["prune", "--town", "gloucester"], "prune takes --domain, not --town")):
-        monkeypatch.setattr("sys.argv", ["deploy", *argv])
-        with pytest.raises(SystemExit, match=message):
+    for name in ("domain", "town"):
+        monkeypatch.setattr("sys.argv", ["deploy", "prune", f"--{name}", ""])
+        with pytest.raises(SystemExit, match=f"--{name} is empty"):
             deploy.main()
+
+
+def test_main_prunes_a_named_town_s_site_alone_and_the_whole_bucket_otherwise(bucket, tmp_path, monkeypatch):
+    """--town prunes that town's site; TOWN alone, as a network's jobs set it, doesn't narrow a whole prune."""
+    seen = []
+    monkeypatch.setattr(deploy, "make_client", lambda: bucket)
+    monkeypatch.setattr(deploy, "prune_site", lambda client, b, domain, *a, slack=0: seen.append((domain, slack)) or {})
+    monkeypatch.setattr(deploy, "prune", lambda *a: seen.append("all") or {"failed": []})
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--town", "gloucester", "--slack", "5"])
+    deploy.main()
+    monkeypatch.setattr(deploy, "DEFAULT_TOWN", "gloucester")
+    monkeypatch.setattr("sys.argv", ["deploy", "prune"])
+    deploy.main()
+    assert seen == [(deploy.load_config("gloucester")["site"]["domain"], 5), "all"]
+    monkeypatch.setattr("sys.argv", ["deploy", "prune", "--town", "gloucester", "--slack", "-1"])
+    with pytest.raises(SystemExit, match="negative"):
+        deploy.main()
+
+
+def test_make_client_takes_a_role_s_session_token(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("SITES_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("SITES_SESSION_TOKEN", "token")
+    deploy.make_client()
+    assert clients[-1].kwargs["aws_session_token"] == "token"
+
+
+def test_make_client_gives_up_on_a_bucket_that_doesn_t_answer_within_minutes(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    config = deploy.make_client().config
+    assert (config.connect_timeout, config.read_timeout) == (10, 60)
+    assert config.retries == {"max_attempts": 3, "mode": "standard"}
+
+
+def test_a_failed_upload_stops_the_uploads_not_yet_started(bucket, tmp_path, monkeypatch):
+    site = make_site(tmp_path, {f"page{i}.html": f"<p>{i}</p>" for i in range(50)})
+    monkeypatch.setattr(deploy, "UPLOAD_THREADS", 1)
+    tried = []
+
+    def put_object(**kwargs):
+        tried.append(kwargs["Key"])
+        raise OSError("the bucket doesn't answer")
+
+    bucket.put_object = put_object
+    with pytest.raises(OSError):
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW, layout="site")
+    assert len(tried) == 1 and not any(k.endswith("current.json") for k in bucket.objects)
+
+
+def test_a_site_s_prune_with_slack_waits_for_that_many_more_builds(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(4):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    later = NOW + timedelta(days=20)
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=later, slack=3)["builds_deleted"] == 0
+    assert len(deploy.builds(bucket, "b", "t.publick.org")) == 4
+    make_site(tmp_path, {"index.html": "<h1>Day 4</h1>"})
+    deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=4), layout="site")
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=later, slack=3)["builds_deleted"] == 4
 
 
 def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, capsys):
@@ -769,3 +839,264 @@ def test_main_fails_a_prune_that_left_a_site(bucket, tmp_path, monkeypatch, caps
     monkeypatch.setattr("sys.argv", ["deploy", "prune"])
     assert deploy.main() == 1
     assert "::error::prune left 1 sites" in capsys.readouterr().out
+
+
+def test_a_site_s_prune_with_no_more_builds_than_it_keeps_reads_no_manifest(bucket, tmp_path):
+    site = make_site(tmp_path, {})
+    for day in range(3):
+        make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")
+    reads = []
+    get = bucket.get_object
+    bucket.get_object = lambda Bucket, Key: reads.append(Key) or get(Bucket=Bucket, Key=Key)
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=3, now=NOW + timedelta(days=10))
+    assert result["builds_deleted"] == 0 and reads == []
+    assert deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=NOW + timedelta(days=10))["builds_deleted"] == 1
+
+
+class FakeQueue:
+    """SQS's send_message_batch: turns down the messages whose site is in refuse, that many times each."""
+
+    def __init__(self, refuse=None):
+        self.sent, self.requests, self.refuse = [], [], dict(refuse or {})
+
+    def send_message_batch(self, QueueUrl, Entries):
+        assert QueueUrl == "https://sqs.us-east-2.amazonaws.com/1/sites-current" and len(Entries) <= 10
+        self.requests.append(len(Entries))
+        failed = []
+        for entry in Entries:
+            key = json.loads(entry["MessageBody"])["Records"][0]["s3"]["object"]["key"]
+            if self.refuse.get(key, 0) > 0:
+                self.refuse[key] -= 1
+                failed.append({"Id": entry["Id"], "SenderFault": False, "Code": "InternalError"})
+            else:
+                self.sent.append(key)
+        return {"Successful": [], "Failed": failed}
+
+
+QUEUE_URL = "https://sqs.us-east-2.amazonaws.com/1/sites-current"
+
+
+def test_a_site_s_notice_is_the_bucket_s_own_for_its_current_json():
+    # The shape worker/edge/edge.test.js gives changedSites() ("the engine's queue command's notice").
+    assert json.loads(deploy.store_notice("b", "t.publick.org")) == {"Records": [{
+        "eventSource": "aws:s3", "s3": {"bucket": {"name": "b"}, "object": {"key": "sites/t.publick.org/current.json"}}}]}
+
+
+def test_queue_sends_every_site_in_the_bucket_ten_a_request(bucket, tmp_path):
+    domains = [f"t{i:02}.publick.org" for i in range(23)]
+    for domain in domains:
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue()
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert queue.sent == [f"sites/{d}/current.json" for d in domains]
+    assert queue.requests == [10, 10, 3]
+    assert result == {"queue": QUEUE_URL, "sites": 23, "queued": 23, "failed": []}
+    puts = len(bucket.puts)
+    assert deploy.queue_sites(bucket, "b", FakeQueue(), QUEUE_URL, dry_run=True)["domains"] == domains
+    assert len(bucket.puts) == puts
+
+
+def test_queue_sends_a_turned_down_site_once_more_and_names_those_still_turned_down(bucket, tmp_path):
+    for domain in ("a.publick.org", "b.publick.org", "c.publick.org"):
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue({"sites/a.publick.org/current.json": 1, "sites/c.publick.org/current.json": 2})
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert sorted(queue.sent) == ["sites/a.publick.org/current.json", "sites/b.publick.org/current.json"]
+    assert queue.requests == [3, 2]
+    assert (result["queued"], result["failed"]) == (2, ["c.publick.org"])
+    # Named sites alone, and none named is none.
+    assert deploy.queue_sites(bucket, "b", FakeQueue(), QUEUE_URL, [])["sites"] == 0
+
+
+def test_queue_stops_at_a_request_that_fails_and_names_every_site_not_sent(bucket, tmp_path):
+    domains = [f"t{i:02}.publick.org" for i in range(25)]
+    for domain in domains:
+        deploy.publish(bucket, "b", make_site(tmp_path / domain, {}), domain, now=NOW)
+    queue = FakeQueue()
+    send = queue.send_message_batch
+
+    def denied_after_one(**kwargs):
+        if queue.requests:
+            raise OSError("AccessDenied")
+        return send(**kwargs)
+
+    queue.send_message_batch = denied_after_one
+    result = deploy.queue_sites(bucket, "b", queue, QUEUE_URL)
+    assert (result["queued"], result["failed"], result["error"]) == (10, domains[10:], "AccessDenied")
+
+
+def test_main_queues_a_named_town_s_site_alone_and_every_site_otherwise(bucket, tmp_path, monkeypatch, capsys):
+    domain = deploy.load_config("gloucester")["site"]["domain"]
+    for d in (domain, "o.publick.org"):
+        deploy.publish(bucket, "b", make_site(tmp_path / d, {}), d, now=NOW)
+    queue = FakeQueue()
+    monkeypatch.setattr(deploy, "make_client", lambda service="s3": bucket if service == "s3" else queue)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.delenv("SITES_QUEUE_URL", raising=False)
+    monkeypatch.setattr("sys.argv", ["deploy", "queue", "--town", "gloucester"])
+    with pytest.raises(SystemExit, match="SITES_QUEUE_URL"):
+        deploy.main()
+    monkeypatch.setenv("SITES_QUEUE_URL", QUEUE_URL)
+    assert deploy.main() == 0
+    assert queue.sent == [f"sites/{domain}/current.json"]
+    # TOWN alone, as a network's jobs set it, doesn't narrow it.
+    monkeypatch.setattr(deploy, "DEFAULT_TOWN", "gloucester")
+    monkeypatch.setattr("sys.argv", ["deploy", "queue"])
+    assert deploy.main() == 0
+    assert sorted(queue.sent[1:]) == sorted([f"sites/{domain}/current.json", "sites/o.publick.org/current.json"])
+    queue.refuse = {"sites/o.publick.org/current.json": 2}
+    assert deploy.main() == 1
+    assert "::error::1 sites weren't queued, e.g. o.publick.org" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["deploy", "queue", "--domain", "O.publick.org"])
+    with pytest.raises(SystemExit, match="lowercase"):
+        deploy.main()
+
+
+def test_the_queue_s_client_is_amazon_s_in_the_bucket_s_region(clients, monkeypatch):
+    monkeypatch.setenv("SITES_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_CREDENTIALS", "default")
+    deploy.make_client("sqs")
+    assert clients[-1].service == "sqs"
+    assert clients[-1].kwargs == {"endpoint_url": None, "region_name": "us-east-2"}
+    for key in ("SITES_ENDPOINT", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.delenv("SITES_CREDENTIALS")
+    with pytest.raises(SystemExit, match="sqs is Amazon's"):
+        deploy.make_client("sqs")
+
+
+
+def publish_to(bucket, tmp_path, domain, pages, day=0):
+    site = make_site(tmp_path / f"{id(bucket)}-{domain}-{day}", pages)
+    return deploy.publish(bucket, "b", site, domain, now=NOW + timedelta(days=day), layout="site")
+
+
+def test_compare_finds_each_site_s_live_build_the_same_whenever_it_was_published(tmp_path):
+    first, second = FakeBucket(), FakeBucket()
+    for domain in ("a.publick.org", "b.publick.org"):
+        publish_to(first, tmp_path, domain, {"about.html": domain})
+        publish_to(second, tmp_path, domain, {"about.html": domain}, day=1)
+    result = deploy.compare_sites(first, "b", second, "b")
+    assert result == {"sites": 2, "same": 2, "differ": [], "missing": [], "extra": [], "failed": {}}
+    # Each manifest read from its start alone.
+    assert all(r == f"bytes=0-{deploy.BUILD_HEAD_BYTES - 1}" for _, r in first.reads + second.reads)
+
+
+def test_compare_names_the_sites_that_differ_or_are_missing_from_either(tmp_path):
+    first, second = FakeBucket(), FakeBucket()
+    publish_to(first, tmp_path, "same.publick.org", {})
+    publish_to(second, tmp_path, "same.publick.org", {})
+    publish_to(first, tmp_path, "new.publick.org", {"index.html": "<h1>New</h1>"}, day=1)
+    publish_to(second, tmp_path, "new.publick.org", {"index.html": "<h1>Old</h1>"})
+    publish_to(first, tmp_path, "only-first.publick.org", {})
+    publish_to(second, tmp_path, "only-second.publick.org", {})
+    # A site taken down from both, its folder left: not counted.
+    publish_to(first, tmp_path, "gone.publick.org", {})
+    publish_to(second, tmp_path, "gone.publick.org", {})
+    for bucket in (first, second):
+        del bucket.objects["sites/gone.publick.org/current.json"]
+    assert deploy.compare_sites(first, "b", second, "b") == {
+        "sites": 4, "same": 1, "differ": ["new.publick.org"], "missing": ["only-first.publick.org"],
+        "extra": ["only-second.publick.org"], "failed": {}}
+
+
+def test_compare_reads_a_manifest_whole_when_its_build_isn_t_at_its_start(tmp_path):
+    first, second = FakeBucket(), FakeBucket()
+    result = publish_to(first, tmp_path, "a.publick.org", {})
+    manifest = first.json("sites/a.publick.org/current.json")
+    # Written by something that didn't sort its keys: the build after a long list of files, past the part read.
+    files = {f"p{i}.html": {} for i in range(200)}
+    body = json.dumps({"files": files, **{k: v for k, v in manifest.items() if k != "files"}},
+                      separators=(",", ":")).encode()
+    assert body.index(b'"build":') > deploy.BUILD_HEAD_BYTES
+    second.objects["sites/a.publick.org/current.json"] = {"body": body, "type": None, "modified": NOW}
+    assert deploy.live_build(second, "b", "a.publick.org") == result["build"]
+    assert second.reads[-1] == ("sites/a.publick.org/current.json", None)
+
+
+def test_compare_names_a_site_it_couldn_t_read_and_goes_on(tmp_path):
+    first, second = FakeBucket(), FakeBucket()
+    for domain in ("a.publick.org", "b.publick.org"):
+        publish_to(first, tmp_path, domain, {})
+        publish_to(second, tmp_path, domain, {})
+    read = second.get_object
+
+    def get_object(Bucket, Key, Range=None):
+        if Key.startswith("sites/a.publick.org/"):
+            raise OSError("timed out")
+        return read(Bucket=Bucket, Key=Key, Range=Range)
+
+    second.get_object = get_object
+    result = deploy.compare_sites(first, "b", second, "b")
+    assert (result["same"], result["failed"]) == (1, {"a.publick.org": "OSError: timed out"})
+
+
+def test_main_compares_the_two_buckets_and_fails_when_they_differ(tmp_path, monkeypatch, capsys):
+    first, second = FakeBucket(), FakeBucket()
+    publish_to(first, tmp_path, "a.publick.org", {})
+    publish_to(second, tmp_path, "a.publick.org", {})
+    monkeypatch.setattr(deploy, "make_client",
+                        lambda service="s3", prefix="SITES_": second if prefix == "SITES_MIRROR_" else first)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.delenv("SITES_MIRROR_BUCKET", raising=False)
+    monkeypatch.setattr("sys.argv", ["deploy", "compare"])
+    with pytest.raises(SystemExit, match="SITES_MIRROR_BUCKET"):
+        deploy.main()
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "b")
+    assert deploy.main() == 0
+    publish_to(first, tmp_path, "a.publick.org", {"index.html": "<h1>New</h1>"}, day=1)
+    assert deploy.main() == 1
+    assert "::warning::The second sites bucket serves another build of 1 sites: a.publick.org" in capsys.readouterr().out
+
+
+def test_make_client_reads_the_second_bucket_s_own_settings(clients, monkeypatch):
+    monkeypatch.setenv("SITES_ENDPOINT", "https://r2.example")
+    for key in ("SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "r2")
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "mirror")
+    monkeypatch.setenv("SITES_MIRROR_REGION", "us-east-2")
+    monkeypatch.setenv("SITES_MIRROR_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("SITES_MIRROR_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("SITES_MIRROR_SESSION_TOKEN", "token")
+    deploy.make_client(prefix="SITES_MIRROR_")
+    assert clients[-1].kwargs == {"endpoint_url": None, "region_name": "us-east-2", "aws_access_key_id": "id",
+                                  "aws_secret_access_key": "secret", "aws_session_token": "token"}
+    monkeypatch.delenv("SITES_MIRROR_REGION")
+    with pytest.raises(SystemExit, match="SITES_MIRROR_REGION"):
+        deploy.make_client(prefix="SITES_MIRROR_")
+
+
+
+def test_compare_reads_a_manifest_whole_when_a_part_of_it_fails_its_checksum(tmp_path):
+    first = FakeBucket()
+    result = publish_to(first, tmp_path, "a.publick.org", {})
+    read = first.get_object
+
+    class FlexibleChecksumError(Exception):
+        pass
+
+    def get_object(Bucket, Key, Range=None):
+        if Range:
+            raise FlexibleChecksumError("expected checksum didn't match")
+        return read(Bucket=Bucket, Key=Key)
+
+    first.get_object = get_object
+    assert deploy.live_build(first, "b", "a.publick.org") == result["build"]
+
+
+def test_compare_leaves_out_the_sites_it_s_told_to(tmp_path, monkeypatch, capsys):
+    first, second = FakeBucket(), FakeBucket()
+    publish_to(first, tmp_path, "a.publick.org", {})
+    publish_to(second, tmp_path, "a.publick.org", {})
+    publish_to(first, tmp_path, "preview-a.publick.org", {})
+    assert deploy.compare_sites(first, "b", second, "b", ignore=("preview-*",))["missing"] == []
+    monkeypatch.setattr(deploy, "make_client",
+                        lambda service="s3", prefix="SITES_": second if prefix == "SITES_MIRROR_" else first)
+    monkeypatch.setenv("SITES_BUCKET", "b")
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "b")
+    monkeypatch.setattr("sys.argv", ["deploy", "compare", "--ignore", "preview-*"])
+    assert deploy.main() == 0
+    monkeypatch.setattr("sys.argv", ["deploy", "compare"])
+    assert deploy.main() == 1
+    assert "has no live build of 1 sites: preview-a.publick.org" in capsys.readouterr().out
