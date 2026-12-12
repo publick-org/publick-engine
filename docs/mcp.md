@@ -85,23 +85,27 @@ link beyond what its site saved, with their text. `search_documents` and `get_do
   year with none is no error. A missing file is kept as missing for the reader's ten minutes. A town
   whose archive has no manifest yet is answered with no documents and a note that says so; one whose
   manifests are all empty (no document and no failed link: its listings link nothing its site doesn't
-  hold) with a note that the archive has run and holds none (for dates asked for, none for those dates). A
+  hold, and its site holds none from the archive's `since` on) with a note that the archive has run and holds none (for dates asked for, none for those dates). A
   town whose links are refused or left linked only has no manifest until one is archived, and keeps the
   first note.
 - **A word search** reads the texts (`archive/text/<sha256>.txt`) of the documents its board, kind and
   dates leave, newest first, eight at a time and at most `MAX_TEXTS_PER_SEARCH` (200); the answer counts
   those it didn't read, or couldn't, under `not_searched`. The texts have a cache of their own (64 files),
-  so a search doesn't push the towns' files out of the reader's. A file the site already holds (`held`) has no text in the
-  archive, nor has a scan that couldn't be read: those are counted under `without_archive_text`, and
-  search by board and dates still lists them.
+  so a search doesn't push the towns' files out of the reader's. A file the site already holds (`held`) is
+  searched by the text the archive keeps for it; one listed twice for a meeting (the link and the held file) is
+  given once, with its text. Held files are the newest, so the 200 texts a search reads reach less far back
+  in a busy town: narrow the dates to search further. A held file whose text isn't read yet, and a scan that couldn't be read, are counted
+  under `without_archive_text`, and search by board and dates still lists them.
 - **A document** is named by its sha256. Its text comes 30,000 characters at a time (`max_chars` from
-  1,000 to 100,000, `next_offset` for the next part). A held file points to the site's copy, as the
-  export gives it, and the meeting it's saved for (`same_as`), whose summary `get_meeting` gives.
+  1,000 to 100,000, `next_offset` for the next part). A held file's text is given as any other's, with the
+  site's copy, as the export gives it; until its text is read it points to the meeting it's saved for
+  (`same_as`), whose summary `get_meeting` gives.
 
 Each document carries the town's address for it (`record`), the archive's copy (`archive_copy`), its
 meeting's page where the site lists the meeting, and `text_read_by`: `text extraction` (the PDF's text,
 laid out by `pipeline/pdftext.py` or as its text layer has it), `OCR` (a scan, with `ocr_pages` when OCR
-read only some of its pages), or null where the archive has no text. A Word file the town posted is
+read only some of its pages), `a language model's reading of a scan` (a scan OCR couldn't read, whose
+summary's reading is kept, and whose note says to check the PDF before quoting it), or null where the archive has no text. A Word file the town posted is
 marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
 read by OCR says so and that it may misread words and figures.
 

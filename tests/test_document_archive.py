@@ -173,8 +173,8 @@ def test_a_second_run_downloads_nothing_already_archived(tmp_path, bucket):
 
 
 def test_a_town_with_nothing_to_archive_gets_one_empty_manifest(tmp_path, bucket):
-    held = {"id": "77", "file": "77.pdf", "sha256": archive.sha256(AGENDA)}
-    store = store_of(meeting("1", "2026-03-02", agendas=[held]))
+    # A meeting with nothing linked and nothing held (a held document would be listed with its text).
+    store = store_of(meeting("1", "2026-03-02"))
     summary, client = run(town(), {}, store, tmp_path)
     assert client.asked == [] and summary["wanted"] == 0 and summary["done"]
     assert summary["manifests_written"] == ["2026"] and summary["kept"] == 0
@@ -591,6 +591,326 @@ def test_a_laserfiche_link_the_towns_reader_doesnt_download_isnt_asked_for(tmp_p
     summary, client = run(config, {"https://city.example/a2": AGENDA}, store, tmp_path)
     assert client.asked == ["https://city.example/a2"]
     assert summary["linked_only"] == 1 and summary["archived"] == 1 and summary["done"]
+
+
+# The documents the town's data holds: listed with their text.
+
+HELD_SHA = archive.sha256(OTHER)
+
+
+def held_meeting(id="9", date="2026-03-09", kind_field="agendas", file="9.pdf", sha=HELD_SHA, **fields):
+    return meeting(id, date, **{kind_field: [{"id": id, "file": file, "sha256": sha,
+                                              "source_url": f"https://city.example/{file}"}]}, **fields)
+
+
+def run_held(config, store, tmp_path, records=None, max_texts=None, deadline=None, now=NOW):
+    storage = documents.open_documents(config, tmp_path)
+    return archive.run(config, Client({}), store, archive.ArchiveStore(storage), now, 200, deadline,
+                       records=(records or {}).get, max_texts=max_texts)
+
+
+@pytest.fixture(autouse=True)
+def held_files_from_the_bucket(monkeypatch, request):
+    """The town's own files read from the fake bucket, where the archive reads them from their public address."""
+    if "bucket" not in request.fixturenames:
+        return
+
+    def read_held(self, folder, name):
+        key = f"{PREFIX}/{folder}/{name}"
+        bucket = request.getfixturevalue("bucket")
+        if key not in bucket.objects:
+            raise FetchError(f"{key}: 404")
+        return bucket.objects[key]["body"]
+    monkeypatch.setattr(archive.ArchiveStore, "read_held", read_held)
+
+
+def put_held(bucket, folder, file, content):
+    bucket.objects[f"{PREFIX}/{folder}/{file}"] = {"body": content, "type": "application/pdf", "cache": ""}
+
+
+class Session:
+    def __init__(self, status, body=b"%PDF"):
+        self.status, self.body, self.asked, self.headers = status, body, [], {}
+
+    def get(self, url, timeout):
+        self.asked.append(url)
+        return type("R", (), {"status_code": self.status, "content": self.body})()
+
+
+def test_a_held_file_is_read_from_its_public_address(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "make_client", lambda settings: Bucket())
+    store = archive.ArchiveStore(documents.open_documents(town(), tmp_path), "UA")
+    store._session = Session(200)
+    assert store.read_held("agendas", "9.pdf") == b"%PDF"
+    assert store._session.asked == ["https://files.publick.example/gloucester/agendas/9.pdf"]
+    store._session = Session(404)
+    with pytest.raises(FetchError):
+        store.read_held("agendas", "9.pdf")
+
+
+def test_held_documents_are_each_meetings_latest_from_since_upcoming_included():
+    older = {"id": "a", "file": "a.pdf", "sha256": "1" * 64}
+    newer = {"id": "b", "file": "b.pdf", "sha256": "2" * 64}
+    store = store_of(meeting("1", "2026-03-02", agendas=[older, newer], minutes=[{"id": "m", "file": "m.pdf"}]),
+                     meeting("2", "2025-12-30", agendas=[older]),
+                     meeting("3", "2026-12-20", agendas=[older]))
+    found = archive.held_documents(store, "2026-01-01")
+    assert [(h["meeting"]["id"], h["kind"], h["doc"]["id"]) for h in found] == [("3", "agenda", "a"),
+                                                                                ("1", "agenda", "b")]
+    assert found[1]["key"] == "1|agenda|held" and found[1]["field"] == "agendas"
+
+
+def test_a_held_documents_text_comes_from_its_summary_record_without_reading_the_pdf(tmp_path, bucket):
+    store = store_of(held_meeting())
+    record = {"transcript": "Planning Board agenda, laid out.", "transcript_source": "pdf"}
+    summary = run_held(town(), store, tmp_path, records={HELD_SHA: record})
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert entry["held"] == "agendas/9.pdf" and entry["text_from"] == "layout" and "pdf" not in entry
+    assert entry["sha256"] == HELD_SHA and entry["source_url"] == "https://city.example/9.pdf"
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == b"Planning Board agenda, laid out."
+    assert summary["held_text"] == 1 and summary["held_read"] == 0
+
+
+def test_a_records_text_layer_is_used_where_it_has_enough_letters(tmp_path, bucket):
+    store = store_of(held_meeting())
+    record = {"plain_text": "Site plan for 12 Main Street. " * 20}
+    run_held(town(), store, tmp_path, records={HELD_SHA: record})
+    assert bucket.manifest("2026")["documents"]["9|agenda|held"]["text_from"] == "text layer"
+
+
+def test_a_held_document_without_a_record_is_read_from_the_towns_file(tmp_path, bucket):
+    put_held(bucket, "agendas", "9.pdf", OTHER)
+    summary = run_held(town(), store_of(held_meeting()), tmp_path)
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert summary["held_read"] == 1 and entry["text_from"] == "text layer"
+    assert b"12 Main Street" in bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"]
+
+
+def test_a_held_scan_is_read_by_ocr_before_a_language_models_reading(tmp_path, bucket, monkeypatch):
+    put_held(bucket, "minutes", "9.pdf", wordfile.text_pdf([""], "Scanner"))
+    monkeypatch.setattr(archive, "ocr", lambda pdf: ("Minutes, read by Tesseract.", 1, 1))
+    record = {"transcript": "Minutes, read by a model.", "transcript_source": "ai", "plain_text": ""}
+    summary = run_held(town(), store_of(held_meeting(kind_field="minutes")), tmp_path, records={HELD_SHA: record})
+    entry = bucket.manifest("2026")["documents"]["9|minutes|held"]
+    assert entry["text_from"] == "ocr" and summary["held_ocr"] == 1
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == b"Minutes, read by Tesseract."
+
+
+def test_a_language_models_reading_is_kept_only_where_ocr_reads_nothing(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "ocr", lambda pdf: (None, 1, 1))
+    put_held(bucket, "minutes", "9.pdf", wordfile.text_pdf([""], "Scanner"))
+    record = {"transcript": "Minutes, read by a model.", "transcript_source": "ai", "plain_text": ""}
+    summary = run_held(town(), store_of(held_meeting(kind_field="minutes")), tmp_path, records={HELD_SHA: record})
+    entry = bucket.manifest("2026")["documents"]["9|minutes|held"]
+    assert entry["text_from"] == "language model" and summary["held_model"] == 1
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == b"Minutes, read by a model."
+
+
+def test_a_held_scan_with_no_reading_is_listed_without_text_and_not_read_again(tmp_path, bucket):
+    put_held(bucket, "minutes", "9.pdf", wordfile.text_pdf([""], "Scanner"))
+    store = store_of(held_meeting(kind_field="minutes"))
+    summary = run_held(town(), store, tmp_path)
+    entry = bucket.manifest("2026")["documents"]["9|minutes|held"]
+    assert entry["text"] is None and summary["held_no_text"] == 1
+    assert run_held(town(), store, tmp_path)["held_read"] == 0
+
+
+def test_held_texts_already_listed_arent_read_again_and_a_new_version_is(tmp_path, bucket):
+    put_held(bucket, "agendas", "9.pdf", OTHER)
+    store = store_of(held_meeting())
+    run_held(town(), store, tmp_path)
+    again = run_held(town(), store, tmp_path)
+    assert again["held_read"] == 0 and again["manifests_written"] == []
+    put_held(bucket, "agendas", "9b.pdf", AGENDA)
+    store["9"]["agendas"].append({"id": "9b", "file": "9b.pdf", "sha256": archive.sha256(AGENDA)})
+    assert run_held(town(), store, tmp_path)["held_read"] == 1
+    assert bucket.manifest("2026")["documents"]["9|agenda|held"]["sha256"] == archive.sha256(AGENDA)
+
+
+def test_a_held_file_the_archive_already_read_reuses_its_text(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(town(), {"https://city.example/a1": OTHER}, store, tmp_path)
+    store["9"] = held_meeting()
+    summary = run_held(town(), store, tmp_path)
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert summary["held_read"] == 0 and entry["text"] == f"text/{HELD_SHA}.txt"
+
+
+def test_held_reads_stop_at_max_texts_and_say_more_is_left(tmp_path, bucket):
+    for i in range(3):
+        put_held(bucket, "agendas", f"{i}.pdf", text_pdf(f"Agenda number {i} of the Planning Board, with items."))
+    store = store_of(*(held_meeting(str(i), f"2026-03-0{i + 1}", file=f"{i}.pdf",
+                                    sha=archive.sha256(text_pdf(f"Agenda number {i} of the Planning Board, with items.")))
+                       for i in range(3)))
+    summary = run_held(town(), store, tmp_path, max_texts=2)
+    assert summary["held_read"] == 2 and summary["held_waiting"] == 1 and summary["more_now"]
+    assert sorted(bucket.manifest("2026")["documents"]) == ["1|agenda|held", "2|agenda|held"]
+
+
+def test_a_held_file_that_cant_be_read_is_a_try_and_waits(tmp_path, bucket):
+    store = store_of(held_meeting())
+    summary = run_held(town(), store, tmp_path)
+    failed = bucket.manifest("2026")["failed"]["9|agenda|held"]
+    assert summary["held_failed"] == 1 and failed["tries"] == 1
+    assert run_held(town(), store, tmp_path)["held_failed"] == 0  # not due again yet
+    put_held(bucket, "agendas", "9.pdf", OTHER)
+    later = run_held(town(), store, tmp_path, now=NOW + timedelta(hours=archive.RETRY_HOURS))
+    assert later["held_text"] == 1 and "9|agenda|held" not in bucket.manifest("2026")["failed"]
+
+
+def test_held_texts_stop_at_the_deadline(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "clock", lambda: 100.0)
+    summary = run_held(town(), store_of(held_meeting()), tmp_path, deadline=50.0)
+    assert summary["held_waiting"] == 1 and summary["held_text"] == 0
+
+
+def test_summary_record_reads_the_towns_summaries(tmp_path):
+    (tmp_path / "summaries").mkdir()
+    (tmp_path / "summaries" / f"{HELD_SHA}.json").write_text('{"plain_text": "x"}')
+    (tmp_path / "summaries" / f"{'e' * 64}.json").write_text("not json")
+    assert archive.summary_record(tmp_path, HELD_SHA) == {"plain_text": "x"}
+    assert archive.summary_record(tmp_path, "e" * 64) is None and archive.summary_record(tmp_path, "f" * 64) is None
+
+
+def test_a_new_version_of_a_held_file_given_up_is_read(tmp_path, bucket):
+    store = store_of(held_meeting())
+    for n in range(archive.MAX_TRIES):
+        run_held(town(), store, tmp_path, now=NOW + timedelta(hours=archive.RETRY_HOURS * n))
+    late = NOW + timedelta(hours=archive.RETRY_HOURS * archive.MAX_TRIES)
+    given_up = run_held(town(), store, tmp_path, now=late)
+    assert given_up["held_given_up"] == 1 and given_up["held_read"] == 0
+    put_held(bucket, "agendas", "9b.pdf", AGENDA)
+    store["9"]["agendas"].append({"id": "9b", "file": "9b.pdf", "sha256": archive.sha256(AGENDA)})
+    assert run_held(town(), store, tmp_path, now=late)["held_text"] == 1
+
+
+def test_a_documents_host_thats_down_costs_no_try_and_stops_the_reads(tmp_path, bucket, monkeypatch):
+    asked = []
+
+    def down(self, folder, name):
+        asked.append(name)
+        raise archive.HostDown("files host: ConnectTimeout", kind="timeout")
+    monkeypatch.setattr(archive.ArchiveStore, "read_held", down)
+    store = store_of(held_meeting("1", "2026-03-02", file="1.pdf", sha="1" * 64),
+                     held_meeting("2", "2026-03-03", file="2.pdf", sha="2" * 64))
+    summary = run_held(town(), store, tmp_path)
+    assert asked == ["2.pdf"] and summary["held_host_down"] == 2 and not summary["done"]
+    assert not summary["more_now"] and f"{PREFIX}/archive/manifests/2026.json" not in bucket.objects
+
+
+def test_read_held_tells_a_missing_file_from_a_host_thats_down(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "make_client", lambda settings: Bucket())
+    store = archive.ArchiveStore(documents.open_documents(town(), tmp_path), "UA")
+    for status in (404, 403, 503):
+        store._session = Session(status)
+        with pytest.raises(FetchError) as raised:
+            store.read_held("agendas", "9.pdf")
+        assert not isinstance(raised.value, archive.HostDown) and raised.value.status == status
+
+    class Down(Session):
+        def get(self, url, timeout):
+            raise archive.requests.ConnectionError("no route")
+    store._session = Down(0)
+    with pytest.raises(archive.HostDown):
+        store.read_held("agendas", "9.pdf")
+
+
+def test_a_held_scan_without_text_is_read_again_once_its_summary_has_a_reading(tmp_path, bucket):
+    put_held(bucket, "minutes", "9.pdf", wordfile.text_pdf([""], "Scanner"))
+    store = store_of(held_meeting(kind_field="minutes"))
+    records = {}
+    run_held(town(), store, tmp_path, records=records)
+    assert bucket.manifest("2026")["documents"]["9|minutes|held"]["text"] is None
+    records[HELD_SHA] = {"transcript": "Minutes, read by a model.", "transcript_source": "ai"}
+    summary = run_held(town(), store, tmp_path, records=records)
+    assert summary["held_model"] == 1
+    assert bucket.manifest("2026")["documents"]["9|minutes|held"]["text_from"] == "language model"
+
+
+def test_texts_that_cost_no_read_are_listed_past_the_cap_and_the_deadline(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "clock", lambda: 100.0)
+    store = store_of(held_meeting("1", "2026-03-02", file="1.pdf", sha="1" * 64),
+                     held_meeting("2", "2026-03-03", file="2.pdf", sha="2" * 64))
+    records = {"1" * 64: {"transcript": "Agenda one.", "transcript_source": "pdf"}}
+    summary = run_held(town(), store, tmp_path, records=records, max_texts=0, deadline=50.0)
+    assert summary["held_text"] == 1 and summary["held_waiting"] == 1 and summary["more_now"]
+    assert list(bucket.manifest("2026")["documents"]) == ["1|agenda|held"]
+
+
+def test_held_entries_of_meetings_no_longer_held_are_let_go(tmp_path, bucket):
+    store = store_of(held_meeting(), held_meeting("8", "2025-12-29", file="8.pdf", sha="8" * 64))
+    records = {HELD_SHA: {"transcript": "Agenda.", "transcript_source": "pdf"},
+               "8" * 64: {"transcript": "Agenda.", "transcript_source": "pdf"}}
+    run_held(town(since="2025-01-01"), store, tmp_path, records=records)
+    store["8"]["date"] = "2026-01-05"
+    del store["9"]
+    run_held(town(since="2025-01-01"), store, tmp_path, records=records)
+    assert "8|agenda|held" not in bucket.manifest("2025")["documents"]
+    assert list(bucket.manifest("2026")["documents"]) == ["8|agenda|held"]
+
+
+def test_a_file_that_keeps_failing_is_a_try_and_doesnt_hold_up_the_others(tmp_path, bucket, monkeypatch):
+    put_held(bucket, "agendas", "1.pdf", OTHER)
+
+    def read(self, folder, name):
+        if name == "2.pdf":
+            raise FetchError("files host: it answered 403", status=403)
+        return bucket.objects[f"{PREFIX}/{folder}/{name}"]["body"]
+    monkeypatch.setattr(archive.ArchiveStore, "read_held", read)
+    store = store_of(held_meeting("1", "2026-03-02", file="1.pdf", sha=HELD_SHA),
+                     held_meeting("2", "2026-03-03", file="2.pdf", sha="2" * 64))
+    summary = run_held(town(), store, tmp_path)
+    assert summary["held_text"] == 1 and summary["held_failed"] == 1
+    assert not summary["done"] and summary["next_retry_at"] is not None
+    assert bucket.manifest("2026")["failed"]["2|agenda|held"]["tries"] == 1
+
+
+def test_reads_stop_after_failures_in_a_row(tmp_path, bucket, monkeypatch):
+    asked = []
+
+    def read(self, folder, name):
+        asked.append(name)
+        raise FetchError("files host: it answered 503", status=503)
+    monkeypatch.setattr(archive.ArchiveStore, "read_held", read)
+    store = store_of(*(held_meeting(str(i), f"2026-03-{i + 10}", file=f"{i}.pdf", sha=str(i) * 64) for i in range(8)))
+    summary = run_held(town(), store, tmp_path)
+    assert len(asked) == archive.HELD_FAILURES_IN_A_ROW and summary["held_host_down"] == 8 - len(asked)
+
+
+def test_a_bucket_that_refuses_a_text_leaves_the_rest_waiting(tmp_path, bucket):
+    store = store_of(held_meeting("1", "2026-03-02", file="1.pdf", sha="1" * 64),
+                     held_meeting("2", "2026-03-03", file="2.pdf", sha="2" * 64))
+    records = {s * 64: {"transcript": "Agenda.", "transcript_source": "pdf"} for s in "12"}
+    bucket.fail_puts = True
+    summary = run_held(town(), store, tmp_path, records=records)
+    assert summary["held_waiting"] == 2 and summary["more_now"] and not summary["done"] and summary["errors"]
+
+
+def test_a_stamp_on_a_scan_gives_way_to_a_reading_made_later(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "ocr", lambda pdf: (None, 1, 1))
+    put_held(bucket, "minutes", "9.pdf", wordfile.text_pdf(["RECEIVED"], "Scanner"))
+    store = store_of(held_meeting(kind_field="minutes"))
+    records = {}
+    run_held(town(), store, tmp_path, records=records)
+    entry = bucket.manifest("2026")["documents"]["9|minutes|held"]
+    assert entry["short_text"] and entry["text_from"] == "text layer"
+    records[HELD_SHA] = {"transcript": "Minutes, read by a model.", "transcript_source": "ai"}
+    run_held(town(), store, tmp_path, records=records)
+    assert bucket.manifest("2026")["documents"]["9|minutes|held"]["text_from"] == "language model"
+
+
+def test_failed_reads_of_meetings_no_longer_held_are_let_go(tmp_path, bucket):
+    store = store_of(held_meeting())
+    run_held(town(), store, tmp_path)
+    del store["9"]
+    run_held(town(), store, tmp_path)
+    assert bucket.manifest("2026")["failed"] == {}
+
+
+def test_a_latest_document_without_a_file_isnt_replaced_by_an_older_one():
+    store = store_of(meeting("1", "2026-03-02", agendas=[{"id": "a", "file": "a.pdf", "sha256": "1" * 64},
+                                                          {"id": "b", "sha256": "2" * 64}]))
+    assert archive.held_documents(store, "2026-01-01") == []
 
 
 # The listing pass's findings (pipeline/archive_listing.py).
