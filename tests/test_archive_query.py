@@ -95,7 +95,7 @@ def test_search_by_board_kind_and_dates():
     assert [d["kind"] for d in archive.search("gloucester-ma", kind="agenda")["documents"]] == ["agenda", "agenda"]
     got = archive.search("gloucester-ma", date_from="2026-02-01", date_to="2026-03-31")
     assert [d["date"] for d in got["documents"]] == ["2026-03-02", "2026-02-03"]
-    with pytest.raises(mq.QueryError, match="agenda or minutes"):
+    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
         archive.search("gloucester-ma", kind="packet")
     with pytest.raises(mq.QueryError, match="after date_to"):
         archive.search("gloucester-ma", date_from="2026-03-31", date_to="2026-02-01")
@@ -316,3 +316,27 @@ def test_a_language_models_reading_of_a_scan_is_labeled_as_one():
     reader = with_held_text(ArchiveReader(), how="language model")
     got = make(reader).text("gloucester-ma", HELD_SHA)
     assert got["text_read_by"] == "a language model's reading of a scan" and got["note"] == aq.MODEL_NOTE
+
+
+def test_a_transcript_is_searched_and_labeled_as_a_machine_transcript():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    tx = "e" * 64
+    manifest["documents"]["m-2026-12-08|transcript|youtube-abc"] = entry(
+        tx, "2026-12-08", "Planning Board", "transcript", meeting="m-2026-12-08", held="transcripts/youtube-abc.txt",
+        text=f"text/{tx}.txt", text_from="machine transcript", source_url="https://www.youtube.com/watch?v=abc")
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    reader.urls[FILES + f"archive/text/{tx}.txt"] = "[1:02:03] Motion to approve the harbor plan carries."
+    archive = make(reader)
+    got = archive.search("gloucester-ma", text="harbor plan", kind="transcript")
+    assert [d["document"] for d in got["documents"]] == [tx]
+    assert got["documents"][0]["text_read_by"] == "machine transcript"
+    assert got["documents"][0]["archive_copy"] == FILES + "transcripts/youtube-abc.txt"
+    whole = archive.text("gloucester-ma", tx)
+    assert whole["note"] == aq.TRANSCRIPT_NOTE and whole["record"] == "https://www.youtube.com/watch?v=abc"
+    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
+        archive.search("gloucester-ma", kind="packet")
+    # A search for any kind leaves transcripts to a search for them.
+    assert tx not in [d["document"] for d in archive.search("gloucester-ma", text="harbor plan")["documents"]]
+    tx_text = archive.text("gloucester-ma", tx)
+    assert tx_text["text"].startswith("[1:02:03]")

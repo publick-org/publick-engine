@@ -58,6 +58,11 @@ of it, which its summary's record already has, kept instead ("text_from": "langu
 whose text a manifest already lists, for its sha256, isn't read again; one a meeting no longer holds as its latest
 keeps its entry until the meeting's next is listed under the same key.
 
+Each recording's machine transcript (data/meetings/recordings.json, kept under the town's transcripts/) is listed the
+same way, keyed <meeting>|transcript|<recording>, with "held": "transcripts/<file>", its text a copy of the transcript
+under archive/text/ and "text_from": "machine transcript", read from its public address within the same cap. It's a
+speech-to-text reading of the recording, not the record: the minutes are, once posted.
+
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
 
@@ -96,7 +101,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import archive_listing, browser_checks, laserfiche, meeting_sources, pdftext, rhythms, wordfile
+from pipeline import archive_listing, browser_checks, laserfiche, meeting_sources, pdftext, recordings, rhythms, wordfile
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -248,11 +253,31 @@ def held_files(store: dict) -> dict[str, str]:
             for doc in m.get(field) or [] if doc.get("sha256") and doc.get("file")}
 
 
-def held_documents(store: dict, since: str) -> list[dict]:
-    """Each meeting's latest agenda and minutes the town's data holds, from since on (upcoming meetings too), newest
-    meeting first: {"key", "kind", "field", "doc", "meeting"}, keyed <meeting>|<kind>|held. Only the latest of a
-    kind, as the site and its export give it."""
+TRANSCRIPTS = "transcripts"
+
+
+def held_documents(store: dict, since: str, town_recordings: dict | None = None) -> list[dict]:
+    """Each meeting's latest agenda and minutes the town's data holds, from since on (upcoming meetings too), and
+    the machine transcripts of its recordings that the site uses (pipeline/recordings.py chosen(), from
+    data/meetings/recordings.json), newest meeting first:
+    {"key", "kind", "field", "doc", "meeting"}, keyed <meeting>|<kind>|held, or <meeting>|transcript|<recording> for
+    a transcript (a meeting's recording can come in parts). Only the latest agenda and minutes, as the site and its
+    export give them."""
     found = []
+    groups: dict[str, list[dict]] = {}
+    for rec_id, recording in (town_recordings or {}).items():
+        if isinstance(recording, dict) and recording.get("meeting") in store:
+            groups.setdefault(recording["meeting"], []).append({"id": rec_id, "platform": "", **recording})
+    for meeting_id, group in groups.items():
+        meeting = store[meeting_id]
+        if (meeting.get("date") or "") < since:
+            continue
+        for recording in recordings.chosen(group):
+            transcript = recording.get("transcript") or {}
+            if transcript.get("file") and transcript.get("sha256"):
+                found.append({"key": f"{meeting['id']}|transcript|{recording['id']}", "kind": "transcript",
+                              "field": TRANSCRIPTS, "doc": {**transcript, "source_url": recording.get("url")},
+                              "meeting": meeting})
     for meeting in store.values():
         if (meeting.get("date") or "") < since:
             continue
@@ -264,6 +289,12 @@ def held_documents(store: dict, since: str) -> list[dict]:
                               "meeting": meeting})
     found.sort(key=lambda h: (h["meeting"]["date"], h["meeting"]["id"], h["kind"]), reverse=True)
     return found
+
+
+def is_held_key(key: str) -> bool:
+    """Whether a manifest key is a held document's or a transcript's (held_documents()), not a link's."""
+    parts = key.split("|", 2)
+    return key.endswith("|held") or (len(parts) == 3 and parts[1] == "transcript" and "://" not in parts[2])
 
 
 def letters(text: str | None) -> int:
@@ -419,10 +450,11 @@ def vendor_of(meeting: dict, url: str) -> str:
 
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
-        records=None, max_texts: int | None = None) -> dict:
+        records=None, max_texts: int | None = None, recordings: dict | None = None) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
     from since on beyond that, newest first, within the run's limits; then list the held documents with their text
-    (records: a held document's summary record by sha256, or None; max_texts: held documents read from their PDFs);
+    (records: a held document's summary record by sha256, or None; max_texts: held documents read from their files;
+    recordings: the town's recordings, whose transcripts are listed too);
     give the run's summary."""
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
@@ -513,12 +545,12 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         """List each held document with its text: the archive's for the same file, its record's, or read now. A
         text that costs no read is listed whatever the cap or the deadline; a read waits for them."""
         nonlocal unsaved
-        current = held_documents(store, since)
+        current = held_documents(store, since, recordings)
         # An entry for a meeting no longer held, or whose date moved to another year, is let go.
         keep = {(h["meeting"]["date"][:4], h["key"]) for h in current}
         for year, manifest in manifests.items():
             for entries in (manifest["documents"], manifest["failed"]):
-                for key in [k for k in entries if k.endswith("|held") and (year, k) not in keep]:
+                for key in [k for k in entries if is_held_key(k) and (year, k) not in keep]:
                     del entries[key]
                     changed.add(year)
         todo_held = [h for h in current if not done(h)]
@@ -551,7 +583,15 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     continue
                 reads += 1
                 try:
-                    text, how, pages = text_of(archive.read_held(held["field"], doc["file"]))
+                    content = archive.read_held(held["field"], doc["file"])
+                    if held["kind"] == "transcript":
+                        # A recording's machine transcript is its own text, read as it is. Its name isn't its content's,
+                        # so what's read must be the transcript listed: one made again since is read again later.
+                        if sha256(content) != sha:
+                            raise FetchError(f"{held['field']}/{doc['file']}: not the transcript listed (made again?)")
+                        text, how, pages = content.decode("utf-8", "replace").strip() or None, "machine transcript", None
+                    else:
+                        text, how, pages = text_of(content)
                     in_a_row = 0
                 except HostDown as e:
                     # The documents host can't be reached: no try is charged, and nothing more is read this run.
@@ -578,7 +618,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 counts["held_read"] += 1
                 counts["held_ocr"] += how == "ocr"
                 counts["held_model"] += how == "language model"
-                if text and how != "ocr" and letters(text) < MIN_TEXT:
+                if text and how in ("layout", "text layer") and letters(text) < MIN_TEXT:
                     record["short_text"] = True
                 try:
                     record["text"] = archive.put_text(sha, text) if text else None
@@ -702,7 +742,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     due = [failed_entry(w) for w in left if failed_entry(w) and not retry_due(failed_entry(w), now)]
     # Held files that failed and are tried again later.
     due += [f for m in manifests.values() for k, f in m.get("failed", {}).items()
-            if k.endswith("|held") and f.get("tries", 0) < MAX_TRIES and not retry_due(f, now)]
+            if is_held_key(k) and f.get("tries", 0) < MAX_TRIES and not retry_due(f, now)]
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
@@ -722,6 +762,16 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "listed": sum(1 for w in listed if w["key"] not in by_url),
             "listing_complete": (listing or {}).get("complete") if listing else None,
             "errors": errors}
+
+
+def town_recordings(data_dir: Path) -> dict:
+    """The town's recordings (data/meetings/recordings.json, pipeline/recordings.py), or none."""
+    path = meetings_dir(data_dir) / "recordings.json"
+    try:
+        found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def summary_record(data_dir: Path, sha: str) -> dict | None:
@@ -783,7 +833,7 @@ def main() -> int:
                     print(f"::warning::Listing {config['slug']}: {name}: {step.get('error')}", flush=True)
             archive.write_listing(listing)
         summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
-                      records=functools.partial(summary_record, args.data))
+                      records=functools.partial(summary_record, args.data), recordings=town_recordings(args.data))
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
