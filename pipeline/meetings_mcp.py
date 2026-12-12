@@ -17,18 +17,20 @@ A server answers about every town, one state's towns, or one town (meetings_quer
 Its packages are in requirements-mcp.txt. docs/mcp.md says how to add it to a client.
 """
 
-from __future__ import annotations
-
+# No `from __future__ import annotations`: the tools' argument types carry descriptions made in build_server, for
+# its scope, and the SDK reads them from the annotations, which it can't resolve from strings naming local values.
 import argparse
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import Icon, ToolAnnotations
+from pydantic import Field
 
 from pipeline.archive_query import Archive
-from pipeline.meetings_query import NETWORK, Meetings, QueryError, Reader, Scope, SiteReader
+from pipeline.meetings_query import (MAX_TOWNS_PER_SEARCH, NETWORK, Meetings, QueryError, Reader, Scope,
+                                     SiteReader)
 
 
 def read_only(title: str) -> ToolAnnotations:
@@ -79,11 +81,23 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     town_help = (f"Always {scope.town}; may be left out." if one_town
                  else "The town, as its site names it: gloucester-ma.")
 
+    # Each argument's description, which clients show beside it in the tool's input schema. The tools' own
+    # descriptions say the same in prose, for clients that show only those.
+    def about(description: str) -> Any:
+        return Field(description=description)
+
+    TownArg = Annotated[str | None, about(town_help + ("" if one_town else " list_towns gives them."))]
+    DateFrom = Annotated[str | None, about("The earliest meeting date, YYYY-MM-DD, itself included.")]
+    DateTo = Annotated[str | None, about("The latest meeting date, YYYY-MM-DD, itself included.")]
+
     server = MCPServer(name="publick-meetings", title="Publick: town meetings",
                        instructions=INSTRUCTIONS.format(
                            scope=scope.describe(),
                            decisions_where="in this town" if one_town
-                           else "in one town or across a state's towns, a state at a time"), website_url=network)
+                           else "in one town or across a state's towns, a state at a time"), website_url=network,
+                       icons=[Icon(src=f"{network}/favicon.svg", mime_type="image/svg+xml", sizes=["any"]),
+                              Icon(src=f"{network}/apple-touch-icon.png", mime_type="image/png",
+                                   sizes=["180x180"])])
 
     async def answer(fn, *args, **kwargs) -> dict[str, Any]:
         try:
@@ -97,14 +111,22 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                  description=f"The towns this server covers ({scope.describe()}), each with its site, "
                              "a page at a time (offset, limit up to 500; next_offset for the next page). "
                              "state: a two-letter code (ma) to list one state's towns.")
-    async def list_towns(state: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+    async def list_towns(
+            state: Annotated[str | None, about("A state's two-letter code, such as ma, to list only its towns.")] = None,
+            offset: Annotated[int, about("How many towns to skip: the next_offset the page before gave. 0 if left "
+                                         "out.")] = 0,
+            limit: Annotated[int, about("How many towns to give, up to 500; 200 if left out.")] = 200,
+    ) -> dict[str, Any]:
         return await answer(meetings.list_towns, state, offset, limit)
 
     @server.tool(title="Upcoming meetings", annotations=read_only("Upcoming meetings"),
                  description="A town's meetings from today through the next `days` days (1 to 90, "
                              "14 if left out): board, date, time, place, remote link, agenda. agenda is null "
                              f"when the town hasn't posted one yet. {town_help}")
-    async def upcoming_meetings(town: str | None = None, days: int = 14) -> dict[str, Any]:
+    async def upcoming_meetings(
+            town: TownArg = None,
+            days: Annotated[int, about("How many days ahead of today to look: 1 to 90, 14 if left out.")] = 14,
+    ) -> dict[str, Any]:
         return await answer(meetings.upcoming, town, days)
 
     @server.tool(title="Search a town's meetings", annotations=read_only("Search a town's meetings"),
@@ -118,9 +140,21 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "(later_scheduled): give date_to, or use "
                              "upcoming_meetings, for those. limit: up to 100, 20 if left out. "
                              f"{town_help}")
-    async def search_meetings(town: str | None = None, text: str | None = None, board: str | None = None,
-                              date_from: str | None = None, date_to: str | None = None,
-                              limit: int = 20) -> dict[str, Any]:
+    async def search_meetings(
+            town: TownArg = None,
+            text: Annotated[str | None, about(
+                "Words that must all be found, each as the start of a word, in the board's name, the meeting's "
+                "title, or the summaries (headline, summary, decisions, items) of its agenda, minutes or "
+                "recording, such as short-term rentals.")] = None,
+            board: Annotated[str | None, about(
+                "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
+            date_from: DateFrom = None,
+            date_to: Annotated[str | None, about(
+                "The latest meeting date, YYYY-MM-DD, itself included. Without it (and with no date_from of today "
+                "or later), meetings after today with nothing posted yet are left out and counted "
+                "(later_scheduled).")] = None,
+            limit: Annotated[int, about("How many meetings to give, up to 100; 20 if left out.")] = 20,
+    ) -> dict[str, Any]:
         return await answer(meetings.search_meetings, town, text, board, date_from, date_to, limit)
 
     @server.tool(title="One meeting", annotations=read_only("One meeting"),
@@ -134,7 +168,12 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "(moved_from: the day it was first listed for), and corrections. meeting: its id or "
                              "page address, as the other tools give them. "
                              f"{town_help}")
-    async def get_meeting(meeting: str, town: str | None = None) -> dict[str, Any]:
+    async def get_meeting(
+            meeting: Annotated[str, about(
+                "The meeting's id or its page address, as search_meetings, upcoming_meetings and "
+                "search_decisions give them.")],
+            town: TownArg = None,
+    ) -> dict[str, Any]:
         return await answer(meetings.get_meeting, town, meeting)
 
     @server.tool(title="Search decisions", annotations=read_only("Search decisions"),
@@ -147,9 +186,24 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
                              + "kind: decided, recommended or procedural; dates as YYYY-MM-DD. "
                              "towns_searched counts the towns whose decisions were read.")
-    async def search_decisions(text: str, town: str | None = None, state: str | None = None,
-                               kind: str | None = None, date_from: str | None = None,
-                               date_to: str | None = None, limit: int = 25) -> dict[str, Any]:
+    async def search_decisions(
+            text: Annotated[str, about(
+                "Words that must all be found, each as the start of a word, in the decision or the board's name, "
+                "such as short-term rentals.")],
+            town: Annotated[str | None, about(
+                town_help if one_town else
+                "One town, as its site names it: gloucester-ma. Leave it out to search a state's towns (state).")]
+            = None,
+            state: Annotated[str | None, about(
+                f"{scope.town}'s state's two-letter code; may be left out." if one_town else
+                "A state's two-letter code, such as ma, to search its towns' decisions. A search of more than "
+                f"{MAX_TOWNS_PER_SEARCH} towns at once may be refused: then name a town.")] = None,
+            kind: Annotated[str | None, about(
+                "decided, recommended or procedural; every kind if left out.")] = None,
+            date_from: DateFrom = None,
+            date_to: DateTo = None,
+            limit: Annotated[int, about("How many decisions to give, up to 100; 25 if left out.")] = 25,
+    ) -> dict[str, Any]:
         return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
 
     @server.tool(title="Search a town's document archive", annotations=read_only("Search a town's document archive"),
@@ -163,9 +217,24 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "(text extraction, OCR, a language model's reading of a scan, or machine transcript), "
                              "and with words, a snippet with them marked «like this». get_document_text gives the "
                              f"whole text. {town_help}")
-    async def search_documents(town: str | None = None, text: str | None = None, board: str | None = None,
-                               kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
-                               limit: int = 20, sort: str | None = None) -> dict[str, Any]:
+    async def search_documents(
+            town: TownArg = None,
+            text: Annotated[str | None, about(
+                "Words that must all be in the document's text, each as the start of a word; \"a phrase\" in "
+                "quotes as it stands.")] = None,
+            board: Annotated[str | None, about(
+                "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
+            kind: Annotated[str | None, about(
+                "agenda, minutes or transcript. Left out, every kind where the town's search file is read; "
+                "otherwise agendas and minutes, and its answer says so (full_text): ask for transcript to search "
+                "those.")] = None,
+            date_from: DateFrom = None,
+            date_to: DateTo = None,
+            limit: Annotated[int, about("How many documents to give, up to 100; 20 if left out.")] = 20,
+            sort: Annotated[str | None, about(
+                "newest (newest first, if left out) or best match (best match to text first, for a search by words "
+                "where the town's search file is read; newest first otherwise).")] = None,
+    ) -> dict[str, Any]:
         return await answer(archive.search, town, text, board, kind, date_from, date_to, limit, sort)
 
     @server.tool(title="One archived document's text", annotations=read_only("One archived document's text"),
@@ -176,8 +245,16 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "Publick's copy. document: its sha256, as search_documents, get_meeting and "
                              "search_meetings give it. A long text comes a part at a time "
                              f"(offset, max_chars up to 100000; next_offset for the next part). {town_help}")
-    async def get_document_text(document: str, town: str | None = None, offset: int = 0,
-                                max_chars: int = 30000) -> dict[str, Any]:
+    async def get_document_text(
+            document: Annotated[str, about(
+                "The document's id (its sha256), as search_documents, search_decisions, get_meeting and "
+                "search_meetings give it.")],
+            town: TownArg = None,
+            offset: Annotated[int, about(
+                "Where in the text to start, in characters: the next_offset the part before gave. 0 if left "
+                "out.")] = 0,
+            max_chars: Annotated[int, about("How many characters to give, 1000 to 100000; 30000 if left out.")] = 30000,
+    ) -> dict[str, Any]:
         return await answer(archive.text, town, document, offset, max_chars)
 
     return server
