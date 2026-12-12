@@ -1329,3 +1329,17 @@ def test_every_listing_of_a_pdf_that_cant_be_read_again_is_let_go_together(tmp_p
     run(town(), files, store, tmp_path)
     docs = bucket.manifest("2026")["documents"]
     assert all(docs[k]["text"] and not docs[k].get("withheld") for k in keys)
+
+
+def test_a_text_with_a_lone_surrogate_is_saved_and_searchable(tmp_path, bucket):
+    # A summary's JSON can carry half of an emoji ("\ud83d") in its text, and a meeting's title too.
+    store = store_of(held_meeting(title="Budget \ud83d hearing"))
+    record = {"transcript": "Planning Board agenda \ud83d laid out.", "transcript_source": "pdf"}
+    summary = run_held(town(), store, tmp_path, records={HELD_SHA: record})
+    assert summary["held_text"] == 1 and not summary["errors"]
+    entry = bucket.manifest("2026")["documents"]["9|agenda|held"]
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == b"Planning Board agenda ? laid out."
+    assert entry["title"] == "Budget ? hearing"
+    search = archive.fulltext_index.update(archive.ArchiveStore(documents.open_documents(town(), tmp_path)),
+                                           "gloucester", NOW)
+    assert search["written"] and not search["errors"]
