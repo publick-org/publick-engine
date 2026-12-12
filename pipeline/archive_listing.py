@@ -27,14 +27,15 @@ daily run holds back (pipeline/browser_checks.py) aren't asked. The archive's ni
 listing within their limits, newest meeting first with the town's own links, as they do those. Nothing here writes
 meetings.json or anything the build, the summaries or the sites read.
 
-A town's first pass may take all its hours that night; a later one at most SHARE, so the night's downloads have the
-rest. A step fails when its reader exits with an error or meets a refusal (pipeline/update.py run_step); the errors
-it keeps in its status file (one past meeting's page gone, one link that failed) are kept with the step as warnings.
-A step isn't started with less than MIN_STEP_SECONDS left. The minutes step waits for the meetings step it reads
-against (NEEDS). A reader's blocks (the *_blocked of its status file: a portal it holds off asking) go into the
-scratch copy, and nothing else of its status, so it reads from the start. A Laserfiche reader whose documents are
-linked only (download = false) isn't run: the archive wouldn't download what it lists. While any vendor is held
-back, a reader named by its hosts (the city's listings) waits too, since it may read any host.
+A town's first pass from since (no listing yet, or one from another since: pass_share) may take all its hours that
+night; a later one at most SHARE, so the night's downloads have the rest. A step fails when its reader exits with an
+error or meets a refusal (pipeline/update.py run_step); the errors it keeps in its status file (one past meeting's
+page gone, one link that failed) are kept with the step as warnings. A step isn't started with less than
+MIN_STEP_SECONDS left. The minutes step waits for the meetings step it reads against (NEEDS). A reader's blocks (the
+*_blocked of its status file: a portal it holds off asking) go into the scratch copy, and nothing else of its
+status, so it reads from the start. A Laserfiche reader whose documents are linked only (download = false) isn't
+run: the archive wouldn't download what it lists. While any vendor is held back, a reader named by its hosts (the
+city's listings) waits too, since it may read any host.
 
 Its limits: a reader killed for time saves nothing, so a reader that needs more than the pass's share on its own
 isn't read back; after MAX_TIMEOUTS nights it's tried weekly, and its step's error says so. A document's address
@@ -271,6 +272,15 @@ def step_due(step: dict | None, now: datetime) -> bool:
         return now - datetime.fromisoformat(step["at"]) >= timedelta(days=RELIST_DAYS)
     except (KeyError, TypeError, ValueError):
         return True
+
+
+def pass_share(listing: dict | None, since: str) -> float:
+    """The share of a town's hours tonight's pass may take: all of them for a first pass from since (no listing yet,
+    or one read from another since, as when since moves earlier and every reader reads back further), else SHARE,
+    so the night's downloads have the rest."""
+    if not listing or str(listing.get("listed_from")) != since:
+        return 1.0
+    return SHARE
 
 
 def due(listing: dict | None, since: str, now: datetime, config: dict | None = None) -> bool:

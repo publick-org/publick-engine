@@ -536,3 +536,10 @@ def test_a_sources_listings_keep_their_own_settings():
     listings = listing.open_window(config, "2025-01-01")["meetingdocs_meetings"]["listings"]
     assert listings[0] == {"url": "https://city.example/a", "body": "City Council"}
     assert listings[1]["max_documents_per_run"] == listing.CAP
+
+
+def test_a_first_pass_from_since_takes_the_nights_hours_and_a_later_one_a_share():
+    assert listing.pass_share(None, "2025-01-01") == 1.0
+    # since moved earlier: every reader reads back further, as on a town's first night.
+    assert listing.pass_share({"listed_from": "2026-01-01", "steps": {}}, "2025-01-01") == 1.0
+    assert listing.pass_share({"listed_from": "2025-01-01", "steps": {}}, "2025-01-01") == listing.SHARE
