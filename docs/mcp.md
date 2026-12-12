@@ -105,7 +105,10 @@ Each document carries the town's address for it (`record`), the archive's copy (
 meeting's page where the site lists the meeting, and `text_read_by`: `text extraction` (the PDF's text,
 laid out by `pipeline/pdftext.py` or as its text layer has it), `OCR` (a scan, with `ocr_pages` when OCR
 read only some of its pages), `a language model's reading of a scan` (a scan OCR couldn't read, whose
-summary's reading is kept, and whose note says to check the PDF before quoting it), or null where the archive has no text. A Word file the town posted is
+summary's reading is kept, and whose note says to check the PDF before quoting it), `machine transcript` (a
+recording's speech-to-text transcript, `kind` `transcript`, whose note says it isn't the official record and to
+check the recording before quoting it; a word search reads transcripts only when asked for them, with
+`kind=transcript`, since each runs to a hundred thousand characters or more), or null where the archive has no text. A Word file the town posted is
 marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
 read by OCR says so and that it may misread words and figures.
 

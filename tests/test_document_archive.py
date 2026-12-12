@@ -987,3 +987,83 @@ def test_the_backfill_goes_newest_to_oldest_across_nights(tmp_path, bucket):
                     2, listing=found)
         nights.append([url.rsplit("/", 1)[-1] for url in client.asked])
     assert nights == [["own5", "own3"], ["own2", "old11"], ["old7", "old3"]]
+
+
+# Recordings' machine transcripts: listed with their text.
+
+TRANSCRIPT = b"[0:00:20] The time is now 7:15. This is the regularly scheduled meeting of the City Council."
+TX_SHA = archive.sha256(TRANSCRIPT)
+
+
+def recordings_of(meeting_id="9", rec_id="youtube-abc", sha=TX_SHA, **more):
+    return {rec_id: {"id": rec_id, "meeting": meeting_id, "url": f"https://www.youtube.com/watch?v={rec_id}",
+                     "transcript": {"file": f"{rec_id}.txt", "sha256": sha}, **more}}
+
+
+def run_with_recordings(config, store, tmp_path, recordings, **kwargs):
+    storage = documents.open_documents(config, tmp_path)
+    return archive.run(config, Client({}), store, archive.ArchiveStore(storage), NOW, 200, None,
+                       records={}.get, recordings=recordings, **kwargs)
+
+
+def test_a_recordings_transcript_is_listed_with_its_text(tmp_path, bucket):
+    put_held(bucket, "transcripts", "youtube-abc.txt", TRANSCRIPT)
+    store = store_of(meeting("9", "2026-03-09"))
+    summary = run_with_recordings(town(), store, tmp_path, recordings_of())
+    entry = bucket.manifest("2026")["documents"]["9|transcript|youtube-abc"]
+    assert entry["kind"] == "transcript" and entry["text_from"] == "machine transcript"
+    assert entry["held"] == "transcripts/youtube-abc.txt" and entry["sha256"] == TX_SHA
+    assert entry["source_url"] == "https://www.youtube.com/watch?v=youtube-abc" and "short_text" not in entry
+    assert bucket.objects[f"{PREFIX}/archive/{entry['text']}"]["body"] == TRANSCRIPT
+    assert summary["held_text"] == 1 and summary["held_read"] == 1
+
+
+def test_a_transcript_listed_isnt_read_again_and_one_without_its_meeting_isnt_listed(tmp_path, bucket):
+    put_held(bucket, "transcripts", "youtube-abc.txt", TRANSCRIPT)
+    store = store_of(meeting("9", "2026-03-09"))
+    recordings = {**recordings_of(), **recordings_of(meeting_id="gone", rec_id="youtube-x"),
+                  "untranscribed": {"meeting": "9", "url": "https://www.youtube.com/watch?v=u"}}
+    run_with_recordings(town(), store, tmp_path, recordings)
+    assert list(bucket.manifest("2026")["documents"]) == ["9|transcript|youtube-abc"]
+    assert run_with_recordings(town(), store, tmp_path, recordings)["held_read"] == 0
+
+
+def test_a_transcript_whose_recording_is_gone_is_let_go(tmp_path, bucket):
+    put_held(bucket, "transcripts", "youtube-abc.txt", TRANSCRIPT)
+    store = store_of(meeting("9", "2026-03-09"))
+    run_with_recordings(town(), store, tmp_path, recordings_of())
+    run_with_recordings(town(), store, tmp_path, {})
+    assert bucket.manifest("2026")["documents"] == {}
+
+
+def test_town_recordings_reads_the_towns_recordings(tmp_path):
+    (tmp_path / "meetings").mkdir()
+    assert archive.town_recordings(tmp_path) == {}
+    (tmp_path / "meetings" / "recordings.json").write_text(json.dumps(recordings_of()))
+    assert list(archive.town_recordings(tmp_path)) == ["youtube-abc"]
+    (tmp_path / "meetings" / "recordings.json").write_text("[]")
+    assert archive.town_recordings(tmp_path) == {}
+
+
+def test_held_keys_are_told_from_links():
+    assert archive.is_held_key("9|agenda|held") and archive.is_held_key("9|transcript|youtube-abc")
+    assert not archive.is_held_key("9|agenda|https://city.example/a|b")
+    assert not archive.is_held_key("9|minutes|https://city.example/m1")
+    assert not archive.is_held_key("9|transcript|https://city.example/x|y")
+
+
+def test_a_transcript_read_that_isnt_the_one_listed_is_a_try(tmp_path, bucket):
+    put_held(bucket, "transcripts", "youtube-abc.txt", b"An older transcript, since made again.")
+    summary = run_with_recordings(town(), store_of(meeting("9", "2026-03-09")), tmp_path, recordings_of())
+    assert summary["held_failed"] == 1 and summary["held_text"] == 0 and summary["next_retry_at"]
+    assert bucket.manifest("2026")["failed"]["9|transcript|youtube-abc"]["sha256"] == TX_SHA
+
+
+def test_only_the_transcripts_the_site_uses_are_listed(tmp_path, bucket):
+    put_held(bucket, "transcripts", "youtube-abc.txt", TRANSCRIPT)
+    other = archive.sha256(b"another")
+    recordings = {**recordings_of(platform="youtube", found_at="2026-03-10", matched_at="2026-03-10"),
+                  **recordings_of(rec_id="youtube-later", sha=other, platform="youtube", found_at="2026-03-11",
+                                  matched_at="2026-03-12")}
+    run_with_recordings(town(), store_of(meeting("9", "2026-03-09")), tmp_path, recordings)
+    assert list(bucket.manifest("2026")["documents"]) == ["9|transcript|youtube-abc"]

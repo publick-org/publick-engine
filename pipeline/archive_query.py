@@ -28,6 +28,8 @@ from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _date
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
 KINDS = ("agenda", "minutes")
+# The kinds a search can ask for: the documents', and recordings' machine transcripts.
+SEARCH_KINDS = (*KINDS, "transcript")
 
 # How many documents' texts one search reads, newest first; narrower dates or a board search the rest.
 MAX_TEXTS_PER_SEARCH = 200
@@ -44,6 +46,9 @@ OCR_NOTE = ("The town's own document, its text read by OCR from a scanned PDF: n
 MODEL_NOTE = ("The town's own document, a scanned PDF that OCR couldn't read: this text is a language model's reading "
               "of it, not a summary, and can misread words, names and figures. Check the PDF before quoting it, and "
               "say the text is a language model's reading.")
+TRANSCRIPT_NOTE = ("A machine transcript of the meeting's recording (speech to text), not a summary and not the official "
+                   "record: the minutes are, once posted. It can mishear words, names and figures, so check the "
+                   "recording (record) before quoting it, and say the text is a machine transcript.")
 HELD_NOTE = ("The town's site already holds this file, for the meeting named in same_as: get_meeting gives it "
              "with its summary. The archive has no text for it yet.")
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
@@ -54,7 +59,8 @@ def read_by(entry: dict) -> str | None:
     how = entry.get("text_from")
     if not entry.get("text") or not how:
         return None
-    return {"ocr": "OCR", "language model": "a language model's reading of a scan"}.get(how, "text extraction")
+    return {"ocr": "OCR", "language model": "a language model's reading of a scan",
+            "machine transcript": "machine transcript"}.get(how, "text extraction")
 
 
 class Archive:
@@ -169,8 +175,8 @@ class Archive:
                limit: int = 20) -> dict:
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
-        if kind and kind not in KINDS:
-            raise QueryError(f"kind is agenda or minutes, not {kind!r}.")
+        if kind and kind not in SEARCH_KINDS:
+            raise QueryError(f"kind is agenda, minutes or transcript, not {kind!r}.")
         place, export, base, entries, nothing = self.documents(town, start, end)
         pages, saved = self.site_files(export)
         words, board_words = _words(text), _words(board)
@@ -178,6 +184,11 @@ class Archive:
         for e in entries:
             day = e.get("date") or ""
             if (start and day < start) or (end and day > end) or (kind and e.get("kind") != kind):
+                continue
+            # A recording's transcript runs to a hundred thousand characters or more: a search reads them when asked
+            # for (kind=transcript), so they don't take the texts a search reads (MAX_TEXTS_PER_SEARCH) from the
+            # agendas and minutes.
+            if not kind and e.get("kind") == "transcript":
                 continue
             if board_words and not _has_all(board_words, e.get("board"), e.get("title")):
                 continue
@@ -268,6 +279,9 @@ class Archive:
                                                                                    "meeting_page", "record")}
                                    for d in reversed([self.describe(e, base, pages, saved) for e in listed])}.values())[::-1]}
         entry = listed[0]
+        if entry.get("kind") == "transcript" and not entry.get("text"):
+            out.update(text=None, note="The recording's machine transcript is empty: the recording (record) has it all.")
+            return out
         if entry.get("held") and not entry.get("text"):
             out["same_as"] = [{"meeting": m.get("id"), "meeting_page": m.get("url"), "kind": kind}
                               for m in export.get("meetings", []) for kind in KINDS
@@ -284,7 +298,8 @@ class Archive:
         offset = max(0, int(offset))
         max_chars = max(1000, min(int(max_chars), MAX_CHARS))
         part = whole[offset:offset + max_chars]
-        note = {"ocr": OCR_NOTE, "language model": MODEL_NOTE}.get(entry.get("text_from"), TEXT_NOTE)
+        note = {"ocr": OCR_NOTE, "language model": MODEL_NOTE,
+                "machine transcript": TRANSCRIPT_NOTE}.get(entry.get("text_from"), TEXT_NOTE)
         if entry.get("converted_from"):
             note += (" The town posted it as a Word file: the archive's copy is a PDF Publick made of its text, "
                      "and the town's own file is the record.")
