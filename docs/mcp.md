@@ -205,6 +205,14 @@ nothing on the path but the package and Python's own library, it answers `initia
 Each release attaches the package as `mcp-lambda.zip`, with its SHA-256 in the release notes. The
 function's handler is `pipeline.meetings_lambda.handler`.
 
+### The registry's file
+
+`server.json`, at the repository's root, describes the hosted server in the
+[MCP Registry](https://registry.modelcontextprotocol.io)'s format: its name (`org.publick/meetings`, under
+the reverse of the network's domain), a description of at most 100 characters, and the address that
+answers about every town. Its `version` is the listing's own, moved up when the file changes, not the
+engine's. `mcp-publisher validate` checks it against the schema it names.
+
 ## How it reads
 
 `pipeline/meetings_query.py` answers the questions over a `Reader`, which gives the town list

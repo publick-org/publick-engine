@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "org.publick/meetings",
+  "title": "Publick",
+  "description": "Agendas, minutes and decisions from town public meetings, with links to each town's own record.",
+  "repository": {
+    "url": "https://github.com/publick-org/publick-engine",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://publick.org/mcp"
+    }
+  ]
+}
