@@ -10,9 +10,9 @@ annotated-types==0.8.0 \
     # via
     #   -c requirements.txt
     #   pydantic
-anthropic==2.14.0 \
-    --hash=sha256:5cf986851f61c0858ac88c6f7c28490369a68ff4a89c309849605b764da0664d \
-    --hash=sha256:afb02f4df8efba429ff769bbfd71340d8b244b41ba42c073a45cc307702549fe
+anthropic==2.17.0 \
+    --hash=sha256:0fdabdad0430b23d10329ffbc6f1704bdef5c98e262898ecd210161623b0668a \
+    --hash=sha256:1be6bc44c4eca7e439432737e4af5c7a2d4935c5ebbf7b24cb75560c238a5934
     # via
     #   -c requirements.txt
     #   -r requirements.in
@@ -50,9 +50,9 @@ babel==2.19.0 \
     # via
     #   -c requirements.txt
     #   -r requirements.in
-boto3==1.44.13 \
-    --hash=sha256:879de3341ade5abc796bb5835130882f97a041f24f2bc4ee9bc1febd57cb2552 \
-    --hash=sha256:c3080e768d338da01228bdb937708a856a1f01d1a31d2ceaf5286a8f647e0624
+boto3==1.44.19 \
+    --hash=sha256:34e1d0fd923c25435c95131e9c2da4bef1c937d2fe2655d59f200601ab53f3fd \
+    --hash=sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537
     # via
     #   -c requirements.txt
     #   -r requirements.in
@@ -1315,9 +1315,9 @@ pydantic-core==2.50.5 \
     # via
     #   -c requirements.txt
     #   pydantic
-pypdf==7.2.0 \
-    --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1 \
-    --hash=sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110
+pypdf==7.3.0 \
+    --hash=sha256:770c1297fdaf07e9a9070f835a7342cc3baf0addca7507c2dbc7bb06fa4efd3d \
+    --hash=sha256:bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb
     # via
     #   -c requirements.txt
     #   -r requirements.in
