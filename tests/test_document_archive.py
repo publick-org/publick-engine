@@ -1345,6 +1345,113 @@ def test_a_text_with_a_lone_surrogate_is_saved_and_searchable(tmp_path, bucket):
     assert search["written"] and not search["errors"]
 
 
+
+DRIVE_ID = "1g-lpEMx4Livx_1O6LB63Sg6V-dvgi7XG"
+DRIVE_VIEW = f"https://drive.google.com/file/d/{DRIVE_ID}/view"
+DRIVE_FILE = f"https://drive.google.com/uc?export=download&id={DRIVE_ID}"
+
+
+def test_a_google_drive_viewer_link_is_downloaded_from_its_file(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    summary, client = run(town(), {DRIVE_FILE: AGENDA}, store, tmp_path)
+    assert client.asked == [DRIVE_FILE] and summary["archived"] == 1
+    assert bucket.manifest("2026")["documents"][f"1|agenda|{DRIVE_VIEW}"]["source_url"] == DRIVE_VIEW
+    assert archive.file_link("https://drive.google.com/open?id=" + DRIVE_ID) == DRIVE_FILE
+    assert archive.file_link("https://docs.google.com/document/d/" + DRIVE_ID + "/edit") == (
+        f"https://docs.google.com/document/d/{DRIVE_ID}/export?format=pdf")
+    assert archive.google_file_of("https://drive.google.com/drive/folders/" + DRIVE_ID) is None
+
+
+def test_a_large_drive_files_confirmation_is_followed_once(tmp_path, bucket):
+    page = (b'<html><body>Google Drive can\'t scan this file for viruses.'
+            b'<form id="download-form" action="https://drive.usercontent.google.com/download" method="get">'
+            b'<input type="hidden" name="id" value="' + DRIVE_ID.encode() + b'">'
+            b'<input type="hidden" name="export" value="download">'
+            b'<input type="hidden" name="confirm" value="t">'
+            b'<input type="hidden" name="uuid" value="ab-12"></form></body></html>')
+    confirmed = f"https://drive.usercontent.google.com/download?id={DRIVE_ID}&export=download&confirm=t&uuid=ab-12"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    summary, client = run(town(), {DRIVE_FILE: page, confirmed: AGENDA}, store, tmp_path)
+    assert client.asked == [DRIVE_FILE, confirmed] and summary["archived"] == 1
+
+
+class Redirecting(Client):
+    """Client, with some addresses answered from another (a redirect), as the real client follows them."""
+
+    def __init__(self, files: dict, redirects: dict):
+        super().__init__(files)
+        self.redirects = redirects
+
+    def get(self, url):
+        if url in self.redirects:
+            self.asked.append(url)
+            response = Response(self.files[self.redirects[url]])
+            response.url = self.redirects[url]
+            return response
+        return super().get(url)
+
+
+def run_with(client, store, tmp_path, config=None):
+    storage = documents.open_documents(config or town(), tmp_path)
+    return archive.run(config or town(), client, store, archive.ArchiveStore(storage), NOW, 200, None)
+
+
+def test_a_file_that_isnt_public_says_so(tmp_path, bucket):
+    sign_in = "https://accounts.google.com/v3/signin/identifier?continue=x"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    client = Redirecting({sign_in: b"<html>Sign in - Google Accounts</html>"}, {DRIVE_FILE: sign_in})
+    summary = run_with(client, store, tmp_path)
+    assert summary["failed"] == 1
+    assert "not public" in bucket.manifest("2026")["failed"][f"1|agenda|{DRIVE_VIEW}"]["error"]
+
+
+def test_another_google_page_says_it_was_a_page(tmp_path, bucket):
+    # Drive's pages carry a sign-in link: a page with one is still only a page, not a file that isn't public.
+    page = (b"<html><a href='https://accounts.google.com/ServiceLogin?continue=x'>Sign in</a>"
+            b"Sorry, the file you have requested does not exist.</html>")
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    summary, _ = run(town(), {DRIVE_FILE: page}, store, tmp_path)
+    error = bucket.manifest("2026")["failed"][f"1|agenda|{DRIVE_VIEW}"]["error"]
+    assert summary["failed"] == 1 and "answered with a page, not the file" in error
+
+
+def test_a_confirmation_with_a_sign_in_link_and_its_attributes_in_any_order_is_followed(tmp_path, bucket):
+    page = (b"<html><a href='https://accounts.google.com/ServiceLogin'>Sign in</a>"
+            b'<form method="get" action="/download" id="download-form">'
+            b'<input value="' + DRIVE_ID.encode() + b'" name="id" type="hidden">'
+            b'<input type="hidden" name="confirm" value="t&amp;x"><input type="submit" value="Download anyway">'
+            b"</form></html>")
+    confirmed = f"https://drive.google.com/download?id={DRIVE_ID}&confirm=t%26x"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    summary, client = run(town(), {DRIVE_FILE: page, confirmed: AGENDA}, store, tmp_path)
+    assert client.asked == [DRIVE_FILE, confirmed] and summary["archived"] == 1
+
+
+def test_a_confirmation_answered_by_another_page_is_a_failed_try(tmp_path, bucket):
+    page = (b'<html><form id="download-form" action="https://drive.usercontent.google.com/download">'
+            b'<input type="hidden" name="id" value="x"></form></html>')
+    store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
+    summary, _ = run(town(), {DRIVE_FILE: page, "https://drive.usercontent.google.com/download?id=x": page},
+                     store, tmp_path)
+    assert summary["failed"] == 1 and "confirmed, still answered with a page" in (
+        bucket.manifest("2026")["failed"][f"1|agenda|{DRIVE_VIEW}"]["error"])
+
+
+def test_a_google_doc_is_archived_from_its_pdf_export(tmp_path, bucket):
+    doc = f"https://docs.google.com/document/d/{DRIVE_ID}/edit?usp=sharing"
+    export = f"https://docs.google.com/document/d/{DRIVE_ID}/export?format=pdf"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=doc))
+    summary, client = run(town(), {export: AGENDA}, store, tmp_path)
+    assert client.asked == [export] and summary["archived"] == 1
+
+
+def test_another_hosts_page_is_read_as_before(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    summary, _ = run(town(), {"https://city.example/a1": b"<html>a page</html>"}, store, tmp_path)
+    assert summary["failed"] == 1
+    assert "not a PDF" in bucket.manifest("2026")["failed"]["1|agenda|https://city.example/a1"]["error"]
+
+
 @pytest.mark.parametrize("listed_from, share", [("2026-01-01", 1.0), ("2025-01-01", archive.archive_listing.SHARE)])
 def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, bucket, monkeypatch, listed_from, share):
     config = town(since="2025-01-01")
