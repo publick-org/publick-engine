@@ -1450,3 +1450,25 @@ def test_another_hosts_page_is_read_as_before(tmp_path, bucket):
     summary, _ = run(town(), {"https://city.example/a1": b"<html>a page</html>"}, store, tmp_path)
     assert summary["failed"] == 1
     assert "not a PDF" in bucket.manifest("2026")["failed"]["1|agenda|https://city.example/a1"]["error"]
+
+
+@pytest.mark.parametrize("listed_from, share", [("2026-01-01", 1.0), ("2025-01-01", archive.archive_listing.SHARE)])
+def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, bucket, monkeypatch, listed_from, share):
+    config = town(since="2025-01-01")
+    monkeypatch.setattr(archive, "load_config", lambda name: config)
+    monkeypatch.setattr(archive, "clock", lambda: 1000.0)
+    earlier = {"format": archive.archive_listing.FORMAT, "listed_from": listed_from, "steps": {}, "links": []}
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: earlier)
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: True)
+    given = {}
+
+    def list_documents(town_, config_dir, data, config_, store, since, now, listing, timeout, *rest):
+        given["timeout"] = timeout
+        return {**earlier, "listed_from": since, "complete": True, "steps": {}, "links": []}
+    monkeypatch.setattr(archive.archive_listing, "list_documents", list_documents)
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text("{}")
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path),
+                                     "--hours", "1"])
+    assert archive.main() == 0
+    assert given["timeout"] == pytest.approx(3600 * share)
