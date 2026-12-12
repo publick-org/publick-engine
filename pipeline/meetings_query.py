@@ -468,7 +468,9 @@ class Meetings:
             found.append({"town": place.slug, "date": day, "board": row.get("board"), "kind": row.get("kind"),
                           "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
                           "record": row.get("minutes_url") or None, "from": row.get("source") or None,
-                          "recording": row.get("recording_url") or None})
+                          "recording": row.get("recording_url") or None,
+                          # Its document's full text, for get_document_text (a decisions.csv from before it has none).
+                          "document": row.get("document_sha256") or None})
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
         limit = max(1, min(int(limit), 100))
         out = {"towns_searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
@@ -568,7 +570,7 @@ def _brief(m: dict) -> dict:
             out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
                          "headline": s.get("headline"),
                          # Its full text, for get_document_text: the record to read before quoting the summary.
-                         **({"document": doc["sha256"]} if doc.get("sha256") else {})}
+                         **({"document": _document(kind, doc)} if _document(kind, doc) else {})}
         elif kind != "recording" and m.get(f"{kind}_url"):
             # Posted, and linked, with no copy saved here (yet, or ever, from a portal that won't let one be downloaded).
             out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None, "note": LINKED_NOTE}
@@ -584,6 +586,12 @@ def _brief(m: dict) -> dict:
     return out
 
 
+def _document(kind: str, doc: dict) -> str | None:
+    """A document's id for get_document_text: an agenda's or minutes' sha256, or a recording's transcript file's
+    (transcript_sha256: none for one in parts, or an export from before it)."""
+    return doc.get("transcript_sha256") if kind == "recording" else doc.get("sha256")
+
+
 def _whole(m: dict) -> dict:
     """A meeting whole, as the export gives it, with each summary labeled for what it is."""
     out = json.loads(json.dumps(m))
@@ -594,9 +602,9 @@ def _whole(m: dict) -> dict:
         out["moved_from"] = moved
     for kind in DOCUMENTS:
         doc = out.get(kind)
-        if doc and doc.get("sha256"):
+        if doc and _document(kind, doc):
             # Its full text, for get_document_text.
-            doc["document"] = doc["sha256"]
+            doc["document"] = _document(kind, doc)
         if doc and doc.get("summary"):
             doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
         elif not doc and kind != "recording" and out.get(f"{kind}_url"):

@@ -490,3 +490,22 @@ def test_minutes_linked_with_no_copy_saved_are_given_as_posted():
                                 "note": mq.LINKED_NOTE}
     assert m.get_meeting("gloucester-ma", "8")["meeting"]["minutes"] is None
     assert m.get_meeting("gloucester-ma", "7")["meeting"]["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE
+
+
+def test_a_decision_names_its_documents_id_where_decisions_csv_gives_it():
+    reader = FakeReader()
+    reader.files[("gloucester-ma", mq.DECISIONS_PATH)] = CSV_HEAD.rstrip("\n") + ",document_sha256\n" \
+        + "2026-12-08,Planning Board,decided,Approved the plan.,https://g/m/1/,https://town/1.pdf,minutes,," + "a" * 64 + "\n"
+    found = mq.Meetings(reader, mq.Scope(town="gloucester-ma")).search_decisions("plan")
+    assert found["decisions"][0]["document"] == "a" * 64
+    # One from before the column has none.
+    assert make().search_decisions("rental", town="gloucester-ma")["decisions"][0]["document"] is None
+
+
+def test_a_recording_in_parts_has_no_one_document():
+    m = recorded("r", "2026-11-16", "Town Meeting", "Approved the budget.")
+    m["recording"].update(sha256="b" * 64, transcript_sha256="c" * 64)
+    # The transcript file's own sha256, as the archive lists it, not the summary's.
+    assert mq._brief(m)["recording"]["document"] == "c" * 64 and mq._whole(m)["recording"]["document"] == "c" * 64
+    del m["recording"]["transcript_sha256"]  # in parts, or an export from before it
+    assert "document" not in mq._brief(m)["recording"] and "document" not in mq._whole(m)["recording"]

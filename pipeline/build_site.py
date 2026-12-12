@@ -976,6 +976,18 @@ def decisions_kind(m: dict, minutes_en: dict | None, recording_en: dict | None) 
     return None
 
 
+def decision_document(m: dict) -> str:
+    """The sha256 of the document a meeting's decisions were read from: its minutes (the export's minutes sha256), or
+    its recording's transcript file (the export's recording transcript_sha256), by which a reader finds its full
+    text; "" for a transcript in parts, which has no one document."""
+    if m["decisions_from"] == "minutes":
+        return m["minutes_doc"].get("sha256") or ""
+    doc = m.get("transcript_doc") or {}
+    if m["decisions_from"] == "recording":
+        return doc.get("transcript_sha256") or ""
+    return ""
+
+
 def squeezed(text: str) -> str:
     return " ".join(str(text).split())
 
@@ -2879,11 +2891,12 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
     export described on the Data page (/data/), the saved agendas, minutes and transcripts, and the digest's feed."""
     config, meetings, out_dir, base_url = pages.config, pages.meetings, pages.out_dir, pages.base_url
     if pages.documents:
-        # "source": where the decision was read, the minutes or, until they're summarized, the meeting's recording.
+        # "source": where the decision was read, the minutes or, until they're summarized, the meeting's recording;
+        # "document_sha256": that document's sha256, as the open data export gives it (decision_document()).
         write_csv(out_dir / "meetings" / "data" / "decisions.csv", ["meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url",
-                                                                     "source", "recording_url"],
+                                                                     "source", "recording_url", "document_sha256"],
                   [[m["date"], m["body"], kind, d, base_url + m["url"], m["minutes_doc"]["source_url"] if m["decisions_from"] == "minutes" else "",
-                    m["decisions_from"], m["recordings"][0]["url"] if m["recordings"] else ""]
+                    m["decisions_from"], m["recordings"][0]["url"] if m["recordings"] else "", decision_document(m)]
                    for m in meetings["decided"] for kind, ds in m["decisions"].items() for d in ds])
     export = meetings_export(meetings["all"], config, base_url, pages.built_at, pages.env.globals["document_url"])
     (out_dir / "data").mkdir(parents=True, exist_ok=True)
@@ -3149,6 +3162,7 @@ def export_recording(m: dict, document_url) -> dict | None:
     parts = doc.get("parts") or [doc]
     out = {"url": doc.get("source_url"), "transcript_url": document_url("transcripts", parts[0]["file"]),
            "seconds": recording_seconds(m, doc), "saved_at": doc["fetched_at"], "sha256": doc["sha256"],
+           **({"transcript_sha256": doc["transcript_sha256"]} if doc.get("transcript_sha256") else {}),
            "summary": export_summary(m.get("recording_summary"), "recording", m["withheld"]["recording"], doc),
            "summary_withheld": m["withheld"]["recording"]}
     if len(parts) > 1:
