@@ -434,6 +434,32 @@ def test_server_tools_are_read_only_and_scoped():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
+def test_server_describes_every_argument_and_gives_its_icons(scope):
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            assert client.server_info.website_url == mq.NETWORK
+            assert [i.src for i in client.server_info.icons] == [mq.NETWORK + "/favicon.svg",
+                                                                  mq.NETWORK + "/apple-touch-icon.png"]
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            for tool in tools.values():
+                for name, arg in tool.input_schema["properties"].items():
+                    assert arg.get("description"), f"{tool.name}'s {name} has no description"
+            # The arguments a tool can't do without are still required, and only those.
+            assert {n: t.input_schema.get("required", []) for n, t in tools.items()
+                    if t.input_schema.get("required")} == {"get_meeting": ["meeting"], "search_decisions": ["text"],
+                                                           "get_document_text": ["document"]}
+            town = tools["upcoming_meetings"].input_schema["properties"]["town"]["description"]
+            assert ("Always salem-ma" in town) == (scope.town == "salem-ma")
+
+    asyncio.run(run())
+
+
 def test_site_reader_parses_the_town_list_once_while_its_file_is_kept():
     class Session:
         headers = {}
