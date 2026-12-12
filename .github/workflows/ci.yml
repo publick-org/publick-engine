@@ -90,6 +90,14 @@ jobs:
       - name: Answer from the package alone
         run: python -I -S .github/scripts/mcp_lambda_check.py dist/mcp-lambda/mcp-lambda.zip
 
+      # Again in the function's own runtime, the image Lambda runs, whose Python and SQLite are its own: a town's
+      # search file needs that SQLite's FTS5 (pipeline/document_search.py).
+      - name: Answer in the Lambda runtime
+        run: >-
+          docker run --rm -v "$PWD:/w:ro" -w /w --entrypoint python3.12
+          public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa
+          -I -S .github/scripts/mcp_lambda_check.py dist/mcp-lambda/mcp-lambda.zip
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:

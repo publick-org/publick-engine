@@ -21,8 +21,8 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions (the agenda's, the minutes' and the recording's), board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
-| `search_documents(town, text?, board?, kind?, date_from?, date_to?)` | The agendas and minutes in a town's [document archive](storage.md#the-document-archive), newest first, by words in their text, board, kind and dates |
-| `get_document_text(town, document, offset?, max_chars?)` | One archived document's text, as read from the PDF, with the town's address for it and the archive's copy |
+| `search_documents(town, text?, board?, kind?, date_from?, date_to?, sort?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), newest first or best match first, by words or "a phrase" in their text, board, kind and dates, with a snippet marking the words |
+| `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
 
 Every tool is marked read-only, and carries its title in its annotations too (`annotations.title`), where a
 directory listing reads it. Each answer carries the meeting's page, the town's document (the
@@ -67,8 +67,31 @@ server's own.
 
 A question that can't be answered as asked is an error that says what to change, not an empty answer:
 a `state` with no towns (naming the states covered), a `kind` that isn't one of the tool's (for
-`search_decisions`, `decided`, `recommended` or `procedural`; for `search_documents`, `agenda` or
-`minutes`), or a `date_from` after `date_to`.
+`search_decisions`, `decided`, `recommended` or `procedural`; for `search_documents`, `agenda`,
+`minutes` or `transcript`), a `sort` that isn't `newest` or `best match`, or a `date_from` after `date_to`.
+
+Each agenda, minutes and recording that `search_meetings` and `get_meeting` give carries its `document`
+(its sha256), for `get_document_text`, and a summary's note says to quote and cite the document, which
+`get_document_text` gives whole. The server's instructions say the same: summaries and decisions are an
+index; the record is the town's document, to be read before a figure, a date, a name or a vote is quoted.
+
+## The search file
+
+A word search (`search_documents` with `text`) reads the town's search file where it has one
+(`pipeline/document_search.py`): `archive/search/fulltext.sqlite.gz`, which the archive run builds each
+night from every document the archive lists with text ([storage](storage.md#the-document-archive)), with
+`archive/search/fulltext.json` beside it giving its format, version and digest. The server fetches the file
+once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` on Lambda) and keeps it there
+until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
+first. A search there matches every word as the start of a word (porter-stemmed: "rental" finds "rentals")
+and each "quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
+`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». An answer
+from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
+documents the town's export has saved since then. At most 5,000 matches are counted.
+
+A town with no search file yet, a file in another format, one that can't be fetched, or a Python whose SQLite
+lacks FTS5 is searched as before, one text at a time from the archive (below), with `full_text.searched`
+false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
 
 ## The document archive
 
@@ -201,7 +224,8 @@ function caught is logged on a line that starts `FAILED`, and answered with a 50
 engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
 arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
 `mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
-nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`.
+nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`, and
+its SQLite has FTS5; and it checks the same again in Lambda's own Python 3.12 image, pinned by digest.
 Each release attaches the package as `mcp-lambda.zip`, with its SHA-256 in the release notes. The
 function's handler is `pipeline.meetings_lambda.handler`.
 

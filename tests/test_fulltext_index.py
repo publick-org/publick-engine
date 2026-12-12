@@ -104,6 +104,7 @@ def test_an_unchanged_archive_writes_nothing_and_a_change_reads_only_new_texts(t
     assert not any(k.endswith("fulltext.sqlite.gz") for k in asked)
     about = json.loads(bucket.objects[f"{PREFIX}/archive/search/fulltext.json"]["body"])
     assert about["format"] == fi.FORMAT and about["documents"] == 3 and about["bytes"] == len(written["body"])
+    assert about["database_bytes"] == len(gzip.decompress(written["body"]))
     # A document gone from the manifests is gone from the file; the texts it keeps aren't read again.
     data = json.loads(bucket.objects[f"{PREFIX}/archive/manifests/2026.json"]["body"])
     del data["documents"]["1|transcript|youtube-x"]
