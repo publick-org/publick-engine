@@ -1,0 +1,280 @@
+"""A town's full-text search file (pipeline/fulltext_index.py), read by the meetings MCP server.
+
+The archive run builds archive/search/fulltext.sqlite.gz for each town, with archive/search/fulltext.json beside it
+(its format, version, digest and sizes). This module reads them over HTTPS with the server's Reader, keeps each
+town's file unpacked in a folder (SEARCH_CACHE, the function's /tmp on Lambda) up to a number of bytes
+(SEARCH_CACHE_BYTES, least recently used out first, room made before a file is written), and searches it: every
+word as the start of a word (porter-stemmed, so "rental" finds "rentals"), a word with marks inside it ("5-0",
+"3.5%") and any "quoted phrase" as a phrase, newest first or by how well it matches, with an excerpt marked
+«like this».
+
+A town with no search file, a file in a format this doesn't read, one larger than the folder may hold, one that
+can't be fetched or read, or a Python whose SQLite lacks FTS5, is answered without it: archive_query.py searches the
+archive's texts as it did before. Nothing here lists towns: a town's file is at its archive's address, which its
+export gives.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import zlib
+from pathlib import Path
+
+FORMAT, VERSIONS = "publick-fulltext", {"1"}
+ABOUT, FILE = "search/fulltext.json", "search/fulltext.sqlite.gz"
+TOKENIZER = "porter unicode61 remove_diacritics 2"
+# The towns' files kept unpacked, at most this many bytes in all: Lambda's /tmp is 512 MB unless set larger.
+MAX_CACHE_BYTES = int(os.environ.get("SEARCH_CACHE_BYTES") or 400_000_000)
+CACHE_FOLDER = Path(os.environ.get("SEARCH_CACHE") or Path(tempfile.gettempdir()) / "publick-search")
+# Matches counted for one search, at most: a word in nearly every document is counted to here.
+MAX_MATCHES = 5000
+# A file's unpacked size where fulltext.json doesn't give it: its gzipped size times this.
+UNPACKED_PER_GZIPPED = 4
+# A file half written (.part) older than this is from a request cut off: let go.
+STALE_PART_SECONDS = 3600
+SORTS = ("newest", "best match")
+# How long a search waits for another request's fetch of the same file before searching without it.
+FETCH_WAIT_SECONDS = 15
+
+# One process's fetches, whichever server (scope) asks: a file is fetched once at a time, and room made once at a time.
+_LOCK = threading.Lock()
+_FETCHING: dict[Path, threading.Lock] = {}
+# A town's file kept under the digest its own meta gives, by the digest fulltext.json named when it was fetched: the
+# two are written minutes apart, and a cache can serve either one longer.
+_KEPT_AS: dict[Path, Path] = {}
+
+
+def fts5_ready() -> bool:
+    """Whether this Python's SQLite has FTS5 with the tokenizer the files are built with."""
+    try:
+        db = sqlite3.connect(":memory:")
+        db.execute(f"CREATE VIRTUAL TABLE t USING fts5(x, tokenize='{TOKENIZER}')")
+        db.close()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+FTS5 = fts5_ready()
+
+
+def _tokens(text: str) -> list[str]:
+    return [w for w in re.findall(r"[\w']+", text.lower()) if w.strip("'")]
+
+
+def match_query(text: str | None) -> str | None:
+    """An FTS5 query for the words of text, all of them: each "quoted phrase" as it stands, a word with marks
+    inside it ("5-0", "3.5%") as the phrase of its parts, every other word as the start of a word. None for no
+    words. Each term is quoted, so nothing in text is read as FTS5's own syntax."""
+    text = text or ""
+    parts = []
+    for phrase in re.findall(r'"([^"]*)"', text):
+        words = _tokens(phrase)
+        if words:
+            parts.append('"' + " ".join(words) + '"')
+    for chunk in re.sub(r'"[^"]*"', " ", text).split():
+        words = _tokens(chunk)
+        if len(words) > 1 and any(c.isdigit() for c in chunk):
+            # A figure ("5-0", "3.5%", "1,000,000"): its parts together.
+            parts.append('"' + " ".join(words) + '"')
+        else:
+            parts += [f'"{w}"*' for w in words]
+    return " AND ".join(parts) or None
+
+
+class FileError(Exception):
+    """A town's search file that couldn't be fetched or read just now: it's searched without it."""
+
+
+class SearchFiles:
+    """The towns' search files, fetched with a Reader and kept unpacked in a folder."""
+
+    def __init__(self, reader, folder: Path | None = None, max_bytes: int | None = None):
+        self.reader = reader
+        self.folder = Path(folder or CACHE_FOLDER)
+        self.max_bytes = MAX_CACHE_BYTES if max_bytes is None else max_bytes
+
+    def about(self, base: str) -> dict | None:
+        """The file's fulltext.json, or None where there's none or it's in a format this doesn't read."""
+        try:
+            data = json.loads(self.reader.fetch(base + ABOUT))
+        except FileNotFoundError:
+            return None
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if (not isinstance(data, dict) or data.get("format") != FORMAT or str(data.get("version")) not in VERSIONS
+                or not isinstance(data.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", data["digest"])):
+            return None
+        return data
+
+    def open(self, base: str) -> tuple[sqlite3.Connection, dict] | None:
+        """The town's file, opened read-only, and its meta; None where it has none. Raises FileError, or the Reader's
+        ReadError, where there is one that couldn't be fetched, kept or read just now."""
+        if not FTS5:
+            return None
+        about = self.about(base)
+        if about is None:
+            return None
+        town = hashlib.sha256(base.encode()).hexdigest()[:16]
+        named = self.folder / f"{town}-{about['digest']}.sqlite"
+        with _LOCK:
+            fetching = _FETCHING.setdefault(named, threading.Lock())
+        # One fetch of a file at a time; other towns' searches don't wait for it, and this one waits only so long.
+        if not fetching.acquire(timeout=FETCH_WAIT_SECONDS):
+            raise FileError("its search file was still being fetched for another search")
+        try:
+            path = _KEPT_AS.get(named, named)
+            if not path.exists():
+                try:
+                    size = int(about.get("database_bytes") or 0) or UNPACKED_PER_GZIPPED * int(about.get("bytes") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                if size > self.max_bytes:
+                    raise FileError("its search file is larger than this server keeps")
+                self.folder.mkdir(parents=True, exist_ok=True)
+                with _LOCK:
+                    self._make_room(size)
+                try:
+                    path = self._fetch(base + FILE, town)
+                except FileNotFoundError:
+                    return None
+                _KEPT_AS[named] = path
+                # The town's files of other digests are let go.
+                for old in self.folder.glob(f"{town}-*.sqlite"):
+                    if old != path:
+                        old.unlink(missing_ok=True)
+        finally:
+            fetching.release()
+        try:
+            os.utime(path)
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+            meta = dict(db.execute("SELECT key, value FROM meta"))
+        except (OSError, sqlite3.Error) as error:
+            path.unlink(missing_ok=True)
+            raise FileError(f"its search file couldn't be read ({type(error).__name__})") from None
+        if meta.get("format") != FORMAT or meta.get("version") not in VERSIONS:
+            db.close()
+            return None
+        return db, meta
+
+    def _fetch(self, url: str, town: str) -> Path:
+        """Download and unpack the file, through a .part file, a piece at a time, and keep it under the digest its
+        own meta gives: the file as it is, whichever fulltext.json was read."""
+        part = self.folder / f"{town}.{os.getpid()}.{threading.get_ident()}.part"
+        inflate = zlib.decompressobj(wbits=31)
+        written = 0
+        try:
+            with open(part, "wb") as out:
+                for chunk in self._pieces(url):
+                    data = inflate.decompress(chunk)
+                    written += len(data)
+                    if written > self.max_bytes:
+                        raise FileError("its search file is larger than this server keeps")
+                    out.write(data)
+                out.write(inflate.flush())
+            if not inflate.eof:
+                raise FileError("its search file was cut short")
+            try:
+                db = sqlite3.connect(f"file:{part}?mode=ro", uri=True)
+                digest = dict(db.execute("SELECT key, value FROM meta")).get("digest") or ""
+                db.close()
+            except sqlite3.Error:
+                raise FileError("its search file isn't a database this reads") from None
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise FileError("its search file has no digest")
+            path = self.folder / f"{town}-{digest}.sqlite"
+            part.replace(path)
+            return path
+        except zlib.error:
+            raise FileError("its search file isn't a gzip file") from None
+        except FileNotFoundError:
+            raise
+        except OSError as error:
+            raise FileError(f"its search file couldn't be kept ({type(error).__name__})") from None
+        finally:
+            part.unlink(missing_ok=True)
+
+    def _pieces(self, url: str):
+        stream = getattr(self.reader, "stream", None)
+        if stream is not None:
+            yield from stream(url)
+        else:
+            yield self.reader.fetch(url)
+
+    def _make_room(self, size: int) -> None:
+        """Let go of the least recently used files, and parts left by requests cut off, until size more fits."""
+        now = time.time()
+        for part in self.folder.glob("*.part"):
+            try:
+                if now - part.stat().st_mtime > STALE_PART_SECONDS:
+                    part.unlink(missing_ok=True)
+            except OSError:
+                pass
+        files, writing = [], 0
+        for part in self.folder.glob("*.part"):
+            try:
+                writing += part.stat().st_size
+            except OSError:
+                pass
+        for p in self.folder.glob("*.sqlite"):
+            try:
+                st = p.stat()
+                files.append((st.st_mtime, st.st_size, p))
+            except OSError:
+                pass
+        # Parts still being written (another request's) take room too.
+        total = sum(s for _, s, _ in files) + writing
+        for _, s, p in sorted(files):
+            if total + size <= self.max_bytes:
+                break
+            # A file another search has open stays readable to it: unlinking leaves it to that search.
+            p.unlink(missing_ok=True)
+            total -= s
+
+
+def search(db: sqlite3.Connection, query: str, kind: str | None, start: str | None, end: str | None,
+           board_words: list[str], sort: str, limit: int, matches) -> tuple[list[dict], int]:
+    """The listings whose text matches query, within the kind, dates and board (each of board_words starting a
+    word of its board or title, as matches(words, board, title) says), newest first or best match first: the first
+    limit, each with an excerpt, and how many match in all, counted to MAX_MATCHES."""
+    db.create_function("board_has", 3, lambda words, board, title: matches(json.loads(words), board, title),
+                       deterministic=True)
+    where, args = ["fulltext MATCH ?"], [query]
+    if kind:
+        where.append("e.kind = ?")
+        args.append(kind)
+    if start:
+        where.append("e.date >= ?")
+        args.append(start)
+    if end:
+        where.append("e.date <= ?")
+        args.append(end)
+    if board_words:
+        where.append("board_has(?, e.board, e.title)")
+        args.append(json.dumps(board_words))
+    joined = "FROM fulltext JOIN entries e ON e.text_id = fulltext.rowid WHERE " + " AND ".join(where)
+    total = db.execute(f"SELECT count(*) FROM (SELECT 1 {joined} LIMIT {MAX_MATCHES})", args).fetchone()[0]
+    order = "bm25(fulltext)" if sort == "best match" else "e.date DESC, e.meeting DESC, e.kind"
+    # The page first, then its excerpts alone: an excerpt for every match would take seconds for a common word.
+    page = db.execute(f"SELECT e.rowid, fulltext.rowid {joined} ORDER BY {order} LIMIT ?", [*args, limit]).fetchall()
+    found = []
+    for entry_id, text_id in page:
+        cursor = db.execute("""
+            SELECT t.sha256, e.key, e.meeting, e.kind, e.date, e.board, e.title, e.record, e.copy, e.text_from,
+                   e.source, e.ocr_pages, e.converted_from FROM entries e JOIN texts t ON t.id = e.text_id
+            WHERE e.rowid = ?""", (entry_id,))
+        names = [c[0] for c in cursor.description]
+        r = dict(zip(names, cursor.fetchone()))
+        excerpt = db.execute("SELECT snippet(fulltext, 0, '«', '»', '…', 32) FROM fulltext "
+                             "WHERE fulltext MATCH ? AND rowid = ?", (query, text_id)).fetchone()
+        r["excerpt"] = " ".join((excerpt[0] if excerpt else "").split())
+        r["ocr_pages"] = json.loads(r["ocr_pages"]) if r["ocr_pages"] else None
+        found.append(r)
+    return found, total

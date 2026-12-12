@@ -34,6 +34,7 @@
 // optionally ALERTS_STREAM (Postmark's message stream, "outbound" by default), ALERTS_MAILING_ADDRESS
 // (the footer's postal address) and SIGNUP_LIMITER (digest.js).
 
+import { blobPrefix } from "./blobs.js";
 import { EMAIL, smallForm, withinLimits } from "./digest.js";
 
 export const FOLLOW_PATH = "/alerts/follow";
@@ -101,10 +102,10 @@ function daysAgo(now, days) {
 }
 
 // The site's mentions.json (pipeline/mentions.py recent()), read from the bucket by its blob.
-export async function readMentions(env, manifest) {
+export async function readMentions(env, manifest, host = manifest?.domain) {
   const entry = manifest?.files?.[MENTIONS];
   if (!entry) return null;
-  const object = await env.SITES.get(`blobs/${entry.blob}`);
+  const object = await env.SITES.get(`${blobPrefix(manifest, host)}${entry.blob}`);
   return object ? JSON.parse(await object.text()) : null;
 }
 
@@ -171,14 +172,14 @@ function footer(env, manage) {
 
 export function confirmEmail(env, site, origin, email, label, token) {
   const link = `${origin}/alerts/confirm/?t=${token}`;
-  const text = `Someone, we hope you, asked to follow ${label} on ${site}: an email when a new agenda or minutes line names it.\n\n`
-    + `To start, confirm here: ${link}\n\nIf it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.`
+  const text = `Confirm your email to get an alert from ${site} when a new agenda or minutes names ${label}.\n\n`
+    + `Confirm my alerts: ${link}\n\nDidn't sign up? Ignore this email and you won't get anything from us.`
     + (env.ALERTS_MAILING_ADDRESS ? `\n\nPublick · ${env.ALERTS_MAILING_ADDRESS}` : "");
-  const html = `<p>Someone, we hope you, asked to follow <strong>${escapeHtml(label)}</strong> on ${escapeHtml(site)}: an email when a new agenda or minutes line names it.</p>`
-    + `<p><a href="${escapeHtml(link)}">Confirm to start</a></p>`
-    + `<p style="font-size:13px;color:#545c65">If it wasn't you, do nothing: nothing is sent, and the request is deleted in ${UNCONFIRMED_DAYS} days.`
+  const html = `<p>Confirm your email to get an alert from ${escapeHtml(site)} when a new agenda or minutes names <strong>${escapeHtml(label)}</strong>.</p>`
+    + `<p><a href="${escapeHtml(link)}">Confirm my alerts</a></p>`
+    + `<p style="font-size:13px;color:#545c65">Didn't sign up? Ignore this email and you won't get anything from us.`
     + (env.ALERTS_MAILING_ADDRESS ? `<br>Publick · ${escapeHtml(env.ALERTS_MAILING_ADDRESS)}` : "") + "</p>";
-  return { to: email, from: site, town: townOf(new URL(origin).hostname), subject: `Confirm: follow ${label}`, text, html };
+  return { to: email, from: site, town: townOf(new URL(origin).hostname), subject: `Confirm your alerts for ${label}`, text, html };
 }
 
 // An address's key's street: "62 MAIN ST" -> "MAIN ST" (a house number has no space).
@@ -300,7 +301,7 @@ export async function follow(request, env, url, manifest, now = new Date(), fetc
   await db.prepare(`INSERT INTO follows (email, town, kind, key, lang, token, created_at) VALUES (?1, ?2, ?7, ?3, ?4, ?5, ?6)
     ON CONFLICT (email, town, kind, key) DO UPDATE SET token = ?5, created_at = ?6, lang = ?4`)
     .bind(email, town, key, lang, await hashed(token), now.toISOString(), kind).run();
-  const mentions = await readMentions(env, manifest).catch(() => null);
+  const mentions = await readMentions(env, manifest, url.hostname.toLowerCase()).catch(() => null);
   const site = mentions?.site || url.hostname;
   const name = followLabel(kind, key);
   const { failed, inactive } = await sendEmails(env, [confirmEmail(env, site, url.origin, email, name, token)], fetchImpl);
@@ -376,7 +377,7 @@ export async function send(request, env, url, manifest, now = new Date(), fetchI
   ]);
   const last = await db.prepare("SELECT through, day FROM sends WHERE town = ?1").bind(town).first();
   if (last?.day === today) return json({ ok: true, skipped: "sent today", sent: 0 });
-  const mentions = await readMentions(env, manifest);
+  const mentions = await readMentions(env, manifest, url.hostname.toLowerCase());
   if (!mentions) return json({ ok: false, error: "no mentions.json" }, 404);
   // The first send starts from now: what came before was there when the reader followed it.
   const through = last?.through || now.toISOString();

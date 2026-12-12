@@ -54,24 +54,18 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
-import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from pipeline import agenda_minutes, apptegy, linkpage
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.documents import open_documents
+from pipeline import agenda_minutes, apptegy, linkpage, meeting_reader
 from pipeline.fetch_finalsite_meetings import update_documents
-from pipeline.files import save_json
-from pipeline.meeting_store import load_store, meetings_dir, merge, save_store, slugify, unique_slug
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "page_status.json"
 
 
 def page_settings(settings: dict, value) -> tuple[str, dict]:
@@ -102,19 +96,15 @@ def new_meeting(store: dict, found: dict, settings: dict, stamp: str) -> dict:
     return meeting
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["page_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     recent = (now.date() - timedelta(days=settings.get("recheck_days", 60))).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
 
     errors, found, unrecognized = [], [], []
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
     short_links = apptegy.ShortLinks(client, previous.get("short_links", {}), errors)
 
     def pages_of(page: str, url: str) -> list[tuple[str, str]]:
@@ -195,8 +185,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         update_documents(client, meeting, storage, {**settings, "source_name": meeting.get("source_name") or settings["source_name"]},
                          today, recent, stamp, counts, errors)
 
-    save_store(data_dir, store, config)
-    reported = previous.get("unrecognized", [])
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -208,38 +196,26 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         # Entries with a document but no date, or no board, or another body's name: add the board to
         # [page_meetings.bodies] if it's one.
-        "unrecognized": sorted(set(unrecognized)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
         # Where each short link on the pages leads, so it isn't asked again.
         "short_links": dict(sorted(short_links.used.items())),
         # The minutes each agenda links ([page_meetings] minutes_in_agenda), so a packet isn't read again.
         **({"agenda_minutes": dict(sorted(minutes_in_agendas.items()))} if in_agendas else {}),
     }
-    save_json(status_path, status)
     return status
 
 
+READER = Reader("page_meetings", None, "The board's documents page",
+                unplaced=("new_unrecognized", "No date or no listed board for {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "page_meetings"):
-        return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["page_meetings"].get("request_delay", 3.0))
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The board's documents page could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for entry in status["new_unrecognized"]:
-        print(f"::warning::No date or no listed board for {entry!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

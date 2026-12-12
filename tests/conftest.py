@@ -16,6 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 # Saved PDFs stay in the test's data folder, never the town's real bucket.
 os.environ["DOCUMENTS_LOCAL"] = "1"
+# Fake servers answer a fixed list of requests: no robots.txt is asked for (pipeline/http.py ROBOTS_ENV).
+# tests/test_robots.py turns it back on.
+os.environ["PUBLICK_ROBOTS"] = "off"
 # The tests' town: Gloucester's config, ward file, and share image, run against saved source data.
 os.environ["PUBLICK_TOWN_DIR"] = str(Path(__file__).parent / "fixtures" / "town")
 os.environ.pop("TOWN", None)
@@ -168,3 +171,13 @@ def serve(site_dir):
 def server_url(site_dir):
     with serve(site_dir) as url:
         yield url
+
+
+@pytest.fixture(autouse=True)
+def pdfs_read_anew():
+    """Each test reads its PDFs anew: what a run keeps of the PDFs it sends (pipeline/summarize.py's text_and_images()
+    and SENT_SIZES) isn't carried from one test into the next, which may change how they're read."""
+    yield
+    from pipeline import summarize
+    summarize.text_and_images.cache_clear()
+    summarize.SENT_SIZES.clear()

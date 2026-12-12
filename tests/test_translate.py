@@ -1260,3 +1260,134 @@ def test_a_translation_whose_replaced_one_passed_is_made_again_at_once(tmp_path)
     translate.save(tmp_path, "es", sha, {**saved, "previous": {**translate.previous_of(saved, kind),
                                                               "check": "ok", "review": "ok"}})
     assert not translate.waits_for_glossary(tmp_path, "es", sha, record, kind, terms, a_day_not_its_own(sha, key))
+
+
+# ---- A changed summary's translation keeps what didn't change (translate.kept_entries()) ------------------
+
+def sent_summary(call) -> dict:
+    """The English a translation request asked for."""
+    text = call["messages"][0]["content"]
+    return json.JSONDecoder().raw_decode(text, text.index("\n{") + 1)[0]
+
+
+def an_agenda_translation(tmp_path):
+    """The fixture town translated, and the agenda's document, whose summary has several items."""
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    sha = next(s for s, r in translations(tmp_path).items() if r["kind"] == "agenda"
+               and len(english_of(tmp_path, s)["items"]) >= 3)
+    return config, sha
+
+
+def edit_english(tmp_path, sha, **changes):
+    file = tmp_path / "summaries" / f"{sha}.json"
+    file.write_text(json.dumps({**json.loads(file.read_text()), **changes}))
+
+
+def test_a_summary_with_one_changed_entry_sends_only_that_entry(tmp_path):
+    config, sha = an_agenda_translation(tmp_path)
+    before = translations(tmp_path)[sha]
+    items = list(english_of(tmp_path, sha)["items"])
+    items[1] = "Approved a site plan for 14 Main St."
+    edit_english(tmp_path, sha, items=items)
+    client = FakeAnthropic()
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["translated"] == 1
+    [call] = translation_calls(client)
+    # Only the changed decision is asked for; the headline, summary and other items are kept.
+    assert sent_summary(call) == {"items": ["Approved a site plan for 14 Main St."]}
+    # And only it is reviewed.
+    [review] = [c for c in client.calls if system(c).startswith("You check")]
+    rows = json.loads(review["messages"][0]["content"][review["messages"][0]["content"].index("\n["):])
+    assert [row["english"] for row in rows] == ["Approved a site plan for 14 Main St."]
+    after = translations(tmp_path)[sha]
+    assert after["items"][1] == "ES aprobó a site plan for 14 Main St."
+    assert after["items"][0] == before["items"][0] and after["headline"] == before["headline"]
+    assert after["source_entries"] == translate.source_entries(translate.english(english_of(tmp_path, sha), "agenda"))
+    assert translate.shown(tmp_path, "es", sha, english_of(tmp_path, sha), "agenda") == after
+    # Its cost log has the one translation and the one review.
+    assert [e["kind"] for e in lines_for(tmp_path, sha)][-2:] == ["translation", "review"]
+
+
+def test_a_summary_that_only_lost_an_entry_is_translated_without_a_request(tmp_path):
+    config, sha = an_agenda_translation(tmp_path)
+    before = translations(tmp_path)[sha]
+    edit_english(tmp_path, sha, items=english_of(tmp_path, sha)["items"][1:])
+    client = FakeAnthropic()
+    summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert translation_calls(client) == [] and review_calls(client) == []
+    after = translations(tmp_path)[sha]
+    assert after["items"] == before["items"][1:] and after["review"] == "ok"
+    assert translate.shown(tmp_path, "es", sha, english_of(tmp_path, sha), "agenda") == after
+
+
+def test_nothing_is_kept_across_a_glossary_or_prompt_change_or_from_an_entry_no_review_passed(tmp_path, monkeypatch):
+    config, sha = an_agenda_translation(tmp_path)
+    record = english_of(tmp_path, sha)
+    changed = {**record, "items": ["Approved a site plan for 14 Main St."] + record["items"][1:]}
+    before = translations(tmp_path)[sha]
+    keep = translate.kept_entries(tmp_path, "es", "agenda", changed, before)
+    assert keep["items"][0] is None and keep["items"][1:] == before["items"][1:]
+    # Another glossary, another prompt version, or no review passed: nothing kept.
+    assert translate.kept_entries(tmp_path, "es", "agenda", changed, {**before, "glossary": "other"}) == {}
+    assert translate.kept_entries(tmp_path, "es", "agenda", changed,
+                                  {**before, "prompt_version": translate.VERSION - 1}) == {}
+    assert translate.kept_entries(tmp_path, "es", "agenda", changed, {**before, "reviewed": []}) == {}
+    # Nor from a translation saved before translations kept what they were made from.
+    assert translate.kept_entries(tmp_path, "es", "agenda", changed,
+                                  {k: v for k, v in before.items() if k != "source_entries"}) == {}
+    # A kept entry that fails the check as it is now (a number lost) isn't kept.
+    broken = {**before, "items": [before["items"][0]] + [d.replace("1", "") for d in before["items"][1:]]}
+    keep = translate.kept_entries(tmp_path, "es", "agenda", changed, broken)
+    assert all(k is None or k == d for k, d in zip(keep.get("items", []), broken["items"]))
+
+
+def test_a_correction_asks_again_only_for_what_the_review_flagged(tmp_path):
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(review_problems=[{"id": "items 2", "problem": "a wrong word"}]), tmp_path,
+                  limit=50, now=FETCHED_AT)
+    sha = next(s for s, r in translations(tmp_path).items() if r["kind"] == "agenda")
+    first = translations(tmp_path)[sha]
+    items = english_of(tmp_path, sha)["items"]
+    client = FakeAnthropic()
+    summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    [call] = [c for c in translation_calls(client) if items[1] in c["messages"][0]["content"]]
+    # The flagged item alone, and the earlier translation of it alone, to correct.
+    assert sent_summary(call) == {"items": [items[1]]}
+    content = call["messages"][0]["content"]
+    previous = json.JSONDecoder().raw_decode(content, content.index("\n{", content.index("didn't pass")) + 1)[0]
+    assert previous == {"items": [first["items"][1]]}
+    after = translations(tmp_path)[sha]
+    assert after["attempts"] == 2 and after["review"] == "ok" and after["items"][0] == first["items"][0]
+
+
+def test_an_empty_field_is_never_asked_for(tmp_path):
+    source = {"headline": "H", "summary": "", "decisions": ["a", "b"], "discussion": []}
+    keep = {"headline": "ES H", "summary": "", "decisions": ["ES a", None], "discussion": []}
+    assert translate.asked(source, keep) == {"decisions": ["b"]}
+    assert translate.merged(source, keep, {"decisions": ["ES b"]}) == {
+        "headline": "ES H", "summary": "", "decisions": ["ES a", "ES b"], "discussion": []}
+    # Every entry kept, an empty one included: nothing asked for.
+    assert translate.asked(source, {**keep, "decisions": ["ES a", "ES b"]}) == {}
+
+
+def test_merged_puts_kept_and_asked_entries_in_the_englishs_order():
+    source = {"headline": "H", "summary": "S", "decisions": ["a", "b", "c"]}
+    keep = {"headline": "ES H", "summary": None, "decisions": ["ES a", None, "ES c"]}
+    assert translate.asked(source, keep) == {"summary": "S", "decisions": ["b"]}
+    assert translate.merged(source, keep, {"summary": "ES S", "decisions": ["ES b"]}) == {
+        "headline": "ES H", "summary": "ES S", "decisions": ["ES a", "ES b", "ES c"]}
+    # An answer with another number of entries than asked for is left as answered, and fails the check.
+    assert translate.merged(source, keep, {"summary": "ES S", "decisions": ["ES b", "x"]})["decisions"] == ["ES b", "x"]
+
+
+def test_an_entry_is_kept_from_the_translation_replaced_when_only_that_one_was_reviewed(tmp_path):
+    config, sha = an_agenda_translation(tmp_path)
+    good = translations(tmp_path)[sha]
+    record = english_of(tmp_path, sha)
+    changed = {**record, "items": ["Approved a site plan for 14 Main St."] + record["items"][1:]}
+    # The latest translation writes item 2 another way, which no review passed; the one it replaced was reviewed.
+    latest = {**good, "items": [good["items"][0], "ES otra manera", *good["items"][2:]],
+              "reviewed": [k for k in good["reviewed"] if k != translate.entry_key(record["items"][1], good["items"][1])],
+              "previous": translate.previous_of(good, "agenda")}
+    keep = translate.kept_entries(tmp_path, "es", "agenda", changed, latest, translate.glossary.entries(config))
+    assert keep["items"] == [None, good["items"][1], *good["items"][2:]]

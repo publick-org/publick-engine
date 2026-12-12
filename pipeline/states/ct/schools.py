@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 
@@ -163,7 +163,7 @@ def merged(saved: list[dict], town: dict[int, float], state: dict[int, float]) -
 
 
 def client(config: dict) -> PoliteClient:
-    return PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=90)
+    return vendor_client("ct-edsight", config["site"]["user_agent"], delay=1.0, timeout=90)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None, force: bool = False) -> dict:

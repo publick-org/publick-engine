@@ -7,7 +7,8 @@ import { beforeEach, test } from "node:test";
 
 import worker from "./index.js";
 import {
-  CONFIRMS_PER_DAY, MAX_FOLLOWS, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readerToken, send, slug, streetLabel, unsubscribe,
+  CONFIRMS_PER_DAY, MAX_FOLLOWS, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readMentions, readerToken, send, slug, streetLabel,
+  unsubscribe,
 } from "./alerts.js";
 import { clearManifests } from "./sites.js";
 
@@ -97,7 +98,7 @@ test("a follow is kept unconfirmed and the address is asked to confirm", async (
   assert.deepEqual([row.email, row.town, row.kind, row.key, row.confirmed_at], ["reader@example.org", "salem-ma", "address", "62 MAIN ST", null]);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].To, "reader@example.org");
-  assert.equal(sent[0].Subject, "Confirm: follow 62 Main St");
+  assert.equal(sent[0].Subject, "Confirm your alerts for 62 Main St");
   // From the site's name, from mentions.json.
   assert.equal(sent[0].From, '"Salem Publick" <alerts@alerts.example.org>');
   assert.equal(sent[0].TrackOpens, false);
@@ -279,7 +280,7 @@ test("a follow without a house number is the whole street's, exactly that street
   await follow(followForm({ email: "street@example.org", number: "" }), env, url, manifest(), new Date(), postmark());
   const [row] = env.ALERTS_DB.rows("SELECT kind, key FROM follows");
   assert.deepEqual(row, { kind: "street", key: "MAIN ST" });
-  assert.equal(sent[0].Subject, "Confirm: follow Main St");
+  assert.equal(sent[0].Subject, "Confirm your alerts for Main St");
   const token = new URL(sent[0].TextBody.match(/https:\S+confirm\S+/)[0]).searchParams.get("t");
   const confirmed = await (await confirm(form("/alerts/confirm", { t: token }), env, new URL(`${ORIGIN}/alerts/confirm`))).json();
   assert.equal(confirmed.name, "Main St");
@@ -326,4 +327,13 @@ test("a site without alerts doesn't take their posts", async () => {
   const answer = await worker.fetch(followForm(), sitesEnv, {});
   assert.equal(answer.status, 405);
   assert.equal(env.ALERTS_DB.rows("SELECT * FROM follows").length, 0);
+});
+
+test("mentions.json is read from where the build's files are", async () => {
+  const own = { ...manifest(), domain: "salem-ma.publick.org", blobs: "sites/salem-ma.publick.org/blobs/" };
+  const reads = [];
+  const bucket = { SITES: { get: async (key) => { reads.push(key); return { text: async () => mentionsJson }; } } };
+  assert.equal((await readMentions(bucket, own)).site, "Salem Publick");
+  assert.equal((await readMentions(bucket, manifest())).site, "Salem Publick");
+  assert.deepEqual(reads, ["sites/salem-ma.publick.org/blobs/mentions", "blobs/mentions"]);
 });

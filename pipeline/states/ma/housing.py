@@ -19,7 +19,7 @@ from datetime import datetime
 import requests
 from pypdf import PdfReader
 
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_
 from pipeline.states.ma import statewide
 from pipeline.states.ma.dls import REPORT_URL, table
@@ -45,7 +45,8 @@ def parts(config: dict) -> set[str]:
 def client(config: dict) -> PoliteClient:
     """mass.gov refuses the site's usual User-Agent but accepts the HTTP library's
     own, so the inventory's request sends that plus the site's domain."""
-    return PoliteClient(f"{requests.utils.default_user_agent()} ({config['site']['domain']})", timeout=60.0)
+    return vendor_client(None, f"{requests.utils.default_user_agent()} ({config['site']['domain']})",
+                         timeout=60.0)
 
 
 def sources(config: dict, client, state_client, now: datetime) -> list[tuple]:

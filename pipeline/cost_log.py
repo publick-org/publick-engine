@@ -7,7 +7,9 @@ zone, as the run's), one JSON object a line:
     {"at": "2026-10-15T09:12:03-04:00", "kind": "summary", "key": "msg_01...", "doc": "<SHA-256>",
      "model": "...", "usage": {"input_tokens": 41200, "output_tokens": 1650}, "cost": <dollars>}
 
-kind is what the request was for: summary (a summary saved), transcript (some pages of a scan
+kind is what the request was for: summary (a summary saved), part (a part of a document too long to
+summarize at once, summarized for its summary, with its first and last pages, "pages"; the summary line of such a
+document has "sent" as {"parts", "pages"}, not as a request sent whole has it), transcript (some pages of a scan
 transcribed), translation (a summary translated), draft (a batch of the town's own text drafted in
 another language), review (a translation's or a draft's meaning reviewed), digest (the weekly digest's
 subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), recording (a part of a
@@ -56,6 +58,17 @@ Two runs of a town can have its log open at once (a recordings run beside the da
 only its own run's object; the ledger's month row is counted again from every run's object at each
 save, after the ledger is read, and the ledger written only if no other run wrote it since (If-Match),
 so neither run's lines drop out of the row or the network's total.
+
+Each line written in a network run (pipeline/network.py's run_town) has the run's name too, "run" (RUN_ENV, which
+the run gives each of its steps, and they their own processes). At the run's end, what its lines add up to (run_usage:
+its requests, tokens and cost, in all and by kind) is kept with the costs, as runs/<run>.json (save_run), for reading
+what each town's runs cost. A batch's lines are written when it's collected, so its cost is the collecting run's. A
+run apart from run_town (pipeline.fetch_recordings, run by the network's recordings workflow) has no run name: its
+lines count in the month's row, and in no run's record.
+
+    costs/<town>/runs/<run>.json         {"run", "started_at", "finished_at", "seconds", "requests", "cost", ...}
+
+and without the keys, in data/costs/runs/, out of git with the rest.
 
 A line cut short by a stop is skipped when the lines are read, and the next one starts on a line of
 its own.
@@ -137,13 +150,17 @@ from zoneinfo import ZoneInfo
 from pipeline.files import write_atomic
 
 FOLDER = "costs"
+# The network run a step's requests are part of, which each line written then names ("run"), and where each run's
+# totals are kept (save_run).
+RUN_ENV = "PUBLICK_RUN"
+RUNS = "runs"
 # What each month cost, made from the lines; the network reads it (pipeline/network.py's town_ledger).
 LEDGER = "summary-costs.json"
 # What a month's row of the ledger counts as paid for.
 COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
-KINDS = ("summary", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
+KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -195,13 +212,17 @@ def private_configured(env=None) -> bool:
     return all(env.get(k) for k in PRIVATE_KEYS)
 
 
-def private_client():
+def private_client(quick: bool = False):
+    """boto3's client for the private store. quick: one that gives up within seconds (short timeouts, no retries),
+    for work a run can go on without (save_run)."""
     import boto3
+    from botocore.config import Config
 
+    config = Config(connect_timeout=5, read_timeout=15, retries={"max_attempts": 1}) if quick else None
     return boto3.client("s3", endpoint_url=os.environ["PRIVATE_ENDPOINT"],
                         region_name=os.environ.get(PRIVATE_REGION) or "auto",
                         aws_access_key_id=os.environ["PRIVATE_ACCESS_KEY_ID"],
-                        aws_secret_access_key=os.environ["PRIVATE_SECRET_ACCESS_KEY"])
+                        aws_secret_access_key=os.environ["PRIVATE_SECRET_ACCESS_KEY"], config=config)
 
 
 def town_prefix(config: dict, slug: str | None = None) -> str:
@@ -348,6 +369,12 @@ class LocalStore:
     def leftovers(self) -> list[tuple[str, str, Path]]:
         return []
 
+    def put_run(self, name: str, record: dict) -> None:
+        write_atomic(ignored(self.data_dir) / RUNS / f"{name}.json", json.dumps(record, indent=2) + "\n")
+
+    def run(self, name: str) -> dict | None:
+        return read_json(self.folder / RUNS / f"{name}.json")
+
 
 class BucketStore:
     """The town's costs in the private store, under costs/<prefix>/ (the module docstring). client is
@@ -464,6 +491,13 @@ class BucketStore:
         """Run copies a stopped run, or a failed upload, left behind: (month, run, copy)."""
         pending = self.data_dir / FOLDER / PENDING
         return sorted((f.parent.name, f.stem, f) for f in pending.glob("*/*.jsonl")) if pending.is_dir() else []
+
+    def put_run(self, name: str, record: dict) -> None:
+        self._put(f"{RUNS}/{name}.json", (json.dumps(record, indent=2) + "\n").encode("utf-8"), "application/json")
+
+    def run(self, name: str) -> dict | None:
+        body = self._get(f"{RUNS}/{name}.json")
+        return json.loads(body) if body else None
 
     def import_ledger(self) -> dict:
         """The store's ledger; for a town it has none for yet, the one in the town's data/summary-costs.json
@@ -731,6 +765,9 @@ def totals(entries: list[dict]) -> dict:
             if entry["doc"] in latest:
                 paid["replaced_cost"] += latest[entry["doc"]]
             latest[entry["doc"]] = cost
+        elif kind == "part":
+            # Paid for the document's summary, whichever of its summaries it was made for.
+            paid["cost"] += cost
         elif kind == "failed":
             paid["failed_cost"] += cost
         elif kind == "transcript":
@@ -753,6 +790,55 @@ def totals(entries: list[dict]) -> dict:
         if paid[key]:
             row[key] = round(paid[key], 4)
     return row
+
+
+def run_usage(entries: list[dict], run: str) -> dict:
+    """What a run's lines (each naming it, "run") add up to: requests, cost, and each token count the lines give,
+    in all and by kind."""
+    def add(into: dict, entry: dict) -> None:
+        into["requests"] = into.get("requests", 0) + 1
+        into["cost"] = round(into.get("cost", 0.0) + entry.get("cost", 0.0), 6)
+        for key, value in (entry.get("usage") or {}).items():
+            # A count given in parts (cache_creation's by how long it's kept) is kept by part: "cache_creation.<part>".
+            for name, count in (value.items() if isinstance(value, dict) else [(None, value)]):
+                if isinstance(count, (int, float)) and not isinstance(count, bool):
+                    into[f"{key}.{name}" if name else key] = into.get(f"{key}.{name}" if name else key, 0) + count
+    total: dict = {"requests": 0, "cost": 0.0}
+    kinds: dict[str, dict] = {}
+    for entry in entries:
+        if entry.get("run") == run:
+            add(total, entry)
+            add(kinds.setdefault(entry["kind"], {}), entry)
+    return {**total, "kinds": dict(sorted(kinds.items()))}
+
+
+def run_months(started_at: datetime, finished_at: datetime) -> list[str]:
+    """The months a run's lines can be in: each a line's time zone (the town's) can put its start or its end in."""
+    return sorted({(t + timedelta(hours=h)).strftime("%Y-%m") for t in (started_at, finished_at) for h in (-14, 0, 14)})
+
+
+def save_run(store, run: str, started_at: datetime, finished_at: datetime) -> dict | None:
+    """Keep what a run's requests cost with the town's costs (runs/<run>.json), from its lines in the months it
+    ran in, with when it started and ended and its seconds. The lines are the store's and those still only in this
+    machine's copies (a step stopped, or an upload that failed, which the next run uploads). Returns the record, or
+    None for a run that logged no request (nothing kept). Raises StoreError when the store can't be read or
+    written."""
+    months = run_months(started_at, finished_at)
+    entries = [e for month in months for e in read_month(store, month)]
+    for month, _name, copy in store.leftovers():
+        if month in months:
+            try:
+                entries += parse(copy.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+    usage = run_usage(unique(entries), run)
+    if not usage["requests"]:
+        return None
+    record = {"run": run, "started_at": started_at.isoformat(timespec="seconds"),
+              "finished_at": finished_at.isoformat(timespec="seconds"),
+              "seconds": round((finished_at - started_at).total_seconds(), 1), **usage}
+    store.put_run(run, record)
+    return record
 
 
 def month_cost(row: dict) -> float:
@@ -881,6 +967,8 @@ class Log:
             return False
         entry = {"at": datetime.now(self.tz).isoformat(timespec="seconds"), "kind": kind, "key": key,
                  **{k: v for k, v in fields.items() if v is not None}, "cost": round(cost, 6)}
+        if os.environ.get(RUN_ENV):
+            entry["run"] = os.environ[RUN_ENV]
         if "usage" in entry:
             entry["usage"] = usage_line(entry["usage"])
         began = started(self.name)

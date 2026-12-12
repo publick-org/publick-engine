@@ -44,6 +44,11 @@ as without a batch, from the same run's budget: it never costs more than
 sending them one at a time, and comes at most about BATCH_WAIT later. A batch a
 job didn't collect (it was stopped) is collected by the town's next run.
 
+A PDF too long or too large to send at once (an agenda with its packet) is summarized in parts, each of
+at most MAX_PAGES pages and MAX_BYTES, then one more request makes its summary from theirs, which is fact
+checked against the whole document (MAX_DOCUMENT_PAGES). It's sent on its own, never in a batch, and only
+in a run with room for every request's estimate.
+
 Needs ANTHROPIC_API_KEY. Without it, the step is skipped. The step fails (exit
 status 1) only when it tried documents and every one failed (exit_status()).
 
@@ -82,6 +87,7 @@ from __future__ import annotations
 import argparse
 import base64
 import functools
+import hashlib
 import io
 import json
 import math
@@ -140,13 +146,13 @@ ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unst
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
 # that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()).
 ITEM_LABELS = """
-  - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved.
+  - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved. For an item that isn't this meeting's business, but an action an earlier meeting already took, which the agenda reprints with its outcome for the record (for example, orders adopted or denied under suspension of the rules at the last meeting), the phrase ends with that meeting's date and the outcome, in parentheses (for example "Sidewalk snow removal ordinance (October 14, 2026, adopted)"), or "earlier meeting" where the agenda gives no date (for example "Parking study (earlier meeting, approved)"): an outcome without it reads as a vote at this meeting. Not an item this meeting takes up after an earlier one put it off, continued, tabled, held or referred it, nor one it is asked to reconsider or approve again: those are this meeting's business, and have their own action.
   - action: what the agenda says happens to the item at this meeting, in one word. Go by the agenda's own markings (an action column, a note beside the item, a section's heading or note), never by what the item is about:
     vote: the board is to vote or act on it at this meeting: the agenda marks it for a vote or for action, gives a motion or a recommended action, or lists it on a consent agenda that the board adopts by one vote. Not an item that is only received, read, or placed on file: that is information, on a consent agenda too.
     hearing: a public hearing is held on it at this meeting, including one continued from an earlier meeting to this one.
     continued: the agenda says it is put off to a later meeting, and not taken up at this one (for example "Cont. to 12/8/2026", "postponed to December 8", "tabled to the next meeting"). A public hearing the agenda continues to a later date is continued, not a hearing. Not an item the board is asked to vote at this meeting to put off ("that the public hearing be continued to the ____ meeting"): the board takes it up at this meeting, so it is a hearing or a vote.
     referred: it is to be sent on to a committee, a department, or another board, to be decided later, not at this meeting (for example "refer to Finance", "to be referred to the Committee on Claims", "first reading and referral").
-    information: no decision is asked: a report, presentation, or communication received, read, or placed on file (on a consent agenda too), or one the agenda marks as information only.
+    information: no decision is asked: a report, presentation, or communication received, read, or placed on file (on a consent agenda too), one the agenda marks as information only, or an earlier meeting's action that the agenda reprints with its outcome for the record (above).
     unstated: the agenda doesn't say.
   - action_words: the agenda's own words that say what happens to the item, copied exactly as written, at most 12 words. Where the item has a note of its own, its note ("Cont. to 12/8/2026" beside a hearing listed under a heading of public hearings), not its section's heading; otherwise the words of its section that say what happens to its items (a consent agenda's "will be enacted by one motion") (for example "refer B&F", "FCV", "TO BE REFERRED TO THE COMMITTEE ON CLAIMS AND PENDING SUITS", "Information only", "Cont. to 12/8/2026"). An empty string when the action is unstated."""
 ITEM_LABEL_PROPERTIES = {"item": {"type": "string"}, "action": {"type": "string", "enum": list(ITEM_ACTIONS)},
@@ -220,22 +226,28 @@ KINDS = {
         # hearings on ..." read as held that night). Version 10: how the agenda says to comment in writing or remotely
         # (COMMENT_LABELS), for the meeting page to say it. Agendas of meetings before remake_since keep the version
         # they have. Version 11: a short headline, for a list's row (short_headline_label()); remake_since: today, so the
-        # upcoming meetings' agendas, which the home page's "Coming up" lists, are made again.
-        "version": 11,
+        # upcoming meetings' agendas, which the home page's "Coming up" lists, are made again. Version 12: an item the
+        # agenda lists with an earlier meeting's outcome (Worcester's City Council agenda of 2026-12-08 reprinted the
+        # orders adopted and denied under suspension of the rules on November 24) says that meeting's date and the
+        # outcome (or "earlier meeting" where the agenda gives no date), and is information, not a vote; the headline
+        # and the summary leave it out. remake_since stays, so only the agendas
+        # of meetings since version 11's are made again.
+        "version": 12,
         "remake_since": "2026-12-08",
         "folder": "agendas",
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
         # tokens more an item: an agenda of 90 items or more (Lawrence's, Holyoke's) needs about 5,000. Only
-        # what's written is paid for.
-        "max_tokens": 16000,
+        # what's written is paid for. 32,000, as minutes have: Worcester's City Council agenda of 2026-12-08 (15
+        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort.
+        "max_tokens": 32000,
         "system": "You summarize public meeting agendas from a city government for residents. Agendas are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES,
         "prompt": """This is the posted agenda for: {title}, {date}.
 
 Return:
-- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
-- summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items. Do not repeat the board's name, the date, the time, or the place.
+- headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out. Nor is an earlier meeting's action the agenda reprints with its outcome for the record: leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
+- summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items, not an earlier meeting's action the agenda reprints for the record. Do not repeat the board's name, the date, the time, or the place.
 - items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
 - location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
@@ -429,27 +441,45 @@ TOO_LONG = "summary-too-long.json"
 # run with more room, while one that overshoots is paid for anyway.
 ESTIMATE = {"input_fixed": 1500, "input_per_page": 3000,
             "output": {"agenda": (2500, 0), "minutes": (2000, 1200), "recording": (3000, 300)}}
+# A PDF sent as its pages' text (text_and_images()): the prompt, and a token for this many characters of the text, with
+# its pages sent as images at ESTIMATE's page. From the eval sets' documents sent so (December 2026): a fixed 3,300
+# tokens or so (an agenda's prompt more), and 3.0 characters a token in minutes, 2.4 in agendas. Erring high, as
+# ESTIMATE does: a document with more figures than these takes more tokens, and one estimated under the long-prompt
+# price's threshold (long_prompt_tokens) that's over it costs several times its estimate. A page sent as an image is
+# estimated at the most a page took (3,700 tokens): those pages are a scan's, a drawing's, a redline's. A kind with no
+# figures here is estimated as a whole PDF. The cost log keeps the characters each request sent (sent_as()), to fit
+# these again from real runs.
+TEXT_ESTIMATE = {"input_fixed": {"agenda": 4000, "minutes": 3500}, "chars_per_token": {"agenda": 2.2, "minutes": 2.6},
+                 "image_page": 3700}
 # A transcript is counted in pages of this many characters (about 3,000 tokens of English, ESTIMATE's page).
 TEXT_PAGE_CHARS = 12000
 # The API takes requests up to 32 MB, and base64 makes a PDF a third larger.
 MAX_BYTES = 22_000_000
-
-
-def too_large(doc: dict) -> bool:
-    return (doc.get("bytes") or 0) > MAX_BYTES
+# A PDF longer than MAX_PAGES or larger than MAX_BYTES (an agenda with its packet: Bangor's, Lewiston's and Manchester's
+# school committee's ran to 100 to 430 pages and 27 to 106 MB in October to December 2026) is summarized in parts
+# (Run.summarize_parts()): each part at most MAX_PAGES pages and MAX_BYTES, summarized as a document is, its pages
+# marked with their numbers in the whole document, then one request makes the document's summary from the parts'
+# (COMBINE), which is fact checked against the whole document's text. Past MAX_DOCUMENT_PAGES it isn't summarized (ten
+# parts' pages), nor where its pages are so large it would take more than MAX_PARTS parts (a scan at a high
+# resolution: Bangor's packet of 2026-10-20, 376 pages in 106 MB, is nine), so one document is a bounded number of
+# requests. Whether one within both fits a run is its estimate's to say, every part's and the combining's together, as
+# for any document (Run.room()).
+MAX_DOCUMENT_PAGES = 10 * MAX_PAGES
+MAX_PARTS = 20
 
 
 def too_long_pages(data_dir: Path) -> dict[str, int]:
-    """The documents found longer than MAX_PAGES when they were, and their pages, by hash."""
+    """The documents found longer than a limit when they were, and their pages, by hash."""
     path = data_dir / TOO_LONG
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def too_long(data_dir: Path, doc: dict, found: dict[str, int] | None = None) -> bool:
-    """Whether the document was found longer than MAX_PAGES (as it is now: raising it lets them through).
-    found: too_long_pages(), read once for many documents."""
+    """Whether the document was found longer than MAX_DOCUMENT_PAGES (as it is now: raising it lets them through, as
+    summarizing in parts let through those found longer than MAX_PAGES before). found: too_long_pages(), read once
+    for many documents."""
     pages = (too_long_pages(data_dir) if found is None else found).get(doc["sha256"])
-    return bool(pages and pages > MAX_PAGES)
+    return bool(pages and pages > MAX_DOCUMENT_PAGES)
 
 
 def record_too_long(data_dir: Path, sha256: str, pages: int) -> None:
@@ -656,7 +686,7 @@ def pending_documents(data_dir: Path, today: str, model: str, since: str | None 
     # A meeting listed in more than one place is summarized once, from its current agenda.
     store = records.meetings()
     # What's too long and what's been given up on, read once for every document.
-    long, stopped = too_long_pages(data_dir), stopped_early(data_dir)
+    long, stopped, cannot = too_long_pages(data_dir), stopped_early(data_dir), unsendable(data_dir)
     # Older meetings keep their records and documents, without a summary.
     meetings = [m for m in store.values() if not since or m["date"] >= since]
     # One file, one summary: a summary is saved by its file's hash, so a file one meeting has as its agenda
@@ -675,7 +705,7 @@ def pending_documents(data_dir: Path, today: str, model: str, since: str | None 
                 continue
             doc = meeting[field][-1]
             # Several meetings can share one document; process it once.
-            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_large(doc) or too_long(data_dir, doc, long)
+            if (doc["sha256"] in seen or first[doc["sha256"]] != kind or too_long(data_dir, doc, long) or doc["sha256"] in cannot
                     or summary_gave_up(data_dir, doc, kind, model, stopped)):
                 continue
             record = cached(data_dir, doc["sha256"], kind, records=records)
@@ -889,14 +919,122 @@ def members_note(members: list[str] | None) -> str:
     return f"\n\nThe board's members: {', '.join(members)}." if members else ""
 
 
+# A page of a PDF made with text is sent as its text unless it's read from its image (image_page()): its text isn't
+# its words (pdftext.pages()' "read"); it holds what its text doesn't ("drawn": a drawing, a stamp, a form's fields);
+# some of its words are struck through (STRUCK_CHARS: a redline, whose deleted words would read as standing); an image
+# covers it nearly whole (FULL_PAGE: a scan with its text recognized); images that aren't decoration cover some of it
+# (PICTURES: a photo, a map, a chart, a slide, where a letterhead, a seal, a background or a watermark doesn't count:
+# pdftext.page_images()); or it has almost no text (IMAGE_PAGE_CHARS: a divider, a page drawn in outlines).
+FULL_PAGE = 0.9
+PICTURES = 0.05
+STRUCK_CHARS = 3
+IMAGE_PAGE_CHARS = 200
+# A document whose pages are images more than this share of the time is sent whole, as a PDF.
+MOST_IMAGES = 0.5
+
+
+def pdf_source(pdf: bytes) -> dict:
+    return {"type": "base64", "media_type": "application/pdf", "data": base64.standard_b64encode(pdf).decode("ascii")}
+
+
+def image_page(page: dict) -> bool:
+    """Whether a page (pdftext.pages()) is sent as its image rather than its text."""
+    return (not page["read"] or page["drawn"] or page["struck"] >= STRUCK_CHARS or page["image_share"] >= FULL_PAGE
+            or page["pictures"] >= PICTURES or len(page["text"].strip()) < IMAGE_PAGE_CHARS)
+
+
+@functools.lru_cache(maxsize=2)
+def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tuple[str, bytes | None, int, int] | None:
+    """A PDF as its summary request sends it on the text path: (each page's text, marked with its number, or a note
+    that it's an image; a PDF of the image pages, or None; how many pages; how many as text). None for a PDF sent
+    whole: a scan (pdftext.pages()), one mostly of images (MOST_IMAGES), or one that can't be read. Kept for the
+    document being sent, whose request and cost log entry are made from the same bytes. part: (its first page, the
+    whole document's pages), for a part of a longer document (part_ranges()), whose pages are marked with their
+    numbers in the whole."""
+    try:
+        pdf = pdftext.Pdf(content)
+        pages = pdftext.pages(pdf)
+        if not pages:
+            return None
+        images = [i for i, page in enumerate(pages, 1) if image_page(page)]
+        if len(images) > MOST_IMAGES * len(pages):
+            return None
+        count = len(pages)
+        first, whole = part or (1, count)
+        marked = [f"[Page {i + first - 1} of {whole}: an image, page {images.index(i) + 1} of the PDF after this text]"
+                  if i in images else f"[Page {i + first - 1} of {whole}]\n{page['text'].strip()}"
+                  for i, page in enumerate(pages, 1)]
+        return "\n\n".join(marked), pages_of(pdf, images) if images else None, count, count - len(images)
+    except Exception:
+        return None
+
+
+def document_blocks(kind: str, content: bytes, part: tuple[int, int] | None = None) -> list[dict]:
+    """A document as its summary request gives it. A recording's transcript, as text. A PDF made with text, as its
+    pages' text, each marked with its number, with the pages read from their image (image_page()) in a PDF of their
+    own after it (text_and_images()): the model reads a page of text for a fraction of what it reads a page's image
+    for. Any other PDF whole, as before, which the model reads as each page's image and text."""
+    if KINDS[kind].get("text"):
+        return [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": content.decode("utf-8")}}]
+    # Asked as sent_sizes() asks, for a whole document, so the estimate's reading is the request's (lru_cache's key).
+    found = text_and_images(bytes(content), part) if part else text_and_images(bytes(content))
+    if not found:
+        return [{"type": "document", "source": pdf_source(content)}]
+    text, images, _, _ = found
+    return [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": text}},
+            *([{"type": "document", "source": pdf_source(images)}] if images else [])]
+
+
+# What text_and_images() gives each PDF, by its hash: its text's length, its pages, and how many as text (None for one
+# sent whole). Kept for the PDFs a run estimates and sends (a batch's are many), so a PDF read for its estimate isn't
+# read again for its cost log entry. Emptied when full.
+SENT_SIZES: dict[str, tuple[int, int, int] | None] = {}
+SENT_SIZES_MAX = 4096
+
+
+def sent_sizes(content: bytes) -> tuple[int, int, int] | None:
+    """A PDF's (text's length, pages, pages as text) as its request sends it (text_and_images()); None if sent whole."""
+    key = hashlib.sha256(content).hexdigest()
+    if key not in SENT_SIZES:
+        if len(SENT_SIZES) >= SENT_SIZES_MAX:
+            SENT_SIZES.clear()
+        found = text_and_images(bytes(content))
+        SENT_SIZES[key] = (len(found[0]), found[2], found[3]) if found else None
+    return SENT_SIZES[key]
+
+
+def sent_as(kind: str, content: bytes) -> dict | None:
+    """How a PDF's summary request sends it, for the cost log: its pages, how many as text, and the text's characters.
+    None for a transcript."""
+    if KINDS[kind].get("text"):
+        return None
+    sizes = sent_sizes(content)
+    if not sizes:
+        return {"pages": page_count(content), "text_pages": 0}
+    chars, count, as_text = sizes
+    return {"pages": count, "text_pages": as_text, "text_chars": chars}
+
+
+def pages_of(pdf: pdftext.Pdf, numbers: list[int]) -> bytes:
+    """These pages (counting from 1) of the PDF, in order, as a PDF of their own."""
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    for n in numbers:
+        writer.add_page(pdf.reader().pages[n - 1])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, effort: str | None = None,
-                    members: list[str] | None = None) -> dict:
+                    members: list[str] | None = None, part: tuple[int, int, int] | None = None) -> dict:
     """The request for a document's summary: as a run sends it, or as one request of a batch
-    (pipeline/evaluate_batch.py). Without an effort, the model's default. A recording's transcript is
-    sent as text, with the board's members (votes.members_for()), whose names it mishears."""
+    (pipeline/evaluate_batch.py). Without an effort, the model's default. The document as document_blocks() gives
+    it; a recording's transcript with the board's members (votes.members_for()), whose names it mishears. part:
+    (first page, last page, the whole document's pages) for a part of a longer document (part_ranges()), said in the
+    prompt (PART_NOTE), with its pages marked with their numbers in the whole."""
     spec = KINDS[kind]
-    source = ({"type": "text", "media_type": "text/plain", "data": pdf.decode("utf-8")} if spec.get("text") else
-              {"type": "base64", "media_type": "application/pdf", "data": base64.standard_b64encode(pdf).decode("ascii")})
+    note = PART_NOTE.format(first=part[0], last=part[1], pages=part[2]) if part else ""
     return {
         "model": model,
         "max_tokens": spec["max_tokens"],
@@ -904,8 +1042,8 @@ def summary_request(model: str, kind: str, pdf: bytes, title: str, date: str, ef
         "messages": [{
             "role": "user",
             "content": [
-                {"type": "document", "source": source},
-                {"type": "text", "text": spec["prompt"].format(title=title, date=date, members=members_note(members))},
+                *document_blocks(kind, pdf, (part[0], part[2]) if part else None),
+                {"type": "text", "text": spec["prompt"].format(title=title, date=date, members=members_note(members)) + note},
             ],
         }],
         "output_config": {**({"effort": effort} if effort else {}),
@@ -931,12 +1069,142 @@ def summary_result(response) -> tuple[dict, dict]:
 
 
 def send_summary(client, model: str, kind: str, pdf: bytes, title: str, date: str, effort: str | None = None,
-                 members: list[str] | None = None):
-    """The model's response to a document's summary request. Without an effort ([summaries] effort), the
-    model's default."""
+                 members: list[str] | None = None, part: tuple[int, int, int] | None = None):
+    """The model's response to a document's summary request (or a part's: summary_request()). Without an effort
+    ([summaries] effort), the model's default."""
     # Streaming avoids HTTP timeouts on long transcripts.
-    with client.messages.stream(**summary_request(model, kind, pdf, title, date, effort, members)) as stream:
+    with client.messages.stream(**summary_request(model, kind, pdf, title, date, effort, members, part)) as stream:
         return stream.get_final_message()
+
+
+# ---- A document too long or too large to send at once, in parts (MAX_DOCUMENT_PAGES) ----------
+
+# Said after a part's prompt.
+PART_NOTE = """
+
+This is part of a longer document: its pages {first} to {last} of {pages}, each marked with its number in the whole. \
+Summarize what these pages hold, in the same form; another request makes one summary of the whole document from \
+each part's. Decisions and items are only this meeting's, as these pages record or list them: attached material (memos, \
+reports, plans, another meeting's minutes or agenda) only adds detail to the business the document takes up, and \
+gives no decision or item of its own. If these pages are only such material, say what it is."""
+# The request that makes a document's summary from its parts': the kind's system prompt and schema, and its prompt's
+# "Return:" list, after the parts' results.
+COMBINE = """These are summaries of the parts of one document, in order, each made from some of its pages, because \
+the document ({pages} pages) is too long to read at once. The document is: {title}, {date}.
+
+{parts}
+
+Write one summary of the whole document from them, as if you had read it whole. A part that is attachments or backup \
+material only adds detail to the business the document takes up. Something more than one part gives (an agenda item, \
+or a decision, that its backup repeats) is one entry. The meeting's own details (when and where it meets, how to \
+comment, each item's action and the document's words for it) are the part's that holds the document's own text, \
+usually the first, never an attachment's. Keep each quote exactly as a part gives it, character for character, and \
+give nothing that no part gives.
+
+Return:"""
+
+
+def part_ranges(pdf: bytes | pdftext.Pdf, pages: int) -> list[tuple[int, int, bytes]]:
+    """A document's parts, in order: (first page, last page, counting from 1, and the part as a PDF of its own), each
+    at most MAX_PAGES pages and MAX_BYTES, a run of pages halved until it is. ValueError for a page that alone is over
+    MAX_BYTES, which can't be sent, or for a document that would take more than MAX_PARTS parts, found as soon as
+    it's sure (the fewest its pages and its bytes allow) or as splitting reaches it."""
+    size = len(pdf.data if isinstance(pdf, pdftext.Pdf) else pdf)
+    fewest = max(-(-pages // MAX_PAGES), -(-size // MAX_BYTES))
+    if fewest > MAX_PARTS:
+        raise ValueError(f"it would take {fewest} parts or more, over the {MAX_PARTS}-part limit")
+    pdf = pdftext.read(pdf)
+    parts, todo = [], [(first, min(first + MAX_PAGES - 1, pages)) for first in range(1, pages + 1, MAX_PAGES)]
+    while todo:
+        if len(parts) + len(todo) > MAX_PARTS:
+            raise ValueError(f"it would take more than {MAX_PARTS} parts, over the {MAX_PARTS}-part limit")
+        first, last = todo.pop(0)
+        content = pages_of(pdf, list(range(first, last + 1)))
+        if len(content) <= MAX_BYTES:
+            parts.append((first, last, content))
+        elif first == last:
+            raise ValueError(f"page {first} alone is {len(content):,} bytes, over the {MAX_BYTES:,}-byte limit")
+        else:
+            middle = (first + last) // 2
+            todo[:0] = [(first, middle), (middle + 1, last)]
+    return parts
+
+
+def combine_request(model: str, kind: str, results: list[tuple[int, int, dict]], pages: int, title: str, date: str,
+                    effort: str | None = None) -> dict:
+    """The request for a document's summary from its parts' (results: each part's first and last page, and its
+    summary), with the kind's system prompt, schema and list of what to return."""
+    spec = KINDS[kind]
+    parts = "\n\n".join(f"Part {i}, pages {first} to {last}:\n{json.dumps(result, ensure_ascii=False)}"
+                         for i, (first, last, result) in enumerate(results, 1))
+    wanted = spec["prompt"].split("\nReturn:", 1)[1].format(title=title, date=date, members="")
+    return {
+        "model": model,
+        "max_tokens": spec["max_tokens"],
+        "system": spec["system"],
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": COMBINE.format(pages=pages, title=title, date=date, parts=parts) + wanted}]}],
+        "output_config": {**({"effort": effort} if effort else {}),
+                          "format": {"type": "json_schema", "schema": spec["schema"]}},
+    }
+
+
+def send_combine(client, model: str, kind: str, results: list[tuple[int, int, dict]], pages: int, title: str, date: str,
+                 effort: str | None = None):
+    with client.messages.stream(**combine_request(model, kind, results, pages, title, date, effort)) as stream:
+        return stream.get_final_message()
+
+
+def combine_estimate(kind: str, parts: int, pages: int, settings: dict) -> float:
+    """What making a document's summary from its parts' is likely to cost: its prompt, each part's summary as input
+    (at most what a part's summary may write), and the output a summary of the whole document's pages may write."""
+    fixed, per_page = ESTIMATE["output"][kind]
+    each = min(fixed + per_page * MAX_PAGES, KINDS[kind]["max_tokens"])
+    return cost({"input_tokens": ESTIMATE["input_fixed"] + parts * each,
+                 "output_tokens": min(fixed + per_page * pages, KINDS[kind]["max_tokens"])}, settings)
+
+
+# What's kept of a document summarized in parts, by hash, in the town's data/ (one file each): its pages, each part's
+# pages and its text's sizes as sent (sent_sizes(), or None for one sent whole), so a run that has no room for it
+# knows without downloading and cutting it again; each part's summary as it's made, by the model, prompt version and
+# effort it was made with ("results"), so a run stopped or failed partway doesn't pay for the parts it has again (kept
+# until the document's summary is saved); or why it can't be sent in parts at all ("unsendable": a page alone over
+# MAX_BYTES, more than MAX_PARTS parts, or pages that can't be counted), which leaves it out of what's waiting. Sizes
+# and summaries only: what anything cost is never kept in the town's folder.
+SUMMARY_PARTS = "summary-parts"
+
+
+def parts_entry(data_dir: Path, sha256: str) -> dict | None:
+    try:
+        found = json.loads((data_dir / SUMMARY_PARTS / f"{sha256}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def save_parts_entry(data_dir: Path, sha256: str, entry: dict) -> None:
+    folder = data_dir / SUMMARY_PARTS
+    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(folder / f"{sha256}.json", json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def unsendable(data_dir: Path) -> set[str]:
+    """The documents that can't be sent, even in parts (SUMMARY_PARTS' "unsendable"), by hash."""
+    out = set()
+    for path in (data_dir / SUMMARY_PARTS).glob("*.json") if (data_dir / SUMMARY_PARTS).is_dir() else []:
+        entry = parts_entry(data_dir, path.stem)
+        if entry and entry.get("unsendable"):
+            out.add(path.stem)
+    return out
+
+
+def parts_estimate(kind: str, entry: dict, settings: dict, done: set[int] = frozenset()) -> float:
+    """What a document's parts not yet made (done: the first pages of those made), and its combining, are likely to
+    cost, from what's kept of it (SUMMARY_PARTS)."""
+    parts = entry["parts"]
+    return (sum(estimated_cost(kind, last - first + 1, settings, sizes=tuple(sizes) if sizes else None)
+                for first, last, sizes in parts if first not in done)
+            + combine_estimate(kind, len(parts), entry["pages"], settings))
 
 
 def summarize_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: str,
@@ -957,48 +1225,87 @@ def page_range(pdf: bytes, first: int, last: int) -> bytes:
     return out.getvalue()
 
 
+def transcribe_request(model: str, kind: str, chunk: bytes, first: int, last: int, pages: int, title: str, date: str,
+                       effort: str | None = None) -> dict:
+    """The request for pages first..last of pages of a document (chunk: those pages, as a PDF), transcribed."""
+    return {
+        "model": model,
+        "max_tokens": TRANSCRIBE["max_tokens"],
+        "system": TRANSCRIBE["system"],
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "document", "source": pdf_source(chunk)},
+                {"type": "text", "text": TRANSCRIBE["prompt"].format(first=first, last=last, pages=pages,
+                                                                     kind=kind, title=title, date=date)},
+            ],
+        }],
+        "output_config": {**({"effort": effort} if effort else {}),
+                          "format": {"type": "json_schema", "schema": TRANSCRIBE["schema"]}},
+    }
+
+
+class Paused(RuntimeError):
+    """A transcription stopped between requests, its pages so far kept (transcribe_pdf()'s go_on)."""
+
+
+def transcript_of(response) -> str:
+    """A transcription request's text, from its answer; ValueError if it isn't the JSON asked for."""
+    try:
+        return json.loads(next(b.text for b in response.content if b.type == "text"))["transcript"].strip()
+    except (StopIteration, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ValueError(str(e) or type(e).__name__) from e
+
+
 def transcribe_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: str,
-                   effort: str | None = None, on_response=None) -> tuple[str, dict]:
+                   effort: str | None = None, on_response=None, done: dict | None = None,
+                   on_part=None, go_on=None) -> tuple[str, dict]:
     """The model's transcription of a whole document, a few pages a request, and its usage: the
     requests' tokens together, and each request's under "requests". Without an effort, the model's
     default. on_response, if given, is called with each request's response and tokens as it's
     answered, before anything else is done with it (so it's counted however the rest goes). Under "pages",
     where each request's text starts in the transcription, with its first and last page, so a quote found in
-    it can be given its page where a request read one page alone (pipeline/factcheck.py's page_at())."""
+    it can be given its page where a request read one page alone (pipeline/factcheck.py's page_at()).
+
+    done: the pages an earlier try already has, by their first page ({"<first>": {"last", "text"}}), which aren't
+    asked for again; on_part, if given, is called with each request's pages as they're read (first, last, text), so
+    a try stopped after some has them for the next (TRANSCRIPT_PARTS). The usage's tokens and "requests" are this
+    try's requests' alone, so after a resume "requests" has fewer entries than "pages", which has every request's
+    pages. A response that can't be read (not the JSON asked for) is StoppedEarly, as one cut off is: paid for, and
+    nothing to keep. go_on, if given, is asked before each request is sent; if it says no, Paused."""
     pages = page_count(pdf) or 1
     step = TRANSCRIBE["pages"]
+    done = done or {}
     # Each request's tokens too, under "requests", since a request is priced by its own prompt's length (cost()).
     parts, usage = [], {"input_tokens": 0, "output_tokens": 0, "requests": [], "pages": []}
     for first in range(1, pages + 1, step):
         last = min(first + step - 1, pages)
-        chunk = pdf if (first, last) == (1, pages) else page_range(pdf, first, last)
-        with client.messages.stream(
-            model=model,
-            max_tokens=TRANSCRIBE["max_tokens"],
-            system=TRANSCRIBE["system"],
-            messages=[{
-                "role": "user",
-                "content": [
-                    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
-                                                    "data": base64.standard_b64encode(chunk).decode("ascii")}},
-                    {"type": "text", "text": TRANSCRIBE["prompt"].format(first=first, last=last, pages=pages,
-                                                                         kind=kind, title=title, date=date)},
-                ],
-            }],
-            output_config={**({"effort": effort} if effort else {}),
-                           "format": {"type": "json_schema", "schema": TRANSCRIBE["schema"]}},
-        ) as stream:
-            response = stream.get_final_message()
-        if on_response:
-            on_response(response, {"input_tokens": response.usage.input_tokens,
-                                   "output_tokens": response.usage.output_tokens})
-        usage["input_tokens"] += response.usage.input_tokens
-        usage["output_tokens"] += response.usage.output_tokens
-        usage["requests"].append({"input_tokens": response.usage.input_tokens,
-                                  "output_tokens": response.usage.output_tokens})
-        if response.stop_reason != "end_turn":
-            raise StoppedEarly(stop_reason(response), usage)
-        parts.append(json.loads(next(b.text for b in response.content if b.type == "text"))["transcript"].strip())
+        kept = done.get(str(first))
+        if kept and kept.get("last") == last:
+            text = kept["text"]
+        else:
+            if go_on and not go_on():
+                raise Paused(f"stopped before pages {first} to {last}")
+            chunk = pdf if (first, last) == (1, pages) else page_range(pdf, first, last)
+            with client.messages.stream(**transcribe_request(model, kind, chunk, first, last, pages, title, date,
+                                                             effort)) as stream:
+                response = stream.get_final_message()
+            if on_response:
+                on_response(response, {"input_tokens": response.usage.input_tokens,
+                                       "output_tokens": response.usage.output_tokens})
+            usage["input_tokens"] += response.usage.input_tokens
+            usage["output_tokens"] += response.usage.output_tokens
+            usage["requests"].append({"input_tokens": response.usage.input_tokens,
+                                      "output_tokens": response.usage.output_tokens})
+            if response.stop_reason != "end_turn":
+                raise StoppedEarly(stop_reason(response), usage)
+            try:
+                text = transcript_of(response)
+            except ValueError as e:
+                raise StoppedEarly(f"its answer couldn't be read ({e})", usage) from e
+            if on_part:
+                on_part(first, last, text)
+        parts.append(text)
         usage["pages"].append([sum(len(p) + 2 for p in parts[:-1]), first, last])
     return "\n\n".join(parts), usage
 
@@ -1017,7 +1324,8 @@ def own_text(record: dict, pdf: bytes) -> dict:
     elif not record.get("transcript"):
         record["plain_text"] = pdftext.plain_text(pdf)
         record["text_note"] = why
-        record["needs_transcript"] = pdftext.page_texts(pdf) is None
+        # A scan longer than MAX_PAGES (summarized in parts) isn't transcribed: transcribe_scans() leaves it out.
+        record["needs_transcript"] = pdftext.page_texts(pdf) is None and (page_count(pdf) or 0) <= MAX_PAGES
     return record
 
 
@@ -1048,13 +1356,25 @@ def summarized_documents(data_dir: Path, records: Records | None = None) -> list
     return sorted(out, key=lambda t: t[1]["date"], reverse=True)
 
 
-def estimated_cost(kind: str, pages: int, settings: dict) -> float:
+def estimated_cost(kind: str, pages: int, settings: dict, content: bytes | None = None,
+                   sizes: tuple[int, int, int] | None = None) -> float:
     """What summarizing a document of this kind and length is likely to cost (ESTIMATE), at most what
-    its max_tokens allow."""
+    its max_tokens allow. Given its content, or its sizes as sent_sizes() gives them, a PDF sent as its pages' text is
+    estimated from what's sent (TEXT_ESTIMATE): its text, and its pages sent as images."""
     fixed, per_page = ESTIMATE["output"][kind]
     output = min(fixed + per_page * pages, KINDS[kind]["max_tokens"])
-    return cost({"input_tokens": ESTIMATE["input_fixed"] + ESTIMATE["input_per_page"] * pages,
-                 "output_tokens": output}, settings)
+    if sizes is None:
+        sizes = (sent_sizes(content) if content is not None and kind in TEXT_ESTIMATE["chars_per_token"]
+                 and not KINDS[kind].get("text") else None)
+    elif kind not in TEXT_ESTIMATE["chars_per_token"]:
+        sizes = None
+    if sizes:
+        chars, count, as_text = sizes
+        input_tokens = (TEXT_ESTIMATE["input_fixed"][kind] + math.ceil(chars / TEXT_ESTIMATE["chars_per_token"][kind])
+                        + TEXT_ESTIMATE["image_page"] * (count - as_text))
+    else:
+        input_tokens = ESTIMATE["input_fixed"] + ESTIMATE["input_per_page"] * pages
+    return cost({"input_tokens": input_tokens, "output_tokens": output}, settings)
 
 
 # What cached input costs, as a share of the input price: written to the cache (5 minutes), and read from it.
@@ -1100,6 +1420,52 @@ def missing_prices(settings: dict) -> str | None:
 # What a model's transcription of a scan leaves in its document's record, with the plain text and note saved
 # before it (own_text()).
 TRANSCRIPTION = ("transcript", "transcript_source", "transcript_pages", "transcribed_at", "plain_text", "text_note")
+# A scan's transcription stopped before its last pages (an error, a request cut off, the run's budget): the pages
+# already read, in a file of its own in this folder of the town's data/ ("<document's hash>.json"), so the next try
+# asks only for the rest: {"model", "version", "effort", "parts": {"<first>": {"last", "text"}}}. A scan's file goes
+# once its transcription is saved, or once it no longer waits for one (transcribe_scans()); pages read with another
+# model, prompt version, or effort are read again.
+TRANSCRIPT_PARTS = "summary-transcript-parts"
+
+
+def transcript_parts(data_dir: Path, sha256: str) -> dict | None:
+    """The pages kept of the document's transcription, or None: none kept, or a file that can't be read (and is
+    then read again)."""
+    try:
+        found = json.loads((data_dir / TRANSCRIPT_PARTS / f"{sha256}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("parts"), dict) else None
+
+
+def save_transcript_parts(data_dir: Path, sha256: str, entry: dict) -> None:
+    folder = data_dir / TRANSCRIPT_PARTS
+    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(folder / f"{sha256}.json", json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def drop_transcript_parts(data_dir: Path, keep: set[str] = frozenset(), sha256: str | None = None) -> None:
+    """Delete the document's kept pages (sha256), or else every document's but those in keep; the folder too once
+    it's empty."""
+    folder = data_dir / TRANSCRIPT_PARTS
+    if not folder.is_dir():
+        return
+    for path in ([folder / f"{sha256}.json"] if sha256 else folder.glob("*.json")):
+        if sha256 or path.stem not in keep:
+            path.unlink(missing_ok=True)
+    if not any(folder.iterdir()):
+        folder.rmdir()
+
+
+def transient(error: Exception) -> bool:
+    """Whether a request failed for a reason of the moment (the API overloaded or out of reach, too many requests):
+    tried again next run without counting it, as the pages it had are kept. Any other error (a request the API
+    refuses, a PDF that can't be cut) would fail the same way each run, so it counts as a try."""
+    import anthropic
+    if isinstance(error, (anthropic.APIConnectionError, anthropic.APITimeoutError)):
+        return True
+    status = getattr(error, "status_code", None)
+    return isinstance(status, int) and (status in (408, 409, 429) or status >= 500)
 
 
 def kept_transcription(data_dir: Path, sha256: str, records: Records | None = None) -> dict:
@@ -1115,7 +1481,7 @@ def kept_transcription(data_dir: Path, sha256: str, records: Records | None = No
 
 def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: dict, pdf: bytes, result: dict,
                  usage: dict, paid: float, settings: dict, now: datetime, words: set[str], log: cost_log.Log,
-                 key: str, version: int | None = None, records: Records | None = None) -> bool:
+                 key: str, version: int | None = None, records: Records | None = None, sent: dict | None = None) -> bool:
     """Save a summary just made, with the document's own text, its roll calls, and its fact check, once
     its request (key) is in the cost log as a summary. Returns whether the log didn't have it yet. If the
     record can't be made (its PDF can't be read), it raises before anything is logged or saved.
@@ -1123,7 +1489,9 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
     It's saved as the prompt version its request was sent with (version; the kind's current one by
     default): a batch sent before a new prompt and collected after it is saved as the older version, and
     made again as any older summary is. records: a run's Records, which keeps the record as it's saved. A PDF is
-    read once for its text, roll calls and check (pdftext.Pdf)."""
+    read once for its text, roll calls and check (pdftext.Pdf). sent: how its request sent it (sent_as()), as a batch
+    noted when it was sent; worked out now for one sent alone."""
+    sent = sent or sent_as(kind, pdf)
     record = {
         **as_saved(result),
         "kind": kind,
@@ -1143,11 +1511,12 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
         record = votes.read(own_text(record, pdf), pdf, votes.members_for(config, meeting["body"]))
         if record.get("is_minutes") is not False:
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
-            words |= translate.summary_words(record)
+            words |= translate.summary_words(record) | factcheck.town_words(config)
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
-    new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage)
+    new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage,
+                  sent=sent)
     save_record(data_dir, doc["sha256"], record, records)
     return new
 
@@ -1203,8 +1572,10 @@ def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes
     the transcript with its times (pipeline/moments.py), and kept under the check's "times"."""
     agendas = meeting_agendas(data_dir, meeting, records)
     timed = transcript.decode("utf-8")
-    fc = recording_check(record, transcribe.untimed(timed), words, body_words(config, meeting["body"]),
-                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"])
+    fc = recording_check(record, transcribe.untimed(timed), frozenset(words) | factcheck.town_words(config),
+                         body_words(config, meeting["body"]),
+                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"],
+                         meeting.get("date"))
     # Each decision's time in the recording, where the transcript has it near the decision's quote.
     times = moments.checked(record, timed)
     return {**record, "transcript_source": "recording",
@@ -1217,11 +1588,12 @@ def body_words(config: dict, body: str) -> set[str]:
 
 
 def recording_check(record: dict, text: str, words, members: set[str], streets: frozenset[str], agenda: str,
-                    body: str = "") -> dict:
+                    body: str = "", meeting_date: str | None = None) -> dict:
     """A recording's summary's fact check against its untimed transcript (check_recording()), with its body's members'
-    words (body_words()), the town's streets, its meeting's agenda text, and the body's name."""
+    words (body_words()), the town's streets, its meeting's agenda text, the body's name, and the meeting's date
+    (YYYY-MM-DD), which no item is put off to a day before (factcheck.put_off_before())."""
     taken = frozenset(set(words) | translate.summary_words(record) | members)
-    return factcheck.check(record, "recording", [text], taken, streets, agenda, body)
+    return factcheck.check(record, "recording", [text], taken, streets, agenda, body, meeting_date)
 
 
 def unsaved(data_dir: Path, kind: str, doc: dict, model: str, error: Exception) -> str:
@@ -1287,14 +1659,18 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
         # Each with the prompt version it was sent with, which its summary is saved as (save_summary()).
         "documents": [{"custom_id": f"doc-{i}", "kind": kind, "version": KINDS[kind]["version"],
                        "older": doc["sha256"] in older,
+                       # How its request sent it, for the cost log when it's collected, whatever the code then.
+                       **({"sent": sent_as(kind, pdf)} if not KINDS[kind].get("text") else {}),
                        "meeting": {**{k: meeting[k] for k in ("title", "date", "body") if k in meeting},
                                    **({"agendas": [{"sha256": d["sha256"]} for d in meeting.get("agendas") or []]}
                                       if kind == "recording" else {})},
                        "doc": {k: doc[k] for k in ("id", "sha256", "file", "source_url", "parts") if k in doc}}
-                      for i, (kind, meeting, doc, _) in enumerate(queued)] + [
+                      for i, (kind, meeting, doc, pdf) in enumerate(queued)] + [
             {"custom_id": f"tr-{i}", "type": request["type"], "lang": lang, "kind": kind, "older": doc["sha256"] in older,
              "source_hash": translate.source_hash(record, kind), "model": request["model"], "prices": request["prices"],
              **({"tries_as": request["tries_as"]} if "tries_as" in request else {}),
+             # The entries its translation keeps from before, which it doesn't ask for (translate.kept_entries()).
+             **({"keep": request["keep"]} if "keep" in request else {}),
              "meeting": {k: meeting[k] for k in ("title", "date", "body") if k in meeting},
              "doc": {k: doc[k] for k in ("id", "sha256") if k in doc}}
             for i, (kind, meeting, doc, record, lang, request) in enumerate(translations)],
@@ -1417,7 +1793,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         try:
             paid_for(save_summary(config, data_dir, kind, meeting, doc, pdf, made, usage, paid,
                                   {**settings, "model": model}, now, translate.town_words(data_dir), log, key,
-                                  version, records), paid)
+                                  version, records, entry.get("sent")), paid)
         except Exception as e:  # one bad document must not stop the rest
             failed(paid, usage)
             out["failed"] += 1
@@ -1538,6 +1914,11 @@ class SummaryRun:
         """The words the fact check and the translations' check take as no one's name (translate.town_words()):
         read when first needed, so a run that finds its batch not ended yet reads none."""
         return translate.town_words(self.data_dir)
+
+    @functools.cached_property
+    def check_words(self) -> frozenset:
+        """The words the fact check takes as no one's name: words, and the town's own name (factcheck.town_words())."""
+        return self.words | factcheck.town_words(self.config)
 
     def out_of_credit(self, e: Exception) -> bool:
         """Whether a request failed for want of credit; if so, the run stops sending them."""
@@ -1697,6 +2078,15 @@ class SummaryRun:
             # The backlog comes last, so nothing after this is new.
             self.stopped = "older documents wait: this run's share for them is spent"
             return False
+        if not KINDS[kind].get("text"):
+            # A document summarized in parts before, or tried: whether this run has room for what's left of it is
+            # known without downloading and cutting it again.
+            entry = parts_entry(self.data_dir, doc["sha256"])
+            if entry and entry.get("parts"):
+                done = {int(first) for first in entry.get("results", {}).get(self.parts_key(kind), {})}
+                if parts_estimate(kind, entry, self.settings, done) > self.room(older):
+                    self.too_costly.append(f"{kind} {doc['id']}")
+                    return True
         try:
             pdf = document(self.storage, kind, doc)
         except FetchError as e:
@@ -1707,15 +2097,24 @@ class SummaryRun:
             # A transcript's names are spelled from the board's list of members.
             meeting = {**meeting, "members": votes.members_for(self.config, meeting["body"])}
         pages = length(kind, pdf)
-        if pages and pages > MAX_PAGES:
+        text = KINDS[kind].get("text")
+        limit = MAX_PAGES if text else MAX_DOCUMENT_PAGES
+        if pages and pages > limit:
             # Said once: from the next run it's left out of what's waiting, and its page says why.
             record_too_long(self.data_dir, doc["sha256"], pages)
-            self.errors.append(f"{kind} {doc['id']}: {pages} pages, over the {MAX_PAGES}-page limit")
+            self.errors.append(f"{kind} {doc['id']}: {pages} pages, over the {limit}-page limit")
             return True
+        if not text and not pages and len(pdf) > MAX_BYTES:
+            # Too large to send whole, and with no pages to cut it by: said once, and left out from the next run.
+            save_parts_entry(self.data_dir, doc["sha256"], {"unsendable": "its pages can't be counted"})
+            self.errors.append(f"{kind} {doc['id']}: over {MAX_BYTES:,} bytes, and its pages can't be counted")
+            return True
+        if not text and pages and (pages > MAX_PAGES or len(pdf) > MAX_BYTES):
+            return self.summarize_parts(kind, meeting, doc, pdf, pages, older)
         # Sent only if what it's likely to cost fits what's left of this run's limits; otherwise it waits
         # for a run with more room, and smaller documents after it may still go.
         in_batch = self.batching and self.queued_bytes + len(pdf) <= BATCH_MAX_BYTES
-        estimate = estimated_cost(kind, pages or 1, self.settings) * (BATCH_PRICE if in_batch else 1)
+        estimate = estimated_cost(kind, pages or 1, self.settings, pdf) * (BATCH_PRICE if in_batch else 1)
         if estimate > self.room(older):
             self.too_costly.append(f"{kind} {doc['id']}")
             return True
@@ -1730,6 +2129,123 @@ class SummaryRun:
                 self.queued_backlog += estimate
             return True
         return self.send_one(kind, meeting, doc, pdf)
+
+    def parts_key(self, kind: str) -> str:
+        """What a part's summary is kept by (SUMMARY_PARTS' "results"): the model, the kind's prompt version, the effort."""
+        return f"{self.settings['model']}|{KINDS[kind]['version']}|{self.settings.get('effort') or ''}"
+
+    def summarize_parts(self, kind: str, meeting: dict, doc: dict, pdf: bytes, pages: int, older: bool) -> bool:
+        """Summarize a document too long or too large to send at once (MAX_DOCUMENT_PAGES), now, never in a batch: each
+        part (part_ranges()), then the summary of the whole from theirs, saved and fact checked as any document's is.
+        Sent only if the parts not yet made and the combining together are likely to fit what's left of the run's
+        limits. Each part's request is logged as it's answered ("part"), and its summary kept (SUMMARY_PARTS), so a
+        later run sends only the parts it lacks. A request that stops early, can't be read, or fails other than for a
+        reason of the moment (transient()) counts a try, and the document is given up on after MAX_TRIES, as a
+        single request's is. False when nothing more can be sent."""
+        settings, sha = self.settings, doc["sha256"]
+        parsed = pdftext.Pdf(pdf)
+        entry = parts_entry(self.data_dir, sha) or {}
+        contents: dict[int, bytes] = {}
+        if entry.get("pages") != pages or not entry.get("parts"):
+            try:
+                cut = part_ranges(parsed, pages)
+            except Exception as e:
+                # Nothing was sent, and cutting it again would fail the same way: said once, and left out from the next run.
+                save_parts_entry(self.data_dir, sha, {"pages": pages, "unsendable": str(e)})
+                self.failed += 1
+                self.errors.append(f"{kind} {doc['id']}: it can't be sent in parts ({e})")
+                return True
+            entry = {"pages": pages, "parts": [[first, last, sent_sizes(content)] for first, last, content in cut]}
+            contents = {first: content for first, _, content in cut}
+            save_parts_entry(self.data_dir, sha, entry)
+        key = self.parts_key(kind)
+        done = {int(first): result for first, result in entry.get("results", {}).get(key, {}).items()}
+        if parts_estimate(kind, entry, settings, set(done)) > self.room(older):
+            self.too_costly.append(f"{kind} {doc['id']}")
+            return True
+
+        def answered(response) -> tuple[float, dict, str]:
+            """A request's cost, usage and key, counted in the run's spending as it's answered."""
+            usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+            paid = cost(usage, settings)
+            self.spent += paid
+            if older:
+                self.spent_backlog += paid
+            for k in self.tokens:
+                self.tokens[k] += usage[k]
+            return paid, usage, cost_log.request_key(response)
+
+        def a_try(why: str) -> None:
+            self.failed += 1
+            tries = record_stopped_early(self.data_dir, sha, "summary", settings["model"], KINDS[kind]["version"])
+            self.errors.append(f"{kind} {doc['id']}: {why}" + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+
+        def read(response) -> tuple[dict | None, float, dict, str]:
+            """A response's summary, cost, usage and key; its summary None, logged as failed and counted as a try,
+            for one that stopped early or can't be read."""
+            paid, usage, key = answered(response)
+            try:
+                return summary_result(response)[0], paid, usage, key
+            except Exception as e:
+                self.log.add("failed", key, paid, doc=sha, model=settings["model"], usage=usage)
+                a_try(str(e))
+                return None, paid, usage, key
+
+        def failed(e: Exception) -> bool:
+            """A request that wasn't answered: False when nothing more can be sent (out of credit)."""
+            if self.out_of_credit(e):
+                self.failed += 1
+                return False
+            if transient(e):
+                self.failed += 1
+                self.errors.append(f"{kind} {doc['id']}: {e}")
+            else:
+                a_try(str(e))
+            return True
+
+        for first, last, sizes in entry["parts"]:
+            if first in done:
+                continue
+            content = contents.get(first) or pages_of(parsed, list(range(first, last + 1)))
+            try:
+                response = send_summary(self.client, settings["model"], kind, content, meeting["title"], meeting["date"],
+                                        settings.get("effort"), meeting.get("members"), (first, last, pages))
+            except Exception as e:  # one bad document must not stop the rest
+                return failed(e)
+            result, paid, usage, request = read(response)
+            if result is None:
+                return True
+            self.log.add("part", request, paid, doc=sha, model=settings["model"], usage=usage, pages=[first, last],
+                         sent=sent_as(kind, content))
+            done[first] = result
+            # Only this model's, prompt's and effort's are kept: another's can't be combined with them.
+            entry["results"] = {key: {str(k): v for k, v in sorted(done.items())}}
+            save_parts_entry(self.data_dir, sha, entry)
+        results = [(first, last, done[first]) for first, last, _ in entry["parts"]]
+        try:
+            response = send_combine(self.client, settings["model"], kind, results, pages, meeting["title"],
+                                    meeting["date"], settings.get("effort"))
+        except Exception as e:
+            return failed(e)
+        result, paid, usage, key = read(response)
+        if result is None:
+            return True
+        if kind == "minutes":
+            # Minutes whose own pages a part read as minutes are minutes, whatever a part of attachments said.
+            result["is_minutes"] = any(r.get("is_minutes") is not False for _, _, r in results)
+        try:
+            save_summary(self.config, self.data_dir, kind, meeting, doc, pdf, result, usage, paid, settings, self.now,
+                         self.words, self.log, key, records=self.records, sent={"parts": len(results), "pages": pages})
+        except Exception as e:  # one bad document must not stop the rest
+            self.log.add("failed", key, paid, doc=sha, model=settings["model"], usage=usage)
+            self.failed += 1
+            self.errors.append(unsaved(self.data_dir, kind, doc, settings["model"], e))
+            return True
+        # Its parts' summaries are no longer needed; their pages and sizes are, for a summary made again.
+        entry.pop("results", None)
+        save_parts_entry(self.data_dir, sha, entry)
+        self.done += 1
+        return True
 
     def send_one(self, kind: str, meeting: dict, doc: dict, pdf: bytes) -> bool:
         """Summarize one document now, on its own; False when nothing more can be sent (out of credit)."""
@@ -1881,7 +2397,7 @@ class SummaryRun:
                 record = votes.read(record if text_current else own_text(record, pdf), pdf, members)
                 if record.get("is_minutes") is not False:
                     # A new record: the one read may be the run's (Records), kept as it's saved.
-                    record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.words,
+                    record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.check_words,
                                                                       meeting_date=meeting["date"])}
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
@@ -1924,11 +2440,18 @@ class SummaryRun:
         if summaries_left or self.stopped:
             return
         settings = self.settings
-        for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records):
-            if not record.get("needs_transcript") or record.get("transcript"):
-                continue
-            if gave_up(self.data_dir, doc["sha256"], "transcript", settings["model"], TRANSCRIBE["version"]):
-                continue
+        tries_found = stopped_early(self.data_dir)
+        waiting = [(kind, meeting, doc, record)
+                   for kind, meeting, doc, record in summarized_documents(self.data_dir, self.records)
+                   if record.get("needs_transcript") and not record.get("transcript")
+                   and not gave_up(self.data_dir, doc["sha256"], "transcript", settings["model"],
+                                   TRANSCRIBE["version"], tries_found)]
+        # Pages kept for a scan no longer waiting (transcribed, given up on, changed, gone) aren't needed.
+        try:
+            drop_transcript_parts(self.data_dir, keep={doc["sha256"] for _, _, doc, _ in waiting})
+        except OSError as e:
+            self.errors.append(f"transcripts' kept pages couldn't be cleared ({e})")
+        for kind, meeting, doc, record in waiting:
             if self.over_budget(older=True):
                 self.stopped = self.stopped or "transcriptions wait: this run's budget for them is spent"
                 break
@@ -1945,50 +2468,82 @@ class SummaryRun:
                 continue
 
             def log_pages(response, usage: dict) -> None:
-                """Each request logged as it's answered: some pages transcribed, or one that stopped early."""
-                self.log.request(response, "transcript" if response.stop_reason == "end_turn" else "failed",
-                                 cost(usage, settings), doc=doc["sha256"], model=settings["model"], usage=usage)
-            try:
-                text, usage = transcribe_pdf(self.client, settings["model"], kind, pdf, meeting["title"], meeting["date"],
-                                             settings.get("effort"), log_pages)
-            except StoppedEarly as e:
-                paid = cost(e.usage, settings)
+                """Each request logged, and counted in this run's spending, as it's answered, however the rest goes:
+                some pages transcribed, or one that stopped early."""
+                paid = cost(usage, settings)
+                try:
+                    read = response.stop_reason == "end_turn" and transcript_of(response) is not None
+                except ValueError:
+                    read = False
+                self.log.request(response, "transcript" if read else "failed",
+                                 paid, doc=doc["sha256"], model=settings["model"], usage=usage)
                 self.spent += paid
                 self.spent_backlog += paid
-                self.failed += 1
+                for k in self.tokens:
+                    self.tokens[k] += usage[k]
+
+            # The pages an earlier try read, with this model, prompt, and effort, kept as each request's are read.
+            asked = {"model": settings["model"], "version": TRANSCRIBE["version"], "effort": settings.get("effort")}
+            entry = transcript_parts(self.data_dir, doc["sha256"])
+            if not entry or {k: entry.get(k) for k in asked} != asked:
+                entry = {**asked, "parts": {}}
+
+            def keep_part(first: int, last: int, text: str) -> None:
+                entry["parts"][str(first)] = {"last": last, "text": text}
+                save_transcript_parts(self.data_dir, doc["sha256"], entry)
+
+            def tried(e) -> None:
+                """Count a try that failed in a way the next would too; past MAX_TRIES, its kept pages go (or, if
+                they can't, next run's transcribe_scans() clears them)."""
                 tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
                                              TRANSCRIBE["version"])
                 self.errors.append(f"transcript of {kind} {doc['id']}: {e}"
                                    + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+                if tries >= MAX_TRIES:
+                    try:
+                        drop_transcript_parts(self.data_dir, sha256=doc["sha256"])
+                    except OSError:
+                        pass
+            try:
+                text, usage = transcribe_pdf(self.client, settings["model"], kind, pdf, meeting["title"], meeting["date"],
+                                             settings.get("effort"), log_pages, entry["parts"], keep_part,
+                                             go_on=lambda: not self.over_budget(older=True))
+            except Paused:
+                # Its pages so far are kept for the next run; nothing failed.
+                self.stopped = self.stopped or "transcriptions wait: this run's budget for them is spent"
+                break
+            except StoppedEarly as e:
+                self.failed += 1
+                tried(e)
                 continue
             except Exception as e:
                 self.failed += 1
                 if self.out_of_credit(e):
                     break
-                self.errors.append(f"transcript of {kind} {doc['id']}: {e}")
+                if transient(e):
+                    self.errors.append(f"transcript of {kind} {doc['id']}: {e}")
+                else:
+                    tried(e)
                 continue
-            paid = cost(usage, settings)
-            self.spent += paid
-            self.spent_backlog += paid
             record = {**record, "transcript": text, "transcript_source": "ai", "transcript_pages": usage["pages"],
                       "transcribed_at": self.now.isoformat(timespec="seconds")}
             record.pop("needs_transcript", None)
             try:
                 if record.get("is_minutes") is not False:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
-                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.words,
+                    record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.check_words,
                                                             meeting_date=meeting["date"])
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1
-                tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
-                                             TRANSCRIBE["version"])
-                self.errors.append(f"transcript of {kind} {doc['id']}: it couldn't be saved ({e})"
-                                   + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+                tried(f"it couldn't be saved ({e})")
                 continue
-            for k in self.tokens:
-                self.tokens[k] += usage[k]
             self.transcribed += 1
+            # Saved: its pages aren't needed again.
+            try:
+                drop_transcript_parts(self.data_dir, sha256=doc["sha256"])
+            except OSError as e:
+                self.errors.append(f"transcript of {kind} {doc['id']}: its kept pages couldn't be cleared ({e})")
 
     def result(self) -> dict:
         """Close the cost log, and say what the run made, sent, and left."""

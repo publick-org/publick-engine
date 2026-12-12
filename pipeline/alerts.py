@@ -69,6 +69,7 @@ KINDS = {
     "http": "HTTP error",
     "timeout": "timed out",
     "connection": "couldn't connect",
+    "vendor_busy": "not asked: other towns had every turn at its vendor (pipeline/http.py VENDOR_GATE_ENV)",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
     "documents_missing": "lists meetings but none of their documents (has the page changed?)",
     "no_new_items": "nothing new within its allowed age",
@@ -85,10 +86,12 @@ KINDS = {
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
+    "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }
 # Kinds that are a source failing: they can be a platform's failure.
-FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items"}
+FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
+            "vendor_busy"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
 PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
@@ -168,7 +171,7 @@ def platform(config: dict, table: str, seen: dict | None = None) -> str | None:
     if table.startswith("meetings."):
         own = meeting_sources.CITY_READERS.get(table.split(".", 1)[1])
     else:
-        source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
+        source = meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(table))
         own = source.platform if source else None
     if own:
         return own
@@ -180,7 +183,7 @@ def reader(table: str) -> str:
     """How a line names a source table's reader when its platform isn't known."""
     if table.startswith("meetings."):
         return f"[{table}] reader"
-    source = meeting_sources.BY_SOURCE.get(table.removesuffix("_meetings"))
+    source = meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(table))
     return f"{source.listing} ([{table}] reader)" if source else f"[{table}]"
 
 
@@ -261,7 +264,7 @@ def step_tables(config: dict, step: dict) -> list[str]:
     if step["name"] == MEETINGS_STEP:
         # The city's listings, and the sources read with them (a calendar feed, a schedule).
         own = [t for t in source_tables(config) if t.startswith("meetings.")
-               or meeting_sources.BY_SOURCE.get(t.removesuffix("_meetings"), meeting_sources.SOURCES[0]).module is None]
+               or meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(t), meeting_sources.SOURCES[0]).module is None]
     # A host more than one table reads (a district's page and its schedule): the tables this step reads.
     if tables:
         return [t for t in tables if t in own] or tables
@@ -278,8 +281,9 @@ def row_tables(config: dict, row: dict) -> list[str]:
     if file == MEETINGS_FILE:
         city = [t for t in source_tables(config) if t.startswith("meetings.")]
         return city if len(city) == 1 else []
-    if file.startswith("meetings/") and file.endswith("_status.json"):
-        table = file.removeprefix("meetings/").removesuffix("_status.json") + "_meetings"
+    source = meeting_sources.source_of_status_file(file.removeprefix("meetings/")) if file.startswith("meetings/") else None
+    if source:
+        table = meeting_sources.table_of(source)
         return [table] if table in config else []
     return []
 

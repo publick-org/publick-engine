@@ -1,5 +1,9 @@
 """The polite HTTP client's retries (pipeline/http.py), without the network."""
 
+import json
+import os
+import socket
+import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -264,3 +268,156 @@ def test_a_page_notes_its_sites_platform_and_a_browser_check_doesnt(monkeypatch,
     with pytest.raises(http.BrowserCheck):
         c.get("https://www.other.org/board")
     assert noted.read_text() == "www.district.org\tFinalsite\n"
+
+
+def test_a_get_with_a_query_and_headers_keeps_them_out_of_its_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    noted = tmp_path / "errors"
+    monkeypatch.setenv(http.FETCH_ERRORS_ENV, str(noted))
+    asked = []
+    answers = iter([(200, "{}"), (403, '{"error": "quota"}')])
+
+    def get(url, timeout, **kwargs):
+        asked.append((url, kwargs))
+        status, text = next(answers)
+        return SimpleNamespace(status_code=status, headers={}, text=text, content=text.encode())
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(get=get)
+    c.get("https://api.example/v1/items", params={"id": "a"}, headers={"x-api-key": "secret"})
+    assert asked == [("https://api.example/v1/items", {"params": {"id": "a"}, "headers": {"x-api-key": "secret"}})]
+    with pytest.raises(FetchError) as raised:
+        c.get("https://api.example/v1/items", params={"id": "b"}, headers={"x-api-key": "secret"})
+    # The error keeps the server's answer, and no part of the query or the key.
+    assert raised.value.status == 403 and raised.value.body == '{"error": "quota"}'
+    assert "secret" not in str(raised.value) and "id=" not in str(raised.value)
+    assert "secret" not in noted.read_text() and "id=" not in noted.read_text()
+
+
+def test_a_post_to_an_api_is_sent_once_and_its_error_answered(monkeypatch):
+    monkeypatch.setattr(http.time, "sleep", lambda s: pytest.fail("waited"))
+    sent = []
+    answers = iter([SimpleNamespace(status_code=503, headers={}, text='{"error": "busy"}'),
+                    SimpleNamespace(status_code=200, headers={}, text="{}")])
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: sent.append((json, timeout, kw)) or next(answers))
+    # An error is the caller's to read, and isn't asked again by the client.
+    assert c.post("https://api.example/v1/ask", json={"q": 1}, headers={"x-api-key": "k"}, timeout=600).status_code == 503
+    assert sent == [({"q": 1}, 600, {"headers": {"x-api-key": "k"}})]
+    assert c.post("https://api.example/v1/ask", json={"q": 2}).status_code == 200 and c.request_count == 2
+
+
+def test_a_post_that_gets_no_answer_is_an_error(monkeypatch):
+    import requests
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    c = PoliteClient("test", delay=0)
+
+    def post(url, json, timeout, **kw):
+        raise requests.ConnectionError("dropped")
+    c.session = SimpleNamespace(post=post)
+    with pytest.raises(FetchError, match="dropped") as raised:
+        c.post("https://api.example/v1/ask", json={})
+    assert raised.value.kind == "connection" and c.request_count == 1
+
+
+def test_an_api_that_reads_its_errors_is_never_taken_for_a_refusal(monkeypatch, tmp_path):
+    """A POST's answer is the API's own, whatever words are in it: a 503 saying "Just a moment..." is the caller's to
+    read, not a browser check noted or held, and a host held for another step's browser check is still asked."""
+    noted = tmp_path / "checks"
+    monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    monkeypatch.setenv(http.BROWSER_CHECK_HOLD_ENV, json.dumps(
+        {"api.example": {"since": "2026-12-01", "until": "2026-12-15"}}))
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: SimpleNamespace(
+        status_code=503, headers={}, text="Just a moment... the model is busy"))
+    assert c.post("https://api.example/v1/ask", json={}).status_code == 503
+    assert not noted.exists()
+    with pytest.raises(http.BrowserCheck):
+        c.get("https://api.example/page")
+
+
+def gate_runner(answers=None):
+    """A stand-in for the gate's command: each call (command line), and per vendor an exit status (0 by default) or
+    an exception to raise."""
+    calls = []
+
+    def run(cmd, timeout=None):
+        calls.append(cmd)
+        answer = (answers or {}).get(cmd[-2], 0) if cmd[-3] == "acquire" else 0
+        if isinstance(answer, BaseException):
+            raise answer
+        return SimpleNamespace(returncode=answer)
+    return run, calls
+
+
+def gated(monkeypatch, answers=None):
+    run, calls = gate_runner(answers)
+    gate = http.VendorGate(["gate"], runner=run)
+    monkeypatch.setattr(http, "_GATE", [gate])
+    return gate, calls
+
+
+def test_no_gate_without_its_setting_or_outside_a_step_or_in_a_dry_run(monkeypatch):
+    monkeypatch.delenv(http.DRY_RUN_ENV, raising=False)
+    for command, step, dry in ((None, "Fetch meetings", None), ("gate", None, None), ("gate", "Fetch meetings", "1")):
+        monkeypatch.setattr(http, "_GATE", [])
+        for name, value in ((http.VENDOR_GATE_ENV, command), (http.STEP_ENV, step), (http.DRY_RUN_ENV, dry)):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+        assert http.vendor_gate() is None
+    c, _ = client([(200,)], monkeypatch)
+    assert c.get("https://example.org").status_code == 200
+
+
+def test_a_steps_gate_is_made_once_with_a_holder_of_its_own(monkeypatch):
+    monkeypatch.setattr(http, "_GATE", [])
+    monkeypatch.setenv(http.VENDOR_GATE_ENV, "gate --table slots")
+    monkeypatch.setenv(http.STEP_ENV, "Fetch meetings")
+    monkeypatch.delenv(http.DRY_RUN_ENV, raising=False)
+    gate = http.vendor_gate()
+    assert gate.command == ["gate", "--table", "slots"] and http.vendor_gate() is gate
+    # The host and process id, which repeat across containers, and a part no other process has.
+    assert gate.holder.startswith(f"{socket.gethostname()}:{os.getpid()}:")
+    assert gate.holder != http.VendorGate(["gate"]).holder
+
+
+def test_a_process_takes_a_vendors_turn_once_and_lets_it_go_at_its_end(monkeypatch):
+    gate, calls = gated(monkeypatch)
+    c, _ = client([(200,), (200,), (200,)], monkeypatch)
+    for url in ("https://www.salem.gov/a", "https://WWW.Salem.gov/b", "https://other.example.org/"):
+        assert c.get(url).status_code == 200
+    me = gate.holder
+    assert calls == [["gate", "acquire", "www.salem.gov", me], ["gate", "acquire", "other.example.org", me]]
+    gate.release_all()
+    assert calls[2:] == [["gate", "release", "other.example.org", me], ["gate", "release", "www.salem.gov", me]]
+    assert gate.held == set()
+
+
+def test_a_client_of_one_service_takes_that_services_turn(monkeypatch):
+    gate, calls = gated(monkeypatch)
+    c, _ = client([(200,), (200,)], monkeypatch)
+    c.vendor = "Google Drive"
+    for url in ("https://docs.google.com/a", "https://drive.google.com/b"):
+        c.get(url)
+    assert calls == [["gate", "acquire", "google-drive", gate.holder]]
+
+
+@pytest.mark.parametrize("answer,said", [
+    (75, "no turn free at this vendor within the wait"),
+    (subprocess.TimeoutExpired("gate", 1200), "the vendor gate didn't answer within"),
+    (FileNotFoundError(2, "No such file or directory"), "the vendor gate couldn't be run (No such file or directory)"),
+])
+def test_a_busy_vendor_is_not_asked_and_not_waited_for_again(monkeypatch, tmp_path, answer, said):
+    gate, calls = gated(monkeypatch, {"www.salem.gov": answer})
+    errors = tmp_path / "errors"
+    monkeypatch.setenv(http.FETCH_ERRORS_ENV, str(errors))
+    c, _ = client([], monkeypatch)  # no answer to give: a request sent would fail the test
+    for _ in range(2):
+        with pytest.raises(FetchError) as e:
+            c.get("https://www.salem.gov/agendas?key=secret")
+        assert e.value.kind == http.VENDOR_BUSY_KIND and said in str(e.value)
+    assert c.request_count == 0 and len(calls) == 1  # asked the gate once
+    assert errors.read_text().splitlines()[0] == f"{http.VENDOR_BUSY_KIND}\t\thttps://www.salem.gov/agendas"
+    gate.release_all()
+    assert [cmd[1] for cmd in calls] == ["acquire"]  # nothing held, nothing to let go

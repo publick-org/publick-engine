@@ -45,7 +45,7 @@ from pipeline.fetch_meetings import fetch_agenda, normalize_body
 from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 from pipeline.waiting import Waiting
 
 
@@ -119,10 +119,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     storage = open_documents(config, data_dir)
     known = {doc["id"] for m in store.values() for doc in m.get("minutes", [])}
 
+    minutes = [c for c in collections if civicplus.collection_body(c["name"])[1] == "minutes"]
+    # Retitled items first, so new minutes posted with them find their meetings on the right days.
+    redated = sum(redate(store, item, stamp) for c in minutes for item in c["items"]
+                  if item["id"] in known and item["date"] and item["date"] >= since)
     added, created, errors = 0, 0, []
-    for collection in collections:
-        if civicplus.collection_body(collection["name"])[1] != "minutes":
-            continue
+    for collection in minutes:
         body = body_for(collection["name"], config)
         for item in collection["items"]:
             if not item["date"] or item["date"] < since or item["id"] in known:
@@ -142,7 +144,25 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
     save_store(data_dir, store, config)
-    return {"minutes_added": added, "meetings_created": created, **agendas, "errors": errors}
+    return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, "errors": errors}
+
+
+def redate(store: dict, item: dict, stamp: str) -> bool:
+    """Date a meeting known only from an Archive Center item's minutes as the item's title now does, where the
+    city has retitled it for another day since ("November 16, 2026", then "November 10, 2026": the minutes' own
+    first page says the 10th). Only a meeting built from this item (new_meeting_from_archive) with nothing else
+    on it: a calendar's date stands, and so does a meeting with an agenda of its own. The dates it had before are
+    kept in its titled_dates, not its history: the meeting didn't move, its minutes were misdated, so its page
+    doesn't say it moved. identity.py joins it to the board's meeting that day, if there's one it would have
+    been, and its old address leads there. It reads only the index page each run reads already, and it follows
+    the title, so a second run changes nothing. Returns whether it was redated."""
+    meeting = store.get(f"archive-{item['id']}")
+    if (not meeting or meeting.get("source") != "archive" or meeting["date"] == item["date"] or meeting.get("agendas")
+            or [d["id"] for d in meeting.get("minutes", [])] != [item["id"]]):
+        return False
+    meeting.setdefault("titled_dates", []).append({"at": stamp, "date": meeting["date"]})
+    meeting["date"] = item["date"]
+    return True
 
 
 # An item of an agenda collection posted to say the meeting won't be held: the word first or last
@@ -354,7 +374,7 @@ def main() -> int:
         # Nothing to collect, and nothing waiting: written all the same, so every run leaves its own status.
         write_status(args.data, [])
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["meetings"], delay=3.0)
     summaries, failed = [], False
     if "archive" in config:
         try:

@@ -23,7 +23,8 @@
 // towns' documents bucket) is passed through to the bucket as asked, and a
 // saved agenda or minutes there gets a Link header naming its meeting's page
 // as its canonical address (documentPage()), so search engines list the page,
-// with its summary, rather than the PDF. A rollback leaves the list as the
+// with its summary, rather than the PDF; a file of a town's archive
+// (ARCHIVE_PATH) gets X-Robots-Tag: noindex instead. A rollback leaves the list as the
 // latest publish wrote it: a page it names that the older build lacks is a
 // 404, which search engines take as no canonical.
 //
@@ -41,6 +42,7 @@
 
 import { SIGNUP_PATH, subscribe } from "./digest.js";
 import { PATHS as ALERTS_PATHS, route as alerts } from "./alerts.js";
+import { blobPrefix } from "./blobs.js";
 
 export const FORMAT = 1;
 // How long a Worker instance reuses a site's manifest before reading it again.
@@ -210,7 +212,18 @@ export async function documentPage(env, host, pathname, now = Date.now(), ctx = 
 
 // A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
 // canonical address. Finding the page never stops the file being served, nor holds it up for long.
+// A town's document archive, /<prefix>/archive/ and anything under it (pipeline/document_archive.py): its files
+// have no meeting page, so they're kept out of search engines instead; the record is the town's own address.
+export const ARCHIVE_PATH = /^\/[^/]+\/archive\//;
+
 async function serveDocument(request, env, ctx, url) {
+  if (ARCHIVE_PATH.test(url.pathname)) {
+    const response = await fetch(request);
+    if (!(response.ok || response.status === 304)) return response;
+    const answer = new Response(response.body, response);
+    answer.headers.set("X-Robots-Tag", "noindex");
+    return answer;
+  }
   let lookup = Promise.resolve(null);
   if (request.method === "GET" || request.method === "HEAD") {
     let timer;
@@ -271,7 +284,7 @@ export function resolve(files, pathname) {
 }
 
 // The site's languages besides English: its folders with their own home page (es/index.html).
-function siteLanguages(files) {
+export function siteLanguages(files) {
   return Object.keys(files).filter((k) => /^[a-z]{2}\/index\.html$/.test(k)).map((k) => k.slice(0, 2));
 }
 
@@ -329,7 +342,7 @@ function plain(text, status, headers = {}) {
 // A blob's content: from the data center's cache, or else the bucket (then cached, without delaying
 // the response). Blobs are named by their content's hash, so a cached copy is never out of date.
 // Without the Cache API (tests, local runs) or if it fails, straight from the bucket.
-async function blobBody(env, ctx, host, hash) {
+async function blobBody(env, ctx, host, prefix, hash) {
   const cache = globalThis.caches?.default;
   const cacheKey = `https://${host}/.blobs/${hash}`;
   if (cache) {
@@ -340,7 +353,7 @@ async function blobBody(env, ctx, host, hash) {
       console.error(`Cache read for ${hash} failed: ${error.message}`);
     }
   }
-  const object = await env.SITES.get(`blobs/${hash}`);
+  const object = await env.SITES.get(`${prefix}${hash}`);
   if (!object) return null;
   if (!cache) return object.body;
   const [body, copy] = object.body.tee();
@@ -391,7 +404,7 @@ export function unchanged(request, entry) {
   return header.split(",").map((tag) => tag.trim().replace(/^W\//, "")).some((tag) => tag === `"${entry.blob}"` || tag === "*");
 }
 
-async function serve(request, env, ctx, url, key, entry, status, vary = null) {
+async function serve(request, env, ctx, url, manifest, entry, status, vary = null) {
   const headers = new Headers({
     "Content-Type": entry.type,
     "Cache-Control": cacheControl(url, entry, status),
@@ -409,7 +422,8 @@ async function serve(request, env, ctx, url, key, entry, status, vary = null) {
   }
   headers.set("Content-Length", String(entry.size));
   if (request.method === "HEAD") return new Response(null, { status, headers });
-  const body = await blobBody(env, ctx, url.hostname.toLowerCase(), entry.blob);
+  const host = url.hostname.toLowerCase();
+  const body = await blobBody(env, ctx, host, blobPrefix(manifest, host), entry.blob);
   if (!body) return unavailable();
   return new Response(body, { status, headers });
 }
@@ -479,10 +493,10 @@ async function route(request, env, ctx) {
       if (lang !== "en" && manifest.files[`${lang}/index.html`]) return redirect(`/${lang}/${url.search}`, { Vary: vary });
     }
   }
-  if (key && listed(manifest.files, key)) return serve(request, env, ctx, url, key, manifest.files[key], 200, vary);
+  if (key && listed(manifest.files, key)) return serve(request, env, ctx, url, manifest, manifest.files[key], 200, vary);
   const folder = url.pathname.split("/")[1];
   const notFound = /^[a-z]{2}$/.test(folder) && manifest.files[`${folder}/404.html`] ? `${folder}/404.html` : "404.html";
   const missing = manifest.files[notFound];
-  if (missing) return serve(request, env, ctx, url, notFound, missing, 404);
+  if (missing) return serve(request, env, ctx, url, manifest, missing, 404);
   return plain("Not found", 404);
 }

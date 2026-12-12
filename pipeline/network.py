@@ -103,8 +103,10 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -112,6 +114,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline import alerts, cost_log
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
+from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.files import write_atomic
 from pipeline.request_log import STEP_ENV
 
@@ -138,6 +141,9 @@ BUILD_TIMEOUT = 1800
 SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
 # A fetching run's result, in the town's data/, for the status page.
 RUN_RECORD = "run.json"
+# A run that publishes a town without fetching (a push, a rebuild) records it here, not in run.json, which only a
+# fetching run writes: so the two kinds of run never write the same file (pipeline/town_data.py's writers).
+PUBLISHED_RECORD = "published.json"
 # Agendas waiting for a summary kept in that record; the rest are counted.
 WAITING_KEPT = 10
 # Hours without a good update before a town is listed as behind.
@@ -207,10 +213,207 @@ def town_state(root: Path, name: str) -> str:
     return config.get("town", {}).get("state_abbr", "").lower()
 
 
+# Towns' run records read from the town data bucket at once, by network folder and town folder: read once a process.
+_STORED_RECORDS: dict[str, dict[str, dict]] = {}
+# The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
+_UNREAD_RECORDS: dict[str, set[str]] = {}
+# The towns due() left out of its plan for that (unread_records()), by network root.
+_LEFT_OUT: dict[str, set[str]] = {}
+
+
+def run_record(root: Path, name: str) -> dict:
+    """The town's run record (data/run.json), or {} if it has none. A town kept in the town data bucket alone
+    ([town_data] mode = "store") has it there, read with every other such town's the first time one is asked for
+    (stored_records()); any other town has it in its folder, as git keeps it."""
+    stored = stored_records(root)
+    if name in stored:
+        return stored[name]
+    return folder_record(root / TOWNS / name / "data")
+
+
+def folder_record(data: Path) -> dict:
+    """The run record in a town's data folder, with the publish recorded since its fetching run (with_published())."""
+    record, published = (data / RUN_RECORD, data / PUBLISHED_RECORD)
+    return with_published(json.loads(record.read_text()) if record.exists() else {},
+                          json.loads(published.read_text()) if published.exists() else None)
+
+
+def with_published(record: dict, published: dict | None) -> dict:
+    """The fetching run's record with a later run's publish (published.json, written by republished()) in place of
+    its build, checks, and publish, if that publish followed this fetching run and the record's own last publish (a
+    collect's, republished()): one that followed an earlier fetching run is past. So a site fixed and published after a daily run that couldn't publish it isn't shown
+    as not published, on the status page and in the daily alert, until the next daily run. When the town is next
+    due is unchanged (full_fetch_at)."""
+    if not record or not published or published.get("fetched_at") != record.get("finished_at"):
+        return record
+    if record.get("published_at") and record["published_at"] >= published.get("published_at", ""):
+        return record
+    record = dict(record)
+    record["steps"] = ([s for s in record.get("steps", []) if s["name"] not in PUBLISH_STEPS]
+                       + [s for s in published.get("steps", []) if s["name"] in PUBLISH_STEPS])
+    record["deployed"] = True
+    record["ok"] = all(s["ok"] for s in record["steps"])
+    record["published_at"] = published["published_at"]
+    # The fetching run's seconds stay its own; the publishing run's are its own record's.
+    record["published_seconds"] = published.get("seconds")
+    record["published_engine"] = published.get("engine")
+    # A correction fixed and published since is no longer listed.
+    if "corrections" in published:
+        record["corrections"] = published["corrections"]
+    if good(record):
+        record["last_good_at"] = published["published_at"]
+    return record
+
+
+def store_towns(root: Path) -> dict[str, dict]:
+    """The towns kept in the town data bucket alone ([town_data] mode = "store"), by folder, with their configs. A
+    town whose config can't be read is left to its own job, which fails on it."""
+    found = {}
+    for name in town_dirs(root):
+        try:
+            config = town_config(root, name)
+        except (SystemExit, OSError, ValueError):
+            continue
+        if (config.get("town_data") or {}).get("mode") == "store":
+            found[name] = config
+    return found
+
+
+def get_stored(root: Path, names: list[str]) -> dict:
+    """Download the files named (paths under a town's data/) of every town kept in the town data bucket alone into
+    its folder, as the writers' manifests list them, the towns in parallel with one client: for a network reader of
+    a few files of every town (the word list, the recordings run's statuses), which reads the other towns' from
+    their folders. No lock, and nothing else in the folders changed. Returns the files got, unlisted and missing,
+    and the towns that couldn't be read, which the caller decides about; warnings go to stderr."""
+    store_only = store_towns(root)
+    out = {"towns": len(store_only), "got": 0, "unlisted": {}, "missing": {}, "failed": []}
+    if not store_only:
+        return out
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import redirect_stdout
+
+    from pipeline import town_data
+    try:
+        if not os.environ.get("TOWN_DATA_BUCKET"):
+            raise town_data.TownDataError("TOWN_DATA_BUCKET isn't set")
+        client = town_data.make_client()
+    except (town_data.TownDataError, ImportError) as e:
+        warn(f"the town data bucket can't be reached ({e}): none of {len(store_only)} towns' files were read.")
+        out["failed"] = sorted(store_only)
+        return out
+
+    def read(name: str) -> tuple[str, dict | str]:
+        try:
+            store = town_data.Store(store_only[name], client=client)
+            # town_data's warnings are on stdout, where a command's output is: here, stderr.
+            with redirect_stdout(sys.stderr):
+                return name, town_data.get(store, root / TOWNS / name / "data", names)
+        except (town_data.TownDataError, ValueError, OSError) as e:
+            return name, str(e)
+
+    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+        for name, result in pool.map(read, sorted(store_only)):
+            if isinstance(result, str):
+                warn(f"{name}: its files couldn't be read from the town data bucket: {result}")
+                out["failed"].append(name)
+                continue
+            out["got"] += len(result["got"])
+            for kind in ("unlisted", "missing"):
+                if result[kind]:
+                    out[kind][name] = result[kind]
+    return out
+
+
+def stored_records(root: Path) -> dict[str, dict]:
+    """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
+    process: about two thousand small reads at a thousand towns (run.json and published.json). Its warnings go to stderr, as the readers' output
+    is a matrix or an issue's body. A town whose config can't be read is left to its own job, which fails on it;
+    a town whose record can't be read from the bucket (or every such town, without the bucket or its keys) is read
+    from its folder, which may be old, with a warning."""
+    key = str(root.resolve())
+    if key in _STORED_RECORDS:
+        return _STORED_RECORDS[key]
+    _STORED_RECORDS[key] = records = {}
+    _UNREAD_RECORDS[key] = unread = set()
+    store_only = store_towns(root)
+    if not store_only:
+        return records
+    if not os.environ.get("TOWN_DATA_BUCKET"):
+        warn(f"{len(store_only)} towns keep their data in the town data bucket alone, and TOWN_DATA_BUCKET isn't "
+             f"set: their run records are read from their folders, which may be old.")
+        unread.update(store_only)
+        return records
+    # Imported only now: the network workflow's plan and home jobs run this module with few packages.
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pipeline import town_data
+    try:
+        client = town_data.make_client()
+    except (town_data.TownDataError, ImportError) as e:
+        warn(f"the town data bucket can't be reached ({e}): {len(store_only)} towns' run records are read from "
+             f"their folders, which may be old.")
+        unread.update(store_only)
+        return records
+
+    unpublished = []
+
+    def read(name: str) -> tuple[str, dict | None]:
+        # Any failure is this town's alone: one bad record never stops the readers of every town.
+        try:
+            store = town_data.Store(store_only[name], client=client)
+            body = store.get(store.key("data", RUN_RECORD))
+            if not body:
+                return name, {}
+            record = json.loads(body)
+            if not isinstance(record, dict):
+                raise ValueError("not a run record")
+            # What the plan reads of it (due()): a record it can't read is the town's alone, not the plan's.
+            fetched = full_fetch_at(record)
+            if fetched is not None:
+                datetime.fromisoformat(fetched)
+        except Exception:
+            return name, None
+        # A later publish that can't be read leaves the fetching run's record, which says when the town is due.
+        try:
+            published = store.get(store.key("data", PUBLISHED_RECORD))
+            published = json.loads(published) if published else None
+            if published is not None and not isinstance(published, dict):
+                raise ValueError("not a publish record")
+            return name, with_published(record, published)
+        except Exception:
+            unpublished.append(name)
+            return name, record
+
+    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+        found = dict(pool.map(read, sorted(store_only)))
+    if unpublished:
+        warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
+             f"daily runs' publishes are shown: {', '.join(sorted(unpublished)[:5])}"
+             + (f" and {len(unpublished) - 5} more" if len(unpublished) > 5 else ""))
+    failed = sorted(n for n, r in found.items() if r is None)
+    if failed:
+        warn(f"{len(failed)} of {len(found)} towns' run records couldn't be read from the town data bucket, so "
+             f"they're read from their folders, which may be old: {', '.join(failed[:5])}"
+             + (f" and {len(failed) - 5} more" if len(failed) > 5 else ""))
+    records.update({n: r for n, r in found.items() if r is not None})
+    unread.update(failed)
+    return records
+
+
+def unread_records(root: Path) -> set[str]:
+    """The towns kept in the town data bucket alone whose run record it couldn't give (stored_records())."""
+    stored_records(root)
+    return _UNREAD_RECORDS.get(str(root.resolve()), set())
+
+
+def warn(text: str) -> None:
+    print(f"::warning::{text}", file=sys.stderr)
+
+
 def last_fetched(root: Path, name: str) -> str | None:
     """When the town's last run that fetched all its data finished (its run record), or None if none has."""
-    path = root / TOWNS / name / "data" / RUN_RECORD
-    return full_fetch_at(json.loads(path.read_text())) if path.exists() else None
+    record = run_record(root, name)
+    return full_fetch_at(record) if record else None
 
 
 def full_fetch_at(record: dict) -> str | None:
@@ -224,8 +427,17 @@ def full_fetch_at(record: dict) -> str | None:
 
 
 def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) -> list[str]:
-    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first."""
+    """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first. A town
+    kept in the town data bucket alone whose record it couldn't give isn't one: its folder has no record, or an old
+    one, and it would be fetched again at every start until the bucket answers."""
     at = at or datetime.now(timezone.utc)
+    unknown = unread_records(root) & set(towns)
+    _LEFT_OUT.setdefault(str(root.resolve()), set()).update(unknown)
+    if unknown:
+        warn(f"{len(unknown)} towns kept in the town data bucket alone aren't run: their run records couldn't be "
+             f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
+             + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""))
+        towns = [t for t in towns if t not in unknown]
     last = {t: last_fetched(root, t) for t in towns}
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
@@ -233,9 +445,8 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
 
 def last_run_seconds(root: Path, name: str) -> float:
     """How long the town's last fetching run took (its run record), or UNKNOWN_RUN_SECONDS."""
-    path = root / TOWNS / name / "data" / RUN_RECORD
     try:
-        record = json.loads(path.read_text())
+        record = run_record(root, name)
         took = datetime.fromisoformat(record["finished_at"]) - datetime.fromisoformat(record["started_at"])
     except (OSError, ValueError, KeyError, TypeError):
         return UNKNOWN_RUN_SECONDS
@@ -262,6 +473,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
          at: datetime | None = None) -> dict:
+    _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
     if unknown:
@@ -296,13 +508,80 @@ def town_env(root: Path, name: str) -> dict:
 PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
 FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
-              *PRIVATE_KEYS, *BUDGET_KEYS)
-PUBLISH_KEYS = ("SITES_ENDPOINT", "SITES_BUCKET", "SITES_ACCESS_KEY_ID", "SITES_SECRET_ACCESS_KEY")
+              "STORAGE_SESSION_TOKEN", "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS)
+PUBLISH_KEYS = SITES_SETTINGS
+# A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.
+MIRROR_KEYS = MIRROR_SETTINGS
+# How long each of its steps may take: far less than a town's own, so a second bucket that hangs can't keep the
+# towns after it from their turn.
+MIRROR_TIMEOUT = 600
+# How many more builds than it keeps a site has on the second bucket before it's pruned: a prune reads every kept
+# build's manifest, so it runs once every few publishes rather than after each.
+MIRROR_PRUNE_SLACK = 5
+# A note that the second bucket failed earlier in this job: if so, it isn't tried again for the towns after. In a
+# file, since a job runs each town, and each collect pass, in a process of its own. RUNNER_TEMP is the job's own and
+# is emptied after it; elsewhere a note is taken as this run's only while it's recent.
+MIRROR_FAILED_HOURS = 12
+
+
+def mirror_failed_path() -> Path:
+    base = os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
+    return Path(base) / f"publick-sites-mirror-failed-{os.environ.get('GITHUB_RUN_ID', 'local')}"
+
+
+def mirror_failed() -> str | None:
+    """Why the second bucket failed earlier in this job, or None."""
+    path = mirror_failed_path()
+    try:
+        if time.time() - path.stat().st_mtime > MIRROR_FAILED_HOURS * 3600:
+            return None
+        return path.read_text(encoding="utf-8").strip() or "an earlier town"
+    except OSError:
+        return None
+
+
+def note_mirror_failed(reason: str) -> None:
+    try:
+        write_atomic(mirror_failed_path(), reason + "\n")
+    except OSError as error:
+        print(f"::warning::Couldn't note that the second sites bucket failed: {error}")
 
 
 def keyed(env: dict, keys: tuple[str, ...] = ()) -> dict:
     """The environment without any step's keys but these."""
-    return {k: v for k, v in env.items() if k not in FETCH_KEYS + PUBLISH_KEYS or k in keys}
+    return {k: v for k, v in env.items() if k not in FETCH_KEYS + PUBLISH_KEYS + MIRROR_KEYS or k in keys}
+
+
+def mirror_steps(env: dict, town: str, site: Path, cwd: Path, python: str = sys.executable) -> dict | None:
+    """Publish the town's site to the second sites bucket too, if there is one (SITES_MIRROR_BUCKET), and prune
+    the site there: its own settings, as SITES_*, to these steps alone. None without one. Each site's files are
+    its own there (SITES_BLOBS=site, the default), since only a site's own are pruned with it. What it says is
+    kept apart from the town's steps and its run record: the second bucket failing is warned of once, and named
+    in the run's summary (report()), and never fails the town's run, its publish, or its alerts."""
+    if not env.get("SITES_MIRROR_BUCKET"):
+        return None
+    earlier = mirror_failed()
+    if earlier:
+        return {"ok": False, "steps": [], "skipped": earlier}
+    mirror = {**keyed(env), **{k: env[m] for k, m in zip(PUBLISH_KEYS, MIRROR_KEYS) if env.get(m)}}
+    mirror["SITES_BLOBS"] = mirror.get("SITES_BLOBS") or "site"
+    if mirror["SITES_BLOBS"] != "site":
+        reason = "SITES_MIRROR_BLOBS must be \"site\": a second bucket's shared files are never pruned"
+        note_mirror_failed(reason)
+        print(f"::warning::The second sites bucket isn't published to: {reason}.")
+        return {"ok": False, "steps": [], "skipped": reason}
+    steps = [step("Publish site to the mirror", [python, "-m", "pipeline.deploy", "publish", "--town", town,
+                                                 "--site", str(site)], mirror, cwd, MIRROR_TIMEOUT)]
+    if steps[-1]["ok"]:
+        steps.append(step("Prune site on the mirror", [python, "-m", "pipeline.deploy", "prune", "--town", town,
+                                                       "--slack", str(MIRROR_PRUNE_SLACK)], mirror, cwd, MIRROR_TIMEOUT))
+    failed = [s for s in steps if not s["ok"]]
+    if failed:
+        reason = f"{town}: {failed[0]['name']} {failed[0]['error']}"
+        note_mirror_failed(reason)
+        print(f"::warning::The second sites bucket (its settings are SITES_MIRROR_*) failed, and isn't tried again "
+              f"in this job: {reason}.")
+    return {"ok": not failed, "steps": steps}
 
 
 def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None) -> dict:
@@ -318,10 +597,24 @@ def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None)
     return {"name": name, "ok": error is None, "error": error, "seconds": round(time.monotonic() - started, 1)}
 
 
-def restore(folder: Path) -> None:
-    """Put a data folder back as it was committed, when the step that completes it failed."""
-    subprocess.run(["git", "checkout", "HEAD", "--", "."], cwd=folder, check=False)
-    subprocess.run(["git", "clean", "-fdq", "--", "."], cwd=folder, check=False)
+def set_aside(folder: Path, into: Path) -> Path | None:
+    """A copy of a data folder as it is before a step, in `into`, to put back if the step fails (restore()); None
+    if there's no folder yet. A copy rather than git's, since a town kept in the town data bucket alone has no data
+    in git."""
+    if not folder.is_dir():
+        return None
+    kept = into / folder.name
+    shutil.copytree(folder, kept, symlinks=True)
+    return kept
+
+
+def restore(folder: Path, kept: Path | None) -> None:
+    """Put a data folder back as it was before the step that completes it failed: the copy set_aside() made, or no
+    folder, if there was none."""
+    if folder.exists():
+        shutil.rmtree(folder)
+    if kept is not None:
+        shutil.copytree(kept, folder, symlinks=True)
 
 
 def now() -> str:
@@ -352,27 +645,101 @@ def batch_id(path: Path) -> str | None:
         return None
 # The keys collecting it needs: the model's, the document bucket's, to read each document again, and the
 # private store's and the budget's, for its costs.
-COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", *PRIVATE_KEYS, *BUDGET_KEYS)
+COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY", "STORAGE_SESSION_TOKEN",
+                "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS)
 
 
 def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None,
              step_timeout: float = STEP_TIMEOUT, sample_checks: bool = False, sources: str = "all",
              collect: bool = False, ready_only: bool = False, force: bool = False) -> dict:
+    """One town's run (the module docstring). Its result, with its seconds from start to end ("seconds"), is the
+    run record (data/run.json) for a run that fetches. What its requests to the models cost is kept with the town's
+    costs, not here (run_costs): the run record is committed, and public."""
+    began, clock = datetime.now(timezone.utc), time.monotonic()
+    # The run's name, from when it started, which each line its steps write to the cost log has (cost_log.RUN_ENV),
+    # and its run record, to find its costs by.
+    run = cost_log.run_name(began)
+    result = None
+    try:
+        result = town_run(root, name, fetch, deploy, reports, step_timeout, sample_checks, sources, collect,
+                          ready_only, force, run, clock)
+    finally:
+        # Kept even when the run stops on an error; not for a collecting run that found no batch to collect.
+        if fetch or (collect and (result is None or result.get("collected", True))):
+            run_costs(root, name, run, began, datetime.now(timezone.utc))
+    return result
+
+
+def run_costs(root: Path, name: str, run: str, began: datetime, ended: datetime, client=None) -> dict | None:
+    """Keep what a town's run cost with its costs (cost_log.save_run): in the private store with its keys (or a
+    stand-in client), else in the town's data/costs/, out of git. A store that can't be read or written is reported,
+    without amounts, and the run goes on."""
+    data = root / TOWNS / name / "data"
+    if not data.is_dir():
+        return None
+    try:
+        if client is None and not cost_log.private_configured():
+            store = cost_log.LocalStore(data)
+        else:
+            store = cost_log.BucketStore(client or cost_log.private_client(quick=True), os.environ.get("PRIVATE_BUCKET", ""),
+                                         cost_log.town_prefix(town_config(root, name), slug(root, name)), data)
+        return cost_log.save_run(store, run, began, ended)
+    except Exception as e:  # the store's, or its client's (a key that names no endpoint): never the run's end
+        print(f"::warning::{name}: the run's costs weren't kept ({e if isinstance(e, cost_log.StoreError) else type(e).__name__}).")
+        return None
+
+
+def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
+    """Why a town kept in the town data bucket alone ([town_data] mode = "store") can't be run from its folder, or
+    None if it can: a pull of it finished there (pipeline/town_data.py's mark, which a job's sync leaves; the run
+    itself needs no bucket or keys), or it isn't such a town, or it's a dry run that publishes nothing. A config
+    that can't be read is its steps' failure, as for any town."""
+    try:
+        config = town_config(root, name)
+    except (SystemExit, OSError, ValueError):
+        return None
+    if (config.get("town_data") or {}).get("mode") != "store":
+        return None
+    from pipeline import town_data
+    if town_data.dry_run() and not deploy:
+        return None
+    if town_data.read_mark(root / TOWNS / name / "data") is None:
+        return "its data is kept in the town data bucket alone, and no pull of it finished in its folder"
+    return None
+
+
+def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
+             sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
+             clock: float) -> dict:
     town_dir = root / TOWNS / name
-    env = town_env(root, name)
+    env = {**town_env(root, name), cost_log.RUN_ENV: run}
     town = env["TOWN"]
     python = sys.executable
     site = town_dir / "_site"
-    result = {"town": town, "folder": name, "started_at": now(), "finished_at": None,
+    result = {"town": town, "folder": name, "run": run, "started_at": now(), "finished_at": None,
               "engine": engine_version(root), "fetched": fetch, "steps": [], "update": None, "stale": False,
               "sources": None, "failing": [], "deployed": False}
     steps = result["steps"]
+    # A town kept in the town data bucket alone is built only from a folder a pull of it finished in: otherwise its
+    # folder is empty or old, and its site would be published from that.
+    unpulled = not_pulled(root, name, deploy)
+    if unpulled:
+        # Its annotation is the run's (main()), with the step's name.
+        print(f"{name}: {unpulled} (pipeline.town_data pull), so it isn't run.")
+        steps.append({"name": "Pull town data", "ok": False, "error": unpulled, "seconds": 0.0})
+        result.update(ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
+        if collect:
+            result["collected"] = False
+        if reports:
+            reports.mkdir(parents=True, exist_ok=True)
+            (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return result
     data_before = folder_bytes(town_dir / "data")
     if collect:
         batch_file = town_dir / "data" / SUMMARY_BATCH
         if not batch_file.exists():
             # No batch waiting: the town's site is as its run left it.
-            result.update(ok=True, finished_at=now(), collected=False)
+            result.update(ok=True, finished_at=now(), collected=False, seconds=round(time.monotonic() - clock, 1))
             return result
         sent = batch_id(batch_file)
         steps.append(step("Collect summaries", [python, "-m", "pipeline.summarize", "--town", town],
@@ -382,7 +749,8 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # of those it made): the town is built again all the same.
         if ready_only and batch_file.exists() and batch_id(batch_file) == sent:
             # Still running: collected later, and the site stays as its run published it.
-            result.update(ok=steps[-1]["ok"], finished_at=now(), collected=False)
+            result.update(ok=steps[-1]["ok"], finished_at=now(), collected=False,
+                          seconds=round(time.monotonic() - clock, 1))
             return result
         result["collected"] = True
         # The summaries collected can change what the week's digest leads with: its subject is asked about again
@@ -392,16 +760,19 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 
     if fetch:
         update_report = town_dir / ".update-report.json"
-        steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
-                                             "--step-timeout", str(step_timeout), "--report", str(update_report)]
-                          + (["--force"] if force else []),
-                          keyed(env, FETCH_KEYS), town_dir, None))
+        folder_311 = town_dir / "data" / "311"
+        with tempfile.TemporaryDirectory() as aside:
+            before_311 = set_aside(folder_311, Path(aside))
+            steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
+                                                 "--step-timeout", str(step_timeout), "--report", str(update_report)]
+                              + (["--force"] if force else []),
+                              keyed(env, FETCH_KEYS), town_dir, None))
+            # As in town.yml: without a scorecard, the 311 data isn't kept.
+            if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
+                restore(folder_311, before_311)
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
-        # As in town.yml: without a scorecard, the 311 data isn't committed.
-        if not steps[-1]["ok"] and (town_dir / "data" / "311").is_dir():
-            restore(town_dir / "data" / "311")
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
@@ -433,15 +804,22 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
                                            "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
         if steps[-1]["ok"]:
+            # The same build in the second bucket, if there is one, before visitors' check, so the two differ as
+            # briefly as can be.
+            mirror = mirror_steps(env, town, site, town_dir, python)
+            if mirror is not None:
+                result["mirror"] = mirror
             # What visitors get, through the Worker, is the build just published.
             steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
                                                   "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()
+    # The run's seconds from start to end: its steps' and the time between them.
+    result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
         record = town_dir / "data" / RUN_RECORD
-        previous = json.loads(record.read_text()) if record.exists() else {}
+        previous = folder_record(town_dir / "data")
         result["last_good_at"] = result["finished_at"] if good(result) else last_good(previous)
         result["full_fetch_at"] = result["finished_at"] if sources == "all" else full_fetch_at(previous)
         # What the town's data takes up, and how much this run added, for the status page.
@@ -465,9 +843,10 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # towns' configs and run records.
         result["problems_since"] = alerts.since_map(town_alert_problems(root, name, result), previous.get("problems_since"),
                                                     result["finished_at"], result["last_good_at"])
-        write_atomic(record, json.dumps(result, indent=2) + "\n")
+        # The second bucket's steps are the run's report's alone (report()).
+        write_atomic(record, json.dumps({k: v for k, v in result.items() if k != "mirror"}, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
-        republished(town_dir / "data" / RUN_RECORD, result)
+        republished(town_dir / "data", result, collect)
     if reports:
         reports.mkdir(parents=True, exist_ok=True)
         (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -478,25 +857,22 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 PUBLISH_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
 
 
-def republished(path: Path, result: dict) -> None:
-    """Record a run that published the town without fetching (a push, a rebuild) in its run record:
-    the last fetching run's, with this run's build, checks, and publish in place of that run's. So a
-    site fixed and published after a daily run that couldn't publish it isn't shown as not
-    published, on the status page and in the daily alert, until the next daily run. When the
-    town is next due is unchanged (full_fetch_at)."""
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record["steps"] = ([s for s in record.get("steps", []) if s["name"] not in PUBLISH_STEPS]
-                       + [s for s in result["steps"] if s["name"] in PUBLISH_STEPS])
-    record["deployed"] = True
-    record["ok"] = all(s["ok"] for s in record["steps"])
-    record["published_at"] = result["finished_at"]
-    record["published_engine"] = result["engine"]
-    # A correction fixed and published since is no longer listed.
+def republished(data: Path, result: dict, collect: bool = False) -> None:
+    """Record a run that published the town without fetching: its build, checks, and publish, and the fetching run's
+    record it followed. A push or a rebuild records them in published.json, which readers see in that record's
+    place (with_published()); a later publish replaces it, and a later fetching run's record makes it past. A run
+    that collects the town's summaries is the daily job's, the writer of run.json (pipeline/town_data.py's daily
+    writer), so it records them in run.json itself."""
+    record = json.loads((data / RUN_RECORD).read_text(encoding="utf-8"))
+    published = {"fetched_at": record.get("finished_at"), "published_at": result["finished_at"],
+                 "seconds": result.get("seconds"), "engine": result["engine"],
+                 "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
-        record["corrections"] = result["corrections"]
-    if good(record):
-        record["last_good_at"] = result["finished_at"]
-    write_atomic(path, json.dumps(record, indent=2) + "\n")
+        published["corrections"] = result["corrections"]
+    if collect:
+        write_atomic(data / RUN_RECORD, json.dumps(with_published(record, published), indent=2) + "\n")
+    else:
+        write_atomic(data / PUBLISHED_RECORD, json.dumps(published, indent=2) + "\n")
 
 
 # Days of upcoming meetings counted for the network homepage.
@@ -878,11 +1254,18 @@ def last_good(record: dict) -> str | None:
     return record.get("finished_at") if record.get("fetched", True) and good(record) else None
 
 
-def no_meetings(root: Path, name: str) -> bool:
+def no_meetings(root: Path, name: str, record: dict | None = None) -> bool:
     """Whether a town that has run has no meetings at all: its meeting fetch is an optional step, so a run
-    whose every calendar failed (a city's site that never answers) still counts as a good update."""
+    whose every calendar failed (a city's site that never answers) still counts as a good update. From its run
+    record's count of boards with meetings (activity()), so the daily alert needs only each town's record; a
+    record from before that count, from the town's meetings."""
+    record = run_record(root, name) if record is None else record
+    if not record:
+        return False
+    if isinstance(record.get("activity"), dict) and "boards" in record["activity"]:
+        return not record["activity"]["boards"]
     path = root / TOWNS / name / "data" / "meetings" / "meetings.json"
-    if not path.exists() or not (root / TOWNS / name / "data" / RUN_RECORD).exists():
+    if not path.exists():
         return False
     stored = json.loads(path.read_text())
     # The store is the meetings by id; a list, or {"meetings": [...]}, in older ones.
@@ -895,6 +1278,9 @@ NO_MEETINGS = "no meetings: none has ever been fetched"
 CORRECTIONS_LISTED = 3
 
 
+UNREAD_RECORD = "run record couldn't be read from the town data bucket"
+
+
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
     """Towns without a good update in the last `hours`, whose figure checks keep failing (not behind
     yet, but worth knowing about), that have run and still have no meetings, or with a correction its
@@ -904,11 +1290,15 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     (governing_body()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
+    unread = unread_records(root)
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
+        if name in unread:
+            # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none.
+            rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [UNREAD_RECORD]})
+            continue
         last = last_good(record)
-        empty = no_meetings(root, name)
+        empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
         if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
@@ -942,7 +1332,7 @@ def refresh_states(root: Path, now: datetime | None = None) -> dict:
     what was saved, and behind lists a state whose checks keep failing."""
     from importlib import import_module
 
-    from pipeline.http import PoliteClient
+    from pipeline.http import vendor_client
 
     now = now or datetime.now(timezone.utc)
     configs = [town_config(root, name) for name in town_dirs(root)]
@@ -956,7 +1346,8 @@ def refresh_states(root: Path, now: datetime | None = None) -> dict:
         previous = json.loads(status_path.read_text()) if status_path.exists() else {}
         status = {"state": code, "checked_at": now.isoformat(timespec="seconds")}
         try:
-            result = module.refresh(root / STATES, towns, PoliteClient(module.USER_AGENT, delay=2.0), now)
+            client = vendor_client(None, module.USER_AGENT, delay=2.0)
+            result = module.refresh(root / STATES, towns, client, now)
             status.update(ok=True, failures=0, error=None, last_ok_at=status["checked_at"], **result)
         except Exception as e:  # recorded for the daily alert; the towns keep what was saved
             status.update(ok=False, failures=previous.get("failures", 0) + 1, error=str(e)[:300],
@@ -983,8 +1374,7 @@ def gemini_refusals(root: Path, hours: float = BEHIND_HOURS, at: datetime | None
     at = at or datetime.now(timezone.utc)
     counted = []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        gemini = (json.loads(path.read_text()) if path.exists() else {}).get("gemini")
+        gemini = run_record(root, name).get("gemini")
         if gemini and gemini.get("at") and datetime.fromisoformat(gemini["at"]) >= at - timedelta(hours=hours):
             counted.append(gemini)
     refused = sum(g["refused"] for g in counted)
@@ -1075,9 +1465,13 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         if name not in known:
             network_rows.append(row)
             continue
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
-        if not record:
+        record = run_record(root, name)
+        if UNREAD_RECORD in row["problems"]:
+            # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
+            problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",
+                                       alerts.MEETINGS, UNREAD_RECORD)]
+            record = {}
+        elif not record:
             problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
         else:
             problems = town_alert_problems(root, name, record)
@@ -1092,7 +1486,7 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         # Without the record's problems_since (from before it), a problem keeping the town from a good update
         # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
         # (no run yet, no meetings).
-        unkept = {"no_run|no_run", "no_meetings|no_meetings"}
+        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record"}
         dated = {p["key"] for p in problems if p["key"] not in unkept
                  and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
         good = alerts.parse(record.get("last_good_at"))
@@ -1134,8 +1528,7 @@ def recordings_text(root: Path, at: datetime | None = None) -> str:
     at = at or datetime.now(timezone.utc)
     counted, uncounted, shares = [], [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         cov, finished = record.get("recordings"), record.get("finished_at")
         recent = finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS)
         if cov and recent:
@@ -1216,8 +1609,7 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
     at = at or datetime.now(timezone.utc)
     counted, uncounted = [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        record = json.loads(path.read_text()) if path.exists() else {}
+        record = run_record(root, name)
         gaps, finished = record.get("documents"), record.get("finished_at")
         if gaps and finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS):
             counted.append((name, gaps))
@@ -1284,8 +1676,7 @@ def officials_text(root: Path) -> str:
     the network: COVERAGE_TOWNS towns are named, and the rest counted."""
     listed, unchecked = [], []
     for name in town_dirs(root):
-        path = root / TOWNS / name / "data" / RUN_RECORD
-        checked = (json.loads(path.read_text()) if path.exists() else {}).get("officials")
+        checked = run_record(root, name).get("officials")
         if not checked:
             unchecked.append(name)
         elif checked["leads"]:
@@ -1457,6 +1848,10 @@ def report(reports: Path) -> tuple[str, bool]:
     heading = f"{len(results)} towns; {len(bad)} need attention" if results else "No towns ran"
     if unpublished:
         heading += f"; **{len(unpublished)} not published**: {', '.join(r['folder'] for r in unpublished)}"
+    mirror = [r["folder"] for r in results if r.get("mirror") and not r["mirror"]["ok"]]
+    if mirror:
+        heading += (f"; **{len(mirror)} not published to the second sites bucket**: {', '.join(mirror[:5])}"
+                    + (" and more" if len(mirror) > 5 else ""))
     failed = [r for r in results if not r["ok"] and not fetched(r)]
     # A run that fetched and published none of its towns fails, so it can't look like success.
     nothing_published = bool(results) and len(unpublished) == len(results)
@@ -1502,6 +1897,8 @@ def main() -> int:
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--due-hours", type=float, help="only towns whose last full fetch finished this many hours ago")
+    p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns --due-hours left out: kept "
+                   "in the town data bucket alone, their run records couldn't be read, so whether they're due isn't known")
     r = sub.add_parser("run")
     r.add_argument("--root", type=Path, default=Path.cwd())
     r.add_argument("--towns", required=True, help="town folders, comma- or space-separated")
@@ -1547,6 +1944,10 @@ def main() -> int:
     wd = sub.add_parser("words", help="join every town's ordinary words (towns/*/data/words.txt) into the network's "
                                       "(states/words.txt), which every town's checks read")
     wd.add_argument("--root", type=Path, default=Path.cwd())
+    gs = sub.add_parser("get", help="download the files named (paths under a town's data/) of every town kept in the "
+                                    "town data bucket alone into its folder; fails if a town couldn't be read")
+    gs.add_argument("--file", action="append", required=True, help="a path under data/ (repeat)")
+    gs.add_argument("--root", type=Path, default=Path.cwd())
     m = sub.add_parser("budget")
     m.add_argument("--root", type=Path, default=Path.cwd())
     m.add_argument("--monthly", type=float,
@@ -1569,6 +1970,9 @@ def main() -> int:
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
                               args.due_hours)))
+        if args.unread:
+            left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
+            args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))
         return 0
     if args.command == "run":
         root = args.root.resolve()
@@ -1622,6 +2026,10 @@ def main() -> int:
         from pipeline import translate
         print(json.dumps(translate.write_network_words(args.root.resolve()), indent=2))
         return 0
+    if args.command == "get":
+        result = get_stored(args.root.resolve(), args.file)
+        print(json.dumps(result, indent=2))
+        return 1 if result["failed"] else 0
     if args.command == "budget":
         month = datetime.now(NETWORK_TZ).strftime("%Y-%m")
         monthly = args.monthly if args.monthly is not None else cost_log.monthly_budget(month)

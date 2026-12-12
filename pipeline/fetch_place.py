@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 TIGERWEB = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Places_CouSub_ConCity_SubMCD/MapServer"
 # census_geo's summary level -> the map service's layer: county subdivisions (New England's
@@ -73,7 +73,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "housing"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=60.0)
+    client = vendor_client("census", config["site"]["user_agent"], delay=1.0, timeout=60.0)
     try:
         result = run(config, client, args.data, force=args.force)
     except (FetchError, KeyError, ValueError) as e:

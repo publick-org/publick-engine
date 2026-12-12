@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from pipeline import browser_checks, meeting_sources
+from pipeline import browser_checks, identity, meeting_sources
 from pipeline.fetch_minutes import LINKED
 
 # Statuses of a meeting that wasn't held as listed: it has no minutes to wait for.
@@ -50,10 +50,23 @@ def sources(m: dict) -> list[str]:
     return list(dict.fromkeys([m.get("source", "calendar"), *(x.get("source", "calendar") for x in m.get("listings", []))]))
 
 
+def listings_in(m: dict, source: str) -> list[dict]:
+    """A meeting's listings in a source, in pipeline/listings.py's order; the meeting itself, for one shown from
+    a single listing."""
+    return [x for x in m.get("listings", []) if x.get("source", "calendar") == source] or [m]
+
+
 def listing_in(m: dict, source: str) -> dict:
-    """A meeting's listing in a source: of a meeting shown from more than one listing, the first in
-    that source (pipeline/listings.py orders them), which has its own address and name; else the meeting."""
-    return next((x for x in m.get("listings", []) if x.get("source", "calendar") == source), m)
+    """A meeting's listing in a source, which has its own address and name: the first that isn't a fallback
+    listing's (pipeline/listings.py), else the first."""
+    found = listings_in(m, source)
+    return next((x for x in found if not x.get("fallback")), found[0])
+
+
+def fallback_in(m: dict, source: str) -> bool:
+    """Whether a meeting is in a source only from fallback listings (a city events page beside its Legistar): one
+    the board's own listing in the same source also lists isn't."""
+    return all(x.get("fallback") for x in listings_in(m, source))
 
 
 def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
@@ -65,7 +78,9 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
     A meeting listed in more than one source (a school committee's meeting on the district's
     website and the city calendar) has its minutes from the first, in MINUTES_ORDER, of those
     that collect minutes from its date on; if none do yet, from the one that starts soonest
-    before it (the earliest since date, so the page gives the date minutes begin)."""
+    before it (the earliest since date, so the page gives the date minutes begin). A fallback listing
+    (pipeline/listings.py) comes after every other source: its minutes are the meeting's only where no
+    other listing has them."""
     meetings = config.get("meetings", {})
     if not meetings.get("documents", True):
         return None
@@ -75,20 +90,24 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
             continue
         if source in LINKED and LINKED[source] in meetings:
             found.append((source, str(meetings[LINKED[source]]["since"])))
-        elif source in SCHOOL_SOURCES and f"{source}_meetings" in config:
+        elif source in SCHOOL_SOURCES and meeting_sources.table_of(source) in config:
             # A source whose board posts its minutes elsewhere (minutes = false) carries none.
-            if config[f"{source}_meetings"].get("minutes", True):
-                found.append((source, str(config[f"{source}_meetings"]["since"])))
+            if config[meeting_sources.table_of(source)].get("minutes", True):
+                found.append((source, str(config[meeting_sources.table_of(source)]["since"])))
         elif source in ("archive", "calendar") and "archive" in config:
             found.append(("archive", str(config["archive"]["minutes_since"])))
         elif source == "calendar" and "agenda_center" in meetings:
             found.append(("agendacenter", str(meetings["agenda_center"]["since"])))
     if not found:
         return None
+
+    def order(source: str) -> int:
+        return len(MINUTES_ORDER) if fallback_in(m, source) else MINUTES_ORDER.index(source)
+
     covering = [f for f in found if f[1] <= m["date"]]
     if covering:
-        return min(covering, key=lambda f: MINUTES_ORDER.index(f[0]))
-    return min(found, key=lambda f: (f[1], MINUTES_ORDER.index(f[0])))
+        return min(covering, key=lambda f: order(f[0]))
+    return min(found, key=lambda f: (f[1], order(f[0])))
 
 
 def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
@@ -120,7 +139,7 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
         return {"reason": "before", "since": since}
     if m.get("minutes_url"):
         # A source that saves no copies (a Laserfiche portal that answers a download with a browser check) says so.
-        kept = config.get(f"{source}_meetings", {}).get("download", True) if source in SCHOOL_SOURCES else True
+        kept = config.get(meeting_sources.table_of(source), {}).get("download", True) if source in SCHOOL_SOURCES else True
         return {"reason": "linked", "url": m["minutes_url"], **({} if kept else {"copies": False})}
     gap = {"reason": "not_posted", "source": source}
     if source in SCHOOL_SOURCES:
@@ -198,17 +217,20 @@ CALENDAR_FILE = "meetings/status.json"
 
 
 # The status file of each meeting source with a reader of its own, and the `source` its meetings carry.
-SOURCE_FILES = {f"meetings/{s.source}_status.json": s.source for s in meeting_sources.READERS}
+SOURCE_FILES = {f"meetings/{s.status_file}": s.source for s in meeting_sources.READERS}
 
 
-def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None) -> list[dict]:
+def section_behind(data_status: list[dict], section: str | None, meetings: list[dict] | None = None,
+                   town: str = "") -> list[dict]:
     """The freshness rows (pipeline/freshness.check) of a section's sources that are behind, for
     its pages to say so; none for a page outside a section. The meetings calendar's row is left to the
     calendar's own note, unless a site's refusal of automated readers is why it's behind: then the row says
     which listing, and the boards whose documents are behind (pipeline/browser_checks.py). meetings, for a
     page of some meetings only (a meeting's, a board's): a source with a reader of its own (SOURCE_FILES) is
-    named only where one of them is listed by it, so a school district's site being behind isn't said on the
-    Town Council's pages."""
+    named only where one of them is listed by it, and a listing a site refuses (a row with the refused
+    listings' boards, browser_checks.annotate) only where one of them is of those boards (its English name, or
+    the name of any of its listings, compared as identity.board_key compares them in the town), so a school
+    district's site being behind isn't said on the Town Council's pages."""
     prefixes = SECTION_FILES.get(section or "", ())
     rows = [r for r in data_status if r.get("stale")
             and (r.get("file") != CALENDAR_FILE or any(r.get(f) for f in browser_checks.FIELDS))
@@ -217,7 +239,10 @@ def section_behind(data_status: list[dict], section: str | None, meetings: list[
         return rows
     listed = {listing.get("source", "calendar") for m in meetings
               for listing in (m.get("listings") or [{"source": m.get("source", "calendar")}])}
-    return [r for r in rows if SOURCE_FILES.get(r.get("file")) in (None, *listed)]
+    bodies = {identity.board_key(name, town) for m in meetings
+              for name in [m.get("body_en") or m.get("body") or "", *(m.get("body_names") or [])] if name}
+    return [r for r in rows if SOURCE_FILES.get(r.get("file")) in (None, *listed)
+            and (not r.get("boards") or bodies & {identity.board_key(b, town) for b in r["boards"]})]
 
 
 # The sections every town can have, in the order the About page lists what a town lacks.

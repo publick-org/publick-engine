@@ -9,6 +9,7 @@ pipeline/                   Python package
   config.py                 Finds the town's repository and loads config/<town>.toml, over a network's shared
                             settings (defaults/network.toml, defaults/states/<st>.toml); show prints the result
   data_readme.py            By hand: the town's data/README.md, each data file with its source and license, from its config
+                            (--intro rewrites only its first paragraph, when a town moves to the town data bucket)
   update.py                 Daily: runs every fetch below for one town, each in its own process (town.yml runs the same list step by step)
   meeting_sources.py        The meeting sources with a [<source>_meetings] table of their own, in the order they rank: each
                             one's update step, config check, listing wording and place in a meeting's listings are read
@@ -114,6 +115,9 @@ pipeline/                   Python package
   fetch_permits.py          Building and demolition permits (city Data Hub) -> data/permits/
   fetch_housing.py          Housing (Census, plus the state's own figures: Massachusetts's SHI and parcels) -> data/housing/
   documents.py              Where agenda and minutes PDFs live: the town's bucket, or data/meetings/
+  meetings_query.py         Questions about the network's meetings, answered from each site's /data/meetings.json and
+                            decisions.csv, within one town, one state, or every town (docs/mcp.md)
+  meetings_mcp.py           The read-only MCP server over meetings_query.py (requirements-mcp.txt; docs/mcp.md)
   make_share_image.py       Draws the share image (and PNG icons for a town with its own icon)
   share_cards.py            Each recent and upcoming meeting's share card, drawn by build_site.py (Playwright)
   streets.py                Street-name matching for the street lookup
@@ -135,6 +139,8 @@ pipeline/                   Python package
   dates.py                  Dates in titles, file names, labels and pages, read the same way by every source parser
   geo.py                    Ward/precinct point-in-polygon lookup
   http.py                   Rate-limited HTTP client with retries
+  robots.py                 robots.txt's Crawl-delay, which the HTTP client waits, and the APIs exempt from it
+  web_bot_auth.py           Signs each request with Web Bot Auth (HTTP message signatures), and writes the key directory
   files.py                  Writes the data files a run commits whole or not at all (a temporary file, then moved into place)
   build_site.py             Renders site/ + the town's data/ into the town's _site/, with a sitemap dating each page by when it last changed
   search_index.py           The site's search: a Pagefind index of its pages, with each decision a result of its own, in
@@ -196,22 +202,56 @@ worker/                     The Cloudflare Workers: index.js serves every site p
 ## Requirements
 
 The engine's Python packages are pinned in `requirements.in` (what the daily run needs), `requirements-recordings.in`
-(Whisper, for recordings) and `requirements-dev.in` (the tests and linter). Each is locked, with every package the pins
+(Whisper, for recordings), `requirements-mcp.in` (the MCP SDK, for `pipeline/meetings_mcp.py`) and `requirements-dev.in`
+(the tests and linter). Each is locked, with every package the pins
 need and each one's hashes, in the `.txt` of the same name, which is what's installed: `pip install -r requirements.txt`
 checks every file it downloads against its hash, so a run installs exactly what the tests ran with, and each release
-made by the release workflow gives `requirements.txt`'s and `requirements-recordings.txt`'s sha256. The recordings and development locks take the same versions as `requirements.txt` for the
+made by the release workflow gives `requirements.txt`'s, `requirements-recordings.txt`'s and `requirements-mcp.txt`'s sha256. The recordings, MCP and development locks take the same versions as `requirements.txt` for the
 packages they share, so they can be installed with it.
 
 To change a pin, edit the `.in` file and lock again, with pip-tools under Python 3.12 (what the workflows use):
 
 ```sh
 pip install pip-tools==7.7.0
-for f in requirements requirements-recordings requirements-dev; do
+for f in requirements requirements-recordings requirements-mcp requirements-dev; do
   pip-compile --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url -o $f.txt $f.in
 done
 ```
 
 `tests/test_requirements.py` checks that each lock has its pins and a hash for every package, and that the locks agree.
+
+### The container image
+
+`Dockerfile` builds the engine as an image, in two flavors chosen by the `FLAVOR` build argument:
+
+- `recordings`, the default, for finding and transcribing a town's recordings (`pipeline.fetch_recordings`): Python
+  3.12 with `requirements.txt` and `requirements-recordings.txt` installed by hash, ffmpeg and git, and Whisper's model
+  at the revision `pipeline/transcribe.py` pins (`MODEL_REPO`, `MODEL_REVISION`, which a checkout reads too), read
+  with no network when a job runs (`HF_HUB_OFFLINE`). It has no browser.
+- `daily`, for a town's whole run (`pipeline.network run`): `requirements-dev.txt` installed by hash (the engine's
+  packages with pytest and Playwright), Playwright's headless Chromium with its system packages and fonts, for the
+  share cards and the site's browser checks, and git. No Whisper or ffmpeg.
+
+Build it from a release tag, with BuildKit, so the image is what that release tested; `ENGINE_VERSION` is kept in the
+image as `PUBLICK_ENGINE_VERSION`, and the flavor as `PUBLICK_IMAGE_FLAVOR`:
+
+```sh
+git checkout v1.126.0
+docker build --build-arg ENGINE_VERSION=v1.126.0 -t publick-engine:v1.126.0 .
+docker build --build-arg ENGINE_VERSION=v1.126.0 --build-arg FLAVOR=daily -t publick-engine:v1.126.0-daily .
+docker run --rm -v "$PWD/network:/network" -e PUBLICK_TOWN_DIR=/network/towns/lowell-ma \
+  publick-engine:v1.126.0 python -m pipeline.fetch_recordings --town lowell --hours 4
+```
+
+It runs as a user of its own (uid 10001), with the engine on `PYTHONPATH` from any folder, and a network's folder
+mounted whole, so the network's `defaults/` are read with the town's config; the folder must be writable by that
+user, or the container run with `--user`. Whisper runs faster-whisper's default number of threads (4, or
+`OMP_NUM_THREADS`) unless `WHISPER_THREADS` says how many: set it to the cores a job is given on a larger machine. A
+value that isn't a count stops the run. The site's checks run on as many processes as the machine has cores, unless
+`PYTEST_XDIST_AUTO_NUM_WORKERS` says how many: set it the same way. The Image workflow builds both flavors when a pull request or a push to
+`main` changes them or what they install, and checks each with no network: the recordings image transcribes a short
+sample; the daily image builds the starter town, runs the site's checks on it, and draws a share card. Nothing needs
+the image: a town runs the same from a checkout.
 
 ## Build and test locally
 
@@ -248,12 +288,46 @@ A town with a `[storage]` table keeps agenda and minutes PDFs in a bucket (see [
 
 To see what a town's sources answer without keeping anything, run `python -m pipeline.update --town <town> --dry-run`. It runs only the steps that fetch from a source (no summaries, document uploads, 311 scorecard, or officials check), and only the figure sources that are due unless given `--force`, on a copy of the town's `config/` and `data/` in a temporary folder, with no keys that write; it fails if any step did; what it would save to the document bucket stays in the copy. `--keep-copy <folder>` makes the copy there and keeps it, to compare with the town's own data. Set `PUBLICK_REQUEST_LOG=<file>` on any run to log every HTTP request its steps make, one JSON line each: the town, step, host and path (never the query), status or error, size, and whether it was a browser check (`pipeline/request_log.py`).
 
+A network that runs many towns at once can limit how many of them read one vendor at a time, across machines, with
+`PUBLICK_VENDOR_GATE=<command>` (`pipeline/http.py`, `VendorGate`). Before a town step's first request to a vendor
+through the engine's HTTP client (`vendor_client()`), it runs `<command> acquire <vendor> <holder>` and waits for it:
+exit 0 is a turn; anything else, or no answer within 20 minutes, means the vendor is busy, and that request and the
+step's later ones to it fail as `vendor_busy` without waiting again. The step's process lets its turns go with
+`<command> release <vendor> <holder>` when it ends. The holder is unique to the process across machines, and the
+command lets go of one that never released (a step stopped at its timeout) when its lease runs out. A vendor is the
+one the client's politeness knows a request by: the reader's service (`"socrata"`), else the host, as a slug, so a
+town's own server never waits for other towns'. Only a town's steps take turns, never in a dry run. With no command
+set, as when a town runs on its own, nothing waits.
+
+The client (`PoliteClient`) reads the `robots.txt` of each scheme and host it asks before its first request there,
+for its `Crawl-delay` alone (`pipeline/robots.py`): the group for the `publick` product token if there is one, else
+`*`, by RFC 9309. `robots.txt` never stops a request: its allow and disallow rules aren't read, and a file that's
+missing, redirects too many times, errs (5xx), asks to wait (429) or doesn't answer gives no `Crawl-delay`, so the
+client's own delay applies. It's asked for once, not retried. A file read is kept for a day (an unreadable answer for
+an hour, or the last good copy while there is one), and with a `HostLimiter`, in its directory, for every process on
+the machine, so towns that share a platform read its file once a day per machine. The client waits the longer of its
+own delay and the host's `Crawl-delay`, capped at a minute, at a redirect's hop to another host too; like the delay, that holds
+across the processes of one machine (the `HostLimiter`), not across machines, where `PUBLICK_VENDOR_GATE` limits how
+many towns read a vendor at once. `robots.EXCEPTIONS` names the APIs and feeds published for programs, which keep
+their own limits: their `robots.txt` isn't read. `PUBLICK_ROBOTS=off` turns reading it off (the tests do, apart from
+`tests/test_robots.py`).
+
+With `PUBLICK_SIGNING_KEY` set to an Ed25519 private key (PEM), every request `PoliteClient` sends, each hop of a
+redirect included, is signed with Web Bot
+Auth (`pipeline/web_bot_auth.py`): a `Signature-Agent` header naming `https://publick.org` (or
+`PUBLICK_SIGNATURE_AGENT`), and `Signature-Input` and `Signature` over the request's authority and that header,
+valid for a minute. With no key, requests aren't signed. `python -m pipeline.web_bot_auth keygen` makes a key;
+`python -m pipeline.web_bot_auth directory` prints the key directory that the agent's origin serves at
+`/.well-known/http-message-signatures-directory`, with the headers that sign it; that signature lasts `--days` (a
+day unless given), so the directory is made again before it runs out.
+
 The engine's own tests run from this repository, offline, against saved Gloucester data in `tests/fixtures/`, with whole sites for Manchester, Malden and Wallingford built from their meeting systems' saved pages (`tests/test_sample_towns.py`):
 
 ```sh
 ruff check .                                                # the lint CI runs first (ruff.toml)
 python -m pytest
 node --test worker/sites.test.js worker/scheduler.test.js worker/alerts.test.js   # the Workers' tests (Node 22)
+node --test worker/edge/edge.test.js worker/edge/forms.test.js worker/edge/scheduler.test.js   # the edge's and the AWS scheduler's
 ```
 
 The fact check (`pipeline/factcheck.py`) is also replayed on real summaries. `evals/factcheck/sample.json.gz` holds 45 summaries from each town of the network (316 decisions and agenda items: agendas and minutes, every meeting platform, each prompt version, scans checked against their transcription, and summaries the check passed, failed, and found weak), each with its PDF's page text as `factcheck.pages()` reads it and the words a run gives the check, but not the PDF. `evals/factcheck/expected.json` is what the check made of each: its result, its problems, and what the site shows of the headline, the summary, and each decision or item. `tests/test_factcheck_replay.py` checks every summary again and fails on any whose result changed, saying which decision or item is now shown or hidden, and why. When the change is intended, accept it, and commit the new `expected.json` with it, so the diff shows what it does:

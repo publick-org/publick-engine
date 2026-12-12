@@ -66,7 +66,7 @@ from pipeline import bucket_data, seeclickfix
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
 from pipeline.geo import PrecinctLookup
-from pipeline.http import FetchError, HostLimiter, Lane, PoliteClient, Refused
+from pipeline.http import FetchError, HostLimiter, Lane, Refused, vendor_client
 
 PAGE_SIZE = 100
 # The page size of a count (APIv2's listing, read for its total only). SeeClickFix answers per_page=1
@@ -660,7 +660,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "seeclickfix"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["seeclickfix"].get("request_delay", 3.2),
+    client = vendor_client("seeclickfix", config["site"]["user_agent"], settings=config["seeclickfix"], delay=3.2,
                           limiter=HostLimiter(), lanes=(listing_lane(config["seeclickfix"]),))
     backfill = date.fromisoformat(args.backfill + "-01") if args.backfill else None
     try:

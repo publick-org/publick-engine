@@ -57,7 +57,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import BrowserCheck, FetchError, PoliteClient, note_failed_source
+from pipeline.http import BrowserCheck, FetchError, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -619,16 +619,15 @@ def agenda_center_calendar(config: dict) -> Calendar:
     filed_by_title: list[str] = []
 
     def events(client, today, store):
-        # Every run lists every meeting since `since`, still one request: a board can
-        # post its minutes months after the meeting (Lawrence's), and a meeting is
-        # only known to have minutes from this listing. A town may limit later runs
-        # to the last recheck_days days.
+        # Every run lists every meeting since `since`, one search a calendar month
+        # (agendacenter.search()): a board can post its minutes months after the
+        # meeting (Lawrence's), and a meeting is only known to have minutes from this
+        # listing. A town may limit later runs to the last recheck_days days.
         start = date.fromisoformat(settings["since"])
         if "recheck_days" in settings and any(m.get("source") == "agendacenter" for m in store.values()):
             start = max(start, today - timedelta(days=settings["recheck_days"]))
         end = today + timedelta(days=settings.get("days_ahead", 60))
-        page = client.get(agendacenter.search_url(settings["base_url"], start, end))
-        rows = agendacenter.parse_listing(page.text, settings["base_url"])
+        rows = agendacenter.search(client, settings["base_url"], start, end)
         # The boards the town's other sources list each day, the calendars' read this run among them: a row
         # whose title names one of its category's board's committees listed that day is filed under it, so
         # the two listings are one meeting (agendacenter.body_for).
@@ -1053,7 +1052,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             failed.append(calendar.name)
             note_failed_source(calendar.table or "", calendar.name, e)
             if isinstance(e, BrowserCheck):
-                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "boards": boards_listed(
+                refused[calendar.name] = {"kind": e.kind, "hosts": refused_hosts(e), "table": calendar.table,
+                                          "boards": boards_listed(
                     store, calendar.owns, today, config.get("meetings", {}).get("governing_body"))}
             continue
         # A calendar that listed meetings and now lists none has most likely broken (a moved page, a
@@ -1222,7 +1222,7 @@ def main() -> int:
     config = load_config(args.town)
     if not configured(config, "meetings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetings"].get("request_delay", 3.0))
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["meetings"], delay=3.0)
     status = run(config, client, args.data)
     print(json.dumps(status, indent=2))
     for error in status["errors"]:

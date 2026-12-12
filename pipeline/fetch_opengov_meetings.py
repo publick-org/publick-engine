@@ -33,25 +33,19 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from pipeline import clerkbase, opengov
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline import clerkbase, meeting_reader, opengov
+from pipeline.meeting_reader import Reader, Run
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "opengov_status.json"
 POSTED_ON = "the Open Meetings portal"
 
 
@@ -141,17 +135,13 @@ def link_videos(client, store: dict, settings: dict, today: str, recent: str, er
     return linked
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["opengov_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     recent = (now.date() - timedelta(days=settings.get("recheck_days", 90))).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
     # Pages found not to be meetings (an annual calendar, an announcement): not read again.
     not_meetings = {int(k): v for k, v in previous.get("not_meetings", {}).items()}
 
@@ -232,7 +222,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     videos = link_videos(client, store, settings, today, recent, errors) if settings.get("dockets") else 0
 
-    save_store(data_dir, store, config)
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -245,29 +234,19 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "not_meetings": {str(k): v for k, v in sorted(not_meetings.items())},
         "errors": errors,
     }
-    save_json(status_path, status)
     return status
 
 
+READER = Reader("opengov_meetings", None, "Rhode Island's Open Meetings portal", delay=2.0, timeout=90,
+                hidden=("not_meetings",))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "opengov_meetings"):
-        return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["opengov_meetings"].get("request_delay", 2.0),
-                          timeout=90)
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::Rhode Island's Open Meetings portal could not be read: {e}")
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k != "not_meetings"}, indent=2))
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

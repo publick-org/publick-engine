@@ -1,15 +1,44 @@
 # Publick engine
 
-The code behind independent, read-only websites that publish public data about a
-town: what's on upcoming meeting agendas and what was decided, how the city
-answers 311 requests, the budget and tax bill, schools, housing, and who
-represents you. It runs the [Publick network](https://publick.org)'s sites, such
-as [Gloucester Publick](https://gloucester-ma.publick.org) and
+[![Engine tests](https://github.com/publick-org/publick-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/publick-org/publick-engine/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/publick-org/publick-engine)](https://github.com/publick-org/publick-engine/releases)
+[![License: MIT](https://img.shields.io/github/license/publick-org/publick-engine)](LICENSE)
+
+**Static, read-only websites that turn a town's meeting agendas, minutes and
+public data into plain-language pages.** Python and GitHub Actions: no server
+and no database.
+
+![A Publick meeting page: what was decided, with each decision linked to the page of the minutes it came from](docs/images/meeting-page.png)
+
+Meeting records sit in separate portals and PDFs, and are hard to read or search.
+This engine reads them, summarizes them in plain language (labeled as AI-written,
+with a link to the town's own document), and builds a site anyone can read. It
+runs the [Publick network](https://publick.org)'s sites, such as
+[Gloucester Publick](https://gloucester-ma.publick.org) and
 [Manchester Publick](https://manchester-nh.publick.org), and it's MIT-licensed so
 anyone can run a site like this for their own town.
 
-Each site is static HTML, built by a Python pipeline that fetches the town's data
-each morning in GitHub Actions. There is no server and no database.
+**[Try it](#try-it)** on a sample town, or
+**[start a site for your town](#start-a-site-for-your-town)**.
+
+## Try it
+
+All you need is Python 3.12 or newer: no accounts or keys. This builds the
+sample town, Gloucester, Massachusetts, from saved data:
+
+```sh
+git clone https://github.com/publick-org/publick-engine
+cd publick-engine
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp -r tests/fixtures/town ../my-town
+cd ../my-town
+PYTHONPATH=../publick-engine python -m pipeline.build_site --no-share-cards
+python -m http.server -d _site 8000
+```
+
+Then open http://localhost:8000. The first build downloads the sample's 311 data
+from the Publick network's public file host.
 
 ## What a site has
 
@@ -42,25 +71,6 @@ town publishes its data:
 
 A town in another state gets every section but the budget and schools. Adding a
 state is one package and its pages ([State figures](docs/states.md)).
-
-## Try it
-
-All you need is Python 3.12 or newer: no accounts or keys. This builds the
-sample town, Gloucester, Massachusetts, from saved data:
-
-```sh
-git clone https://github.com/publick-org/publick-engine
-cd publick-engine
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-cp -r tests/fixtures/town ../my-town
-cd ../my-town
-PYTHONPATH=../publick-engine python -m pipeline.build_site --no-share-cards
-python -m http.server -d _site 8000
-```
-
-Then open http://localhost:8000. The first build downloads the sample's 311 data
-from the Publick network's public file host.
 
 ## Start a site for your town
 
@@ -107,6 +117,12 @@ instructions improve with each town that tries them.
 - [What a site has](docs/site.md): languages, meeting pages, the weekly digest, accessibility, open data
 - [Running a network of towns](docs/network.md): many towns from one repository, served by one Worker, as the Publick network runs
 - [Working on the engine](docs/development.md): the code's layout, local builds and tests, and adding a section
+
+## Contributing
+
+Bug reports and fixes are welcome, as is support for a meeting source the
+engine can't read yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to write a
+change, and [Working on the engine](docs/development.md) how to build and test it.
 
 ## Data and licenses
 

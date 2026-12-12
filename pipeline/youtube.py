@@ -175,7 +175,28 @@ def parse(feed: bytes, source: dict) -> list[dict]:
     return [f for f in found if f]
 
 
-def listed(source: dict, key: str, get=requests.get, since: str = "") -> list[dict]:
+# Tries again after an error a request to the Data API is given (PoliteClient retries).
+API_RETRIES = 1
+
+
+def api(get, url: str, params: dict, key: str):
+    """A Data API answer, the key in a header (never in the address): get is the run's client's
+    (PoliteClient.get), spaced as every request is, and retried once (every request counts against the key's
+    day's quota, and the recordings step's time). An error says what the API said."""
+    try:
+        response = get(url, params=params, headers={"x-goog-api-key": key}, timeout=60, retries=API_RETRIES)
+    except FetchError as e:
+        said = f": {e.body}" if getattr(e, "body", None) else ""
+        raise FetchError(f"YouTube Data API: HTTP {e.status}{said}" if e.status else f"YouTube Data API: {e}",
+                         e.status, e.kind) from e
+    except requests.RequestException as e:
+        raise FetchError(f"YouTube Data API: {e}") from e
+    if response.status_code >= 400:
+        raise FetchError(f"YouTube Data API: HTTP {response.status_code}: {response.text[:300]}", response.status_code)
+    return response
+
+
+def listed(source: dict, key: str, get, since: str = "") -> list[dict]:
     """The videos of the source's boards in its playlist's newest pages, from the Data API: the next page only
     while every video on the last was published on or after since (a meeting's date), up to LIST_PAGES."""
     out, page = [], None
@@ -183,13 +204,7 @@ def listed(source: dict, key: str, get=requests.get, since: str = "") -> list[di
         params = {"part": "snippet,contentDetails", "playlistId": playlist_id(source), "maxResults": 50}
         if page:
             params["pageToken"] = page
-        try:
-            response = get(PLAYLIST_ITEMS, params=params, headers={"x-goog-api-key": key}, timeout=60)
-        except requests.RequestException as e:
-            raise FetchError(f"YouTube Data API: {e}") from e
-        if response.status_code >= 400:
-            raise FetchError(f"YouTube Data API: HTTP {response.status_code}: {response.text[:300]}", response.status_code)
-        data = response.json()
+        data = api(get, PLAYLIST_ITEMS, params, key).json()
         reached = False
         for item in data.get("items") or []:
             snippet, content = item.get("snippet") or {}, item.get("contentDetails") or {}
@@ -215,19 +230,13 @@ def seconds(duration: str) -> int | None:
     return ((d * 24 + h) * 60 + mnt) * 60 + s
 
 
-def details(ids: list[str], key: str, get=requests.get) -> dict[str, dict]:
+def details(ids: list[str], key: str, get) -> dict[str, dict]:
     """Each video's length in seconds, from the Data API; None while Gemini can't read it yet: live or yet to
     start, not public (a stream's recording is often unlisted for hours after it ends, and Gemini reads only
     public videos), or still being processed."""
     out = {}
     for i in range(0, len(ids), 50):
-        try:
-            response = get(VIDEOS, params={"part": "contentDetails,snippet,status", "id": ",".join(ids[i:i + 50])},
-                           headers={"x-goog-api-key": key}, timeout=60)
-        except requests.RequestException as e:
-            raise FetchError(f"YouTube Data API: {e}") from e
-        if response.status_code >= 400:
-            raise FetchError(f"YouTube Data API: HTTP {response.status_code}: {response.text[:300]}", response.status_code)
+        response = api(get, VIDEOS, {"part": "contentDetails,snippet,status", "id": ",".join(ids[i:i + 50])}, key)
         for item in response.json().get("items") or []:
             live = (item.get("snippet") or {}).get("liveBroadcastContent", "none") != "none"
             status = item.get("status") or {}
@@ -258,15 +267,15 @@ def linked(source: dict, meetings: dict, since: str) -> list[dict]:
     return out
 
 
-def find(client, source: dict, since: str, timezone: str, get=requests.get, meetings: dict | None = None) -> list[dict]:
+def find(client, source: dict, since: str, timezone: str, get=None, meetings: dict | None = None) -> list[dict]:
     key = api_key()
     if from_meetings(source):
         found = linked(source, meetings or {}, since)
     else:
-        found = listed(source, key, get, since) if key else parse(client.get(feed_url(source)).content, source)
+        found = listed(source, key, get or client.get, since) if key else parse(client.get(feed_url(source)).content, source)
     found = [f for f in found if f["date"] >= since]
     if found and key:
-        lengths = details([f["video_id"] for f in found], key, get)
+        lengths = details([f["video_id"] for f in found], key, get or client.get)
         for f in found:
             f["seconds"] = (lengths.get(f["video_id"]) or {}).get("seconds")
     return found
@@ -363,14 +372,15 @@ class Meter:
             self.log.close()
 
 
-def transcript(client, source: dict, recording: dict, storage=None, post=requests.post,
+def transcript(client, source: dict, recording: dict, storage=None, post=None,
                today: date | None = None, meter: Meter | None = None) -> tuple[str, dict] | None:
     """The video's transcript and how it was made (the model; not the tokens it took, since the recording's
     record is public), or None while it can't be made yet: no key, still live, its
     length not known, Gemini unavailable for now (the day's requests used up, or busy), or the video not
     public to Gemini yet, up to PUBLIC_WAIT_DAYS after the meeting. The parts answered
     so far are kept in storage (transcripts/<id>.parts.json), so a try cut short goes on from where it
-    stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither."""
+    stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither. Gemini is
+    asked through the run's client (client.post), as every request of the run is, unless post is given."""
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
@@ -388,7 +398,7 @@ def transcript(client, source: dict, recording: dict, storage=None, post=request
             storage.put(recordings.TRANSCRIPT_FOLDER, parts, json.dumps(done).encode("utf-8"))
 
     try:
-        text, _ = gemini.transcribe(post, recording["video_id"], int(recording["seconds"]), recording["title"],
+        text, _ = gemini.transcribe(post or client.post, recording["video_id"], int(recording["seconds"]), recording["title"],
                                         recording["date"], key, model, done=done, keep=keep,
                                         start=int(recording.get("video_start") or 0),
                                         gate=meter.gate if meter else None,

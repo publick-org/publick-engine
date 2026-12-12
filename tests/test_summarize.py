@@ -1,6 +1,7 @@
 """Tests for agenda previews, using a stand-in model client (no API calls)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,223 @@ def test_request_sends_pdf_and_asks_for_structured_output(tmp_path):
     document = call["messages"][0]["content"][0]
     assert document["type"] == "document" and document["source"]["media_type"] == "application/pdf"
     assert call["output_config"]["format"]["type"] == "json_schema"
+
+
+def joined(*pdfs: bytes, repeat: int = 1) -> bytes:
+    """The PDFs' pages one after another, each PDF repeat times, as one PDF (made by pypdf: no scanner's)."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    writer = PdfWriter()
+    for pdf in pdfs:
+        for _ in range(repeat):
+            for page in PdfReader(io.BytesIO(pdf)).pages:
+                writer.add_page(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def sources(blocks: list[dict]) -> list[str]:
+    return [b["source"]["media_type"] for b in blocks]
+
+
+def test_a_pdf_with_a_text_layer_is_sent_as_its_pages_text(tmp_path):
+    import io
+    from pypdf import PdfReader
+    from pipeline import pdftext
+    config = with_council(load_config("gloucester"))
+    minutes_town(tmp_path)
+    client = FakeAnthropic()
+    summarize.run(config, client, tmp_path, limit=1, now=FETCHED_AT)
+    (document, prompt) = client.calls[0]["messages"][0]["content"]
+    assert document["source"]["media_type"] == "text/plain" and prompt["type"] == "text"
+    text = document["source"]["data"]
+    # Each of the PDF's pages, by its number, with every line of its text, its running header and footer too.
+    count = len(PdfReader(io.BytesIO(LEGISTAR)).pages)
+    rows = pdftext.lines(LEGISTAR)
+    for page in range(count):
+        marker = f"[Page {page + 1} of {count}]\n"
+        assert marker in text
+        start = text.index(marker) + len(marker)
+        assert text[start:].startswith("\n".join(r["text"] for r in rows if r["page"] == page))
+    # The cost log has how it was sent.
+    (entry,) = logged(tmp_path)
+    assert entry["sent"] == {"pages": count, "text_pages": count, "text_chars": len(text)}
+
+
+def test_a_pages_text_is_taken_only_when_a_second_reading_agrees():
+    from pipeline import pdftext
+    assert pdftext.read_alike("Item 1. Fees for planning", "Item 1.\nFees for planning")
+    # Glyphs pdfplumber couldn't map, though pypdf reads the page.
+    assert not pdftext.read_alike("(cid:38)(cid:44)(cid:55)(cid:60) COUNCIL", "CITY COUNCIL")
+    # Words lost from one reading.
+    assert not pdftext.read_alike("Item 1.", "Item 1. Amending the Schedule of Fees")
+    # Words added in one reading.
+    assert not pdftext.read_alike("Item 1. Amending the Schedule of Fees XQZW garbled", "Item 1. Amending the Schedule")
+    # Symbols, or a font's private characters, though both readings agree.
+    assert not pdftext.read_alike("\ue001\ue002\ue003 \ue004\ue005 1", "\ue001\ue002\ue003 \ue004\ue005 1")
+    assert pdftext.read_alike("", "")
+    assert not pdftext.read_alike("words pypdf can't find", "")
+
+
+def test_a_page_is_read_from_its_image_when_its_text_cant_be_trusted_alone():
+    page = lambda text, share=0.0, pictures=0.0, read=True, drawn=False, struck=0: {
+        "text": text, "image_share": share, "pictures": pictures, "read": read, "drawn": drawn, "struck": struck}
+    words = "word " * 300
+    assert not summarize.image_page(page(words))
+    # A page of text over a letterhead, a seal or a background (decoration, not pictures) stays text; a scan with its
+    # text recognized doesn't.
+    assert not summarize.image_page(page(words, share=0.45))
+    assert summarize.image_page(page(words, share=0.95))
+    # A photo, a map or a chart beside the text, however much text there is.
+    assert summarize.image_page(page(words, share=0.2, pictures=0.16))
+    # A page with almost no text, whatever's on it: a divider, or a plan or a notice drawn in outlines.
+    assert summarize.image_page(page("NEW BUSINESS"))
+    assert summarize.image_page(page(""))
+    assert summarize.image_page(page(words, read=False))
+    # A drawing, a stamp, a form's fields: what the text doesn't hold.
+    assert summarize.image_page(page(words, drawn=True))
+    # A redline: its struck words would read as standing. A line through a character or two isn't one.
+    assert summarize.image_page(page(words, struck=40))
+    assert not summarize.image_page(page(words, struck=summarize.STRUCK_CHARS - 1))
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_pictures_go_as_images_and_decoration_doesnt():
+    """A council packet's pages (Lewiston's, November 2026): an exhibit's aerial photo; the police department's
+    letterhead; the finance office's letterheads; a law firm's memo with a watermark behind its text, on two pages; and
+    a redline whose deletions are struck through."""
+    from pipeline import pdftext
+    pages = pdftext.pages((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    photo, letterhead, finance, finance_memo, firm_memo, underlined, redline = pages
+    assert summarize.image_page(photo) and photo["pictures"] > summarize.PICTURES
+    for page in (letterhead, finance, finance_memo, firm_memo, underlined):
+        assert not summarize.image_page(page) and page["pictures"] == 0
+    # Insertions underlined aren't struck; deletions struck through are.
+    assert underlined["struck"] == 0
+    assert summarize.image_page(redline) and redline["struck"] >= summarize.STRUCK_CHARS
+    text, images, count, as_text = summarize.text_and_images((FIXTURES / "lewiston_packet_pages.pdf").read_bytes())
+    assert (count, as_text) == (7, 5)
+    assert "[Page 1 of 7: an image, page 1 of the PDF after this text]" in text
+    assert "[Page 7 of 7: an image, page 2 of the PDF after this text]" in text
+
+
+def test_a_background_behind_the_text_is_decoration():
+    """Malden's minutes, their text over a background image on each page: sent as text, a page alone too."""
+    from pipeline import pdftext
+    pdf = (FIXTURES / "malden_minutes.pdf").read_bytes()
+    pages = pdftext.pages(pdf)
+    assert pages[0]["image_share"] > 0.4 and not any(summarize.image_page(p) for p in pages)
+    assert summarize.text_and_images(pdf)[1:] == (None, 3, 3)
+    first = pages_of(pdf, [0])
+    assert not summarize.image_page(pdftext.pages(first)[0])
+
+
+def test_a_picture_shown_twice_is_a_picture_both_times():
+    """The same photo on two pages (a staff report and its exhibit), stored once in the PDF."""
+    from pipeline import pdftext
+    photo = pages_of((FIXTURES / "lewiston_packet_pages.pdf").read_bytes(), [0, 0])
+    assert [summarize.image_page(p) for p in pdftext.pages(photo)] == [True, True]
+
+
+def pages_of(pdf: bytes, numbers: list[int]) -> bytes:
+    """These pages (counting from 0) of the PDF, as a PDF of their own."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    reader, writer = PdfReader(io.BytesIO(pdf)), PdfWriter()
+    for n in numbers:
+        writer.add_page(reader.pages[n])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_pdf_that_cant_be_read_is_sent_whole():
+    for pdf in (b"%PDF-1.4 not really", LEGISTAR[: len(LEGISTAR) // 2]):
+        assert sources(summarize.document_blocks("minutes", pdf)) == ["application/pdf"]
+
+
+def test_a_pdf_sent_as_text_is_estimated_from_what_is_sent():
+    """Its text, at TEXT_ESTIMATE's characters a token, and its image pages at ESTIMATE's page; a scan as before."""
+    import math
+    text, images, count, as_text = summarize.text_and_images(LEGISTAR)
+    assert images is None and as_text == count
+    whole = summarize.estimated_cost("minutes", count, HAIKU)
+    sent = summarize.estimated_cost("minutes", count, HAIKU, LEGISTAR)
+    tokens = (summarize.TEXT_ESTIMATE["input_fixed"]["minutes"]
+              + math.ceil(len(text) / summarize.TEXT_ESTIMATE["chars_per_token"]["minutes"]))
+    output = min(2000 + 1200 * count, summarize.KINDS["minutes"]["max_tokens"])
+    assert sent == pytest.approx(summarize.cost({"input_tokens": tokens, "output_tokens": output}, HAIKU)) and sent < whole
+    # A page sent as an image is estimated as one.
+    lewiston = (FIXTURES / "lewiston_packet_pages.pdf").read_bytes()
+    text, _, count, as_text = summarize.text_and_images(lewiston)
+    tokens = (summarize.TEXT_ESTIMATE["input_fixed"]["agenda"]
+              + math.ceil(len(text) / summarize.TEXT_ESTIMATE["chars_per_token"]["agenda"])
+              + summarize.TEXT_ESTIMATE["image_page"] * (count - as_text))
+    assert summarize.estimated_cost("agenda", count, HAIKU, lewiston) == pytest.approx(
+        summarize.cost({"input_tokens": tokens, "output_tokens": 2500}, HAIKU))
+    scan = (FIXTURES / "civicplus_agenda_scanned.pdf").read_bytes()
+    assert summarize.estimated_cost("agenda", 1, HAIKU, scan) == summarize.estimated_cost("agenda", 1, HAIKU)
+
+
+def test_the_text_estimate_errs_high():
+    """Over what the eval sets' documents sent as text took, by a margin: Manchester's 79 pages of minutes, 194,439
+    characters, took 67,003 input tokens; Pawtucket's agenda, 8,350 characters, 7,159."""
+    measured = [("minutes", 194_439, 67_003), ("minutes", 126_909, 45_385), ("minutes", 17_851, 9_213),
+                ("minutes", 2_786, 3_444), ("agenda", 879, 3_488), ("agenda", 16_457, 9_834), ("agenda", 8_350, 7_159)]
+    for kind, chars, tokens in measured:
+        estimate = summarize.TEXT_ESTIMATE["input_fixed"][kind] + chars / summarize.TEXT_ESTIMATE["chars_per_token"][kind]
+        assert estimate >= 1.05 * tokens, (kind, chars)
+
+
+def test_a_run_counts_a_pdf_sent_as_text_at_its_text_estimate(tmp_path):
+    """The batch's documents are counted at their estimate until it's collected: a text PDF's, from its text."""
+    from test_summarize_steps import steps
+    config = with_council(load_config("gloucester"))
+    minutes_town(tmp_path)
+    run = steps(tmp_path, config)
+    run.choose(limit=50, batch=True, collecting=False)
+    (item,) = run.work[:1]
+    assert run.summarize(*item) and len(run.queued) == 1
+    pages = summarize.page_count(LEGISTAR)
+    estimate = summarize.estimated_cost("minutes", pages, run.settings, LEGISTAR) * summarize.BATCH_PRICE
+    assert run.queued_cost[item[2]["sha256"]] == pytest.approx(estimate)
+    assert estimate < summarize.estimated_cost("minutes", pages, run.settings) * summarize.BATCH_PRICE
+    run.result()
+
+
+def test_a_kind_without_text_figures_is_estimated_as_a_whole_pdf(monkeypatch):
+    monkeypatch.delitem(summarize.TEXT_ESTIMATE["chars_per_token"], "minutes")
+    pages = summarize.page_count(LEGISTAR)
+    assert summarize.estimated_cost("minutes", pages, HAIKU, LEGISTAR) == summarize.estimated_cost("minutes", pages, HAIKU)
+
+
+def test_a_scan_is_sent_as_a_pdf():
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    assert sources(summarize.document_blocks("agenda", scan)) == ["application/pdf"]
+
+
+def test_a_page_that_is_an_image_is_sent_as_one():
+    """A scanned page among pages of text (a letter, a plan, a slide): the text, and the image in a PDF after it."""
+    import base64
+    import io
+    from pypdf import PdfReader
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    pages = len(PdfReader(io.BytesIO(LEGISTAR)).pages)
+    blocks = summarize.document_blocks("minutes", joined(LEGISTAR, scan))
+    assert sources(blocks) == ["text/plain", "application/pdf"]
+    last = pages + 1
+    assert f"[Page {last} of {last}: an image, page 1 of the PDF after this text]" in blocks[0]["source"]["data"]
+    images = PdfReader(io.BytesIO(base64.b64decode(blocks[1]["source"]["data"]))).pages
+    assert len(images) == 1 and images[0].images
+
+
+def test_a_pdf_mostly_of_images_is_sent_whole():
+    scan = (Path(__file__).parent / "fixtures" / "civicplus_agenda_scanned.pdf").read_bytes()
+    pdf = joined(LEGISTAR, joined(scan, repeat=20))
+    assert sources(summarize.document_blocks("minutes", pdf)) == ["application/pdf"]
 
 
 def test_saved_preview_records_source_and_model(tmp_path):
@@ -118,13 +336,6 @@ def test_out_of_credit_stops_after_first_failure(tmp_path):
     assert result["summarized"] == 0 and "out of credit" in result["errors"][0]
 
 
-def test_oversized_pdfs_are_not_sent():
-    from pipeline import summarize
-    assert summarize.too_large({"bytes": 29_811_159})
-    assert not summarize.too_large({"bytes": 900_000})
-    assert not summarize.too_large({})
-
-
 def test_site_keeps_older_summary_until_replaced(tmp_path, monkeypatch):
     config = setup(tmp_path)
     summarize.run(config, FakeAnthropic(), tmp_path, limit=5, now=FETCHED_AT)
@@ -161,7 +372,7 @@ def test_new_documents_go_before_the_backlog(tmp_path):
 
 
 def test_backlog_gets_its_own_allowance(tmp_path, monkeypatch):
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST)
     config = with_minutes(tmp_path)
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, backlog_allowance=REQUEST * 1.5)
     # Every new document, then older ones while one more fits their allowance: one.
@@ -169,7 +380,7 @@ def test_backlog_gets_its_own_allowance(tmp_path, monkeypatch):
 
 
 def test_stops_at_the_networks_allowance(tmp_path, monkeypatch):
-    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings: REQUEST)
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST)
     config = with_minutes(tmp_path)
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, allowance=REQUEST * 2.5)
     # Two fit; a third would go over.
@@ -587,27 +798,243 @@ def blank_pdf(pages):
     return out.getvalue()
 
 
-def test_long_minutes_are_summarized_up_to_200_pages(tmp_path):
+def test_long_minutes_are_summarized_at_once_up_to_200_pages(tmp_path):
     config = load_config("gloucester")
     minutes_town(tmp_path, blank_pdf(135))
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
     assert result["summarized"] == 1 and result["errors"] == []
 
 
-def test_minutes_over_200_pages_are_not_sent_and_said_once(tmp_path, monkeypatch):
+def test_minutes_over_200_pages_are_summarized_in_parts(tmp_path):
+    """A document past MAX_PAGES is sent as parts of at most MAX_PAGES pages, each marked with its pages in the whole,
+    then one request makes its summary from theirs, which is saved and fact checked as any summary is. Each part's
+    request is logged as a part, the combining as the summary, and the month's row counts them all."""
     config = load_config("gloucester")
-    sha = minutes_town(tmp_path, blank_pdf(201))
+    sha = minutes_town(tmp_path, blank_pdf(450))
     client = FakeAnthropic()
     result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
-    assert client.calls == [] and result["errors"] == ["minutes m: 201 pages, over the 200-page limit"]
+    assert result["summarized"] == 1 and result["errors"] == []
+    parts, combining = client.calls[:3], client.calls[3]
+    assert len(client.calls) == 4
+    prompts = [call["messages"][0]["content"][-1]["text"] for call in parts]
+    assert [re.search(r"its pages (\d+) to (\d+) of (\d+)", p).groups() for p in prompts] == [
+        ("1", "200", "450"), ("201", "400", "450"), ("401", "450", "450")]
+    whole = combining["messages"][0]["content"][0]["text"]
+    assert "Part 3, pages 401 to 450:" in whole and "(450 pages)" in whole and "\n- decisions:" in whole
+    assert combining["output_config"]["format"]["schema"] == summarize.KINDS["minutes"]["schema"]
+    record = saved(tmp_path, sha)
+    assert record["headline"] == FakeAnthropic.MINUTES["headline"] and "fact_check" in record
+    lines = logged(tmp_path)
+    assert [e["kind"] for e in lines] == ["part", "part", "part", "summary"]
+    assert [e["pages"] for e in lines[:3]] == [[1, 200], [201, 400], [401, 450]]
+    row = json.loads((tmp_path / "summary-costs.json").read_text())["2026-09"]
+    assert row["documents"] == 1 and abs(row["cost"] - sum(e["cost"] for e in lines)) < 1e-4
+    assert summarize.pending_documents(tmp_path, FETCHED_AT.date().isoformat(), config["summaries"]["model"]) == []
+
+
+def test_a_part_that_stops_early_leaves_the_document_for_later(tmp_path):
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(250))
+    client = FakeAnthropic(stop_reason="max_tokens")
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    # The first part stopped early: nothing more is sent for the document, and nothing is saved.
+    assert len(client.calls) == 1 and result["summarized"] == 0
+    assert not (tmp_path / "summaries" / f"{sha}.json").exists()
+    assert [e["kind"] for e in logged(tmp_path)] == ["failed"]
+    assert summarize.pending_documents(tmp_path, FETCHED_AT.date().isoformat(), config["summaries"]["model"])
+
+
+def test_a_document_in_parts_waits_for_a_run_with_room_for_every_part(tmp_path, monkeypatch):
+    config = load_config("gloucester")
+    minutes_town(tmp_path, blank_pdf(450))
+    settings = summarize.summary_settings(config)
+    parts = [summarize.estimated_cost("minutes", n, settings) for n in (200, 200, 50)]
+    whole = sum(parts) + summarize.combine_estimate("minutes", 3, 450, settings)
+    client = FakeAnthropic()
+    # Room for the first part, but not for all of them: none is sent.
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, allowance=parts[0] + 0.01)
+    assert client.calls == [] and result["summarized"] == 0
+    assert result["stopped"] == "1 waiting for a run with room for them: minutes m"
+    # The next run without room knows it from what's kept, without cutting the document again.
+    cuts = []
+    real = summarize.part_ranges
+    monkeypatch.setattr(summarize, "part_ranges", lambda *a: cuts.append(a) or real(*a))
+    result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, allowance=parts[0] + 0.01)
+    assert result["summarized"] == 0 and cuts == []
+    assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT, allowance=whole + 0.01)["summarized"] == 1
+    assert cuts == []
+
+
+def test_documents_over_the_document_limit_are_not_sent_and_said_once(tmp_path, monkeypatch):
+    config = load_config("gloucester")
+    monkeypatch.setattr(summarize, "MAX_DOCUMENT_PAGES", 300)
+    sha = minutes_town(tmp_path, blank_pdf(301))
+    client = FakeAnthropic()
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert client.calls == [] and result["errors"] == ["minutes m: 301 pages, over the 300-page limit"]
     # Noted: the next run leaves it out, and it no longer waits for a summary.
     assert summarize.too_long(tmp_path, {"sha256": sha})
     assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)["errors"] == []
     assert summarize.pending_documents(tmp_path, FETCHED_AT.date().isoformat(), config["summaries"]["model"]) == []
     # A higher limit lets it through.
-    monkeypatch.setattr(summarize, "MAX_PAGES", 300)
+    monkeypatch.setattr(summarize, "MAX_DOCUMENT_PAGES", 400)
     assert not summarize.too_long(tmp_path, {"sha256": sha})
     assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+
+
+def test_a_document_found_over_200_pages_before_parts_is_waiting_again(tmp_path):
+    """summary-too-long.json's documents of 201 to MAX_DOCUMENT_PAGES pages, noted when MAX_PAGES was the limit, are
+    waiting again, with nothing to clear."""
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(1))
+    summarize.record_too_long(tmp_path, sha, 929)
+    assert not summarize.too_long(tmp_path, {"sha256": sha})
+    assert summarize.pending_documents(tmp_path, FETCHED_AT.date().isoformat(), config["summaries"]["model"])
+
+
+def test_parts_are_at_most_200_pages_and_22_mb(monkeypatch):
+    pdf = blank_pdf(450)
+    assert [(first, last) for first, last, _ in summarize.part_ranges(pdf, 450)] == [(1, 200), (201, 400), (401, 450)]
+    # A run of pages over MAX_BYTES is halved until each part fits.
+    one_page = len(blank_pdf(1))
+    monkeypatch.setattr(summarize, "MAX_BYTES", one_page + 60 * 100)
+    parts = summarize.part_ranges(pdf, 450)
+    assert all(len(content) <= summarize.MAX_BYTES for _, _, content in parts)
+    assert [p[:2] for p in parts][0][0] == 1 and parts[-1][1] == 450
+    assert all(a[1] + 1 == b[0] for a, b in zip(parts, parts[1:]))
+    monkeypatch.setattr(summarize, "MAX_BYTES", 10)
+    with pytest.raises(ValueError, match="over the 20-part limit"):
+        summarize.part_ranges(pdf, 450)
+    monkeypatch.setattr(summarize, "MAX_PARTS", 10 ** 6)
+    with pytest.raises(ValueError, match="page 1 alone"):
+        summarize.part_ranges(blank_pdf(2), 2)
+
+
+def test_a_document_that_would_take_too_many_parts_is_said_once_and_left_out(tmp_path, monkeypatch):
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(450))
+    monkeypatch.setattr(summarize, "MAX_PARTS", 2)
+    client = FakeAnthropic()
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert client.calls == [] and result["errors"] == [
+        "minutes m: it can't be sent in parts (it would take 3 parts or more, over the 2-part limit)"]
+    assert sha in summarize.unsendable(tmp_path)
+    assert summarize.pending_documents(tmp_path, FETCHED_AT.date().isoformat(), config["summaries"]["model"]) == []
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["errors"] == [] and client.calls == []
+
+
+def test_a_large_pdf_whose_pages_cant_be_counted_is_said_once_and_left_out(tmp_path, monkeypatch):
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(3))
+    monkeypatch.setattr(summarize, "MAX_BYTES", 100)
+    monkeypatch.setattr(summarize, "page_count", lambda pdf: None)
+    client = FakeAnthropic()
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert client.calls == [] and "its pages can't be counted" in result["errors"][0]
+    assert sha in summarize.unsendable(tmp_path)
+
+
+class APIError(Exception):
+    """An error the API answers with, by its HTTP status (summarize.transient() reads it)."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status_code = status
+
+
+class FailsAt(FakeAnthropic):
+    """FakeAnthropic, whose summary requests from the nth on raise error, until told otherwise."""
+
+    def __init__(self, n, error, **kwargs):
+        super().__init__(**kwargs)
+        stream, sent = self.messages.stream, []
+        self.error = error
+
+        def failing(**params):
+            sent.append(params)
+            if self.error and len(sent) >= n:
+                raise self.error
+            return stream(**params)
+        self.messages.stream = failing
+
+
+def test_a_document_in_parts_goes_on_from_the_parts_it_has(tmp_path):
+    """A part that fails after others were made leaves them kept: a later run sends only the parts it lacks. A failure
+    the API would give again counts a try, and after MAX_TRIES the document isn't tried again; one of the moment
+    doesn't count."""
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(450))
+    client = FailsAt(2, APIError(400, "prompt is too long"))
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert result["summarized"] == 0 and len(client.calls) == 1
+    assert [e["kind"] for e in logged(tmp_path)] == ["part"]
+    assert summarize.stopped_early_tries(tmp_path, sha, "summary", config["summaries"]["model"],
+                                         summarize.KINDS["minutes"]["version"]) == 1
+    # The next run sends parts 2 and 3 and the combining, not part 1 again.
+    again = FakeAnthropic()
+    assert summarize.run(config, again, tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+    prompts = [c["messages"][0]["content"][-1]["text"] for c in again.calls[:2]]
+    assert ["its pages 201 to 400" in prompts[0], "its pages 401 to 450" in prompts[1]] == [True, True]
+    assert len(again.calls) == 3
+    assert [e["kind"] for e in logged(tmp_path)] == ["part", "part", "part", "summary"]
+    # Its parts' summaries are no longer kept once its summary is saved; its pages are.
+    entry = summarize.parts_entry(tmp_path, sha)
+    assert "results" not in entry and [p[:2] for p in entry["parts"]] == [[1, 200], [201, 400], [401, 450]]
+    assert summarize.ledger_differences(tmp_path, summarize.summary_settings(config)) == []
+
+
+def test_a_failure_of_the_moment_in_parts_isnt_a_try(tmp_path):
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(450))
+    summarize.run(config, FailsAt(2, APIError(529, "overloaded")), tmp_path, limit=50, now=FETCHED_AT)
+    assert summarize.stopped_early_tries(tmp_path, sha, "summary", config["summaries"]["model"],
+                                         summarize.KINDS["minutes"]["version"]) == 0
+
+
+def test_minutes_in_parts_are_minutes_where_any_part_says_so(tmp_path):
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path, blank_pdf(250))
+    client = FakeAnthropic()
+    answers = iter([True, False, False])
+    stream = client.messages.stream
+
+    def some_parts_attachments(**params):
+        answer = stream(**params)
+        response = answer.get_final_message()
+        body = json.loads(response.content[0].text)
+        body["is_minutes"] = next(answers)
+        response.content[0].text = json.dumps(body)
+
+        class Answer:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_final_message(self):
+                return response
+        return Answer()
+    client.messages.stream = some_parts_attachments
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+    # The combining said false; a part of the minutes' own pages said true.
+    assert saved(tmp_path, sha)["is_minutes"] is True and "fact_check" in saved(tmp_path, sha)
+
+
+def test_the_estimates_reading_of_a_pdf_is_the_requests():
+    summarize.text_and_images.cache_clear()
+    summarize.SENT_SIZES.clear()
+    summarize.estimated_cost("minutes", 2, {"input_price": 1.0, "output_price": 5.0}, LEGISTAR)
+    summarize.summary_request("m", "minutes", LEGISTAR, "Council", "2026-07-28")
+    info = summarize.text_and_images.cache_info()
+    assert (info.misses, info.hits) == (1, 1)
+
+
+def test_a_parts_text_is_marked_with_its_pages_in_the_whole():
+    marked = summarize.text_and_images(LEGISTAR, (201, 450))
+    if marked is None:
+        pytest.skip("the fixture is sent whole")
+    assert marked[0].startswith("[Page 201 of 450]")
 
 
 def test_minutes_are_fact_checked_when_saved(tmp_path, monkeypatch):

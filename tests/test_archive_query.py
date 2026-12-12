@@ -1,0 +1,357 @@
+"""pipeline/archive_query.py and its tools in pipeline/meetings_mcp.py, over made-up files of a town's archive."""
+
+import asyncio
+import json
+
+import pytest
+
+from pipeline import archive_query as aq
+from pipeline import meetings_query as mq
+from tests.test_meetings_query import FakeReader, export, meeting
+
+FILES = "https://files.example.org/gloucester-ma/"
+OCR_SHA, TEXT_SHA, HELD_SHA, SCAN_SHA = ("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+
+
+def entry(sha, day, board, kind, **more):
+    return {"sha256": sha, "date": day, "board": board, "title": f"{board} Meeting", "kind": kind,
+            "meeting": f"m-{day}", "source_url": f"https://town.example/{kind}/{day}.pdf",
+            "archived_at": "2026-12-10T02:00:00-05:00", **more}
+
+
+def archived(sha, how, **more):
+    return {"pdf": f"pdf/{sha}.pdf", "text": f"text/{sha}.txt", "text_from": how, **more}
+
+
+class ArchiveReader(FakeReader):
+    """FakeReader, with the town's saved copies in a bucket and its archive beside them."""
+
+    def __init__(self, manifests=None, **kwargs):
+        super().__init__(**kwargs)
+        saved = meeting("1", "2026-12-08", "Planning Board", "Discussed short-term rentals.")
+        saved["minutes"]["saved_copy_url"] = FILES + "minutes/1-abc.pdf"
+        saved["minutes"]["sha256"] = HELD_SHA
+        self.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma", [
+            saved, {**meeting("m-2026-03-02", "2026-03-02", "Conservation Commission"),
+                    "url": "https://gloucester-ma.publick.org/meetings/2026-03-02-conservation-commission/"},
+            meeting("old", "2025-06-01", "City Council")]))
+        documents = {
+            "m-2026-03-02|minutes|x": entry(OCR_SHA, "2026-03-02", "Conservation Commission", "minutes",
+                                            **archived(OCR_SHA, "ocr", ocr_pages=[60, 75])),
+            "m-2026-02-03|agenda|y": entry(TEXT_SHA, "2026-02-03", "Board of Health", "agenda",
+                                           **archived(TEXT_SHA, "layout")),
+            "m-2026-12-08|minutes|z": entry(HELD_SHA, "2026-12-08", "Planning Board", "minutes",
+                                            held="minutes/1-abc.pdf"),
+            "m-2026-01-05|agenda|w": entry(SCAN_SHA, "2026-01-05", "Planning Board", "agenda",
+                                           pdf=f"pdf/{SCAN_SHA}.pdf", text=None, text_from=None),
+        }
+        self.urls = {
+            FILES + "archive/manifests/2026.json": json.dumps(manifests if manifests is not None else {
+                "format": "publick-archive", "version": 1, "town": "gloucester", "year": "2026",
+                "documents": documents, "failed": {}}),
+            FILES + f"archive/text/{OCR_SHA}.txt": "Wetlands hearing. 12 Main St. order of conditions issued.",
+            FILES + f"archive/text/{TEXT_SHA}.txt": "Septic variance for 4 Ocean Ave. Beach water testing.",
+        }
+        self.fetched = []
+
+    def fetch(self, url):
+        self.fetched.append(url)
+        body = self.urls.get(url)
+        if body is None:
+            raise FileNotFoundError(url)
+        return body.encode()
+
+
+def make(reader=None, scope=mq.Scope()):
+    return aq.Archive(mq.Meetings(reader or ArchiveReader(), scope))
+
+
+def test_the_archive_is_found_from_the_saved_copies_and_years_from_the_meetings():
+    archive = make()
+    got = archive.search("gloucester-ma")
+    assert got["archive"] == FILES + "archive/"
+    # The years of the town's meetings: 2025 has no manifest, which is no error.
+    assert set(archive.reader.fetched) == {FILES + "archive/manifests/2025.json", FILES + "archive/manifests/2026.json"}
+    assert [d["date"] for d in got["documents"]] == ["2026-12-08", "2026-03-02", "2026-02-03", "2026-01-05"]
+
+
+def test_search_by_words_reads_the_texts_and_gives_a_snippet():
+    got = make().search("gloucester-ma", text="wetlands conditions")
+    assert [d["document"] for d in got["documents"]] == [OCR_SHA]
+    doc = got["documents"][0]
+    assert doc["text_read_by"] == "OCR" and doc["ocr_pages"] == {"read": 60, "of": 75}
+    assert doc["record"] == "https://town.example/minutes/2026-03-02.pdf"
+    assert doc["archive_copy"] == FILES + f"archive/pdf/{OCR_SHA}.pdf"
+    assert doc["meeting_page"].endswith("/2026-03-02-conservation-commission/")
+    assert "Wetlands hearing" in doc["snippet"]
+    # The held file and the unread scan have no text here, and the answer says so.
+    assert got["without_archive_text"]["documents"] == 2
+
+
+def test_search_by_board_kind_and_dates():
+    archive = make()
+    assert [d["date"] for d in archive.search("gloucester-ma", board="planning")["documents"]] == [
+        "2026-12-08", "2026-01-05"]
+    assert [d["kind"] for d in archive.search("gloucester-ma", kind="agenda")["documents"]] == ["agenda", "agenda"]
+    got = archive.search("gloucester-ma", date_from="2026-02-01", date_to="2026-03-31")
+    assert [d["date"] for d in got["documents"]] == ["2026-03-02", "2026-02-03"]
+    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
+        archive.search("gloucester-ma", kind="packet")
+    with pytest.raises(mq.QueryError, match="after date_to"):
+        archive.search("gloucester-ma", date_from="2026-03-31", date_to="2026-02-01")
+
+
+def test_a_search_reads_at_most_its_share_of_texts(monkeypatch):
+    monkeypatch.setattr(aq, "MAX_TEXTS_PER_SEARCH", 1)
+    got = make().search("gloucester-ma", text="beach")
+    # Only the newest readable document was read, and the rest are counted.
+    assert got["count"] == 0 and got["not_searched"]["documents"] == 1
+
+
+def test_document_text_is_labeled_as_the_towns_and_says_ocr():
+    archive = make()
+    got = archive.text("gloucester-ma", OCR_SHA)
+    assert got["text"].startswith("Wetlands hearing") and got["text_read_by"] == "OCR"
+    assert "OCR" in got["note"] and "not a summary" in got["note"] and "60 of the PDF's 75" in got["note"]
+    plain = archive.text("gloucester-ma", TEXT_SHA.upper())
+    assert plain["text_read_by"] == "text extraction" and "OCR" not in plain["note"]
+    assert "not a summary" in plain["note"]
+
+
+def test_document_text_comes_a_part_at_a_time():
+    reader = ArchiveReader()
+    reader.urls[FILES + f"archive/text/{TEXT_SHA}.txt"] = "x" * 2500
+    got = make(reader).text("gloucester-ma", TEXT_SHA, max_chars=1000)
+    assert (len(got["text"]), got["chars"], got["next_offset"]) == (1000, 2500, 1000)
+    last = make(reader).text("gloucester-ma", TEXT_SHA, offset=2000, max_chars=1000)
+    assert (len(last["text"]), last["next_offset"]) == (500, None)
+
+
+def test_a_held_file_points_to_the_sites_copy_and_its_meeting():
+    got = make().text("gloucester-ma", HELD_SHA)
+    assert got["text"] is None and got["held_by_site"]
+    assert got["archive_copy"] == FILES + "minutes/1-abc.pdf"
+    assert got["same_as"] == [{"meeting": "1", "meeting_page": "https://x.publick.org/meetings/2026-12-08-planning-board/",
+                               "kind": "minutes"}]
+
+
+def test_a_scan_without_text_and_unknown_documents():
+    archive = make()
+    assert archive.text("gloucester-ma", SCAN_SHA)["text"] is None
+    with pytest.raises(mq.QueryError, match="No document"):
+        archive.text("gloucester-ma", "e" * 64)
+    with pytest.raises(mq.QueryError, match="sha256"):
+        archive.text("gloucester-ma", "not-a-hash")
+
+
+def test_a_town_without_a_bucket_or_an_archive():
+    reader = ArchiveReader()
+    # Saved copies on the site itself: no archive beside them.
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"][0]["minutes"]["saved_copy_url"] = "https://gloucester-ma.publick.org/meetings/minutes/1.pdf"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    with pytest.raises(mq.QueryError, match="no document archive"):
+        make(reader).search("gloucester-ma")
+    # A bucket, but no archive run yet.
+    empty = ArchiveReader()
+    empty.urls = {}
+    got = make(empty).search("gloucester-ma")
+    assert got["count"] == 0 and got["note"] == "gloucester-ma's archive has no documents yet."
+    got = make(empty).search("gloucester-ma", date_from="2026-01-01")
+    assert got["count"] == 0 and got["note"] == "gloucester-ma's archive has no documents for those dates yet."
+
+
+def test_an_archive_that_ran_with_nothing_to_keep_says_so():
+    empty = {"format": "publick-archive", "version": 1, "town": "gloucester", "year": "2026", "documents": {},
+             "failed": {}}
+    note = ("gloucester-ma's archive has run and holds no documents: the town's listings link none beyond those "
+            "its site already holds, and none of those is listed with its text yet.")
+    got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", text="wetlands")
+    assert got["count"] == 0 and got["note"] == note
+    got = make(ArchiveReader(manifests=empty)).search("gloucester-ma", date_from="2026-01-01")
+    assert got["note"] == "gloucester-ma's archive has run and holds no documents for those dates."
+    # A link that failed is something the archive hasn't kept yet, not nothing to keep.
+    failing = {**empty, "failed": {"m|agenda|https://town.example/a": {"tries": 1}}}
+    got = make(ArchiveReader(manifests=failing)).search("gloucester-ma")
+    assert got["note"] == "gloucester-ma's archive has no documents yet."
+
+
+def test_a_manifest_in_another_format_is_refused():
+    with pytest.raises(mq.QueryError, match="format"):
+        make(ArchiveReader(manifests={"format": "something-else", "version": 1})).search("gloucester-ma")
+
+
+def test_the_scope_holds_for_the_archive():
+    with pytest.raises(mq.QueryError, match="only about"):
+        make(scope=mq.Scope(state="ct")).search("gloucester-ma")
+
+
+def test_site_reader_fetches_https_only_and_keeps_a_missing_file_missing():
+    class Session:
+        headers = {}
+        calls = []
+
+        def get(self, url, timeout):
+            self.calls.append(url)
+            return type("Response", (), {"status_code": 404, "content": b""})()
+
+    reader = mq.SiteReader(session=Session())
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            reader.fetch(FILES + "archive/manifests/2024.json")
+    assert len(Session.calls) == 1
+    with pytest.raises(mq.ReadError, match="https"):
+        reader.fetch("http://files.example.org/x")
+
+
+def test_server_has_the_archive_tools():
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(ArchiveReader(), mq.Scope(town="gloucester-ma"))) as client:
+            assert "OCR" in client.instructions and "not a summary" in client.instructions
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert {"search_documents", "get_document_text"} <= set(tools)
+            assert tools["get_document_text"].annotations.read_only_hint
+            found = await client.call_tool("search_documents", {"text": "septic"})
+            assert [d["document"] for d in found.structured_content["documents"]] == [TEXT_SHA]
+            text = await client.call_tool("get_document_text", {"document": OCR_SHA})
+            assert "OCR" in text.structured_content["note"]
+
+    asyncio.run(run())
+
+
+def test_a_text_that_cant_be_read_leaves_the_search_standing():
+    reader = ArchiveReader()
+    reader.urls[FILES + f"archive/text/{OCR_SHA}.txt"] = mq.ReadError("timed out")
+    original = reader.fetch
+
+    def fetch(url):
+        body = reader.urls.get(url)
+        if isinstance(body, Exception):
+            raise body
+        return original(url)
+
+    reader.fetch = fetch
+    got = make(reader).search("gloucester-ma", text="septic")
+    assert [d["document"] for d in got["documents"]] == [TEXT_SHA]
+    assert got["not_searched"]["documents"] == 1 and "couldn't be read" in got["not_searched"]["why"]
+
+
+def test_a_word_file_is_marked_as_converted():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["m-2026-02-03|agenda|y"]["converted_from"] = "docx"
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    got = make(reader).text("gloucester-ma", TEXT_SHA)
+    assert got["converted_from"] == "docx" and "Word file" in got["note"]
+
+
+def test_a_listing_with_text_is_given_before_a_held_one():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["a-first|minutes|q"] = entry(TEXT_SHA, "2026-04-01", "Board of Health", "minutes",
+                                                       held="minutes/1-abc.pdf")
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    got = make(reader).text("gloucester-ma", TEXT_SHA)
+    assert got["text"].startswith("Septic") and len(got["listed_for"]) == 2
+
+
+def test_a_bucket_without_a_prefix():
+    reader = ArchiveReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"][0]["minutes"]["saved_copy_url"] = "https://files.example.org/minutes/1-abc.pdf"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    assert make(reader).search("gloucester-ma")["archive"] == "https://files.example.org/archive/"
+
+
+def test_site_reader_asks_again_for_a_towns_file_that_was_missing():
+    class Session:
+        headers = {}
+        calls = []
+
+        def get(self, url, timeout):
+            self.calls.append(url)
+            return type("Response", (), {"status_code": 404, "content": b""})()
+
+    reader = mq.SiteReader(session=Session())
+    town = mq.Town("salem-ma", "https://salem-ma.publick.org/")
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            reader.read(town, mq.MEETINGS_PATH)
+    assert len(Session.calls) == 2
+
+
+def with_held_text(reader: ArchiveReader, how: str = "text layer") -> ArchiveReader:
+    """The held minutes listed again under their held key, with their text, as the archive lists them."""
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["1|minutes|held"] = entry(HELD_SHA, "2026-12-08", "Planning Board", "minutes",
+                                                    meeting="m-2026-12-08", held="minutes/1-abc.pdf",
+                                                    text=f"text/{HELD_SHA}.txt", text_from=how)
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    reader.urls[FILES + f"archive/text/{HELD_SHA}.txt"] = "Short-term rentals: the board voted 5-0 to recommend."
+    return reader
+
+
+def test_a_held_documents_text_is_searched_and_listed_once():
+    got = make(with_held_text(ArchiveReader())).search("gloucester-ma", text="short-term rentals")
+    assert [d["document"] for d in got["documents"]] == [HELD_SHA]
+    doc = got["documents"][0]
+    assert doc["held_by_site"] and doc["text_read_by"] == "text extraction" and "voted 5-0" in doc["snippet"]
+    assert doc["archive_copy"] == FILES + "minutes/1-abc.pdf"
+    listed = make(with_held_text(ArchiveReader())).search("gloucester-ma", board="planning board", kind="minutes")
+    assert [d["document"] for d in listed["documents"]].count(HELD_SHA) == 1
+
+
+def test_a_held_documents_text_is_given_whole():
+    got = make(with_held_text(ArchiveReader())).text("gloucester-ma", HELD_SHA)
+    assert got["text"].startswith("Short-term rentals") and got["held_by_site"]
+    assert got["note"] == aq.TEXT_NOTE and "same_as" not in got
+
+
+def test_a_language_models_reading_of_a_scan_is_labeled_as_one():
+    reader = with_held_text(ArchiveReader(), how="language model")
+    got = make(reader).text("gloucester-ma", HELD_SHA)
+    assert got["text_read_by"] == "a language model's reading of a scan" and got["note"] == aq.MODEL_NOTE
+
+
+def test_a_transcript_is_searched_and_labeled_as_a_machine_transcript():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    tx = "e" * 64
+    manifest["documents"]["m-2026-12-08|transcript|youtube-abc"] = entry(
+        tx, "2026-12-08", "Planning Board", "transcript", meeting="m-2026-12-08", held="transcripts/youtube-abc.txt",
+        text=f"text/{tx}.txt", text_from="machine transcript", source_url="https://www.youtube.com/watch?v=abc")
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    reader.urls[FILES + f"archive/text/{tx}.txt"] = "[1:02:03] Motion to approve the harbor plan carries."
+    archive = make(reader)
+    got = archive.search("gloucester-ma", text="harbor plan", kind="transcript")
+    assert [d["document"] for d in got["documents"]] == [tx]
+    assert got["documents"][0]["text_read_by"] == "machine transcript"
+    assert got["documents"][0]["archive_copy"] == FILES + "transcripts/youtube-abc.txt"
+    whole = archive.text("gloucester-ma", tx)
+    assert whole["note"] == aq.TRANSCRIPT_NOTE and whole["record"] == "https://www.youtube.com/watch?v=abc"
+    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
+        archive.search("gloucester-ma", kind="packet")
+    # A search for any kind leaves transcripts to a search for them.
+    assert tx not in [d["document"] for d in archive.search("gloucester-ma", text="harbor plan")["documents"]]
+    tx_text = archive.text("gloucester-ma", tx)
+    assert tx_text["text"].startswith("[1:02:03]")
+
+
+def test_a_withheld_documents_text_isnt_given():
+    reader = ArchiveReader()
+    manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
+    manifest["documents"]["m-2026-02-03|agenda|y"].update(text=None, withheld=True)
+    manifest["documents"]["m-2026-12-08|transcript|youtube-a"] = entry(
+        "e" * 64, "2026-12-08", "Planning Board", "transcript", held="transcripts/youtube-a.txt", text=None,
+        withheld=True)
+    reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
+    archive = make(reader)
+    got = archive.text("gloucester-ma", TEXT_SHA)
+    assert got["text"] is None and got["note"] == aq.WITHHELD_NOTE and got["text_withheld"]
+    # A transcript's copy is its text: none is pointed to.
+    assert archive.text("gloucester-ma", "e" * 64)["archive_copy"] is None

@@ -166,8 +166,8 @@ def choose(found: list[dict]) -> list[dict]:
 
 @functools.lru_cache(maxsize=1)
 def client():
-    from pipeline.http import PoliteClient
-    return PoliteClient(user_agent="publick-engine (+https://github.com/publick-org/publick-engine)", delay=1.0)
+    from pipeline.http import vendor_client
+    return vendor_client(None, "publick-engine (+https://github.com/publick-org/publick-engine)", delay=1.0)
 
 
 def download(url: str) -> bytes:
@@ -284,7 +284,7 @@ def replay(item: dict, words: frozenset) -> dict:
     kind, record = item["kind"], item["record"]
     if kind == "recording":
         fc = summarize.recording_check(record, item["pages"][0], words, set(item["members"]), frozenset(item["streets"]),
-                                       item["agenda"], item["body"])
+                                       item["agenda"], item["body"], item["date"])
     else:
         fc = factcheck.check(record, kind, item["pages"], words)
     checked = {**record, "fact_check": fc}

@@ -28,8 +28,21 @@ Internet Archive converting an upload, a YouTube video not public yet) waits
 without counting a try. One its platform publishes again (a new "published"
 time) gets its tries back.
 
+A person sends one back with --again (its failed tries and error cleared, so
+it's tried as if new: after a fix in the engine, or once its platform serves
+it) or --redo (its transcript made again: one made mostly of gaps). Either is
+given a recording's id as recordings.json keeps it, in place of editing that
+file by hand. A recording redone keeps its transcript, marked `redo`, until a
+new one is saved over it, so a redo that fails or waits loses nothing; a
+YouTube recording's kept parts are reused, so only the parts with gaps are
+asked again (pipeline/gemini.py). One sent back that the run won't transcribe
+(its meeting's minutes have come, its meeting is older than the run reads,
+another of its meeting's recordings is the one transcribed, or it isn't
+matched to a meeting) is listed as not tried, and fails the command.
+
 Usage:
     python -m pipeline.fetch_recordings [--town lowell] [--hours 4] [--find-only]
+                                        [--again ID ...] [--redo ID ...]
 """
 
 from __future__ import annotations
@@ -52,7 +65,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import VIDEO_DAYS, linked_recording, video_links
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, vendor_client
 
 MAX_TRIES = recordings.MAX_TRIES
 # Reading the audio, counted against the run's hours as a share of the recording's length, erring slow:
@@ -247,7 +260,7 @@ def to_transcribe(store: dict, meetings: dict, since: str, main=lambda meeting: 
         meeting = meetings[meeting_id]
         if meeting["date"] < since or meeting.get("minutes"):
             continue
-        out += [r for r in recordings.chosen(group) if not r.get("transcript")]
+        out += [r for r in recordings.chosen(group) if needs_transcript(r)]
     return sorted(out, key=lambda r: (main(meetings[r["meeting"]]), meetings[r["meeting"]]["date"],
                                       -(r.get("part") or 0), r["id"]), reverse=True)
 
@@ -256,7 +269,12 @@ def next_recordings(store: dict, meetings: dict, recording: dict) -> list[dict]:
     """The recordings a meeting's transcript is made from now that one of them is out of tries
     (recordings.chosen()), those not yet transcribed."""
     group = recordings.by_meeting(store, meetings).get(recording.get("meeting"), [])
-    return [r for r in recordings.chosen(group) if not r.get("transcript")]
+    return [r for r in recordings.chosen(group) if needs_transcript(r)]
+
+
+def needs_transcript(recording: dict) -> bool:
+    """Not yet transcribed, or sent back to be transcribed again (--redo) with tries left."""
+    return not recording.get("transcript") or (bool(recording.get("redo")) and recordings.usable(recording))
 
 
 def likely_seconds(recording: dict, audio: bool = False) -> float:
@@ -330,6 +348,7 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         recording.pop("refused_at", None)
         recording.pop("not_ready_since", None)
         recording.pop("audio_only", None)
+        recording.pop("redo", None)
         return True
     media = media or module.media(client, source, recording)
     if not media:
@@ -352,12 +371,33 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         "transcribe_seconds": took["transcribe_seconds"]}
     recording.pop("error", None)
     recording.pop("not_ready_since", None)
+    recording.pop("redo", None)
     return True
+
+
+# What --again and --redo clear from a recording: what its failed tries left.
+FAILED = ("tries", "error", "refused_at", "not_ready_since")
+
+
+def send_back(store: dict, again: list[str], redo: list[str], stamp: str) -> list[str]:
+    """Clear the failed tries of the recordings named in `again` or `redo`, so the run tries them as if new, and
+    mark those in `redo` to be transcribed again: each keeps its transcript until a new one is saved over it
+    (needs_transcript(), transcribe_one()). Returns the ids the town has no recording for."""
+    unknown = []
+    for name in [*again, *redo]:
+        if name not in store:
+            unknown.append(name)
+            continue
+        for field in FAILED:
+            store[name].pop(field, None)
+        if name in redo and store[name].get("transcript"):
+            store[name]["redo"] = stamp
+    return unknown
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours: float | None = None,
         find_only: bool = False, load_model=transcribe.load_model, transcriber=transcribe.run,
-        clock=time.monotonic) -> dict:
+        clock=time.monotonic, again: list[str] = (), redo: list[str] = ()) -> dict:
     now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     stamp = now.isoformat(timespec="seconds")
     today = now.date().isoformat()
@@ -366,6 +406,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     meetings, moved = listings.read(data_dir)
     linked, link_errors = fresh_links(config, client, meetings, moved, now.date()) if reads_links(config) else (0, [])
     store = recordings.load(data_dir)
+    unknown = send_back(store, list(again), list(redo), stamp)
     counts = find(config, client, store, meetings, moved, since, today, stamp)
     counts["rematched"] = refit(store, meetings, moved, stamp)
     counts["errors"] = link_errors + counts["errors"]
@@ -373,6 +414,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
 
     boards = main_boards(config)
     todo = [] if find_only else to_transcribe(store, meetings, since, lambda m: coverage.is_main(m, boards))
+    # Sent back by a person, but not to be transcribed (the module's docstring says why that can be).
+    not_tried = [] if find_only else [n for n in [*again, *redo] if n not in unknown and n not in {r["id"] for r in todo}]
     started, done, waiting, not_ready, refused, errors = clock(), [], [], [], [], list(counts["errors"])
     storage, model = open_documents(config, data_dir), None
     # Gemini's requests, counted and logged (pipeline/youtube.py); the cost log is opened by the first.
@@ -412,6 +455,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                 if recording.get("refused_at") == today:
                     refused.append(recording["id"])
                 if not recordings.usable(recording):
+                    # Redone and out of tries: it keeps the transcript it had.
+                    recording.pop("redo", None)
                     # Out of tries (a Zoom recording with no captions): the meeting's next recording, this run.
                     todo += [r for r in next_recordings(store, meetings, recording) if r not in todo]
             recordings.save(data_dir, store)
@@ -443,6 +488,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
         "requests": getattr(client, "request_count", None),
         "errors": errors,
     }
+    if again or redo:
+        # Sent back by a person (--again, --redo), and those named that the town has no recording for.
+        status["sent_back"] = [n for n in [*again, *redo] if n not in unknown and n not in not_tried]
+        status["not_tried"] = not_tried
+        status["unknown"] = unknown
     save_json(data_dir / "meetings" / recordings.STATUS_FILE, status)
     return status
 
@@ -464,12 +514,17 @@ def main() -> int:
     parser.add_argument("--hours", type=float, default=None,
                         help="the time the run may take; a recording that wouldn't fit waits for the next run")
     parser.add_argument("--find-only", action="store_true", help="find and match recordings, but transcribe none")
+    parser.add_argument("--again", nargs="+", action="extend", default=[], metavar="ID",
+                        help="recordings to try again as if new: their failed tries and error cleared")
+    parser.add_argument("--redo", nargs="+", action="extend", default=[], metavar="ID",
+                        help="recordings to transcribe again: their transcript cleared too")
     args = parser.parse_args()
     config = load_config(args.town)
     if not configured(config, "recordings"):
         return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["recordings"].get("request_delay", 2.0))
-    status = run(config, client, args.data, hours=args.hours, find_only=args.find_only)
+    client = vendor_client(None, config["site"]["user_agent"], settings=config["recordings"], delay=2.0)
+    status = run(config, client, args.data, hours=args.hours, find_only=args.find_only, again=args.again,
+                 redo=args.redo)
     print(json.dumps(status, indent=2))
     for name, hours in status["hours"].items():
         print(f"Transcribed {hours:g} hours of meetings from {name}.")
@@ -477,7 +532,13 @@ def main() -> int:
         print(f"::notice::Recording not matched to a meeting: {line}")
     for error in status["errors"]:
         print(f"::warning::{error}")
-    return 0
+    if status.get("unknown"):
+        print(f"::error::No recording with these ids in {args.town}: {', '.join(status['unknown'])}")
+    if status.get("not_tried"):
+        print(f"::error::Sent back but not to be transcribed in {args.town} (its meeting's minutes came, it's older "
+              f"than the run reads, another recording of its meeting is transcribed, or it isn't matched): "
+              f"{', '.join(status['not_tried'])}")
+    return 1 if status.get("unknown") or status.get("not_tried") else 0
 
 
 if __name__ == "__main__":

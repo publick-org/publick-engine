@@ -5,7 +5,13 @@ Somerville's School Committee posts its agendas, minutes and recordings on the c
 alongside the town's under data/meetings/, as posted by [meetingdocs_meetings] source_name:
 the boards are named in its bodies and body.
 
-Each run reads the listing from `since` on, a page at a time, newest first, until a page
+A town may read several listings, one a department (meetingdocs.listings()): each is read in turn.
+An event two of them show is kept as the first that names it does; one a listing leaves out or can't
+name, a later listing may name, and a title is reported only if no listing names it. Each meeting
+keeps the listing that named it, and each run marks the meetings of a listing with fallback = true so,
+read that run or not (mark_fallbacks(); meetingdocs.py, pipeline/listings.py).
+
+Each run reads each listing from `since` on, a page at a time, newest first, until a page
 reaches back past `since` or is the last (at most max_pages, default 10), and keeps meetings
 to days_ahead (default 90) days ahead. A meeting's agenda and minutes are saved when first
 posted, and again, as a new version with the change in the meeting's history, when a newer
@@ -28,25 +34,19 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from pipeline import meetingdocs, wordfile
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline import meeting_reader, meetingdocs, wordfile
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import DOCUMENTS_MISSING, FetchError, PoliteClient, note_failed_source
+from pipeline.http import DOCUMENTS_MISSING, FetchError, note_failed_source
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "meetingdocs_status.json"
 
 
 def new_meeting(store: dict, found: dict, settings: dict, stamp: str) -> dict:
@@ -96,6 +96,22 @@ def update_document(client, meeting: dict, kind: str, picked: dict, storage, set
     counts["changed" if add_document(meeting, field, kind, doc, stamp) else "added"] += 1
 
 
+def mark_fallbacks(store: dict, settings: dict) -> None:
+    """Mark each of the source's meetings a fallback listing's or not, as the config says now: every one, read this
+    run or not (one past max_pages, or no longer listed), so a listing made a fallback, or no longer one, is so for
+    all its meetings at once. A meeting recorded before records named their listing is the table's own first
+    listing's."""
+    found = meetingdocs.listings(settings)
+    fallback = {listing["page_url"]: bool(listing.get("fallback")) for listing in found}
+    for meeting in store.values():
+        if meeting.get("source") != meetingdocs.SOURCE:
+            continue
+        if fallback.get(meeting.get("listing_url") or found[0]["page_url"], False):
+            meeting["fallback"] = True
+        else:
+            meeting.pop("fallback", None)
+
+
 def read_listing(client, settings: dict, since: str) -> list[dict]:
     """Every event the listing has from `since` on, newest first."""
     events = []
@@ -108,20 +124,30 @@ def read_listing(client, settings: dict, since: str) -> list[dict]:
     return events
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["meetingdocs_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
 
-    events = [e for e in read_listing(client, settings, since) if since <= e["date"] <= until]
-    # One event can be on two pages as the listing moves between requests.
-    events = list({e["id"]: e for e in events}.values())
-    found, unrecognized = meetingdocs.to_meetings(events, settings)
+    events, found, unnamed = {}, {}, {}
+    for listing in meetingdocs.listings(settings):
+        # One event can be on two pages as the listing moves between requests, or in two listings (a joint
+        # meeting of two departments): kept as the first listing that names it does. One an earlier listing
+        # left out (exclude_pattern) or couldn't name is this one's to name.
+        read_now = {e["id"]: e for e in read_listing(client, listing, since) if since <= e["date"] <= until}
+        for key, e in read_now.items():
+            events.setdefault(key, e)
+        candidates = [e for key, e in read_now.items() if key not in found]
+        mapped, missed = meetingdocs.to_meetings(candidates, listing)
+        for item in mapped:
+            found[item["id"]] = {**item, "listing_url": listing["page_url"]}
+        unnamed.update({e["id"]: e["title"] for e in candidates if e["title"] in missed})
+    # Titles no listing names: one another listing named isn't missing a board.
+    unrecognized = [title for key, title in unnamed.items() if key not in found]
+    events, found = list(events.values()), list(found.values())
 
     created, listed = 0, {}
     for item in found:
@@ -135,8 +161,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         fields.update(item.get("video") or {})
         merge(meeting, {**fields, "title": title_for(item["body"], item["special"]), "posted_title": item["title"],
                         "documents_url": item["url"], "listed": True}, stamp, track=True)
+        # Which listing named it, not a change the city made: kept with no history.
+        meeting["listing_url"] = item["listing_url"]
         meeting["last_seen"] = stamp
         listed[meeting["id"]] = item
+
+    mark_fallbacks(store, settings)
 
     errors, counts = [], {"added": 0, "changed": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
@@ -162,10 +192,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             except FetchError as e:
                 errors.append(str(e))
 
-    save_store(data_dir, store, config)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
-    reported = previous.get("unrecognized", [])
     # When a run last read any document: the history the next runs judge a missing stretch by ends there, so a
     # long one doesn't lower the town's own rate (meetingdocs.documents_missing()).
     seen_at = stamp if any(e["documents"] for e in events) else previous.get("documents_seen_at")
@@ -181,8 +207,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # Titles with no board: add them, or words in them, to [meetingdocs_meetings.bodies] if they're a board's.
-        "unrecognized": sorted(set(unrecognized)),
-        "new_unrecognized": sorted(set(unrecognized) - set(reported)),
+        **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
         # Events whose documents cell has links this reader found no document in: the page's layout has changed.
         "unread_documents": sorted(e["id"] for e in events if e.get("unread_documents")),
@@ -194,31 +219,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # No document across more listed past events than the town's history makes likely (documents_missing()).
         **({"documents_missing": missing} if missing else {}),
     }
-    save_json(status_path, status)
     return status
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "meetingdocs_meetings"):
-        return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["meetingdocs_meetings"].get("request_delay", 2.0))
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The city's listing of meeting documents could not be read: {e}")
-        return 1
-    print(json.dumps(status, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    # Its documents would be passed over unseen: the step fails with its own kind of error, so the run, checks.json
-    # and the daily alert say so.
+def documents_checks(config: dict, status: dict) -> int:
+    """Fail the step when its documents would be passed over unseen: with its own kind of error, so the run,
+    checks.json and the daily alert say so."""
     name = config["meetingdocs_meetings"].get("source_name", "")
     unread = status["unread_documents"]
     if unread and len(unread) > meetingdocs.UNREAD_SHARE * max(status["events_with_documents"], 1):
@@ -235,6 +241,18 @@ def main() -> int:
               f"({missing['rate']:.0%} of meetings with one) makes {missing['needed']} enough to tell: has the page changed?")
         return 1
     return 0
+
+
+READER = Reader("meetingdocs_meetings", "meetingdocs", "The city's listing of meeting documents", delay=2.0,
+                unplaced=("new_unrecognized", "No listed board for {name!r}"), checks=documents_checks)
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
+
+
+def main() -> int:
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

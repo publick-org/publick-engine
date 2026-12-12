@@ -44,7 +44,7 @@ from zoneinfo import ZoneInfo
 import openpyxl
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 
@@ -79,7 +79,7 @@ RHYTHM = Rhythm(N_("School figures"), "schools/schools.json", "Fetch school figu
 
 
 def client(config: dict) -> PoliteClient:
-    return PoliteClient(config["site"]["user_agent"], delay=1.0, timeout=120)
+    return vendor_client(None, config["site"]["user_agent"], delay=1.0, timeout=120)
 
 
 def code(value) -> str:

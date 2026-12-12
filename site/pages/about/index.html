@@ -99,8 +99,18 @@
   {% endif %}
   {% endif %}
   {% if config.meetingdocs_meetings is defined %}
+  {% set md = config.meetingdocs_meetings %}
+  {# Each listing the town reads (pipeline/meetingdocs.py listings()): the table's own page_url first, then its listings. #}
+  {% for listing in [md] + (md.get("listings") or []) %}
+  {% if listing.get("fallback") %}
+  {# A listing of boards the city's other systems list (pipeline/listings.py): read for what they don't have. #}
+  {# Translators: %(board)s is a board's name, such as "City Council". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=listing.get("body") or (listing.bodies.values() | list)[0], url=listing.page_url, since=md.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes the city's other listings don't have:</strong> the city's <a href="{{ url }}">events calendar</a>, from {{ since }} on.{% endtrans %}</li>
+  {% else %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(since)s is a month, such as "January 2024". #}
-  <li>{% trans board=config.meetingdocs_meetings.get("body") or (config.meetingdocs_meetings.bodies.values() | list)[0], url=config.meetingdocs_meetings.page_url, since=config.meetingdocs_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">events calendar</a>, where they're posted, from {{ since }} on.{% endtrans %}</li>
+  <li>{% trans board=listing.get("body") or (listing.bodies.values() | list)[0], url=listing.page_url, since=md.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">events calendar</a>, where they're posted, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% endfor %}
   {% endif %}
   {% if config.proudcity_meetings is defined %}
   {# Translators: %(since)s is a month, such as "January 2024". #}
@@ -251,9 +261,14 @@
   {%- endif %}</li>{% endif %}
   {% if addresses %}<li>{{ _("If you look up your address on Who represents you, it's looked up on your device. It isn't sent anywhere or saved.") }}</li>{% endif %}
   <li>{{ _("Nothing that identifies you is kept, not even your IP address.") }}</li>
-  {# The weekly digest's email ([digest] signup; worker/digest.js). #}
+  {# The weekly digest's email ([digest] signup): kept in the site's own database (kept_by "site",
+     worker/edge/forms.mjs), or by the email service (worker/digest.js). #}
+  {% if digest_signup and digest_signup.kept_by == "site" %}
+  {# Translators: %(provider)s is the email service that sends the digest, such as "Amazon SES". #}
+  <li>{% trans provider=digest_signup.provider, url=digest_signup.privacy_url, unconfirmed=7, kept=30 %}The one exception is the weekly digest by email, if you sign up: your email address and the town and language you chose are kept in this site's own database until you unsubscribe, which every email links, with a record of each issue sent to it for {{ kept }} days. A signup you don't confirm is deleted after {{ unconfirmed }} days, and an address that bounces or is marked as spam is kept only so it isn't emailed again. The emails are sent by {{ provider }} (<a href="{{ url }}">its privacy policy</a>), and don't record whether you open them or which links you click. Your IP address isn't kept.{% endtrans %}</li>
+  {% elif digest_signup %}
   {# Translators: %(provider)s is the email service that sends the digest, such as "Buttondown". #}
-  {% if digest_signup %}<li>{% trans provider=digest_signup.provider, url=digest_signup.privacy_url %}The one exception is the weekly digest by email, if you sign up: your email address, the town and language you chose, and the IP address you signed up from go to {{ provider }}, the service that sends it, which keeps them until you unsubscribe (<a href="{{ url }}">its privacy policy</a>). The emails don't record whether you open them or which links you click, and this site keeps none of it.{% endtrans %}</li>{% endif %}
+  <li>{% trans provider=digest_signup.provider, url=digest_signup.privacy_url %}The one exception is the weekly digest by email, if you sign up: your email address, the town and language you chose, and the IP address you signed up from go to {{ provider }}, the service that sends it, which keeps them until you unsubscribe (<a href="{{ url }}">its privacy policy</a>). The emails don't record whether you open them or which links you click, and this site keeps none of it.{% endtrans %}</li>{% endif %}
   {# Address alerts ([alerts] follow; worker/alerts.js). #}
   {# Translators: %(provider)s is the email service that sends the alerts, such as "Postmark". #}
   {% if alerts %}<li>{% if digest_signup %}{% trans provider=alerts.provider, url=alerts.privacy_url, unconfirmed=7 %}Another exception is an email alert for an address, if you ask for one on the street lookup: your email address, the town, the addresses you follow and the language are kept in this site's own database until you stop them all, which every email links. An alert you don't confirm is deleted after {{ unconfirmed }} days. The emails are sent by {{ provider }} (<a href="{{ url }}">its privacy policy</a>), and don't record whether you open them or which links you click. Your IP address isn't kept.{% endtrans %}{% else %}{% trans provider=alerts.provider, url=alerts.privacy_url, unconfirmed=7 %}The one exception is an email alert for an address, if you ask for one on the street lookup: your email address, the town, the addresses you follow and the language are kept in this site's own database until you stop them all, which every email links. An alert you don't confirm is deleted after {{ unconfirmed }} days. The emails are sent by {{ provider }} (<a href="{{ url }}">its privacy policy</a>), and don't record whether you open them or which links you click. Your IP address isn't kept.{% endtrans %}{% endif %}</li>{% endif %}

@@ -1,0 +1,537 @@
+"""pipeline/meetings_query.py and pipeline/meetings_mcp.py, over a reader that serves made-up towns' files."""
+
+import asyncio
+import json
+import re
+from datetime import date
+
+import pytest
+
+from pipeline import meetings_query as mq
+
+
+def export(name, state, abbr, meetings):
+    slug = f"{name.lower()}-{abbr}"
+    return {"format": "publick-meetings", "version": 1, "documentation": f"https://{slug}.publick.org/data/",
+            "town": {"name": name, "state": state, "state_abbr": abbr.upper(), "site": f"https://{slug}.publick.org/"},
+            "built_at": "2026-12-09T07:00:00-05:00", "license": {"name": "CC BY 4.0"}, "meetings": meetings}
+
+
+def meeting(id, day, board, headline=None, decisions=(), status="scheduled", listed=True):
+    minutes = None
+    if headline:
+        minutes = {"url": f"https://town.example/minutes/{id}.pdf", "saved_copy_url": f"https://files.example/{id}.pdf",
+                   "summary": {"headline": headline, "summary": headline,
+                               "decisions": [{"kind": k, "text": t} for k, t in decisions], "ai_generated": True}}
+    return {"id": id, "url": f"https://x.publick.org/meetings/{day}-{board.lower().replace(' ', '-')}/",
+            "board": board, "title": board, "date": day, "start_time": "19:00", "status": status, "special": False,
+            "listed": listed,
+            "location": {"name": "City Hall", "address": None, "description": None}, "remote_url": None,
+            "correction": None, "agenda": None, "minutes": minutes}
+
+
+def recorded(id, day, board, decision):
+    """A meeting known from its recording, with no agenda or minutes, moved to its day from the week before."""
+    m = meeting(id, day, board)
+    m["recording_url"] = "https://www.youtube.com/watch?v=abc"
+    m["changes"] = [{"at": "2026-11-01T05:00:00-04:00", "field": "date", "old": "2026-11-09", "new": day}]
+    m["recording"] = {"url": "https://www.youtube.com/watch?v=abc", "transcript_url": "https://x.publick.org/t/abc.txt",
+                      "seconds": 9000,
+                      "summary": {"headline": "Town Meeting passed every article.", "summary": None,
+                                  "decisions": [{"kind": "decided", "text": decision,
+                                                 "moment": {"at": "1:02:03", "part": 2,
+                                                            "url": "https://www.youtube.com/watch?v=def&t=3723s"}}],
+                                  "ai_generated": True}}
+    # Recorded in two parts.
+    m["recordings"] = [
+        {"url": "https://www.youtube.com/watch?v=abc", "title": "Fall Town Meeting, Part 1", "platform": "youtube",
+         "seconds": 5400, "part": 1},
+        {"url": "https://www.youtube.com/watch?v=def", "title": "Fall Town Meeting, Part 2", "platform": "youtube",
+         "seconds": 3600, "part": 2}]
+    return m
+
+
+CSV_HEAD = "meeting_date,board,kind,decision,meeting_url,minutes_url,source,recording_url\n"
+
+
+class FakeReader(mq.SiteReader):
+    """SiteReader, with the sites' files made up here and the town list given."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.reads = []
+        self.files = {
+            ("gloucester-ma", mq.MEETINGS_PATH): json.dumps(export("Gloucester", "Massachusetts", "ma", [
+                meeting("1", "2026-12-08", "Planning Board", "Discussed short-term rentals.",
+                        [("decided", "Approved the short-term rental ordinance, 5-2.")]),
+                meeting("2", "2026-12-10", "City Council"),
+                meeting("3", "2026-12-12", "Licensing Board", status="cancelled"),
+                meeting("5", "2026-12-11", "Harbor Plan Committee", listed=False),
+                meeting("4", "2027-02-01", "City Council"),
+                recorded("recording-town-meeting-2026-11-16", "2026-11-16", "Town Meeting",
+                         "Approved $175,000 from the PFAS Settlement Fund for the water plant's filters."),
+            ])),
+            ("gloucester-ma", mq.DECISIONS_PATH): CSV_HEAD
+                + "2026-12-08,Planning Board,decided,\"Approved the short-term rental ordinance, 5-2.\",https://g/m/1/,https://town/1.pdf,minutes,\n",
+            ("salem-ma", mq.DECISIONS_PATH): CSV_HEAD
+                + "2026-11-02,City Council,decided,Accepted the PFAS settlement.,https://s/m/1/,https://town/s.pdf,minutes,\n",
+            ("bristol-ct", mq.DECISIONS_PATH): CSV_HEAD
+                + "2026-10-02,City Council,decided,Joined the PFAS settlement.,https://b/m/1/,,agenda,\n",
+        }
+
+    def towns(self):
+        self.reads.append(("network", "/sitemap.xml"))
+        return [mq.Town(s, f"https://{s}.publick.org/") for s in ("bristol-ct", "gloucester-ma", "salem-ma")]
+
+    def _get(self, url):
+        slug, path = url.removeprefix("https://").split(".publick.org", 1)
+        self.reads.append((slug, path))
+        body = self.files.get((slug, path))
+        if body is None:
+            raise FileNotFoundError(url)
+        if isinstance(body, Exception):
+            raise body
+        return body.encode()
+
+
+def make(scope=mq.Scope()):
+    return mq.Meetings(FakeReader(), scope, today=date(2026, 12, 9))
+
+
+def test_upcoming_is_from_today_and_keeps_cancelled_marked():
+    got = make().upcoming("gloucester-ma", days=7)
+    assert [(m["id"], m["status"]) for m in got["meetings"]] == [("2", "scheduled"), ("5", "scheduled"), ("3", "cancelled")]
+    assert [m["id"] for m in got["meetings"] if m.get("removed_from_town_listing")] == ["5"]
+    assert got["town"]["name"] == "Gloucester"
+    # A meeting with no agenda posted says so, rather than leaving the field out.
+    assert all("agenda" in m and m["agenda"] is None for m in got["meetings"])
+
+
+def test_search_meetings_by_words_board_and_dates():
+    m = make()
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", text="short-term rental")["meetings"]] == ["1"]
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="council", date_to="2027-12-31")["meetings"]] == ["4", "2"]
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", text="rentals")["meetings"]] == ["1"]
+    assert m.search_meetings("gloucester-ma", text="ental")["count"] == 0
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", date_from="2027-01-01")["meetings"]] == ["4"]
+    with pytest.raises(mq.QueryError):
+        m.search_meetings("gloucester-ma", date_from="December")
+
+
+def test_search_meetings_without_date_to_leaves_out_later_meetings_with_nothing_posted():
+    reader = FakeReader()
+    later_agenda = meeting("6", "2026-12-14", "City Council")
+    later_agenda["agenda"] = {"url": "https://town.example/agenda/6.pdf", "saved_copy_url": None,
+                              "summary": {"headline": "Vote on the harbor plan.", "summary": None, "items": []}}
+    later_linked = meeting("7", "2026-12-21", "City Council")
+    later_linked["agenda_url"] = "https://town.example/agenda/7.pdf"
+    past = meeting("8", "2026-11-10", "City Council", "Neighbors asked the council to stop blasting.")
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"] += [later_agenda, later_linked, past]
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    m = mq.Meetings(reader, today=date(2026, 12, 9))
+
+    # Meetings 2 (Dec 10) and 4 (Feb 1) are after today with nothing posted; 6 and 7 have an agenda, saved or linked.
+    got = m.search_meetings("gloucester-ma", board="City Council", date_from="2026-10-01")
+    assert [x["id"] for x in got["meetings"]] == ["7", "6", "8"]
+    assert got["count"] == 3
+    assert got["later_scheduled"]["count"] == 2 and "upcoming_meetings" in got["later_scheduled"]["note"]
+    # Today's meetings and earlier ones stay, posted or not.
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="Licensing")["meetings"]] == []
+    assert [x["id"] for x in mq.Meetings(reader, today=date(2026, 12, 12)).search_meetings(
+        "gloucester-ma", board="Licensing")["meetings"]] == ["3"]
+    # An end date gives every meeting in range, and so do dates that start after today.
+    got = m.search_meetings("gloucester-ma", board="City Council", date_from="2026-10-01", date_to="2027-03-01")
+    assert [x["id"] for x in got["meetings"]] == ["4", "7", "6", "2", "8"] and "later_scheduled" not in got
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="City Council",
+                                               date_from="2026-12-10")["meetings"]] == ["4", "7", "6", "2"]
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", board="City Council",
+                                               date_from="2026-12-09")["meetings"]] == ["4", "7", "6", "2"]
+    # A search by words keeps a later meeting whose agenda matches.
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", text="harbor plan")["meetings"]] == ["6"]
+    # Nothing left out: no later_scheduled.
+    assert "later_scheduled" not in m.search_meetings("gloucester-ma", text="blasting")
+
+
+def test_a_search_by_words_names_the_fields_they_were_found_in():
+    m = make()
+    got = m.search_meetings("gloucester-ma", text="short-term rental ordinance")["meetings"]
+    # Only a decision holds every word.
+    assert got[0]["matched"] == ["minutes.decisions"]
+    # No one field holds both words: the fields that hold either.
+    got = m.search_meetings("gloucester-ma", text="discussed ordinance")["meetings"]
+    assert got[0]["matched"] == ["minutes.headline", "minutes.summary", "minutes.decisions"]
+    assert m.search_meetings("gloucester-ma", text="planning")["meetings"][0]["matched"] == ["board", "title"]
+    assert m.search_meetings("gloucester-ma", text="PFAS")["meetings"][0]["matched"] == ["recording.decisions"]
+    # Without words, nothing was matched.
+    assert all("matched" not in x for x in m.search_meetings("gloucester-ma", board="planning")["meetings"])
+
+
+def test_get_meeting_by_id_or_address_labels_the_summary():
+    m = make()
+    got = m.get_meeting("gloucester-ma", "1")["meeting"]
+    assert got["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE
+    assert m.get_meeting("gloucester-ma", got["url"])["meeting"]["id"] == "1"
+    with pytest.raises(mq.QueryError):
+        m.get_meeting("gloucester-ma", "nope")
+
+
+def test_a_meeting_known_from_its_recording_has_its_decisions_and_its_move():
+    """A meeting with no agenda or minutes, whose decisions were heard in its recording, is found by them, and gives its
+    recording and the day it was first listed for."""
+    m = make()
+    found = m.search_meetings("gloucester-ma", text="PFAS settlement")["meetings"]
+    assert [x["id"] for x in found] == ["recording-town-meeting-2026-11-16"]
+    assert found[0]["recording"] == {"record": "https://www.youtube.com/watch?v=abc",
+                                     "saved_copy": "https://x.publick.org/t/abc.txt",
+                                     "headline": "Town Meeting passed every article."}
+    assert found[0]["moved_from"] == "2026-11-09"
+    got = m.get_meeting("gloucester-ma", "recording-town-meeting-2026-11-16")["meeting"]
+    assert got["recording"]["summary"]["note"] == mq.RECORDING_NOTE
+    assert got["recording"]["summary"]["decisions"][0]["text"].startswith("Approved $175,000")
+    assert got["moved_from"] == "2026-11-09"
+    # A meeting that hasn't moved says nothing of it.
+    assert "moved_from" not in m.get_meeting("gloucester-ma", "1")["meeting"]
+
+
+def test_a_recorded_meetings_recordings_and_the_moments_of_its_decisions():
+    """get_meeting gives every recording of a meeting, the transcribed one's length, and each decision heard in it with
+    its moment; a list gives each recording briefly."""
+    m = make()
+    got = m.get_meeting("gloucester-ma", "recording-town-meeting-2026-11-16")["meeting"]
+    assert [(r["part"], r["seconds"]) for r in got["recordings"]] == [(1, 5400), (2, 3600)]
+    assert got["recording"]["seconds"] == 9000
+    assert got["recording"]["summary"]["decisions"][0]["moment"] == {
+        "at": "1:02:03", "part": 2, "url": "https://www.youtube.com/watch?v=def&t=3723s"}
+    found = m.search_meetings("gloucester-ma", text="PFAS settlement")["meetings"]
+    assert [x["id"] for x in found] == ["recording-town-meeting-2026-11-16"]
+    # Recordings' titles aren't searched: they often name the town and the day, which every recorded meeting would match.
+    assert m.search_meetings("gloucester-ma", text="fall town meeting part")["meetings"] == []
+    assert found[0]["recordings"] == [
+        {"url": "https://www.youtube.com/watch?v=abc", "title": "Fall Town Meeting, Part 1", "seconds": 5400, "part": 1},
+        {"url": "https://www.youtube.com/watch?v=def", "title": "Fall Town Meeting, Part 2", "seconds": 3600, "part": 2}]
+    # A meeting with no recordings lists none.
+    assert "recordings" not in m.search_meetings("gloucester-ma", board="planning")["meetings"][0]
+
+
+def test_a_recording_known_only_by_its_address_is_still_given():
+    """An export written before a meeting's recording was in it gives only recording_url: a list still links it."""
+    reader = FakeReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    old = data["meetings"][0]
+    old["recording_url"] = "https://www.youtube.com/watch?v=old"
+    old.pop("recording", None)
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    cancelled = data["meetings"][2]
+    assert cancelled["status"] == "cancelled"
+    cancelled["recording_url"] = "https://www.youtube.com/watch?v=never"
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    got = {x["id"]: x for x in mq.Meetings(reader, today=date(2026, 12, 9)).search_meetings(
+        "gloucester-ma", date_to="2027-12-31")["meetings"]}
+    assert got[old["id"]]["recording"] == {"record": "https://www.youtube.com/watch?v=old"}
+    # A cancelled meeting shows no recording, as its page doesn't.
+    assert got[cancelled["id"]]["recording"] is None
+
+
+def test_search_decisions_across_a_state_reads_only_its_towns():
+    m = make()
+    got = m.search_decisions("pfas", state="ma")
+    assert [d["town"] for d in got["decisions"]] == ["salem-ma"]
+    assert all(slug.endswith("-ma") for slug, _ in m.reader.reads if slug != "network")
+    assert [d["town"] for d in m.search_decisions("PFAS settlement")["decisions"]] == ["salem-ma", "bristol-ct"]
+    with pytest.raises(mq.QueryError):
+        m.search_decisions("  ")
+
+
+def test_search_decisions_refuses_too_many_towns_for_one_reading_files():
+    m = mq.Meetings(FakeReader(max_towns=2), today=date(2026, 12, 9))
+    with pytest.raises(mq.QueryError, match="name a town"):
+        m.search_decisions("pfas")
+    assert m.search_decisions("pfas", state="ma")["count"] == 1
+
+
+def test_an_unknown_state_or_kind_is_an_error_naming_the_accepted_values():
+    m = make()
+    for ask in (lambda: m.search_decisions("pfas", state="zz"), lambda: m.list_towns("zz")):
+        with pytest.raises(mq.QueryError, match="No towns in ZZ. The states covered are CT, MA"):
+            ask()
+    with pytest.raises(mq.QueryError, match="decided, recommended or procedural, not 'nonsense'"):
+        m.search_decisions("pfas", kind="nonsense")
+    assert m.search_decisions("pfas", kind="Decided", state="MA")["count"] == 1
+    # A town's server checks a state against its town, without reading the town list.
+    town = make(mq.Scope(town="gloucester-ma"))
+    with pytest.raises(mq.QueryError, match="only about"):
+        town.search_decisions("rental", town="bristol-ct", state="ma")
+    with pytest.raises(mq.QueryError, match="isn't in ZZ"):
+        town.search_decisions("rental", state="zz")
+    with pytest.raises(mq.QueryError, match="two-letter code"):
+        town.search_decisions("rental", state="Massachusetts")
+    assert ("network", "/sitemap.xml") not in town.reader.reads
+    # A blank town is no town: the state's towns are searched.
+    assert m.search_decisions("pfas", town="  ", state="ma")["count"] == 1
+
+
+def test_a_date_from_after_date_to_is_an_error():
+    m = make()
+    for ask in (lambda: m.search_meetings("gloucester-ma", date_from="2026-12-31", date_to="2026-01-01"),
+                lambda: m.search_decisions("pfas", date_from="2026-12-31", date_to="2026-01-01")):
+        with pytest.raises(mq.QueryError, match="after date_to"):
+            ask()
+    # The same day for both is one day.
+    assert m.search_meetings("gloucester-ma", date_from="2026-12-08", date_to="2026-12-08")["count"] == 1
+
+
+def test_a_town_that_cant_be_read_is_left_out_and_named():
+    m = make()
+    m.reader.files[("bristol-ct", mq.DECISIONS_PATH)] = mq.ReadError("down")
+    got = m.search_decisions("pfas")
+    assert [d["town"] for d in got["decisions"]] == ["salem-ma"]
+    assert got["not_searched"]["towns"] == ["bristol-ct"] and got["towns_searched"] == 2
+
+
+def test_meetings_data_that_isnt_the_export_is_a_clear_error():
+    m = make()
+    for body in ("<html>", "[]", json.dumps({"format": "other", "version": 1})):
+        m.reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = body
+        with pytest.raises(mq.QueryError):
+            m.upcoming("gloucester-ma")
+
+
+def test_a_town_and_another_state_is_refused():
+    with pytest.raises(mq.QueryError, match="isn't in CT"):
+        make().search_decisions("pfas", town="salem-ma", state="ct")
+
+
+def test_list_towns_by_the_page():
+    m = make()
+    first = m.list_towns(limit=2)
+    assert first["total"] == 3 and first["next_offset"] == 2 and len(first["towns"]) == 2
+    assert m.list_towns(offset=2, limit=2)["next_offset"] is None
+    assert [t["town"] for t in m.list_towns("ct")["towns"]] == ["bristol-ct"]
+
+
+def test_a_town_scope_answers_only_about_that_town():
+    m = make(mq.Scope(town="gloucester-ma"))
+    assert [t["town"] for t in m.list_towns()["towns"]] == ["gloucester-ma"]
+    assert m.upcoming(None)["town"]["name"] == "Gloucester"
+    assert [d["town"] for d in m.search_decisions("rental")["decisions"]] == ["gloucester-ma"]
+    assert [d["town"] for d in m.search_decisions("rental", state="ma")["decisions"]] == ["gloucester-ma"]
+    assert ("network", "/sitemap.xml") not in m.reader.reads
+    for ask in (lambda: m.upcoming("salem-ma"), lambda: m.towns("ct"), lambda: m.list_towns("ct"),
+                lambda: m.search_decisions("x", town="salem-ma")):
+        with pytest.raises(mq.QueryError, match="only about"):
+            ask()
+
+
+def test_a_state_scope_answers_only_about_its_towns():
+    m = make(mq.Scope(state="ma"))
+    assert [t.slug for t in m.towns()] == ["gloucester-ma", "salem-ma"]
+    assert [d["town"] for d in m.search_decisions("pfas")["decisions"]] == ["salem-ma"]
+    with pytest.raises(mq.QueryError, match="only about"):
+        m.towns("ct")
+
+
+def test_unknown_town_and_unpublished_data():
+    m = make()
+    with pytest.raises(mq.QueryError, match="No town"):
+        m.upcoming("nowhere-ma")
+    with pytest.raises(mq.QueryError, match="doesn't publish"):
+        m.upcoming("salem-ma")
+
+
+def test_today_is_the_towns_own_date():
+    m = mq.Meetings(FakeReader())
+    assert m.today({"built_at": "2026-12-09T07:00:00-05:00"}) is not None
+    assert m.today({}) is not None
+
+
+def test_a_scope_must_name_something():
+    for scope in (dict(town=""), dict(state=""), dict(town="Gloucester"), dict(state="mass"),
+                  dict(town="gloucester-ma", state="ct")):
+        with pytest.raises(mq.QueryError):
+            mq.Scope(**scope)
+
+
+def test_town_from_sitemap_addresses():
+    assert mq.town_from_site("https://bristol-ct.publick.org/sitemap.xml", "publick.org").slug == "bristol-ct"
+    assert mq.town_from_site("https://publick.org/sitemap-home.xml", "publick.org") is None
+    assert mq.town_from_site("https://evil.org/x", "publick.org") is None
+    assert mq.town_from_site("https://x.publick.org.evil.org/", "publick.org") is None
+
+
+def test_site_reader_lists_towns_from_the_sitemap_index_and_caches():
+    class Response:
+        def __init__(self, body, status=200):
+            self.content, self.status_code = body, status
+
+    class Session:
+        headers = {}
+        calls = []
+
+        def get(self, url, timeout):
+            self.calls.append(url)
+            return Response(b"""<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <sitemap><loc>https://publick.org/sitemap-home.xml</loc></sitemap>
+              <sitemap><loc>https://salem-ma.publick.org/sitemap.xml</loc></sitemap>
+              <sitemap><loc>https://bristol-ct.publick.org/sitemap.xml</loc></sitemap></sitemapindex>""")
+
+    session = Session()
+    reader = mq.SiteReader(session=session)
+    assert [t.slug for t in reader.towns()] == ["bristol-ct", "salem-ma"]
+    reader.towns()
+    assert session.calls == ["https://publick.org/sitemap.xml"]
+
+
+def test_site_reader_turns_a_failed_read_into_a_clear_error():
+    import requests
+
+    class Session:
+        headers = {}
+
+        def __init__(self, answer):
+            self.answer = answer
+
+        def get(self, url, timeout):
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return type("Response", (), {"status_code": self.answer, "content": b""})()
+
+    for answer in (requests.ConnectionError("no"), 503):
+        with pytest.raises(mq.ReadError, match="Try again"):
+            mq.SiteReader(session=Session(answer)).towns()
+    with pytest.raises(FileNotFoundError):
+        mq.SiteReader(session=Session(404)).read(mq.Town("salem-ma", "https://salem-ma.publick.org/"), "/x")
+
+
+def test_server_tools_are_read_only_and_scoped():
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), mq.Scope(state="ma"))) as client:
+            # The instructions name the scope, and say the record is all these tools hold, without sending the
+            # client to other tools.
+            assert "the towns in MA" in client.instructions
+            assert "official record only" in client.instructions and "nothing more on it" in client.instructions
+            assert not re.search(r"\b(web|news)\b", client.instructions, re.IGNORECASE)
+            assert "For what was decided" in client.instructions and "search_decisions" in client.instructions
+            tools = (await client.list_tools()).tools
+            assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
+                                               "get_meeting", "search_decisions", "search_documents",
+                                               "get_document_text"}
+            assert all(t.title and t.annotations.title == t.title and t.annotations.read_only_hint
+                       and t.annotations.destructive_hint is False for t in tools)
+            assert all(len(t.name) <= 64 for t in tools)
+            listed = await client.call_tool("list_towns", {})
+            assert [t["town"] for t in listed.structured_content["towns"]] == ["gloucester-ma", "salem-ma"]
+            found = await client.call_tool("search_decisions", {"text": "pfas"})
+            assert [d["town"] for d in found.structured_content["decisions"]] == ["salem-ma"]
+            refused = await client.call_tool("upcoming_meetings", {"town": "bristol-ct"})
+            assert refused.is_error and "only about" in refused.content[0].text
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
+def test_server_describes_every_argument_and_gives_its_icons(scope):
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            assert client.server_info.website_url == mq.NETWORK
+            assert [i.src for i in client.server_info.icons] == [mq.NETWORK + "/favicon.svg",
+                                                                  mq.NETWORK + "/apple-touch-icon.png"]
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            for tool in tools.values():
+                for name, arg in tool.input_schema["properties"].items():
+                    assert arg.get("description"), f"{tool.name}'s {name} has no description"
+            # The arguments a tool can't do without are still required, and only those.
+            assert {n: t.input_schema.get("required", []) for n, t in tools.items()
+                    if t.input_schema.get("required")} == {"get_meeting": ["meeting"], "search_decisions": ["text"],
+                                                           "get_document_text": ["document"]}
+            town = tools["upcoming_meetings"].input_schema["properties"]["town"]["description"]
+            assert ("Always salem-ma" in town) == (scope.town == "salem-ma")
+
+    asyncio.run(run())
+
+
+def test_site_reader_parses_the_town_list_once_while_its_file_is_kept():
+    class Session:
+        headers = {}
+
+        def __init__(self):
+            self.gets = 0
+
+        def get(self, url, timeout):
+            self.gets += 1
+            return type("R", (), {"status_code": 200, "content":
+                b"<sitemapindex><sitemap><loc>https://salem-ma.publick.org/sitemap.xml</loc></sitemap></sitemapindex>"})()
+
+    reader = mq.SiteReader(session=Session())
+    calls = []
+    real = mq.ET.fromstring
+    mq.ET.fromstring = lambda body: calls.append(1) or real(body)
+    try:
+        first, second = reader.towns(), reader.towns()
+    finally:
+        mq.ET.fromstring = real
+    assert first == second == [mq.Town("salem-ma", "https://salem-ma.publick.org/")]
+    assert len(calls) == 1 and reader.session.gets == 1
+    first.clear()
+    assert reader.towns() != []
+
+
+def test_minutes_linked_with_no_copy_saved_are_given_as_posted():
+    """Minutes the city links where no copy can be saved (a records portal that answers a download with a browser
+    check) are the meeting's, labeled as having no saved copy and no summary, rather than null, which says none are
+    posted. A saved document is given as it was, and a meeting with neither, or an export from before the links were
+    in it, as null."""
+    reader = FakeReader()
+    linked = meeting("6", "2026-12-01", "Select Board")
+    linked["minutes_url"] = "https://portal.example/Portal/DocView.aspx?id=369129&repo=r-1"
+    linked["agenda_url"] = "https://town.example/agendas/6.pdf"
+    saved = meeting("7", "2026-12-02", "Planning Board", "Discussed short-term rentals.")
+    saved["minutes_url"] = "https://town.example/other-link/7"
+    neither = meeting("8", "2026-12-03", "Board of Health")
+    neither.update(agenda_url=None, minutes_url=None)
+    older = meeting("9", "2026-12-04", "Library Trustees")
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma",
+                                                                          [linked, saved, neither, older]))
+    m = mq.Meetings(reader, mq.Scope(), today=date(2026, 12, 9))
+    got = {x["id"]: x for x in m.search_meetings("gloucester-ma")["meetings"]}
+    assert got["6"]["minutes"] == {"record": linked["minutes_url"], "saved_copy": None, "headline": None,
+                                   "note": mq.LINKED_NOTE}
+    assert got["6"]["agenda"]["record"] == linked["agenda_url"] and got["6"]["agenda"]["saved_copy"] is None
+    assert got["7"]["minutes"] == {"record": "https://town.example/minutes/7.pdf", "saved_copy": "https://files.example/7.pdf",
+                                   "headline": "Discussed short-term rentals."}
+    assert got["8"]["agenda"] is None and got["8"]["minutes"] is None
+    assert got["9"]["agenda"] is None and got["9"]["minutes"] is None
+    whole = m.get_meeting("gloucester-ma", "6")["meeting"]
+    assert whole["minutes"] == {"url": linked["minutes_url"], "saved_copy_url": None, "summary": None,
+                                "note": mq.LINKED_NOTE}
+    assert m.get_meeting("gloucester-ma", "8")["meeting"]["minutes"] is None
+    assert m.get_meeting("gloucester-ma", "7")["meeting"]["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE
+
+
+def test_a_decision_names_its_documents_id_where_decisions_csv_gives_it():
+    reader = FakeReader()
+    reader.files[("gloucester-ma", mq.DECISIONS_PATH)] = CSV_HEAD.rstrip("\n") + ",document_sha256\n" \
+        + "2026-12-08,Planning Board,decided,Approved the plan.,https://g/m/1/,https://town/1.pdf,minutes,," + "a" * 64 + "\n"
+    found = mq.Meetings(reader, mq.Scope(town="gloucester-ma")).search_decisions("plan")
+    assert found["decisions"][0]["document"] == "a" * 64
+    # One from before the column has none.
+    assert make().search_decisions("rental", town="gloucester-ma")["decisions"][0]["document"] is None
+
+
+def test_a_recording_in_parts_has_no_one_document():
+    m = recorded("r", "2026-11-16", "Town Meeting", "Approved the budget.")
+    m["recording"].update(sha256="b" * 64, transcript_sha256="c" * 64)
+    # The transcript file's own sha256, as the archive lists it, not the summary's.
+    assert mq._brief(m)["recording"]["document"] == "c" * 64 and mq._whole(m)["recording"]["document"] == "c" * 64
+    del m["recording"]["transcript_sha256"]  # in parts, or an export from before it
+    assert "document" not in mq._brief(m)["recording"] and "document" not in mq._whole(m)["recording"]

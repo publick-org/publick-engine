@@ -344,3 +344,17 @@ def test_a_dry_run_asks_for_no_data_folder_of_its_own(monkeypatch):
         monkeypatch.setattr(sys, "argv", ["update", "--town", "gloucester", *argv])
         with pytest.raises(SystemExit, match=message):
             update.main()
+
+
+def test_the_job_credentials_setting_goes_only_with_the_storage_keys(fake_steps, monkeypatch, tmp_path):
+    monkeypatch.setenv("STORAGE_CREDENTIALS", "default")
+    monkeypatch.setenv("STORAGE_SESSION_TOKEN", "t")
+    fake_steps["Fetch meetings"] = "env"
+    update.run("gloucester", sources="meetings")
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["STORAGE_CREDENTIALS"] == "default" and env["STORAGE_SESSION_TOKEN"] == "t"
+    fake_steps.clear()
+    fake_steps["Fetch unemployment"] = "env"
+    update.run("gloucester", sources="meetings")
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert "STORAGE_CREDENTIALS" not in env and "STORAGE_SESSION_TOKEN" not in env

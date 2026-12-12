@@ -26,12 +26,17 @@ faster-whisper and its model are needed only by the step that transcribes
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
 from pathlib import Path
 
 MODEL = "small.en"
+# The model's repository and the revision of it Whisper reads: pinned, so every run (and the container image, whose
+# Dockerfile reads these two) has the same model, not whatever the repository holds that day.
+MODEL_REPO = "Systran/faster-whisper-small.en"
+MODEL_REVISION = "d1d751a5f8271d482d14ca55d9e2deeebbae577f"
 COMPUTE_TYPE = "int8"
 SAMPLE_RATE = 16000
 CHUNK_SECONDS = 30 * 60
@@ -96,9 +101,27 @@ def samples(path: Path, start: float, seconds: float):
     return np.frombuffer(done.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-def load_model(name: str = MODEL, threads: int = 0):
+def whisper_threads(env=None) -> int:
+    """The threads Whisper may use: WHISPER_THREADS if set, else 0 (faster-whisper's own default: 4, or
+    OMP_NUM_THREADS). Set it where a job is given a share of a larger machine's cores. A value that isn't a count
+    is a mistake in the job's setup, which stops the run (ValueError) rather than failing each recording."""
+    value = (os.environ if env is None else env).get("WHISPER_THREADS", "").strip()
+    if not value:
+        return 0
+    try:
+        threads = int(value, 10)
+    except ValueError:
+        threads = -1
+    if threads < 0 or not value.isascii():
+        raise ValueError(f"WHISPER_THREADS is a number of threads, not {value!r}")
+    return threads
+
+
+def load_model(name: str = MODEL, threads: int | None = None):
     from faster_whisper import WhisperModel
-    return WhisperModel(name, device="cpu", compute_type=COMPUTE_TYPE, cpu_threads=threads)
+    threads = whisper_threads() if threads is None else threads
+    return WhisperModel(MODEL_REPO if name == MODEL else name, device="cpu", compute_type=COMPUTE_TYPE,
+                        cpu_threads=threads, revision=MODEL_REVISION if name == MODEL else None)
 
 
 def transcribe(model, path: Path, length: float | None = None, chunk: float = CHUNK_SECONDS,

@@ -63,26 +63,20 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import sys
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from pipeline import dates, finalsite, proudcity, wordfile, wordpress
-from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
-from pipeline.documents import open_documents
-from pipeline.files import save_json
-from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, save_document, save_store, slugify,
+from pipeline import dates, finalsite, meeting_reader, proudcity, wordfile, wordpress
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError, PoliteClient, Refused
+from pipeline.http import FetchError, Refused
 from pipeline.waiting import Waiting
 
-STATUS_FILE = "proudcity_status.json"
 # The most pages of 100 changed posts one listing reads: more is an error, not a part of the listing.
 LISTING_PAGES = 50
 # How far before `since` the first run lists, and reads titles dated from.
@@ -365,18 +359,14 @@ def mark_gone(client, store: dict, settings: dict, today: str, stamp: str) -> No
                 merge(store[meeting_id(post_id)], {"listed": False}, stamp, track=True)
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
-    now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
-    stamp = now.isoformat(timespec="seconds")
+def read(job: Run) -> dict:
+    client, now, stamp, store = job.client, job.now, job.stamp, job.store
+    storage, previous = job.storage, job.previous
     today = now.date().isoformat()
-    settings = config["proudcity_meetings"]
+    settings = job.settings
     since = str(settings["since"])
     first_back = (date.fromisoformat(since) - FIRST_RUN_BACK).isoformat()
     year_ago = (now.date() - FIRST_RUN_BACK).isoformat()
-    store = load_store(data_dir)
-    storage = open_documents(config, data_dir)
-    status_path = meetings_dir(data_dir) / STATUS_FILE
-    previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
 
     # What changed since the last run, or, on the first, from a year before `since`.
     after = wordpress.changed_since(previous.get("listed_at")) or f"{first_back}T00:00:00"
@@ -445,7 +435,6 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     except FetchError as e:
         errors.append(str(e))
 
-    save_store(data_dir, store, config)
     status = {
         "updated_at": stamp,
         # When this run listed the changed posts from: the next run lists those changed since, less two days.
@@ -459,8 +448,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "requests": getattr(client, "request_count", None),
         # Titles with no board: add them, or words in them, to [proudcity_meetings.bodies] if they're a board's.
         # The names (titles without their dates) of posts with no board, until bodies names them.
-        "unrecognized": unrecognized,
-        "new_unrecognized": sorted(set(unrecognized) - set(previous.get("unrecognized", []))),
+        **new_names("unrecognized", unrecognized, previous),
         # Minutes a packet links for a meeting not recorded: a board bodies doesn't name, or a meeting not read yet.
         "linked_minutes_unmatched": unmatched,
         "errors": errors,
@@ -470,30 +458,20 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # Meetings recorded under their page's clock have been marked to read again (proudcity.recorded_from_clock).
         "clock_checked": True,
     }
-    save_json(status_path, status)
     return status
 
 
+READER = Reader("proudcity_meetings", "proudcity", "The city website's meetings", delay=2.0,
+                hidden=("to_read", "skipped", "linked_minutes"),
+                unplaced=("new_unrecognized", "No listed board for {name!r}"))
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    parser.add_argument("--data", type=Path, default=DATA_DIR)
-    args = parser.parse_args()
-    config = load_config(args.town)
-    if not configured(config, "proudcity_meetings"):
-        return 0
-    client = PoliteClient(config["site"]["user_agent"], delay=config["proudcity_meetings"].get("request_delay", 2.0))
-    try:
-        status = run(config, client, args.data)
-    except FetchError as e:
-        print(f"::error::The city website's meetings could not be read: {e}")
-        return 1
-    print(json.dumps({k: v for k, v in status.items() if k not in ("to_read", "skipped", "linked_minutes")}, indent=2))
-    for name in status["new_unrecognized"]:
-        print(f"::warning::No listed board for {name!r}")
-    for error in status["errors"]:
-        print(f"::warning::{error}")
-    return 0
+    return meeting_reader.main(READER, run, __doc__)
 
 
 if __name__ == "__main__":

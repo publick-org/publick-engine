@@ -28,7 +28,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pipeline.files import save_json
-from pipeline.http import FetchError, PoliteClient
+from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 from pipeline.states.me import figures
@@ -45,7 +45,7 @@ RHYTHM = Rhythm(N_("Tax rate and property tax"), "finance/budget.json", "Fetch b
 
 def client(config: dict) -> PoliteClient:
     """Nothing is fetched: the figures are in the engine."""
-    return PoliteClient(config["site"]["user_agent"])
+    return vendor_client(None, config["site"]["user_agent"])
 
 
 def municipalities(rows: dict) -> dict:

@@ -171,6 +171,53 @@ def retitle(page: str, adid: str, title: str) -> str:
     return page
 
 
+def test_minutes_the_city_retitles_for_another_day_follow_the_title(config, tmp_path):
+    """Minutes first titled for the 16th, a meeting of their own, are retitled for the 8th: their meeting is dated
+    the 8th, without saying it moved, and isn't downloaded again; the next run changes nothing."""
+    first = retitle(ARCHIVE_PAGE, "20127", "September 16, 2026")
+    fetch_minutes.run(config, archive_client(first), tmp_path, now=FETCHED_AT)
+    before = load(tmp_path)["archive-20127"]
+    assert before["date"] == "2026-09-16" and [d["id"] for d in before["minutes"]] == ["20127"]
+
+    client = archive_client(ARCHIVE_PAGE)
+    summary = fetch_minutes.run(config, client, tmp_path, now=FETCHED_AT)
+    after = load(tmp_path)["archive-20127"]
+    assert summary["meetings_redated"] == 1 and summary["minutes_added"] == 0
+    assert [u for u in client.urls if "ADID=" in u] == [], "the minutes aren't downloaded again"
+    assert after["date"] == "2026-09-08" and after["minutes"] == before["minutes"]
+    assert after["titled_dates"] == [{"at": FETCHED_AT.isoformat(timespec="seconds"), "date": "2026-09-16"}]
+    assert after.get("history", []) == before.get("history", [])
+    assert fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)["meetings_redated"] == 0
+    assert load(tmp_path)["archive-20127"] == after
+
+
+def test_minutes_retitled_as_the_days_real_minutes_are_posted_go_to_their_own_meetings(config, tmp_path):
+    """The 16th's own minutes, listed first, are posted as the misdated ones are retitled for the 8th: each goes to
+    its own day, whatever order the index lists them in."""
+    fetch_minutes.run(config, archive_client(retitle(ARCHIVE_PAGE, "20127", "September 16, 2026")), tmp_path,
+                      now=FETCHED_AT)
+    page = ARCHIVE_PAGE.replace('<option value="1_1_0_20127">',
+                                '<option value="1_1_0_20200">September 16, 2026 </option><option value="1_1_0_20127">', 1)
+    summary = fetch_minutes.run(config, archive_client(page), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    assert summary["meetings_redated"] == 1 and summary["minutes_added"] == 1
+    assert store["archive-20127"]["date"] == "2026-09-08"
+    assert [d["id"] for d in store["archive-20127"]["minutes"]] == ["20127"]
+    assert store["archive-20200"]["date"] == "2026-09-16"
+
+
+def test_a_meeting_with_more_than_its_minutes_keeps_its_date(config, tmp_path):
+    """A calendar's meeting, or one with an agenda of its own, is dated by its listing, not its minutes' title."""
+    first = retitle(ARCHIVE_PAGE, "20127", "September 16, 2026")
+    fetch_minutes.run(config, archive_client(first), tmp_path, now=FETCHED_AT)
+    path = tmp_path / "meetings" / "meetings.json"
+    store = load(tmp_path)
+    store["archive-20127"]["agendas"] = [{"id": "20126", "sha256": "x"}]
+    path.write_text(json.dumps(store))
+    assert fetch_minutes.run(config, archive_client(ARCHIVE_PAGE), tmp_path, now=FETCHED_AT)["meetings_redated"] == 0
+    assert load(tmp_path)["archive-20127"]["date"] == "2026-09-16"
+
+
 def test_archive_agendas_are_saved_with_agendas_since(config, tmp_path):
     config["archive"]["agendas_since"] = "2026-07-01"
     # A second agenda for September 17 (the fixture's revision, 20109, is the newer number), and a

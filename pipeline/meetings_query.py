@@ -1,0 +1,620 @@
+"""Questions about the network's meetings, answered from the files each town's site already publishes.
+
+Every site publishes its meetings as /data/meetings.json (the open-data export, format `publick-meetings`,
+written by build_site.meetings_export() and documented on its Data page) and its decisions as
+/meetings/data/decisions.csv. This module reads those files and answers from them: the towns covered,
+a town's upcoming meetings, a search of its meetings, one meeting whole, and a search of decisions
+in one town, one state, or every town. It makes no model calls; what's said about a meeting is what
+its pages say, with the links they give.
+
+Where the files come from is behind one small interface, Reader: towns() and read(). SiteReader reads
+the live sites over HTTPS, listing the towns from the network's sitemap index (publick.org/sitemap.xml,
+which lists every live town from its first build), so no list of towns is kept here. Another reader
+(the sites' bucket, say) only has to give the same two methods.
+
+A Scope narrows every answer to one town or one state: a server for gloucester-ma answers only about
+Gloucester, one for "ma" only about Massachusetts's towns. A town's server reads only that town's
+files, not the network's town list.
+
+Searching decisions across towns asks the reader for the towns' decisions (Reader.decisions()).
+SiteReader reads each town's decisions.csv (about 200 KB for a town with a year of minutes), eight at a
+time, and refuses a search over more than its max_towns towns at once; a town it can't read is left out
+and named in the answer. A reader with one index of every town's decisions gives decisions() from it,
+with no such limit.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Protocol
+from urllib.parse import urlparse, urlsplit
+
+import requests
+
+NETWORK = "https://publick.org"
+USER_AGENT = "Publick meetings query (+https://publick.org)"
+
+MEETINGS_PATH = "/data/meetings.json"
+DECISIONS_PATH = "/meetings/data/decisions.csv"
+EXPORT_FORMAT = "publick-meetings"
+EXPORT_VERSIONS = {1}
+
+# A town's site is <town>-<state>.publick.org: the town's name in lowercase words joined by hyphens,
+# then its state's two-letter code.
+TOWN_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z]{2}$")
+STATE_CODE = re.compile(r"^[a-z]{2}$")
+
+# A decision's kind, as decisions.csv gives it (build_site.decision_kind()).
+DECISION_KINDS = ("decided", "recommended", "procedural")
+
+# How many towns one search of decisions may read file by file (SiteReader). A reader with one index of
+# every town's decisions has no such limit.
+MAX_TOWNS_PER_SEARCH = 100
+
+# A document the town posted and links, of which no copy is saved here, and so no summary.
+LINKED_NOTE = ("Posted by the town, at the link given (the record). No copy is saved here and it has no summary: the "
+               "town's site doesn't let one be downloaded, or it isn't saved yet.")
+SUMMARY_NOTE = ("Written by a language model from the document linked beside it, which is the record. "
+                "Quote and cite the document, not the summary: get_document_text gives its full text (document).")
+RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
+                  "is the record until the minutes are posted. Cite the recording, not the summary.")
+LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, minutes or recording posted yet, "
+              "left out of this list. Give date_to to include them, or use upcoming_meetings for the coming weeks.")
+# A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
+DOCUMENTS = ("agenda", "minutes", "recording")
+
+
+class QueryError(ValueError):
+    """A question that can't be answered as asked, with what to change. Its message is meant for the
+    person or the model that asked."""
+
+
+@dataclass(frozen=True)
+class Town:
+    slug: str
+    site: str
+
+    @property
+    def state(self) -> str:
+        return self.slug[-2:]
+
+
+def town_from_site(url: str, network_host: str, scheme: str = "https") -> Town | None:
+    """The town whose site is at url (https://gloucester-ma.publick.org/...), or None for any other
+    address."""
+    host = (urlparse(url).hostname or "").lower()
+    suffix = "." + network_host
+    if not host.endswith(suffix):
+        return None
+    slug = host[: -len(suffix)]
+    if not TOWN_SLUG.match(slug):
+        return None
+    return Town(slug=slug, site=f"{scheme}://{host}/")
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Which towns a server answers about: one town, one state's towns, or every town."""
+    town: str | None = None
+    state: str | None = None
+
+    def __post_init__(self):
+        if self.town == "" or self.state == "":
+            raise QueryError("Give a town (gloucester-ma) or a state (ma), or neither for every town.")
+        if self.town and not TOWN_SLUG.match(self.town):
+            raise QueryError(f"{self.town!r} isn't a town's name as its site gives it, such as gloucester-ma.")
+        if self.state and not STATE_CODE.match(self.state):
+            raise QueryError(f"{self.state!r} isn't a state's two-letter code, such as ma.")
+        if self.town and self.state and self.town[-2:] != self.state:
+            raise QueryError(f"{self.town} isn't in {self.state.upper()}.")
+
+    def allows(self, slug: str) -> bool:
+        if self.town:
+            return slug == self.town
+        if self.state:
+            return slug[-2:] == self.state
+        return True
+
+    def describe(self) -> str:
+        if self.town:
+            return f"the town {self.town}"
+        if self.state:
+            return f"the towns in {self.state.upper()}"
+        return "every town Publick covers"
+
+
+class Reader(Protocol):
+    network_host: str
+    scheme: str
+
+    def towns(self) -> list[Town]:
+        """Every town the network covers."""
+
+    def read(self, town: Town, path: str) -> bytes:
+        """One of a town's published files; FileNotFoundError when it has none, ReadError when it can't
+        be read."""
+
+    def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
+        """Each of the towns' decisions, as decisions.csv's rows, and the towns that couldn't be read."""
+
+    def fetch(self, url: str) -> bytes:
+        """A file at a public address a town's files give (its document archive's, pipeline/archive_query.py);
+        FileNotFoundError when there's none, ReadError when it can't be read."""
+
+
+class ReadError(QueryError):
+    """A file that couldn't be read or understood: the site down, or an answer that isn't the file."""
+
+
+class _Cache:
+    """The last few files read, each kept for ttl seconds."""
+
+    def __init__(self, ttl: float, size: int):
+        self.ttl = ttl
+        self.size = size
+        self._items: OrderedDict[str, tuple[float, object]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str):
+        with self._lock:
+            item = self._items.get(key)
+            if item is None or time.monotonic() - item[0] > self.ttl:
+                return None
+            self._items.move_to_end(key)
+            return item[1]
+
+    def put(self, key: str, value) -> None:
+        with self._lock:
+            self._items[key] = (time.monotonic(), value)
+            self._items.move_to_end(key)
+            while len(self._items) > self.size:
+                self._items.popitem(last=False)
+
+
+_MISSING = object()
+
+
+class SiteReader:
+    """Reads the towns' published files from their sites, and the town list from the network's
+    sitemap index."""
+
+    def __init__(self, network: str = NETWORK, ttl: float = 600, cache_size: int = 256,
+                 session: requests.Session | None = None, timeout: float = 30,
+                 max_towns: int = MAX_TOWNS_PER_SEARCH, fetch_cache_size: int = 64):
+        self.network = network.rstrip("/")
+        self.network_host = urlparse(self.network).hostname or ""
+        self.scheme = urlparse(self.network).scheme or "https"
+        self.session = session or requests.Session()
+        self.session.headers.setdefault("User-Agent", USER_AGENT)
+        self.timeout = timeout
+        self.max_towns = max_towns
+        self._cache = _Cache(ttl, cache_size)
+        # The archive's files have a cache of their own, so a search's texts don't push the towns' files out.
+        self._fetched = _Cache(ttl, fetch_cache_size)
+
+    def _get(self, url: str, cache: _Cache | None = None, keep_missing: bool = False) -> bytes:
+        cache = cache or self._cache
+        cached = cache.get(url)
+        if cached is _MISSING:
+            raise FileNotFoundError(url)
+        if cached is not None:
+            return cached
+        try:
+            response = self.session.get(url, timeout=self.timeout)
+        except requests.RequestException as error:
+            raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
+        if response.status_code == 404:
+            if keep_missing:
+                cache.put(url, _MISSING)
+            raise FileNotFoundError(url)
+        if response.status_code >= 400:
+            raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
+        cache.put(url, response.content)
+        return response.content
+
+    def towns(self) -> list[Town]:
+        url = self.network + "/sitemap.xml"
+        body = self._get(url)
+        # The list parsed from those bytes is kept beside them, so a network of thousands of towns isn't parsed
+        # again for each question.
+        parsed = self._cache.get("towns:" + url)
+        if parsed is not None and parsed[0] is body:
+            return list(parsed[1])
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError:
+            raise ReadError(f"The network's sitemap index ({self.network}/sitemap.xml) isn't XML.") from None
+        found = {}
+        for loc in root.iter():
+            if loc.tag.endswith("loc") and loc.text:
+                town = town_from_site(loc.text.strip(), self.network_host, self.scheme)
+                if town:
+                    found[town.slug] = town
+        towns = sorted(found.values(), key=lambda t: t.slug)
+        self._cache.put("towns:" + url, (body, tuple(towns)))
+        return list(towns)
+
+    def read(self, town: Town, path: str) -> bytes:
+        return self._get(town.site.rstrip("/") + path)
+
+    def fetch(self, url: str) -> bytes:
+        if urlsplit(url).scheme != "https":
+            raise ReadError(f"{url} isn't an https address.")
+        # A file that isn't there (a year with no archive manifest) isn't asked for again while it's kept.
+        return self._get(url, self._fetched, keep_missing=True)
+
+    def stream(self, url: str, max_seconds: float = 30, chunk: int = 1 << 20):
+        """A large file (a town's search file, pipeline/document_search.py) a piece at a time, never kept whole in
+        memory, within max_seconds in all."""
+        if urlsplit(url).scheme != "https":
+            raise ReadError(f"{url} isn't an https address.")
+        ends = time.monotonic() + max_seconds
+        try:
+            with self.session.get(url, timeout=self.timeout, stream=True) as response:
+                if response.status_code == 404:
+                    raise FileNotFoundError(url)
+                if response.status_code >= 400:
+                    raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
+                for piece in response.iter_content(chunk):
+                    if time.monotonic() > ends:
+                        raise ReadError(f"Reading {url} took too long. Try again shortly.")
+                    yield piece
+        except requests.RequestException as error:
+            raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
+
+    def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
+        if len(towns) > self.max_towns:
+            raise QueryError(f"That would search {len(towns)} towns' decisions, more than {self.max_towns} "
+                             "at once: name a town, or a state with fewer towns.")
+
+        def one(town: Town):
+            try:
+                text = self.read(town, DECISIONS_PATH).decode("utf-8-sig")
+                return town, list(csv.DictReader(io.StringIO(text))), True
+            except FileNotFoundError:
+                return town, [], True
+            except (QueryError, UnicodeDecodeError, csv.Error):
+                return town, [], False
+
+        rows, unread = [], []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for town, found, ok in pool.map(one, towns):
+                rows += [(town, row) for row in found]
+                if not ok:
+                    unread.append(town.slug)
+        return rows, unread
+
+
+class Meetings:
+    """The questions, over a Reader, within a Scope."""
+
+    def __init__(self, reader: Reader, scope: Scope = Scope(), today: date | None = None):
+        self.reader = reader
+        self.scope = scope
+        self._today = today
+
+    # The towns.
+
+    def towns(self, state: str | None = None) -> list[Town]:
+        state = (state or "").strip().lower() or None
+        if state and not STATE_CODE.match(state):
+            raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
+        scope_state = self.scope.state or (self.scope.town or "")[-2:] or None
+        if state and scope_state and state != scope_state:
+            raise QueryError(f"This server answers only about {self.scope.describe()}.")
+        covered = [t for t in self.reader.towns() if self.scope.allows(t.slug)]
+        towns = [t for t in covered if state is None or t.state == state]
+        if state and not towns:
+            # A state with no towns is a mistake to say, not an empty answer: the states are in the town list.
+            states = sorted({t.state for t in covered})
+            raise QueryError(f"No towns in {state.upper()}. The states covered are "
+                             f"{', '.join(s.upper() for s in states) or 'none yet'}; give one as two letters (ma).")
+        return towns
+
+    def town(self, slug: str | None) -> Town:
+        slug = (slug or self.scope.town or "").strip().lower()
+        if not slug:
+            raise QueryError("Name a town, as its site gives it (gloucester-ma); list_towns gives them all.")
+        if not self.scope.allows(slug):
+            raise QueryError(f"This server answers only about {self.scope.describe()}.")
+        if self.scope.town:
+            # A town's server needs only that town's files, not the network's list.
+            return town_from_site(f"{self.reader.scheme}://{slug}.{self.reader.network_host}/",
+                                  self.reader.network_host, self.reader.scheme)
+        for town in self.reader.towns():
+            if town.slug == slug:
+                return town
+        raise QueryError(f"No town {slug!r}. list_towns gives the towns covered, such as gloucester-ma.")
+
+    def list_towns(self, state: str | None = None, offset: int = 0, limit: int = 200) -> dict:
+        if self.scope.town:
+            towns = [self.town(None)]
+            if state and state.strip().lower() != towns[0].state:
+                raise QueryError(f"This server answers only about {self.scope.describe()}.")
+        else:
+            towns = self.towns(state)
+        offset, limit = max(0, int(offset)), max(1, min(int(limit), 500))
+        page = towns[offset:offset + limit]
+        return {"total": len(towns), "offset": offset,
+                "next_offset": offset + limit if offset + limit < len(towns) else None,
+                "towns": [{"town": t.slug, "state": t.state.upper(), "site": t.site} for t in page]}
+
+    # One town's meetings.
+
+    def export(self, town: Town) -> dict:
+        try:
+            data = json.loads(self.reader.read(town, MEETINGS_PATH))
+        except FileNotFoundError:
+            raise QueryError(f"{town.slug}'s site doesn't publish its meetings as data yet.") from None
+        except (ValueError, UnicodeDecodeError):
+            raise ReadError(f"{town.slug}'s meetings data isn't JSON. Try again shortly.") from None
+        if not isinstance(data, dict):
+            raise ReadError(f"{town.slug}'s meetings data isn't in the format this server reads.")
+        if data.get("format") != EXPORT_FORMAT or data.get("version") not in EXPORT_VERSIONS:
+            raise QueryError(f"{town.slug}'s meetings data is in a format this server doesn't read "
+                             f"({data.get('format')} version {data.get('version')}).")
+        return data
+
+    def today(self, export: dict) -> date:
+        """The town's own date: the export's build time carries its offset from UTC."""
+        if self._today:
+            return self._today
+        try:
+            built = datetime.fromisoformat(export["built_at"])
+        except (KeyError, TypeError, ValueError):
+            return date.today()
+        return datetime.now(built.tzinfo).date()
+
+    def upcoming(self, town: str | None, days: int = 14) -> dict:
+        days = max(1, min(int(days), 90))
+        place = self.town(town)
+        export = self.export(place)
+        start = self.today(export)
+        end = start + timedelta(days=days)
+        meetings = [m for m in export.get("meetings", [])
+                    if start.isoformat() <= (m.get("date") or "") <= end.isoformat()]
+        meetings.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or "", m.get("board") or ""))
+        return {**_about(export), "from": start.isoformat(), "to": end.isoformat(),
+                "meetings": [_brief(m) for m in meetings]}
+
+    def search_meetings(self, town: str | None, text: str | None = None, board: str | None = None,
+                        date_from: str | None = None, date_to: str | None = None, limit: int = 20) -> dict:
+        start, end = _dates(date_from, date_to)
+        place = self.town(town)
+        export = self.export(place)
+        words = _words(text)
+        board_words = _words(board)
+        # With no end date, meetings after the town's today that have nothing posted yet are left out (and
+        # counted), so they don't come ahead of the meetings that have something to read; unless the dates
+        # asked for start today or later. date_to, or upcoming_meetings, gives them.
+        today = self.today(export).isoformat()
+        hide_later = not end and not (start and start >= today)
+        found, later = [], 0
+        for m in export.get("meetings", []):
+            day = m.get("date") or ""
+            if (start and day < start) or (end and day > end):
+                continue
+            if board_words and not _has_all(board_words, m.get("board"), m.get("title")):
+                continue
+            if words and not _has_all(words, *_meeting_text(m)):
+                continue
+            if hide_later and day > today and not _posted(m):
+                later += 1
+                continue
+            found.append(m)
+        found.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or ""), reverse=True)
+        limit = max(1, min(int(limit), 100))
+        out = {**_about(export), "count": len(found),
+               "meetings": [{**_brief(m), "matched": _matched(words, m)} if words else _brief(m) for m in found[:limit]]}
+        if later:
+            out["later_scheduled"] = {"count": later, "note": LATER_NOTE}
+        return out
+
+    def get_meeting(self, town: str | None, meeting: str) -> dict:
+        place = self.town(town)
+        export = self.export(place)
+        wanted = (meeting or "").strip().rstrip("/")
+        for m in export.get("meetings", []):
+            if wanted and wanted in (m.get("id"), (m.get("url") or "").rstrip("/"),
+                                     (m.get("url") or "").rstrip("/").rsplit("/", 1)[-1]):
+                return {**_about(export), "meeting": _whole(m)}
+        raise QueryError(f"No meeting {meeting!r} in {place.slug}: give its id or page address, "
+                         "as search_meetings or upcoming_meetings give them.")
+
+    # Decisions, across towns.
+
+    def search_decisions(self, text: str, town: str | None = None, state: str | None = None,
+                         kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
+                         limit: int = 25) -> dict:
+        words = _words(text)
+        if not words:
+            raise QueryError("Give some words to search the decisions for, such as \"short-term rentals\".")
+        start, end = _dates(date_from, date_to)
+        kind = (kind or "").strip().lower() or None
+        if kind and kind not in DECISION_KINDS:
+            raise QueryError(f"kind is {', '.join(DECISION_KINDS[:-1])} or {DECISION_KINDS[-1]}, not {kind!r}.")
+        town = (town or "").strip().lower() or None
+        state = (state or "").strip().lower() or None
+        if state and not STATE_CODE.match(state):
+            raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
+        if town or self.scope.town:
+            place = self.town(town)
+            # A town's server reads only its own files, so a state is checked against the town, not the town list.
+            if state and state != place.state:
+                raise QueryError(f"{place.slug} isn't in {state.upper()}: give the town or the state.")
+            towns = [place]
+        else:
+            towns = self.towns(state)
+        found = []
+        rows, unread = self.reader.decisions(towns)
+        for place, row in rows:
+            day = row.get("meeting_date") or ""
+            if (start and day < start) or (end and day > end):
+                continue
+            if kind and (row.get("kind") or "").lower() != kind:
+                continue
+            if not _has_all(words, row.get("decision"), row.get("board")):
+                continue
+            found.append({"town": place.slug, "date": day, "board": row.get("board"), "kind": row.get("kind"),
+                          "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
+                          "record": row.get("minutes_url") or None, "from": row.get("source") or None,
+                          "recording": row.get("recording_url") or None,
+                          # Its document's full text, for get_document_text (a decisions.csv from before it has none).
+                          "document": row.get("document_sha256") or None})
+        found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
+        limit = max(1, min(int(limit), 100))
+        out = {"towns_searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
+               "note": "Each decision is as a language model read it from the record linked beside it."}
+        if unread:
+            out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
+        return out
+
+
+def _date(value: str | None, name: str) -> str | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip()).isoformat()
+    except ValueError:
+        raise QueryError(f"{name} should be a date as YYYY-MM-DD, not {value!r}.") from None
+
+
+def _dates(date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
+    """date_from and date_to as YYYY-MM-DD, the first no later than the second."""
+    start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+    if start and end and start > end:
+        raise QueryError(f"date_from ({start}) is after date_to ({end}): give the earlier date first.")
+    return start, end
+
+
+def _words(text: str | None) -> list[str]:
+    return [w for w in re.split(r"[^\w']+", (text or "").lower()) if w]
+
+
+def _has_all(words: list[str], *fields) -> bool:
+    """Whether every word starts a word in the fields: "rental" finds "rentals", "art" doesn't find "start"."""
+    haystack = " ".join(str(f) for f in fields if f).lower()
+    return all(re.search(r"(?<![\w'])" + re.escape(w), haystack) for w in words)
+
+
+def _posted(m: dict) -> bool:
+    """Whether anything of a meeting is posted: its agenda, minutes or recording, saved or only linked (a cancelled
+    meeting's recording address aside, which _brief doesn't give)."""
+    return bool(_documents(m) or m.get("agenda_url") or m.get("minutes_url")
+                or (m.get("recording_url") and m.get("status") != "cancelled"))
+
+
+def _documents(m: dict) -> list[dict]:
+    return [m[k] for k in DOCUMENTS if m.get(k)]
+
+
+def _meeting_fields(m: dict) -> list[tuple[str, list]]:
+    """The text a search by words reads, by where it is in the meeting: board, title, and each document's
+    headline, summary, decisions and items (minutes.summary)."""
+    out = [("board", [m.get("board")]), ("title", [m.get("title")])]
+    for kind in DOCUMENTS:
+        s = (m.get(kind) or {}).get("summary") or {}
+        out += [(f"{kind}.headline", [s.get("headline")]), (f"{kind}.summary", [s.get("summary")]),
+                (f"{kind}.decisions", [d.get("text") for d in s.get("decisions") or []]),
+                (f"{kind}.items", [i if isinstance(i, str) else json.dumps(i) for i in s.get("items") or []])]
+    return out
+
+
+def _meeting_text(m: dict) -> list:
+    return [t for _, texts in _meeting_fields(m) for t in texts]
+
+
+def _matched(words: list[str], m: dict) -> list[str]:
+    """Where in a meeting the words are found, by field name (minutes.summary), so a meeting whose headline doesn't
+    show why it was found says where to read: the fields that hold every word, or, where no one field does, those
+    that hold any."""
+    fields = _meeting_fields(m)
+    return ([name for name, texts in fields if _has_all(words, *texts)]
+            or [name for name, texts in fields if any(_has_all([w], *texts) for w in words)])
+
+
+def _about(export: dict) -> dict:
+    town = export.get("town") or {}
+    return {"town": {"name": town.get("name"), "state": town.get("state"), "site": town.get("site")},
+            "documentation": export.get("documentation"), "license": export.get("license")}
+
+
+def _brief(m: dict) -> dict:
+    """A meeting in a list: when and where, and a link to everything else."""
+    out = {k: m.get(k) for k in ("id", "date", "start_time", "board", "title", "status", "special")}
+    if m.get("listed") is False:
+        out["removed_from_town_listing"] = True
+    out["location"] = m.get("location")
+    out["remote_url"] = m.get("remote_url")
+    out["page"] = m.get("url")
+    moved = _moved_from(m)
+    if moved:
+        out["moved_from"] = moved
+    for kind in DOCUMENTS:
+        doc = m.get(kind)
+        # Null, not left out, when the town hasn't posted it yet.
+        out[kind] = None
+        if doc:
+            s = doc.get("summary") or {}
+            record = doc.get("url") or (m.get("recording_url") if kind == "recording" else None)
+            out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
+                         "headline": s.get("headline"),
+                         # Its full text, for get_document_text: the record to read before quoting the summary.
+                         **({"document": _document(kind, doc)} if _document(kind, doc) else {})}
+        elif kind != "recording" and m.get(f"{kind}_url"):
+            # Posted, and linked, with no copy saved here (yet, or ever, from a portal that won't let one be downloaded).
+            out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None, "note": LINKED_NOTE}
+    # A recording that isn't transcribed (or an export from before "recording"): its address. Not for a cancelled
+    # meeting, whose page shows none.
+    if m.get("recording_url") and not out.get("recording") and m.get("status") != "cancelled":
+        out["recording"] = {"record": m["recording_url"]}
+    # Each recording of the meeting (an export written before they were in it has none).
+    if m.get("recordings"):
+        out["recordings"] = [{k: r.get(k) for k in ("url", "title", "seconds", "part")} for r in m["recordings"]]
+    if m.get("correction"):
+        out["correction"] = m["correction"]
+    return out
+
+
+def _document(kind: str, doc: dict) -> str | None:
+    """A document's id for get_document_text: an agenda's or minutes' sha256, or a recording's transcript file's
+    (transcript_sha256: none for one in parts, or an export from before it)."""
+    return doc.get("transcript_sha256") if kind == "recording" else doc.get("sha256")
+
+
+def _whole(m: dict) -> dict:
+    """A meeting whole, as the export gives it, with each summary labeled for what it is."""
+    out = json.loads(json.dumps(m))
+    if out.get("listed") is False:
+        out["removed_from_town_listing"] = True
+    moved = _moved_from(out)
+    if moved:
+        out["moved_from"] = moved
+    for kind in DOCUMENTS:
+        doc = out.get(kind)
+        if doc and _document(kind, doc):
+            # Its full text, for get_document_text.
+            doc["document"] = _document(kind, doc)
+        if doc and doc.get("summary"):
+            doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
+        elif not doc and kind != "recording" and out.get(f"{kind}_url"):
+            out[kind] = {"url": out[f"{kind}_url"], "saved_copy_url": None, "summary": None, "note": LINKED_NOTE}
+    return out
+
+
+def _moved_from(m: dict) -> str | None:
+    """The date a meeting was first listed for, where its listing has moved it to another day since (its export's
+    changes; an export written before they were in it has none)."""
+    moves = [c for c in m.get("changes") or [] if c.get("field") == "date" and c.get("old")]
+    first = moves[0]["old"] if moves else None
+    return first if first and first != m.get("date") else None

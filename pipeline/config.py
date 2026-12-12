@@ -81,7 +81,7 @@ LAYERS = "defaults"
 # A meeting source's [<source>_meetings] tables are pipeline/meeting_sources.py's.
 TABLES = {"site", "town", "sections", "analytics", "digest", "alerts", "meetings", "archive", *meeting_sources.TABLES,
           "recordings", "seeclickfix", "socrata_311",
-          "storage", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
+          "storage", "town_data", "runs", "document_archive", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
           "permits", "freshness", "officials", "votes", "absences", "strings"}
 # Merged into every town, not only one whose own file has the table: wording looked up by key.
 EVERY_TOWN = ("terms", "strings")
@@ -104,7 +104,7 @@ LAYER_KEYS = {
              "languages": [str]},
     "town": {"state": str},
     "analytics": {"goatcounter": str, "public_stats": str},
-    "storage": {"endpoint": str, "bucket": str, "public_url": str},
+    "storage": {"endpoint": str, "region": str, "bucket": str, "public_url": str},
     "summaries": {"model": str, "effort": EFFORT, "input_price": NUMBER, "output_price": NUMBER,
                   "long_prompt_tokens": int, "long_input_price": NUMBER, "long_output_price": NUMBER,
                   "max_per_run": int, "max_cost_per_run": NUMBER, "translation_model": str,
@@ -114,7 +114,7 @@ LAYER_KEYS = {
                   "digest_model": str, "digest_input_price": NUMBER, "digest_output_price": NUMBER,
                   "digest_effort": EFFORT},
     "freshness": {"summary_grace_days": NUMBER, "grace_months": NUMBER},
-    "digest": {"signup": bool, "provider": str, "privacy_url": str},
+    "digest": {"signup": bool, "provider": str, "privacy_url": str, "kept_by": str},
     "alerts": {"provider": str, "privacy_url": str},
     "seeclickfix": {"open311_base": str, "api_base": str, "request_delay": NUMBER, "recent_days": int,
                     "max_details_per_run": int, "time_budget_seconds": NUMBER, "catch_up_requests": int,
@@ -123,6 +123,7 @@ LAYER_KEYS = {
     "housing": {"bps_region": str, "bps_prefix": str, "bps_state": str, "state_geo": str, "shi_url": str},
     "labor": {"state_series": str, "bulk_file": str},
     "schools": {"portal": str},
+    "document_archive": {"since": str, "max_per_run": int},
     # How many of a board's recent meetings with no recording found give its pages the line saying so
     # (pipeline/recording_line.py); filled in only for a town with its own [recordings].
     # And what the network's runs may send Gemini a day, and its models' prices (pipeline/youtube.py).
@@ -374,10 +375,19 @@ def load_config(town: str) -> dict:
     states.check(config)
     # A meeting source's table that can't work fails here, not partway through a run.
     meeting_sources.check(config)
+    # And a record of a request for access that can't say what it means (pipeline/browser_checks.py).
+    from pipeline import browser_checks
+    browser_checks.check(config)
     # And a recordings source's.
     recordings.check(config)
     # And a 311 source's.
     socrata.check(config)
+    from pipeline.http import LISTING_ENV
+    if os.environ.get(LISTING_ENV):
+        # A step of the document archive's listing pass: the readers' windows opened back to the archive's since
+        # (pipeline/archive_listing.py).
+        from pipeline import archive_listing
+        config = archive_listing.open_window(config, os.environ[LISTING_ENV])
     return config
 
 

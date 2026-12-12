@@ -1,9 +1,12 @@
 """Running many towns from one repository: planning batches, running a town, and the run's report."""
 
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -34,7 +37,9 @@ def test_loads_with_the_standard_library_only():
                "        if name.split('.')[0].lower() in BLOCKED:\n"
                "            raise ModuleNotFoundError(name + ' is not installed in this job')\n"
                "sys.meta_path.insert(0, Block())\n"
-               "import pipeline.network\n")
+               "import pipeline.network\n"
+               # run_record() reads a town kept in the town data bucket with its module, and boto3 alone.
+               "import pipeline.town_data\n")
     result = subprocess.run([sys.executable, "-c", blocker], capture_output=True, text=True,
                             cwd=network.ENGINE_DIR, env={**os.environ, "PYTHONPATH": str(network.ENGINE_DIR)})
     assert result.returncode == 0, result.stderr
@@ -105,13 +110,23 @@ def test_changes_rebuild_the_towns_they_touch(tmp_path):
     assert batches(network.plan(root, changed=["towns/salem-ma/config/salem.toml"])) == [["salem-ma"]]
 
 
+@pytest.fixture(autouse=True)
+def no_second_bucket(monkeypatch, tmp_path_factory):
+    """No second sites bucket, unless a test sets one, whatever the shell running the tests has; and a job of its own
+    for the note that one failed."""
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path_factory.mktemp("runner-temp")))
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    for k in network.MIRROR_KEYS:
+        monkeypatch.delenv(k, raising=False)
+
+
 @pytest.fixture
 def steps(monkeypatch):
     """Record each step instead of running it; a step named in `failing` fails."""
     calls, failing = [], set()
 
     def fake(name, cmd, env, cwd, timeout):
-        calls.append({"name": name, "cmd": cmd, "env": env, "cwd": cwd})
+        calls.append({"name": name, "cmd": cmd, "env": env, "cwd": cwd, "timeout": timeout})
         ok = name not in failing
         return {"name": name, "ok": ok, "error": None if ok else "exited with status 1", "seconds": 0.0}
 
@@ -156,6 +171,109 @@ def test_each_step_gets_only_the_keys_it_uses(tmp_path, steps, monkeypatch):
                      "Check site": set(), "Publish site": set(network.PUBLISH_KEYS), "Check live site": set()}
     # Everything else is passed on.
     assert all(c["env"]["TOWN"] and c["env"]["PATH"] for c in calls)
+
+
+def test_a_second_sites_bucket_is_published_to_with_its_own_keys(tmp_path, steps, monkeypatch, capsys):
+    calls, failing = steps
+    for k in network.FETCH_KEYS + network.PUBLISH_KEYS:
+        monkeypatch.setenv(k, "first")
+    for k in ("BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN"):
+        monkeypatch.setenv(f"SITES_MIRROR_{k}", "second")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    names = [c["name"] for c in calls]
+    assert names[-4:] == ["Publish site", "Publish site to the mirror", "Prune site on the mirror", "Check live site"]
+    assert result["ok"] and result["deployed"] and result["mirror"]["ok"]
+    assert [s["name"] for s in result["steps"]][-2:] == ["Publish site", "Check live site"]
+    mirror = calls[names.index("Publish site to the mirror")]
+    # Its own settings, and none of the first bucket's: not its endpoint (R2's), credentials or layout. Each
+    # site's files are its own there.
+    assert {k: mirror["env"].get(k) for k in network.PUBLISH_KEYS} == {
+        "SITES_ENDPOINT": None, "SITES_BUCKET": "second", "SITES_ACCESS_KEY_ID": "second",
+        "SITES_SECRET_ACCESS_KEY": "second", "SITES_SESSION_TOKEN": "second", "SITES_REGION": "second",
+        "SITES_CREDENTIALS": None, "SITES_BLOBS": "site"}
+    assert mirror["cmd"][-4:] == ["--town", "gloucester", "--site", mirror["cmd"][-1]]
+    assert calls[names.index("Prune site on the mirror")]["cmd"][-5:] == [
+        "prune", "--town", "gloucester", "--slack", str(network.MIRROR_PRUNE_SLACK)]
+    # The second bucket's keys reach no other step, and no step gets both buckets'.
+    for c in calls:
+        assert not any(k in c["env"] for k in network.MIRROR_KEYS), c["name"]
+    assert calls[names.index("Publish site")]["env"]["SITES_BUCKET"] == "first"
+
+    assert {c["name"]: c["timeout"] for c in calls if "mirror" in c["name"]} == dict.fromkeys(
+        ["Publish site to the mirror", "Prune site on the mirror"], network.MIRROR_TIMEOUT)
+
+    # The second bucket failing is warned of once, leaves the town's run and publish as they were, and isn't
+    # tried again for the towns after.
+    calls.clear()
+    capsys.readouterr()
+    failing.add("Prune site on the mirror")
+    result = network.run_town(make_root(tmp_path / "again"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert result["ok"] and result["deployed"] and not result["mirror"]["ok"]
+    assert "::warning::The second sites bucket (its settings are SITES_MIRROR_*) failed" in capsys.readouterr().out
+    calls.clear()
+    later = network.run_town(make_root(tmp_path / "later"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert later["ok"] and later["mirror"]["skipped"].startswith("gloucester: Prune site on the mirror")
+    assert not any("mirror" in c["name"] for c in calls) and "::warning::" not in capsys.readouterr().out
+
+
+def test_a_second_bucket_s_failure_holds_for_the_job_s_later_processes(tmp_path, steps, monkeypatch):
+    # network.yml runs each town, and each collect pass, in a process of its own: the note is a file in the job's
+    # RUNNER_TEMP, read again by each.
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    monkeypatch.setenv("GITHUB_RUN_ID", "41")
+    failing.add("Publish site to the mirror")
+    network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    note = network.mirror_failed_path()
+    assert note.parent == Path(os.environ["RUNNER_TEMP"]) and "Publish site to the mirror" in note.read_text()
+    failing.clear()
+    calls.clear()
+    later = network.run_town(make_root(tmp_path / "later"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert later["mirror"]["skipped"].startswith("gloucester: Publish site to the mirror")
+    assert not any("mirror" in c["name"] for c in calls)
+    # Another run's note, or an old one, is no failure of this job's.
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    assert network.mirror_failed() is None
+    monkeypatch.setenv("GITHUB_RUN_ID", "41")
+    old = time.time() - (network.MIRROR_FAILED_HOURS + 1) * 3600
+    os.utime(note, (old, old))
+    assert network.mirror_failed() is None
+
+
+def test_a_second_bucket_is_tried_only_after_the_first_and_never_with_shared_files(tmp_path, steps, monkeypatch, capsys):
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    failing.add("Publish site")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert "mirror" not in result and not any("mirror" in c["name"] for c in calls)
+    failing.clear()
+    monkeypatch.setenv("SITES_MIRROR_BLOBS", "shared")
+    result = network.run_town(make_root(tmp_path / "again"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert result["ok"] and not result["mirror"]["ok"] and "never pruned" in result["mirror"]["skipped"]
+    assert not any("mirror" in c["name"] for c in calls)
+
+
+def test_the_second_bucket_is_in_the_run_s_summary_and_not_the_town_s_record(tmp_path, steps, monkeypatch):
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    failing.add("Publish site to the mirror")
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir(exist_ok=True)
+    reports = tmp_path / "reports"
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=reports)
+    assert not result["mirror"]["ok"] and "mirror" in json.loads((reports / "gloucester-ma.json").read_text())
+    assert "mirror" not in json.loads((root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD).read_text())
+    summary, ok = network.report(reports)
+    assert "**1 not published to the second sites bucket**: gloucester-ma" in summary and ok
+
+
+def test_without_a_second_sites_bucket_there_is_no_mirror(tmp_path, steps, monkeypatch):
+    calls, _ = steps
+    for k in network.MIRROR_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SITES_MIRROR_ACCESS_KEY_ID", "a key without its bucket")
+    result = network.run_town(make_root(tmp_path), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert "mirror" not in result and not any("mirror" in c["name"] for c in calls)
 
 
 def test_a_run_can_fetch_only_some_sources(tmp_path, steps, monkeypatch):
@@ -245,23 +363,65 @@ def test_stale_data_is_reported_but_still_published(tmp_path, steps):
     assert result["ok"] and result["stale"] and result["deployed"]
 
 
-def test_failed_update_leaves_311_data_as_committed(tmp_path, steps):
-    _, failing = steps
+@pytest.mark.parametrize("in_git", [True, False])
+def test_failed_update_leaves_311_data_as_it_was(tmp_path, monkeypatch, in_git):
+    """With or without git: a town kept in the town data bucket alone has no data in git."""
     root = make_root(tmp_path)
     data = root / "towns" / "gloucester-ma" / "data" / "311"
     data.mkdir(parents=True)
-    (data / "requests.json").write_text("committed")
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run([*git, "commit", "-qm", "data"], cwd=root, check=True)
-    (data / "requests.json").write_text("half-updated")
-    (data / "new.json").write_text("partial")
+    (data / "requests.json").write_text("before")
+    (data / "old.json").write_text("kept")
+    if in_git:
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run([*git, "commit", "-qm", "data"], cwd=root, check=True)
 
-    failing.add("Fetch new data")
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            # The step changes the folder, then fails.
+            (data / "requests.json").write_text("half-updated")
+            (data / "new.json").write_text("partial")
+            (data / "old.json").unlink()
+            return {"name": name, "ok": False, "error": "exited with status 1", "seconds": 0.0}
+        return {"name": name, "ok": True, "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
     assert not result["ok"]
-    assert (data / "requests.json").read_text() == "committed" and not (data / "new.json").exists()
+    assert (data / "requests.json").read_text() == "before" and (data / "old.json").read_text() == "kept"
+    assert not (data / "new.json").exists()
+
+
+def test_failed_update_takes_away_a_311_folder_it_started(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data" / "311"
+
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            data.mkdir(parents=True)
+            (data / "requests.json").write_text("partial")
+        return {"name": name, "ok": name != "Fetch new data", "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert not data.exists()
+
+
+def test_failed_update_puts_back_a_311_folder_it_deleted(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data" / "311"
+    data.mkdir(parents=True)
+    (data / "requests.json").write_text("kept")
+
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            shutil.rmtree(data)
+        return {"name": name, "ok": name != "Fetch new data", "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    assert (data / "requests.json").read_text() == "kept"
 
 
 def test_run_continues_after_a_failing_town(tmp_path, steps, monkeypatch):
@@ -361,13 +521,90 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     assert not daily["deployed"] and json.loads(record_path.read_text())["last_good_at"] is None
     failing.clear()
     push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
-    record = json.loads(record_path.read_text())
+    # Recorded in a file of its own: run.json is the fetching run's alone (pipeline/town_data.py's writers).
+    raw = json.loads(record_path.read_text())
+    assert not raw["deployed"] and "published_at" not in raw and raw["finished_at"] == daily["finished_at"]
+    published = json.loads((record_path.parent / network.PUBLISHED_RECORD).read_text())
+    assert published["fetched_at"] == daily["finished_at"] and published["published_at"] == push["finished_at"]
+    record = network.run_record(root, "gloucester-ma")
     assert record["deployed"] and record["ok"] and record["published_at"] == push["finished_at"]
     assert record["last_good_at"] == push["finished_at"] and record["finished_at"] == daily["finished_at"]
     assert [s["name"] for s in record["steps"]] == ["Fetch new data", "Build site", "Check site", "Publish site",
                                                     "Check live site"]
-    behind = network.behind(root, at=network.datetime.fromisoformat(push["finished_at"]))
-    assert "gloucester-ma" not in [r["folder"] for r in behind]
+    behind = {r["folder"]: r for r in network.behind(root, at=network.datetime.fromisoformat(push["finished_at"]))}
+    # Published, so not behind; the town here has no meetings, which its record says and the alert names.
+    assert behind["gloucester-ma"]["problems"] == [network.NO_MEETINGS]
+    assert behind["gloucester-ma"]["last_good_at"] == push["finished_at"]
+
+
+def test_a_publish_is_past_once_the_town_fetches_again_and_its_last_good_update_is_kept(tmp_path, steps,
+                                                                                         monkeypatch):
+    _, failing = steps
+    from datetime import datetime, timedelta, timezone
+    from itertools import count
+    minutes = count()
+    start = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(network, "now", lambda: (start + timedelta(minutes=next(minutes))).isoformat())
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir()
+    failing.add("Check site")
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    failing.clear()
+    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    failing.add("Check site")
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    record = network.run_record(root, "gloucester-ma")
+    # The new fetching run's own result: the publish before it doesn't stand in for its failed checks.
+    assert not record["deployed"] and record["finished_at"] == daily["finished_at"] and "published_at" not in record
+    assert record["last_good_at"] == push["finished_at"]
+    assert (root / "towns" / "gloucester-ma" / "data" / network.PUBLISHED_RECORD).exists()
+
+
+def test_a_publish_is_read_with_its_run_record(tmp_path):
+    record = {"finished_at": "2026-10-02T09:00:00+00:00", "deployed": False, "ok": False, "stale": False,
+              "steps": [{"name": "Fetch new data", "ok": True}, {"name": "Check site", "ok": False}],
+              "corrections": ["one"]}
+    published = {"fetched_at": "2026-10-02T09:00:00+00:00", "published_at": "2026-10-02T11:00:00+00:00",
+                 "seconds": 60, "engine": "v2", "corrections": [],
+                 "steps": [{"name": "Build site", "ok": True}, {"name": "Publish site", "ok": True}]}
+    merged = network.with_published(record, published)
+    assert merged["deployed"] and merged["ok"] and merged["last_good_at"] == "2026-10-02T11:00:00+00:00"
+    assert merged["published_engine"] == "v2" and merged["published_seconds"] == 60 and merged["corrections"] == []
+    assert [s["name"] for s in merged["steps"]] == ["Fetch new data", "Build site", "Publish site"]
+    assert not record["deployed"]  # The record read isn't changed.
+    # One that followed an earlier fetching run, none, or no record at all.
+    assert network.with_published(record, published | {"fetched_at": "2026-10-01T09:00:00+00:00"}) == record
+    assert network.with_published(record, None) == record and network.with_published({}, published) == {}
+    # One the record's own later publish (a collect's, or an older engine's) has replaced.
+    later = record | {"published_at": "2026-10-02T12:00:00+00:00", "deployed": True}
+    assert network.with_published(later, published) == later
+    # One that came after the record's own publish stands in for it.
+    earlier = record | {"published_at": "2026-10-02T10:00:00+00:00", "deployed": True}
+    assert network.with_published(earlier, published)["published_at"] == "2026-10-02T11:00:00+00:00"
+
+
+def test_a_run_that_collects_summaries_records_its_publish_in_the_run_record(tmp_path, steps, monkeypatch):
+    """A collect is the daily job's, which writes run.json, so its publish is recorded there (town_data's writers)."""
+    from datetime import datetime, timedelta, timezone
+    from itertools import count
+    minutes = count()
+    start = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(network, "now", lambda: (start + timedelta(minutes=next(minutes))).isoformat())
+    _, failing = steps
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    failing.add("Check site")
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    failing.clear()
+    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    (data / network.SUMMARY_BATCH).write_text("{}")
+    collect = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None, collect=True)
+    raw = json.loads((data / network.RUN_RECORD).read_text())
+    assert raw["deployed"] and raw["published_at"] == collect["finished_at"] and raw["finished_at"] == daily["finished_at"]
+    assert json.loads((data / network.PUBLISHED_RECORD).read_text())["published_at"] == push["finished_at"]
+    # The push's publish is older than the collect's, so it doesn't stand in for it.
+    assert network.run_record(root, "gloucester-ma")["published_at"] == collect["finished_at"]
 
 
 def test_run_record_keeps_the_last_good_update_and_the_datas_size(tmp_path, steps):
@@ -804,6 +1041,44 @@ def test_collecting_a_towns_batch_of_summaries_publishes_it_again(tmp_path, step
     assert result["collected"] and result["deployed"]
 
 
+def test_a_town_kept_in_the_bucket_alone_is_run_only_from_a_folder_a_pull_finished_in(tmp_path, steps, monkeypatch):
+    from pipeline import town_data
+    calls, _ = steps
+    monkeypatch.delenv("PUBLICK_DRY_RUN", raising=False)
+    monkeypatch.setattr(town_data, "dry_run", lambda: False)
+    root = make_root(tmp_path, towns=("salem-ma",))
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[town_data]\nmode = "store"\n')
+    data = root / "towns" / "salem-ma" / "data"
+    data.mkdir()
+    (data / network.RUN_RECORD).write_text('{"finished_at": "an old copy"}')
+    reports = tmp_path / "reports"
+    # No pull: not run, never from the folder, for a fetch, a publish, or a collect, and nothing written in the
+    # folder. The run needs no bucket or keys of its own: the job's sync pulls.
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    for kwargs in ({"fetch": True}, {"fetch": False}, {"fetch": False, "collect": True}):
+        result = network.run_town(root, "salem-ma", deploy=True, reports=reports, **kwargs)
+        assert calls == [] and not result["ok"] and not result["deployed"]
+        assert result["steps"][0]["name"] == "Pull town data" and "no pull of it finished" in result["steps"][0]["error"]
+        assert json.loads((reports / "salem-ma.json").read_text())["deployed"] is False
+    assert (data / network.RUN_RECORD).read_text() == '{"finished_at": "an old copy"}'
+    assert sorted(p.name for p in data.iterdir()) == [network.RUN_RECORD]
+    # Once a pull finished there, it runs.
+    town_data.write_mark(data, {"daily": '"e"'})
+    assert network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=None)["ok"]
+    assert [c["name"] for c in calls][:1] == ["Build site"]
+    # A dry run never uses the bucket, and runs from the folder, unless it publishes.
+    calls.clear()
+    monkeypatch.setattr(town_data, "dry_run", lambda: True)
+    (data / town_data.MARK).unlink()
+    assert network.run_town(root, "salem-ma", fetch=False, deploy=False, reports=None)["ok"] and calls
+    calls.clear()
+    assert not network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=None)["ok"] and not calls
+    # A config that can't be read is its steps' failure, as before, not the run's exception.
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text("[town_data\n")
+    network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=reports)
+    assert calls and json.loads((reports / "salem-ma.json").read_text())["steps"][0]["name"] != "Pull town data"
+
+
 def test_the_batch_file_is_the_one_summarize_keeps():
     from pipeline import summarize
     assert network.SUMMARY_BATCH == summarize.BATCH_FILE
@@ -1211,3 +1486,211 @@ def test_a_budget_that_cant_write_the_total_still_counts_it(tmp_path, monkeypatc
 def test_no_town_prefix_starts_with_an_underscore():
     with pytest.raises(ValueError):
         network.cost_log.town_prefix({"storage": {"prefix": "_network"}})
+
+
+def test_the_alert_reads_whether_a_town_has_meetings_from_its_run_record(tmp_path):
+    """The network workflow's home job checks out each town's run record alone, not its meetings: a town with
+    none is found from the record's count of boards with meetings."""
+    from datetime import datetime, timezone
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma"))
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    for name, boards in (("gloucester-ma", 3), ("salem-ma", 0)):
+        write_record(root, name, finished_at="2026-10-02T09:00:00+00:00", deployed=True, stale=False, fetched=True,
+                     steps=[], activity={"boards": boards, "meetings_by_date": {}})
+    rows = network.behind(root, 30, at)
+    assert [(r["folder"], r["problems"]) for r in rows] == [("salem-ma", [network.NO_MEETINGS])]
+
+
+class RecordsS3:
+    """A bucket of run records, counting the reads."""
+
+    def __init__(self, objects):
+        self.objects, self.gets = objects, []
+
+    def get_object(self, Bucket, Key, **kwargs):
+        from botocore.exceptions import ClientError
+        self.gets.append(Key)
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": '"e"'}
+
+
+def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    write_record(root, "gloucester-ma", finished_at="2026-10-02T09:00:00+00:00")
+    write_record(root, "salem-ma", finished_at="an old copy in git")
+    s3 = RecordsS3({"salem-ma/data/run.json": json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()})
+    s3.objects["salem-ma/data/published.json"] = json.dumps(
+        {"fetched_at": "2026-10-01T10:00:00+00:00", "published_at": "2026-10-01T12:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    assert network.run_record(root, "salem-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
+    assert network.run_record(root, "gloucester-ma") == {"finished_at": "2026-10-02T09:00:00+00:00"}
+    assert network.run_record(root, "lynn-ma") == {}  # none yet
+    assert network.last_fetched(root, "salem-ma") == "2026-10-02T10:00:00+00:00"
+    # Read once a process, both at once, with a publish only for a town with a record (salem's is past).
+    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "salem-ma/data/published.json", "salem-ma/data/run.json"]
+    network._STORED_RECORDS.clear()
+    s3.objects["salem-ma/data/published.json"] = json.dumps(
+        {"fetched_at": "2026-10-02T10:00:00+00:00", "published_at": "2026-10-02T12:00:00+00:00"}).encode()
+    assert network.run_record(root, "salem-ma")["published_at"] == "2026-10-02T12:00:00+00:00"
+
+
+def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_warning(tmp_path, monkeypatch, capsys):
+    root = make_root(tmp_path, towns=("salem-ma",))
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[town_data]\nmode = "store"\n')
+    write_record(root, "salem-ma", finished_at="2026-10-02T09:00:00+00:00")
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
+    assert network.run_record(root, "salem-ma")["finished_at"] == "2026-10-02T09:00:00+00:00"
+    assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().err  # Not in a matrix or issue printed to stdout.
+
+
+def test_get_stored_reads_the_files_of_every_town_kept_in_the_bucket_alone(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    asked = []
+
+    def get(store, data_dir, names):
+        asked.append((data_dir.relative_to(root).as_posix(), names))
+        if store.prefix == "lynn-ma":
+            raise town_data.TownDataError("lynn-ma's daily manifest can't be read")
+        print("::warning::a warning of town_data's")
+        return {"got": names, "unlisted": [], "missing": ["meetings/recordings_status.json"]}
+    monkeypatch.setattr(town_data, "get", get)
+    monkeypatch.setattr(town_data, "make_client", lambda: object())
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    out = network.get_stored(root, ["words.txt"])
+    # Only the towns kept in the bucket alone; one that can't be read is named, and the rest are read all the same.
+    assert sorted(asked) == [("towns/lynn-ma/data", ["words.txt"]), ("towns/salem-ma/data", ["words.txt"])]
+    assert out == {"towns": 2, "got": 1, "unlisted": {}, "missing": {"salem-ma": ["meetings/recordings_status.json"]},
+                   "failed": ["lynn-ma"]}
+    captured = capsys.readouterr()
+    assert "a warning of town_data's" in captured.err and "lynn-ma" in captured.err and not captured.out
+    # Without the bucket, every such town fails, and none is read.
+    monkeypatch.delenv("TOWN_DATA_BUCKET")
+    asked.clear()
+    assert network.get_stored(root, ["words.txt"])["failed"] == ["lynn-ma", "salem-ma"] and not asked
+    # No such town: nothing to do.
+    assert network.get_stored(make_root(tmp_path / "other", towns=("gloucester-ma",)), ["words.txt"])["towns"] == 0
+
+
+def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    write_record(root, "gloucester-ma", finished_at="2026-10-01T09:00:00+00:00")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # Salem's record can't be read (its folder has none, as a town kept in the bucket alone); Lynn has none yet.
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "gloucester-ma"]
+    assert "1 towns kept in the town data bucket alone aren't run" in capsys.readouterr().err
+    # Without the bucket's keys, neither is.
+    def unreachable():
+        raise town_data.TownDataError("no keys")
+    monkeypatch.setattr(town_data, "make_client", unreachable)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
+    # Read, it's due as any town.
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "salem-ma", "gloucester-ma"]
+    # The plan lists the towns it couldn't tell about, for the workflow to raise.
+    s3.objects["salem-ma/data/run.json"] = b"not json"
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--due-hours", "20",
+                                     "--unread", str(tmp_path / "unread.txt")])
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == "salem-ma\n"
+    s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == ""
+
+
+def test_a_bad_publish_record_or_a_record_of_another_shape_is_its_own_town_s(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"))
+    for name in ("salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    fetched = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    s3 = RecordsS3({"salem-ma/data/run.json": fetched, "salem-ma/data/published.json": b"not json",
+                    "lynn-ma/data/run.json": fetched, "lynn-ma/data/published.json": b"[]",
+                    "peabody-ma/data/run.json": b'"a string"',
+                    # A publish of this run's that lacks what with_published() reads.
+                    "beverly-ma/data/run.json": fetched,
+                    "beverly-ma/data/published.json": json.dumps({"fetched_at": "2026-09-30T09:00:00+00:00"}).encode(),
+                    # A record whose time isn't one.
+                    "danvers-ma/data/run.json": json.dumps({"finished_at": "yesterday"}).encode()})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    # A publish record that can't be read leaves the fetching run's, which says when the town is due.
+    towns = ["salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"]
+    assert network.due(root, towns, 20, at) == ["salem-ma", "lynn-ma", "beverly-ma"]
+    assert network.run_record(root, "salem-ma") == {"finished_at": "2026-09-30T09:00:00+00:00"}
+    assert network.run_record(root, "beverly-ma") == {"finished_at": "2026-09-30T09:00:00+00:00"}
+    err = capsys.readouterr().err
+    assert "3 towns' later publishes couldn't be read" in err
+    # A run record that isn't one, or whose time isn't one, is that town's alone, not every reader's.
+    assert network.unread_records(root) == {"peabody-ma", "danvers-ma"}
+    # The daily alert says why.
+    rows = {r["folder"]: r for r in network.behind(root, at=at)}
+    assert rows["danvers-ma"]["problems"] == [network.UNREAD_RECORD]
+    causes = network.alert_causes(root, list(rows.values()), at)
+    unread_cause = [c for c in causes if "danvers-ma" in json.dumps(c)]
+    assert unread_cause and "town data bucket" in json.dumps(unread_cause).lower()
+    # The plan lists only the towns it left out: none for a run naming its towns, which runs them.
+    monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--towns", "peabody-ma",
+                                     "--unread", str(tmp_path / "unread.txt")])
+    assert network.main() == 0
+    assert (tmp_path / "unread.txt").read_text() == ""
+
+
+def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma", "lynn-ma"))
+    (root / "towns" / "gloucester-ma" / "config" / "gloucester.toml").write_text("[sumaries]\n")
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+        write_record(root, name, finished_at=f"{name} in git")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # One record the bucket can't give: that town's folder is read.
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
+    s3.objects["lynn-ma/data/run.json"] = json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.run_record(root, "salem-ma") == {"finished_at": "salem-ma in git"}
+    assert network.run_record(root, "lynn-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
+    assert "1 of 2 towns' run records couldn't be read" in capsys.readouterr().err
+    network.plan(root)  # The bad config is its own job's failure, not every reader's.
+    # The bucket out of reach: every such town's folder.
+    def unreachable():
+        raise town_data.TownDataError("no keys")
+    monkeypatch.setattr(town_data, "make_client", unreachable)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    assert network.run_record(root, "lynn-ma") == {"finished_at": "lynn-ma in git"}
+    assert "can't be reached" in capsys.readouterr().err
