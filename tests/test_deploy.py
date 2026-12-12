@@ -343,6 +343,14 @@ def test_content_types():
     assert deploy.content_type("static/favicon.svg") == "image/svg+xml; charset=utf-8"
     assert deploy.content_type("favicon.ico") == "image/x-icon"
     assert deploy.content_type("unknown.zzz") == "application/octet-stream"
+    assert deploy.content_type(".well-known/example-verification") == "text/plain; charset=utf-8"
+    assert deploy.content_type(".well-known/acme-challenge/abc") == "text/plain; charset=utf-8"
+    assert deploy.content_type(".well-known/security.txt") == "text/plain; charset=utf-8"
+    assert (deploy.content_type(".well-known/http-message-signatures-directory")
+            == "application/http-message-signatures-directory+json")
+    assert deploy.content_type(".well-known/apple-app-site-association") == "application/json"
+    assert deploy.content_type("a/.well-known/x") == "application/octet-stream"
+    assert deploy.content_type("downloads/README") == "application/octet-stream"
 
 
 WORKER = Path(__file__).parent.parent / "worker" / "index.js"
