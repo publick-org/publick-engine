@@ -1,7 +1,7 @@
 # What the engine's tests and linter need besides requirements.in.
 pytest==9.2.0
-playwright==1.65.2
-axe-playwright-python==0.1.9
+playwright==1.65.3
+axe-playwright-python==0.1.10
 pytest-xdist==3.8.0
 ruff==0.17.6
 
