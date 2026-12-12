@@ -25,7 +25,7 @@ rm -rf "$build/bin"
 mkdir "$build/pipeline"
 # What pipeline.meetings_lambda imports. (pipeline/__init__.py imports request_log only when PUBLICK_REQUEST_LOG is
 # set, which the function never is.)
-for f in __init__.py meetings_query.py archive_query.py meetings_mcp.py meetings_lambda.py; do
+for f in __init__.py meetings_query.py archive_query.py document_search.py meetings_mcp.py meetings_lambda.py; do
   cp "pipeline/$f" "$build/pipeline/$f"
 done
 

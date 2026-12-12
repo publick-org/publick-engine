@@ -35,7 +35,12 @@ def main(package: str) -> None:
         assert info["serverInfo"]["name"] == "publick-meetings", info
         tools = sorted(t["name"] for t in ask("tools/list", {}, 2)["tools"])
         assert "search_decisions" in tools, tools
-        print(f"The package answers, with {len(tools)} tools: {', '.join(tools)}")
+        # A town's search file needs FTS5, with the tokenizer it's built with, in the runtime's own SQLite.
+        from pipeline import document_search
+        assert document_search.FTS5, "this Python's SQLite has no FTS5 with " + document_search.TOKENIZER
+        import sqlite3
+        print(f"The package answers, with {len(tools)} tools: {', '.join(tools)}; SQLite {sqlite3.sqlite_version} "
+              "has FTS5")
 
 
 if __name__ == "__main__":

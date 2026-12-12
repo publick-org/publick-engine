@@ -52,8 +52,8 @@ For what was decided (a vote, an approval, a settlement accepted, a contract awa
 search_decisions: it searches the decisions read from each meeting's minutes (or its agenda or \
 recording until the minutes are summarized), {decisions_where}, and gives each with its meeting \
 and the record it was read from. search_meetings searches the meetings' summaries, \
-and search_documents the archive's text; they can miss a decision that search_decisions finds, so \
-use them for what was discussed, or to read more around a decision.
+and search_documents the full text of the town's documents; they can miss a decision that search_decisions \
+finds, so use them for what was discussed, or to read more around a decision.
 
 These tools hold the official record only: what the town posted, with Publick's summaries of it, \
 and nothing from other sources. A meeting's minutes are often posted weeks after it, so the record \
@@ -61,11 +61,15 @@ can be silent on what happened at a recent meeting. It also says little about wh
 matters, its history, or who supports or opposes it. Where the record doesn't answer a question, \
 these tools have nothing more on it.
 
-A town's document archive holds more of its agendas and minutes than its site shows: past meetings' \
-documents beyond what the site saved, with no summary. search_documents searches their text, and \
-get_document_text gives one document's text, which is the town's own document as read from the PDF, \
-not a summary, with links to the record and the archive copy. Each says whether its text was read \
-by text extraction or by OCR, which can misread words and figures."""
+Summaries and decisions are an index, for finding things. The record is the town's own document: before \
+quoting a figure, a date, a name or a vote, read it with get_document_text, and cite the record. \
+search_documents searches the full text of every document Publick holds for a town: the agendas and \
+minutes its site saved, past meetings' documents in its archive beyond them (with no summary), and its \
+recordings' machine transcripts. Each agenda, minutes and recording that search_meetings and get_meeting \
+give carries its id (document) for get_document_text, which gives its text a part at a time, as read from the PDF, not a summary, with links to \
+the record and Publick's copy. Each says how its text was read: by text extraction; by OCR or a language \
+model's reading of a scan, either of which can misread words and figures; or, for a recording, by speech to \
+text: a machine transcript, which isn't the official record (the minutes are, once posted)."""
 
 
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
@@ -147,23 +151,28 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
         return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
 
     @server.tool(title="Search a town's document archive", annotations=read_only("Search a town's document archive"),
-                 description="The agendas and minutes in a town's document archive, newest first, which holds "
-                             "past meetings' documents beyond what its site saved: narrowed by any of words in their "
-                             "text (text), the board (board), kind (agenda or minutes) and dates (date_from, "
-                             "date_to, YYYY-MM-DD). Each has the town's address for it (record), the archive's "
-                             "copy, its meeting's page where the site has one, and how its text was read "
-                             "(text extraction or OCR); a word search gives a snippet. "
-                             f"get_document_text gives the whole text. {town_help}")
+                 description="The full text of a town's documents: every agenda and minutes Publick holds for it "
+                             "(those its site saved, and past meetings' documents in its archive beyond them) and its "
+                             "recordings' machine transcripts. Narrowed by any of: all the words in text (each as "
+                             "the start of a word; \"a phrase\" in quotes as it stands), the board (board), kind "
+                             "(agenda, minutes or transcript) and dates (date_from, date_to, YYYY-MM-DD); newest "
+                             "first, or sort=\"best match\". limit: up to 100, 20 if left out. Each has the town's "
+                             "address for it (record), Publick's copy, its meeting's page, how its text was read "
+                             "(text extraction, OCR, a language model's reading of a scan, or machine transcript), "
+                             "and with words, a snippet with them marked «like this». get_document_text gives the "
+                             f"whole text. {town_help}")
     async def search_documents(town: str | None = None, text: str | None = None, board: str | None = None,
                                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
-                               limit: int = 20) -> dict[str, Any]:
-        return await answer(archive.search, town, text, board, kind, date_from, date_to, limit)
+                               limit: int = 20, sort: str | None = None) -> dict[str, Any]:
+        return await answer(archive.search, town, text, board, kind, date_from, date_to, limit, sort)
 
     @server.tool(title="One archived document's text", annotations=read_only("One archived document's text"),
-                 description="The text of one document in a town's archive: the town's own agenda or minutes "
-                             "as read from the PDF (by text extraction, or by OCR for a scan, which it says), not "
-                             "a summary, with the town's address for it and the archive's copy. document: its "
-                             "sha256, as search_documents gives it. A long text comes a part at a time "
+                 description="The full text of one document: the town's own agenda or minutes as read from the "
+                             "PDF (by text extraction, or for a scan by OCR or a language model's reading, which it "
+                             "says), or a recording's machine transcript, which isn't the official record (the "
+                             "minutes are, once posted). Not a summary. With the town's address for it (record) and "
+                             "Publick's copy. document: its sha256, as search_documents, get_meeting and "
+                             "search_meetings give it. A long text comes a part at a time "
                              f"(offset, max_chars up to 100000; next_offset for the next part). {town_help}")
     async def get_document_text(document: str, town: str | None = None, offset: int = 0,
                                 max_chars: int = 30000) -> dict[str, Any]:

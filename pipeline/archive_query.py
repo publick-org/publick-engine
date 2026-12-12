@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
+from pipeline import document_search
 from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _dates, _has_all, _words
 
 ARCHIVE_FORMAT = "publick-archive"
@@ -66,10 +68,12 @@ def read_by(entry: dict) -> str | None:
 class Archive:
     """A town's document archive, over the meetings server's Reader and within its Scope."""
 
-    def __init__(self, meetings: Meetings, workers: int = 8):
+    def __init__(self, meetings: Meetings, workers: int = 8, search_files: document_search.SearchFiles | None = None):
         self.meetings = meetings
         self.reader = meetings.reader
         self.workers = workers
+        # The towns' full-text search files (pipeline/document_search.py): a word search reads one where a town has it.
+        self.search_files = search_files or document_search.SearchFiles(self.reader)
 
     # Where it is.
 
@@ -172,11 +176,83 @@ class Archive:
 
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
-               limit: int = 20) -> dict:
+               limit: int = 20, sort: str | None = None) -> dict:
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
         if kind and kind not in SEARCH_KINDS:
             raise QueryError(f"kind is agenda, minutes or transcript, not {kind!r}.")
+        sort = (sort or "newest").strip().lower()
+        if sort not in document_search.SORTS:
+            raise QueryError(f"sort is newest or best match, not {sort!r}.")
+        limit = max(1, min(int(limit), 100))
+        fallback = None
+        if document_search.match_query(text):
+            place = self.meetings.town(town)
+            export = self.meetings.export(place)
+            base = self.base(place, export)
+            try:
+                found = self.full_text(place, export, base, text, board, kind, start, end, sort, limit)
+            except (ReadError, document_search.FileError, sqlite3.Error) as error:
+                why = str(error) if isinstance(error, document_search.FileError) else ""
+                found, fallback = None, why or "its search file couldn't be read just now"
+            if found is not None:
+                return found
+            fallback = fallback or "it has no search file yet"
+        out = self.scan(town, text, board, kind, start, end, limit)
+        if fallback:
+            out["full_text"] = {
+                "searched": False,
+                "why": f"The town's archive texts were searched one by one, newest first: {fallback}. That way a "
+                       "search reads transcripts only when asked for them (kind=transcript)."}
+        return out
+
+    def full_text(self, place: Town, export: dict, base: str, text: str, board: str | None, kind: str | None,
+                  start: str | None, end: str | None, sort: str, limit: int) -> dict | None:
+        """A word search of the town's search file, or None where it has none this can read."""
+        opened = self.search_files.open(base)
+        if opened is None:
+            return None
+        db, meta = opened
+        try:
+            rows, total = document_search.search(db, document_search.match_query(text), kind, start, end,
+                                                 _words(board), sort, limit, lambda w, b, t: _has_all(w, b, t))
+        finally:
+            db.close()
+        pages, saved = self.site_files(export)
+        home = base.removesuffix("archive/")
+        documents = []
+        for r in rows:
+            entry = {"text": True, "text_from": r["text_from"]}
+            documents.append({
+                "document": r["sha256"], "date": r["date"], "board": r["board"], "title": r["title"],
+                "kind": r["kind"], "meeting": r["meeting"], "meeting_page": pages.get(r["meeting"]),
+                "record": r["record"],
+                "archive_copy": saved.get(r["sha256"]) or (home + r["copy"] if r["copy"] else None),
+                "text_read_by": read_by(entry), "source": r["source"],
+                **({"ocr_pages": {"read": r["ocr_pages"][0], "of": r["ocr_pages"][1]}} if r["ocr_pages"] else {}),
+                **({"held_by_site": True} if r["source"] == "site" else {}),
+                **({"converted_from": r["converted_from"]} if r["converted_from"] else {}),
+                "snippet": r["excerpt"]})
+        built = meta.get("built_at") or ""
+        newer = sum(1 for m in export.get("meetings", []) for k in (*KINDS, "recording")
+                    if (m.get(k) or {}).get("saved_at", "") > built)
+        out = {"town": place.slug, "archive": base, "count": total, "documents": documents,
+               "full_text": {"searched": True, "as_of": built, "sort": sort}}
+        if total >= document_search.MAX_MATCHES:
+            out["full_text"]["count_capped_at"] = document_search.MAX_MATCHES
+        if newer:
+            out["not_yet_searchable"] = {
+                "documents": newer,
+                "why": "saved since the town's search file was built (nightly): search_meetings searches their "
+                       "summaries, and get_document_text reads them once the archive lists them"}
+        out["note"] = ("Each document is the town's own, or a recording's machine transcript; the snippet marks the "
+                       "words found «like this». get_document_text gives the whole text: check it, and the record, "
+                       "before quoting a figure, a date or a name.")
+        return out
+
+    def scan(self, town: str | None, text: str | None, board: str | None, kind: str | None, start: str | None,
+             end: str | None, limit: int) -> dict:
+        """The search, without a search file: the manifests, and each candidate's text read in turn."""
         place, export, base, entries, nothing = self.documents(town, start, end)
         pages, saved = self.site_files(export)
         words, board_words = _words(text), _words(board)
@@ -203,7 +279,6 @@ class Archive:
             if k not in best or (e.get("text") and not best[k].get("text")):
                 best[k] = e
         candidates = [e for e in candidates if best[(e.get("meeting"), e.get("kind"), e["sha256"])] is e]
-        limit = max(1, min(int(limit), 100))
         out = {"town": place.slug, "archive": base}
         if not words:
             found = candidates

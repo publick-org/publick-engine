@@ -65,7 +65,7 @@ MAX_TOWNS_PER_SEARCH = 100
 LINKED_NOTE = ("Posted by the town, at the link given (the record). No copy is saved here and it has no summary: the "
                "town's site doesn't let one be downloaded, or it isn't saved yet.")
 SUMMARY_NOTE = ("Written by a language model from the document linked beside it, which is the record. "
-                "Quote and cite the document, not the summary.")
+                "Quote and cite the document, not the summary: get_document_text gives its full text (document).")
 RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
                   "is the record until the minutes are posted. Cite the recording, not the summary.")
 LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, minutes or recording posted yet, "
@@ -252,6 +252,25 @@ class SiteReader:
             raise ReadError(f"{url} isn't an https address.")
         # A file that isn't there (a year with no archive manifest) isn't asked for again while it's kept.
         return self._get(url, self._fetched, keep_missing=True)
+
+    def stream(self, url: str, max_seconds: float = 30, chunk: int = 1 << 20):
+        """A large file (a town's search file, pipeline/document_search.py) a piece at a time, never kept whole in
+        memory, within max_seconds in all."""
+        if urlsplit(url).scheme != "https":
+            raise ReadError(f"{url} isn't an https address.")
+        ends = time.monotonic() + max_seconds
+        try:
+            with self.session.get(url, timeout=self.timeout, stream=True) as response:
+                if response.status_code == 404:
+                    raise FileNotFoundError(url)
+                if response.status_code >= 400:
+                    raise ReadError(f"Couldn't read {url}: it answered {response.status_code}. Try again shortly.")
+                for piece in response.iter_content(chunk):
+                    if time.monotonic() > ends:
+                        raise ReadError(f"Reading {url} took too long. Try again shortly.")
+                    yield piece
+        except requests.RequestException as error:
+            raise ReadError(f"Couldn't read {url}: {type(error).__name__}. Try again shortly.") from None
 
     def decisions(self, towns: list[Town]) -> tuple[list[tuple[Town, dict]], list[str]]:
         if len(towns) > self.max_towns:
@@ -547,7 +566,9 @@ def _brief(m: dict) -> dict:
             s = doc.get("summary") or {}
             record = doc.get("url") or (m.get("recording_url") if kind == "recording" else None)
             out[kind] = {"record": record, "saved_copy": doc.get("saved_copy_url") or doc.get("transcript_url"),
-                         "headline": s.get("headline")}
+                         "headline": s.get("headline"),
+                         # Its full text, for get_document_text: the record to read before quoting the summary.
+                         **({"document": doc["sha256"]} if doc.get("sha256") else {})}
         elif kind != "recording" and m.get(f"{kind}_url"):
             # Posted, and linked, with no copy saved here (yet, or ever, from a portal that won't let one be downloaded).
             out[kind] = {"record": m[f"{kind}_url"], "saved_copy": None, "headline": None, "note": LINKED_NOTE}
@@ -573,6 +594,9 @@ def _whole(m: dict) -> dict:
         out["moved_from"] = moved
     for kind in DOCUMENTS:
         doc = out.get(kind)
+        if doc and doc.get("sha256"):
+            # Its full text, for get_document_text.
+            doc["document"] = doc["sha256"]
         if doc and doc.get("summary"):
             doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
         elif not doc and kind != "recording" and out.get(f"{kind}_url"):

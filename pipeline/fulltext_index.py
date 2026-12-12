@@ -214,12 +214,14 @@ def update(archive, town: str, now: datetime) -> dict:
         path, packed = Path(folder) / "fulltext.sqlite", Path(folder) / "fulltext.sqlite.gz"
         built = build(path, town, entries, kept, now.isoformat(timespec="seconds"), built_digest)
         kept.clear()
+        unpacked = path.stat().st_size
         with open(path, "rb") as source, gzip.GzipFile(packed, "wb", 6, mtime=0) as out:
             shutil.copyfileobj(source, out, 1 << 20)
         body = packed.read_bytes()
     archive.storage.put(SEARCH_FOLDER, SEARCH_FILE, body, cache_control=SEARCH_CACHE)
     about = {"format": FORMAT, "version": VERSION, "digest": built_digest, "built_at": built["built_at"],
-             "bytes": len(body), "documents": built["documents"], "entries": built["entries"]}
+             "bytes": len(body), "database_bytes": unpacked, "documents": built["documents"],
+             "entries": built["entries"]}
     archive.storage.put(SEARCH_FOLDER, SEARCH_ABOUT, json.dumps(about, indent=1).encode(), cache_control=SEARCH_CACHE)
     summary.update(written=True, bytes=len(body), documents=built["documents"], entries=built["entries"])
     return summary
