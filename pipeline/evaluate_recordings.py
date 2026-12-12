@@ -103,7 +103,8 @@ def checker(meeting: dict, text: str):
     members = summarize.body_words({"officials": {"bodies": [{"board": meeting["body"],
                                                               "members": [{"name": n} for n in meeting.get("members") or []]}]}},
                                    meeting["body"])
-    return lambda record: summarize.recording_check(record, text, frozenset(), members, frozenset(), "", meeting["body"])
+    return lambda record: summarize.recording_check(record, text, frozenset(), members, frozenset(), "", meeting["body"],
+                                                    meeting.get("date"))
 
 
 def planted(record: dict, check, passed: list[int]) -> tuple[int, int]:

@@ -1574,7 +1574,8 @@ def check_recording(config: dict, meeting: dict, record: dict, transcript: bytes
     timed = transcript.decode("utf-8")
     fc = recording_check(record, transcribe.untimed(timed), frozenset(words) | factcheck.town_words(config),
                          body_words(config, meeting["body"]),
-                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"])
+                         town_streets(data_dir), meeting_agenda_text(data_dir, agendas, records), meeting["body"],
+                         meeting.get("date"))
     # Each decision's time in the recording, where the transcript has it near the decision's quote.
     times = moments.checked(record, timed)
     return {**record, "transcript_source": "recording",
@@ -1587,11 +1588,12 @@ def body_words(config: dict, body: str) -> set[str]:
 
 
 def recording_check(record: dict, text: str, words, members: set[str], streets: frozenset[str], agenda: str,
-                    body: str = "") -> dict:
+                    body: str = "", meeting_date: str | None = None) -> dict:
     """A recording's summary's fact check against its untimed transcript (check_recording()), with its body's members'
-    words (body_words()), the town's streets, its meeting's agenda text, and the body's name."""
+    words (body_words()), the town's streets, its meeting's agenda text, the body's name, and the meeting's date
+    (YYYY-MM-DD), which no item is put off to a day before (factcheck.put_off_before())."""
     taken = frozenset(set(words) | translate.summary_words(record) | members)
-    return factcheck.check(record, "recording", [text], taken, streets, agenda, body)
+    return factcheck.check(record, "recording", [text], taken, streets, agenda, body, meeting_date)
 
 
 def unsaved(data_dir: Path, kind: str, doc: dict, model: str, error: Exception) -> str:

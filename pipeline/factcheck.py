@@ -171,8 +171,9 @@ VERSION = 12
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
 # out, listed (unlisted()). 2: each decision's time in the recording, kept
-# where the transcript has it by the decision's quote (pipeline/moments.py).
-RECORDING_VERSION = 2
+# where the transcript has it by the decision's quote (pipeline/moments.py). 3: an item put off to a date before the
+# meeting's (put_off_before()).
+RECORDING_VERSION = 3
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
@@ -677,8 +678,9 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
     with no text at all). A scan is checked against the model's transcription, if it has one. A
     recording's summary is checked against its machine transcript (pages: the transcript, whole), as
     strictly as a PDF's against its text: what isn't in the transcript isn't shown. streets are the town's
-    (pipeline.streets.street_key()), for a recording's misheard street names (misheard_streets()). meeting_date, an
-    agenda's meeting's (YYYY-MM-DD), for the dates in its items' actions (item_action_problems())."""
+    (pipeline.streets.street_key()), for a recording's misheard street names (misheard_streets()). meeting_date, the
+    meeting's (YYYY-MM-DD): for the dates in an agenda's items' actions (item_action_problems()), and the dates a
+    recording's summary puts an item off to (put_off_before())."""
     # A PDF's ligatures ("ﬁ", "ﬂ") are one character in its text, where a summary has two: "certiﬁcation",
     # "Ofﬁcers" and "Grifﬁn" are read as "certification", "Officers" and "Griffin" (NFKC, which also reads
     # "…" as "...", and a non-breaking space as a space).
@@ -708,7 +710,8 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             entry = {"entry": i + 1} if isinstance(entries, list) else {}
             for p in check_text(text, doc, *found[:3], words, *found[3:]):
                 problems.append({"field": field, **entry, **p})
-            problems += [{"field": field, **entry, **p} for p in recording_checks(kind, text, streets, on_agenda, field == "decisions")]
+            problems += [{"field": field, **entry, **p}
+                          for p in recording_checks(kind, text, streets, on_agenda, field == "decisions", meeting_date)]
     # Each decision's title (summarize.DECISION_LABELS), held to the document as the decisions are: a title with a
     # number or name the document doesn't have isn't shown, and the decision is shown without it (shown()).
     # It never fails the summary.
@@ -717,14 +720,14 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             if p["kind"] != "tally":
                 problems.append({"field": "decision_titles", "entry": i + 1, **p})
         problems += [{"field": "decision_titles", "entry": i + 1, **p}
-                     for p in recording_checks(kind, title or "", streets, on_agenda, False)]
+                     for p in recording_checks(kind, title or "", streets, on_agenda, False, meeting_date)]
     # The short headline, for a list's row (pipeline/row_line.py), held to the document as a decision's title is: one
     # with a number or name the document doesn't have, or that says yes where its decision didn't carry (below), isn't
     # shown, wherever the summary was checked, and the row has another line (shown()). It never fails the summary.
     if record.get("short_headline"):
         problems += [{"field": "short_headline", **p} for p in check_text(record["short_headline"], doc, *found[:3], words, *found[3:])]
         problems += [{"field": "short_headline", **p}
-                     for p in recording_checks(kind, record["short_headline"], streets, on_agenda, False)]
+                     for p in recording_checks(kind, record["short_headline"], streets, on_agenda, False, meeting_date)]
     on_page = None
     if kind in QUOTED and "decision_evidence" in record:
         located = Located(doc)
@@ -762,15 +765,17 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             **({"comment_version": COMMENT_VERSION} if kind == "agenda" and record.get("comment") else {})}
 
 
-def recording_checks(kind: str, text: str, streets: frozenset[str], agenda: Agenda | None, noted: bool) -> list[dict]:
-    """A recording summary's text's misheard street names (misheard_streets()), and its amounts and addresses held
-    to the agenda (against_agenda()), as the site shows the text: with the town's spelling of its streets."""
+def recording_checks(kind: str, text: str, streets: frozenset[str], agenda: Agenda | None, noted: bool,
+                     meeting_date: str | None = None) -> list[dict]:
+    """A recording summary's text's misheard street names (misheard_streets()), its amounts and addresses held
+    to the agenda (against_agenda()), as the site shows the text: with the town's spelling of its streets, and an
+    item put off to a date before the meeting's (put_off_before())."""
     if kind != "recording":
         return []
     out = misheard_streets(text, streets) if streets else []
     if agenda:
         out += against_agenda(functools.reduce(lambda t, p: t.replace(p["what"], p["fix"]), out, text), agenda, noted)
-    return out
+    return out + put_off_before(text, meeting_date)
 
 
 def page_at(pages: list[str] | None, transcribed: list | None):
@@ -1494,6 +1499,15 @@ PUT_OFF = re.compile(r"(?i)\b(?:cont(?:inued?|inuance|['’]?d)?\.?|postponed|de
 PUT_OFF_PROPOSED = re.compile(r"(?i)\b(?:be|to|shall|will|should|may)\s*$")
 # A blank left for the date: the board fills it in at the meeting.
 PUT_OFF_BLANK = re.compile(r"_{3,}")
+# What can come between "to" and the date an item is put off to (put_off_before()): "to January 12", "to the meeting of
+# Monday, January 12", "until the December 8 meeting".
+PUT_OFF_TO = re.compile(r"(?i)\s*(?:the\s+)?(?:(?:(?:next\s+)?(?:regular\s+)?(?:meeting|hearing|session)\s+)?(?:of|on)\s+)?"
+                        r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?")
+# What comes before words that put an item off at this meeting (put_off_before()): the start of a sentence or clause,
+# or a vote to.
+PUT_OFF_STARTS = re.compile(r"(?i)(?:^|[.;!?:]\s+)(?:(?:the\s+\w+\s+)?(?:voted|moved|agreed|decided)\s+to\s+)?$")
+# Words that make a postponement an earlier meeting's.
+EARLIER = re.compile(r"(?i)\b(?:previous(?:ly)?|prior|earlier|last\s+(?:meeting|month|week)|had\s+been)\b")
 # A hearing continued from a date: from this meeting, or a later one, it's heard another time.
 CONTINUED_FROM = re.compile(r"(?i)\bcont(?:inued|['’]?d|\.)?\s*from\b(?P<when>[^;()]{0,30})")
 
@@ -1517,6 +1531,32 @@ def puts_off(words: str, meeting_date: str | None) -> bool:
         if not (when and meeting_date and when.isoformat() == meeting_date):
             return True
     return False
+
+
+def put_off_before(text: str, meeting_date: str | None) -> list[dict]:
+    """The dates, written with their year, that a recording summary's text puts an item off to ("Continued the hearing
+    to January 12th, 2007") and that are before its meeting's date (YYYY-MM-DD): a chair's slip, said and then
+    corrected ("January 12th, 2007. ... 2027"), is in the transcript, so it passes as a date, but no item is put off
+    to a day already past. Each is a "date" problem. Only the date the words put it off to is read, right after "to"
+    (PUT_OFF_TO): not a later one in the sentence ("continued to May 27, 2026, and the March 25, 2026 minutes approved",
+    at a meeting of April 22, 2026), nor a section's number ("continued ... to Article 7, Section 7.4.23"). Only words
+    that put the item off at this meeting are read: a sentence or clause that starts with them ("Continued the hearing
+    to", "Voted to table it until"; PUT_OFF_STARTS), not a postponement told in passing ("The hearing, continued to
+    November 10, 2026 at the last meeting, was closed", "Previously tabled until"), nor one said to be an earlier
+    meeting's (EARLIER). A date without its year isn't read: it can't be wrong this way."""
+    if not meeting_date:
+        return []
+    out = []
+    for match in PUT_OFF.finditer(text):
+        if not PUT_OFF_STARTS.search(text[:match.start()]):
+            continue
+        if EARLIER.search(re.split(r"[.;!?](?:\s|$)", text[match.start():], maxsplit=1)[0]):
+            continue
+        when = match.group("when")
+        found = written_dates.find_dates(when)
+        if found and PUT_OFF_TO.fullmatch(when[:found[0].start]) and found[0].day.isoformat() < meeting_date:
+            out.append({"kind": "date", "what": when[found[0].start:found[0].end]})
+    return out
 
 
 def proposes_put_off(words: str, meeting_date: str | None) -> bool:
