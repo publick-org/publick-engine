@@ -137,6 +137,12 @@ STATE_LAYERS = f"{LAYERS}/states/"
 STEP_TIMEOUT = 3000
 # Seconds for a town's build, checks, or publish.
 BUILD_TIMEOUT = 1800
+# The memory a town's browser checks need, in MiB: CHECK_BASE_MIB for pytest's controller and the site's server, and
+# CHECK_WORKER_MIB for each worker (pytest-xdist), its own Chromium with axe. Two workers ran every check of an
+# 800-page town in 3.5 GiB; Chromium takes more where there is more. Workers past what the memory holds crash or
+# stall each other's browsers.
+CHECK_BASE_MIB = 512
+CHECK_WORKER_MIB = 1536
 # The run's summary page: report writes one table for every town, so town steps don't write to it.
 SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
 # A fetching run's result, in the town's data/, for the status page.
@@ -584,6 +590,41 @@ def mirror_steps(env: dict, town: str, site: Path, cwd: Path, python: str = sys.
     return {"ok": not failed, "steps": steps}
 
 
+def memory_limit_mib() -> int | None:
+    """The memory this process may use, in MiB: its control group's limit (a container's, such as a Batch job's)
+    or the machine's, whichever is less; None if neither can be read."""
+    limits = []
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            text = Path(path).read_text().strip()
+        except OSError:
+            continue
+        if text.isdigit():
+            limits.append(int(text) // 2**20)
+        break
+    try:
+        limits.append(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20)
+    except (AttributeError, ValueError, OSError):
+        pass
+    return min(limits) if limits else None
+
+
+def check_workers(env: dict) -> str:
+    """How many browser-check workers a town's checks run: one a core (PYTEST_XDIST_AUTO_NUM_WORKERS where it's
+    set, as on a Batch job, else the machine's), but no more than the memory holds, CHECK_BASE_MIB and then
+    CHECK_WORKER_MIB each, and at least one."""
+    try:
+        machine = len(os.sched_getaffinity(0))  # as pytest-xdist's auto counts them
+    except AttributeError:
+        machine = os.cpu_count() or 1
+    try:
+        cores = int(env.get("PYTEST_XDIST_AUTO_NUM_WORKERS") or 0) or machine
+    except ValueError:
+        cores = machine
+    memory = memory_limit_mib()
+    return str(max(1, min(cores, (memory - CHECK_BASE_MIB) // CHECK_WORKER_MIB)) if memory else cores)
+
+
 def step(name: str, cmd: list[str], env: dict, cwd: Path, timeout: float | None) -> dict:
     print(f"::group::{env['TOWN']}: {name}", flush=True)
     started = time.monotonic()
@@ -794,8 +835,8 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["corrections"] = json.loads(build_report.read_text()).get("corrections", [])
         build_report.unlink()
     if steps[-1]["ok"]:
-        # The browser checks take most of a town's time, so they run on every core (pytest-xdist).
-        steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", "auto",
+        # The browser checks take most of a town's time, so they run on every core the memory allows (pytest-xdist).
+        steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", check_workers(env),
                                          str(ENGINE_DIR / "site_checks")],
                           {**keyed(env), "PUBLICK_SITE_DIR": str(site),
                            **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))

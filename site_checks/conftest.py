@@ -6,9 +6,12 @@ PUBLICK_TOWN_DIR or the current directory, as for every other command.
     python -m pytest <engine>/site_checks
 """
 
+import contextlib
+import faulthandler
 import functools
 import http.server
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -93,3 +96,59 @@ def server_url():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
+
+
+# The longest a browser check may take, in seconds (PUBLICK_CHECK_SECONDS; 0 for no limit), and the longest a
+# browser may take to start or close. A browser that crashed or stalled (short of memory) would otherwise hold its
+# worker until the step's own timeout, and that would stop every check with nothing said about which page. One past
+# it is stopped with its worker, saying where it waited: pytest-xdist counts the check failed and starts a fresh
+# worker, with a browser of its own, for the rest (a Playwright call stopped partway leaves the old one's connection
+# unusable). Run without workers, the run stops there. Checks that don't use a browser have no limit of their own:
+# their time grows with a town's size.
+def _check_seconds() -> int:
+    try:
+        return max(0, int(os.environ.get("PUBLICK_CHECK_SECONDS") or 120))
+    except ValueError:
+        return 120
+
+
+CHECK_SECONDS = _check_seconds()
+_config = None
+
+
+def pytest_configure(config):
+    global _config
+    _config = config
+
+
+@contextlib.contextmanager
+def time_limit(what: str):
+    """Stop this process (a pytest-xdist worker) if what's inside takes more than CHECK_SECONDS."""
+    if not CHECK_SECONDS or not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum, frame):
+        # Out of pytest's capture, which os._exit would throw away.
+        capture = _config.pluginmanager.getplugin("capturemanager") if _config else None
+        if capture:
+            capture.suspend_global_capture(in_=True)
+        print(f"\n{what} took more than {CHECK_SECONDS} seconds: stopped. Where it waited:", file=sys.stderr, flush=True)
+        faulthandler.dump_traceback(all_threads=False)
+        os._exit(1)
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(CHECK_SECONDS)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    if "browser" not in item.fixturenames:
+        return (yield)
+    with time_limit(item.nodeid):
+        return (yield)

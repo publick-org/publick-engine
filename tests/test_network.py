@@ -148,7 +148,8 @@ def test_run_builds_checks_and_publishes_a_town(tmp_path, steps):
     assert calls[3]["env"]["PUBLICK_SITE_DIR"] == str(root / "towns" / "gloucester-ma" / "_site")
     assert json.loads((tmp_path / "reports" / "gloucester-ma.json").read_text()) == result
     assert calls[0]["cmd"][calls[0]["cmd"].index("--sources") + 1] == "all"
-    assert calls[3]["cmd"][calls[3]["cmd"].index("-n") + 1] == "auto", "the browser checks run on every core"
+    assert calls[3]["cmd"][calls[3]["cmd"].index("-n") + 1] == network.check_workers(calls[3]["env"]), \
+        "the browser checks run on every core the memory allows"
 
 
 def test_a_forced_run_checks_every_figure_source(tmp_path, steps):
@@ -1694,3 +1695,44 @@ def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
     assert network.run_record(root, "lynn-ma") == {"finished_at": "lynn-ma in git"}
     assert "can't be reached" in capsys.readouterr().err
+
+
+def test_check_workers_are_one_a_core_as_far_as_memory_holds(monkeypatch):
+    monkeypatch.setattr(network.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: 16_000)
+    assert network.check_workers({}) == "4"
+    # A Batch job's cores, as its job definition sets them.
+    assert network.check_workers({"PYTEST_XDIST_AUTO_NUM_WORKERS": "2"}) == "2"
+    assert network.check_workers({"PYTEST_XDIST_AUTO_NUM_WORKERS": "two"}) == "4"
+    # Fewer workers than cores where the memory holds fewer, and never none.
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: network.CHECK_BASE_MIB + network.CHECK_WORKER_MIB * 2 + 100)
+    assert network.check_workers({}) == "2"
+    # A Batch job's 3,584 MiB holds its two cores' workers, as 2,000 MiB holds only one.
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: 3584)
+    assert network.check_workers({"PYTEST_XDIST_AUTO_NUM_WORKERS": "2"}) == "2"
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: 2000)
+    assert network.check_workers({"PYTEST_XDIST_AUTO_NUM_WORKERS": "2"}) == "1"
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: 500)
+    assert network.check_workers({}) == "1"
+    monkeypatch.setattr(network, "memory_limit_mib", lambda: None)
+    assert network.check_workers({}) == "4"
+
+
+def test_memory_limit_is_the_control_groups_or_the_machines(monkeypatch, tmp_path):
+    limits = {"/sys/fs/cgroup/memory.max": "3758096384\n", "/sys/fs/cgroup/memory/memory.limit_in_bytes": None}
+    real = network.Path
+
+    def fake(path, *rest):
+        if str(path) in limits:
+            target = tmp_path / str(path).strip("/").replace("/", "_")
+            if limits[str(path)] is None:
+                return target  # missing: reading it fails
+            target.write_text(limits[str(path)])
+            return target
+        return real(path, *rest)
+
+    monkeypatch.setattr(network, "Path", fake)
+    monkeypatch.setattr(network.os, "sysconf", lambda name: {"SC_PAGE_SIZE": 4096, "SC_PHYS_PAGES": 4 * 2**30 // 4096}[name])
+    assert network.memory_limit_mib() == 3584
+    limits["/sys/fs/cgroup/memory.max"] = "max\n"  # no limit of its own: the machine's
+    assert network.memory_limit_mib() == 4096
