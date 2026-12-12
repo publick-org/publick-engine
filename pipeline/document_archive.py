@@ -63,6 +63,9 @@ same way, keyed <meeting>|transcript|<recording>, with "held": "transcripts/<fil
 under archive/text/ and "text_from": "machine transcript", read from its public address within the same cap. It's a
 speech-to-text reading of the recording, not the record: the minutes are, once posted.
 
+At the end of a run, the town's search file is built from the manifests (pipeline/fulltext_index.py): every listed
+document's text in one SQLite full-text index, at archive/search/fulltext.sqlite.gz.
+
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
 
@@ -101,7 +104,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import archive_listing, browser_checks, laserfiche, meeting_sources, pdftext, recordings, rhythms, wordfile
+from pipeline import (archive_listing, browser_checks, fulltext_index, laserfiche, meeting_sources, pdftext, recordings,
+                      rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -837,6 +841,12 @@ def main() -> int:
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
+    try:
+        # The town's search file, from the manifests as the run left them (pipeline/fulltext_index.py).
+        summary["search"] = fulltext_index.update(archive, config["slug"], now)
+        summary["errors"] += summary["search"].pop("errors")
+    except Exception as e:  # the search file is the archive's index, not the archive: its failure is a warning
+        summary["errors"].append(f"The search file could not be built or saved: {type(e).__name__}: {e}")
     print(json.dumps(summary, indent=2))
     for error in summary["errors"]:
         print(f"::warning::{error}")

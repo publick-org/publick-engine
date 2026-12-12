@@ -64,7 +64,7 @@ FOLDERS = ("agendas", "minutes")
 # What each kind of file is served as: the documents are PDFs; a meeting's recording is kept as its audio
 # and its transcript (pipeline/recordings.py).
 CONTENT_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".ogg": "audio/ogg",
-                 ".json": "application/json"}
+                 ".json": "application/json", ".gz": "application/gzip"}
 # A saved file never changes: a changed agenda is a new document with a new id.
 CACHE_CONTROL = "public, max-age=31536000, immutable"
 
