@@ -274,3 +274,13 @@ def test_an_exact_month_name():
     assert dates.month_number("Sept.", exact=True) == 9
     assert dates.month_number("Febuary", exact=True) is None
     assert dates.month_number("Marshall", exact=True) is None
+
+
+def test_a_date_with_no_year_led_by_its_weekday():
+    assert dates.weekday_date("Special Meeting: Monday, October 26", near=date(2026, 11, 9)).day == date(2026, 10, 26)
+    # The nearest year's January 4 after a December, where it's that weekday.
+    assert dates.weekday_date("Monday, January 4", near=date(2026, 12, 14)).day == date(2027, 1, 4)
+    # A weekday that doesn't fit, no weekday, or a date with its year: not read here.
+    assert dates.weekday_date("Tuesday, October 26", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("October 26", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("Monday, October 26, 2026", near=date(2026, 11, 9)) is None

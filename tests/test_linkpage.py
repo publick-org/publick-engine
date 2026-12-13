@@ -1293,3 +1293,16 @@ def test_squarespace_blog_post_leaves_out_its_read_more_link():
                 DOC.format("a6" * 11, "Agenda") + '<a class="BlogList-item-readmore" href="/blog/a">Read More</a>')
     [entry] = linkpage.entries(page, "https://example.org/blog")
     assert [link["text"] for link in entry["links"]] == ["Agenda"]
+
+
+def test_a_rows_date_with_no_year_its_weekday_dates():
+    """A row that gives its weekday but not its year ("Monday, October 26") is in the year nearest the row
+    before it where that day is that weekday; a weekday that fits no such year isn't guessed at."""
+    row = '<tr><td>{}</td><td><a href="https://example.org/{}.pdf">Agenda</a></td></tr>'
+    page = "<table>" + "".join(row.format(name, i) for i, name in enumerate([
+        "Regular Meeting: Monday, November 9, 2026", "Special Meeting: Monday, October 26",
+        "Special Meeting: Wednesday, October 13", "Special Meeting: October 5"])) + "</table>"
+    assert [e["date"] for e in linkpage.entries(page, "https://example.org/board")] == [
+        "2026-11-09", "2026-10-26", None, None]
+    # The first row has no row before it to give a year.
+    assert linkpage.entries("<table>" + row.format("Monday, October 26", 0) + "</table>", "https://example.org")[0]["date"] is None

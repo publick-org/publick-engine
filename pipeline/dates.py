@@ -49,6 +49,13 @@ with two in the window, or none (a year typed wrong: "2242025" posted in Februar
 guessed at: undecided() lists them, for the reader to report.
 
   undecided(text, near=, window=)   figures run together that weren't read, with their readings
+
+A date with no year that its weekday leads ("Special Meeting: Monday, October 26", a table's row whose
+other rows give their years) is read by weekday_date(text, near) only where the weekday is that of the
+day nearest `near` (the row before it): the year is the page's, and a weekday that doesn't fit isn't
+guessed at.
+
+  weekday_date(text, near=)    the first year-less date led by its weekday, or None
 """
 
 import re
@@ -220,6 +227,21 @@ def find_date(text: str | None, *, near: date | None = None, short_dashed_years:
     """The first date in the text, or None."""
     found = find_dates(text, near=near, short_dashed_years=short_dashed_years, window=window, spaced=spaced)
     return found[0].day if found else None
+
+
+WEEKDAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+$", re.I)
+
+
+def weekday_date(text: str | None, *, near: date) -> Found | None:
+    """The first date with no year led by its weekday ("Monday, October 26"), in the year that puts it
+    nearest `near`, where that day is that weekday; None where none is."""
+    text = text or ""
+    for start, end, year, month, day in _written(text, yearless=True, short_dashed_years=True):
+        lead = WEEKDAY.search(text, 0, start)
+        value = _nearest(month, day, near) if year is None and lead else None
+        if value and value.strftime("%a").lower() == lead.group(1).lower():
+            return Found(value, start, end)
+    return None
 
 
 def undecided(text: str | None, *, near: date, window: tuple[int, int]) -> list[tuple[str, list[date]]]:

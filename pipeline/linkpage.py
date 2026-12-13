@@ -351,7 +351,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
     date (or None), the meeting's name, any time it gives, and its links, in the page's order."""
     page = readable(page)
     found, spans = blog_posts(page, page_url)
-    page, headings = blank(page, spans), []
+    page, headings, last = blank(page, spans), [], None
     for row in ROW.finditer(page):
         links = row_links(row.group(1), headings, page_url)
         cells = [text(c) for c in CELL.findall(row.group(1))]
@@ -362,7 +362,9 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                 headings = cells
             continue
         raw = text(row.group(1))
-        dated = find_date(raw)
+        # A row with no year whose weekday says it ("Monday, October 26"): in the year of the row before.
+        dated = find_date(raw) or (dates.weekday_date(raw, near=last) if last else None)
+        last = dated.day if dated else last
         found.append({"start": row.start(), "date": dated.day.isoformat() if dated else None,
                       "name": row_name(row.group(1), headings, name_columns), "time": time_of(without(raw, dated)),
                       "links": links, "raw": raw})
