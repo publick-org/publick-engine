@@ -373,6 +373,9 @@ def test_an_item_held_under_privilege_is_continued():
                          "17, 2026)\nOrder adopted on a roll call vote of 11 Yeas and 0 Nays\n")
     assert "outcome" in [p["kind"] for p in decisions(("Held the tax rate hearing under privilege.", "continued",
                                                        "Held Under Privilege - Petty November"), doc=wrapped)["problems"]]
+    for line in ("Held Under Privilege - Petty And", "Held Under Privilege - Petty and", "Held Under Privilege - petty"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
+    assert factcheck.HELD_LINE.fullmatch("Held Under Privilege – Mero-Carlson")
     # A hold noted with its date is an earlier meeting's, not this one's.
     earlier = ("Request City Manager conduct an equity audit of all city departments every five (5) years. "
                "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024 and Tabled - Nguyen January 7, 2025)\n")

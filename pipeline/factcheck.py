@@ -900,8 +900,9 @@ SAYS = {
 # regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
 # "Hold the Item Under Privilege", which can fail; not the heading ("11. HELD UNDER PRIVILEGE") of the items held at
 # the last meeting; nor an item's note of its earlier holds, "(Held Under Privilege - King October 6, 2026 and ...)".
-# A councilor's name: capitalized words, none of them a month's name (an earlier hold's date, "- Petty November").
-HELD_NAME = r"(?!(?:" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\b)(?-i:[A-Z])[\w'’.-]*"
+# A councilor's name: capitalized words, none of them a month's name (an earlier hold's date, "- Petty November") or
+# "and" (a note of more holds, "- Petty And").
+HELD_NAME = r"(?!(?:and|(?:" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*)\b)(?-i:[A-Z])[\w'’.-]*"
 HELD_LINE = re.compile(r"held\s+under\s+privilege(?:\s+as\s+amended)?\s*[-–—]\s*" + HELD_NAME + r"(?:\s+" + HELD_NAME + r")?"
                        r"(?:\s*\(\s*see\s+item\s+#?\s*\w+(?:\s+\w+)?\s*\))?", re.I)
 # A decision's own words for it: "Held the rodeo draft ordinance under privilege".
