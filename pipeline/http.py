@@ -890,9 +890,10 @@ class PoliteClient:
         return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries, follow=follow)
 
     def head(self, url: str) -> requests.Response:
-        """A HEAD, spaced and retried as a GET is, its redirect not followed: what a file's headers say of it
-        (its Last-Modified) without downloading it."""
-        return self._request(url, method="HEAD")
+        """A HEAD, spaced as a GET is, its redirect not followed: what a file's headers say of it (its
+        Last-Modified) without downloading it. Not retried: a caller asks it only to save a download, and one that
+        fails reads as a file that says nothing of itself."""
+        return self._request(url, method="HEAD", retries=0)
 
     def location(self, url: str) -> str | None:
         """Where a link that redirects leads (a short link's file): the Location it answers with, read with a

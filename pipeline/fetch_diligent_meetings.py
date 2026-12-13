@@ -41,7 +41,7 @@ from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
-from pipeline.http import FetchError
+from pipeline.http import BrowserCheck, FetchError, RateLimited, listing
 from pipeline.waiting import Waiting
 
 POSTED_ON = "Diligent Community"
@@ -94,12 +94,16 @@ def saved_text_is(storage, field: str, latest: dict, content: bytes) -> bool:
 def header_mark(client, url: str) -> str | None:
     """The Last-Modified a document's address answers a HEAD with (an older CivicWeb portal's, whose listing of a
     meeting's documents gives none), or None where it gives none, the client can't ask, or the HEAD fails (a host
-    that refuses HEAD): the document is then read as one with no mark."""
+    that refuses HEAD): the document is then read as one with no mark. A listing pass, which downloads no document,
+    asks none. A host that refuses the client (a browser check, a long Retry-After) stops the reader, as a GET's
+    refusal would."""
     head = getattr(client, "head", None)
-    if head is None:
+    if head is None or listing():
         return None
     try:
         return head(url).headers.get("Last-Modified") or None
+    except (BrowserCheck, RateLimited):
+        raise
     except FetchError:
         return None
 

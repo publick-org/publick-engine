@@ -237,6 +237,27 @@ def test_a_failed_save_is_tried_again(city, tmp_path, monkeypatch):
     assert len(store["civicweb-18595"]["minutes"]) == 2
 
 
+def test_a_browser_check_on_a_head_stops_the_reader(city, tmp_path):
+    """A host that refuses the client on a HEAD isn't asked for the document straight after."""
+    from pipeline.http import BrowserCheck
+
+    run(city, tmp_path)
+
+    class Checked(FakeCivicWeb):
+        def head(self, url):
+            self.heads.append(url)
+            raise BrowserCheck(f"{url}: a browser check", 403)
+    status, _, client = run(city, tmp_path, Checked())
+    assert client.heads and documents_got(client, 18595) == [] and documents_got(client, 18615) == []
+
+
+def test_a_listing_pass_asks_no_head(city, tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch_diligent_meetings, "listing", lambda: True)
+    run(city, tmp_path)
+    _, _, client = run(city, tmp_path)
+    assert client.heads == []
+
+
 def test_a_host_that_refuses_head(city, tmp_path):
     """HEAD refused (a 405): the documents are read as ones with no mark, not left unread."""
     class NoHead(FakeCivicWeb):
