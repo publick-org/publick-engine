@@ -421,3 +421,83 @@ def test_a_busy_vendor_is_not_asked_and_not_waited_for_again(monkeypatch, tmp_pa
     assert errors.read_text().splitlines()[0] == f"{http.VENDOR_BUSY_KIND}\t\thttps://www.salem.gov/agendas"
     gate.release_all()
     assert [cmd[1] for cmd in calls] == ["acquire"]  # nothing held, nothing to let go
+
+
+def refusals_noted(tmp_path, monkeypatch):
+    """The step's files of refusals and of failed requests, as pipeline/update.py gives them."""
+    noted, failed = tmp_path / "refusals", tmp_path / "failed"
+    monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    monkeypatch.setenv(http.FETCH_ERRORS_ENV, str(failed))
+    return (lambda: noted.read_text().splitlines() if noted.exists() else []), (
+        lambda: failed.read_text().splitlines() if failed.exists() else [])
+
+
+def test_a_retry_after_within_the_cap_is_waited_and_asked_again_as_before(monkeypatch):
+    c, slept = client([(429, {"Retry-After": str(http.MAX_RETRY_AFTER)}), (503, {"Retry-After": "60"}), (200,)],
+                      monkeypatch)
+    assert c.get("https://example.org/a").status_code == 200
+    assert slept == [http.MAX_RETRY_AFTER, 60] and c.request_count == 3 and not http.PAST_CAP
+
+
+@pytest.mark.parametrize("status, retry", [(429, "3600"), (503, "Wed, 21 Oct 2026 09:00:00 GMT")])
+def test_a_retry_after_past_the_cap_stops_asking_the_host_for_the_rest_of_the_run(status, retry, tmp_path, clock,
+                                                                                  monkeypatch):
+    clock[0] = NOW.timestamp()
+    refusals, failures = refusals_noted(tmp_path, monkeypatch)
+    server = Server(lambda url: (status, {"Retry-After": retry}) if "slow.example.org" in url else (200, {}))
+    c = PoliteClient("test", delay=0)
+    c.session = server
+    with pytest.raises(http.RateLimited) as e:
+        c.get("https://slow.example.org/meetings?key=secret")
+    # Asked once, not again early, and no wait taken for it.
+    assert server.urls == ["https://slow.example.org/meetings?key=secret"] and clock[0] == NOW.timestamp()
+    assert e.value.status == status and e.value.kind == http.RATE_LIMITED_KIND and "secret" not in str(e.value)
+    assert not isinstance(e.value, http.BrowserCheck)
+    # Nor asked by a later request, or by another client in the process, however long after.
+    clock[0] += 3 * 3600
+    other = PoliteClient("test", delay=0)
+    other.session = server
+    for each in (c, other):
+        with pytest.raises(http.RateLimited) as e:
+            each.get("https://slow.example.org/agenda.pdf")
+        assert e.value.status == status
+    assert len(server.urls) == 1
+    # Every other host is still asked.
+    assert c.get("https://www.example.org/meetings").status_code == 200
+    assert server.urls[-1] == "https://www.example.org/meetings"
+    # Reported as the step's other refusals are: the first met, the rest held.
+    assert refusals() == ["rate_limited https://slow.example.org/meetings",
+                          "held rate_limited https://slow.example.org/agenda.pdf",
+                          "held rate_limited https://slow.example.org/agenda.pdf"]
+    assert failures()[0] == f"rate_limited\t{status}\thttps://slow.example.org/meetings"
+    assert [http.parse_note(n)[0] for n in refusals()] == [http.RATE_LIMITED_KIND] * 3
+
+
+def test_only_a_429_or_503_asking_past_the_cap_holds_the_host(monkeypatch):
+    """A server error that gives a long Retry-After is waited at most the cap and asked again, as before."""
+    c, slept = client([(500, {"Retry-After": "3600"}), (200,)], monkeypatch)
+    assert c.get("https://example.org/a").status_code == 200
+    assert slept == [http.MAX_RETRY_AFTER] and not http.PAST_CAP
+
+
+def test_a_hold_past_the_cap_reaches_the_machines_other_processes_until_the_time_asked(tmp_path, clock):
+    first = town(tmp_path, lambda url: (429, {"Retry-After": "7200"}))
+    with pytest.raises(http.RateLimited):
+        first.get(ONE_URL)
+    # Another town's process on the machine (PAST_CAP is the process's own) doesn't ask either.
+    http.PAST_CAP.clear()
+    second = town(tmp_path, ok)
+    with pytest.raises(http.RateLimited) as e:
+        second.get(LIST_URL)
+    assert second.session.urls == [] and e.value.status is None
+    # Nor does a process with no limiter share it: its own process keeps it, and other hosts are asked.
+    http.PAST_CAP.clear()
+    assert town(tmp_path, ok, limiter=False).get(ONE_URL).status_code == 200
+    # Once the time asked for has passed, a new process asks again.
+    http.PAST_CAP.clear()
+    clock[0] += 7200 + 1
+    third = town(tmp_path, ok)
+    assert third.get(ONE_URL).status_code == 200 and len(third.session.urls) == 1
+    # A Retry-After far off is kept for the machine no longer than MAX_PAST_CAP.
+    http.HostLimiter(tmp_path).hold_past_cap("far.example.org", 365 * 86400)
+    assert http.HostLimiter(tmp_path).held_past_cap("far.example.org") == clock[0] + http.MAX_PAST_CAP

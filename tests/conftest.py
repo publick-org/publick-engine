@@ -181,3 +181,13 @@ def pdfs_read_anew():
     from pipeline import summarize
     summarize.text_and_images.cache_clear()
     summarize.SENT_SIZES.clear()
+
+
+@pytest.fixture(autouse=True)
+def hosts_asked_anew():
+    """Each test is a process of its own as far as Retry-After goes: a host that asked one test's client to keep away
+    for longer than is waited (pipeline/http.py PAST_CAP) is asked as usual by the next."""
+    from pipeline import http
+    http.PAST_CAP.clear()
+    yield
+    http.PAST_CAP.clear()
