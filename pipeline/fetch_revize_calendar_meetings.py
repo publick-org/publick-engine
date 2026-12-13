@@ -182,10 +182,9 @@ def read(job: Run) -> dict:
             merge(meeting, {"listed": False}, stamp, track=True)
 
     errors, waiting = [], Waiting()
-    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
-                         previous.get("failed_files"))
-
-    stopped = False
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors += tries.notes
+    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60), tries)
 
     def status() -> dict:
         return {
@@ -208,26 +207,21 @@ def read(job: Run) -> dict:
             # Series of events (rrule), by name: not read as meetings.
             **new_names("repeating", calendar["repeating"], previous),
             "errors": errors,
-            # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again. A
-            # run that stopped keeps the tries of the files it didn't reach.
-            "failed_files": {**({u: t for u, t in previous.get("failed_files", {}).items() if u not in saver.seen}
-                                if stopped else {}), **saver.failed_files()},
+            # Each file that failed, with its tries (revize.Tries): one given up isn't asked for again until a week on,
+            # or ever, where it's gone.
+            "failed_files": tries.kept(),
         }
 
     try:
         for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
             revize.save_all(saver, meeting, event, settings, event["id"], errors, waiting, today)
-    except revize.Stopped:
-        # The site seems down: what was read, and each file's tries, are kept for the next run; the step fails.
-        stopped = True
+    except FetchError:
+        # The site seems down (revize.Stopped), or refused, or checked the browser: what was read, and each file's
+        # tries, are kept for the next run; the step fails.
         job.save_store()
         from pipeline.files import save_json
         from pipeline.meeting_store import meetings_dir
         save_json(meetings_dir(job.data_dir) / READER.status_file, status())
-        raise
-    except FetchError:
-        # A refusal or a browser check: the meetings read are kept; the run stops.
-        job.save_store()
         raise
     return status()
 

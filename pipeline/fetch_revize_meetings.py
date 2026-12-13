@@ -10,8 +10,8 @@ Each run:
   a special meeting), and its video. A row gives no time, so its meeting has none: "Posted on 11/24/26 at
   2:40 PM" is when a file went up. Each row is a meeting of its own: a cancelled posting and its notice posted
   again the same day are two, one cancelled and one held. A row of minutes and no agenda worded as a year's
-  ("Combined 2026 Minutes", which a clerk dates December 31) is never a meeting, and is reported (year_minutes()).
-  An upcoming meeting whose row is gone from its page (read this run) is marked as no longer listed;
+  ("Combined 2026 Minutes", which a clerk dates December 31) is never a meeting, and is reported once
+  (year_minutes()). The rows of the pages read are recorded before any detail page is read. An upcoming meeting whose row is gone from its page (read this run) is marked as no longer listed;
 - reads the detail page ("More...") of each row that has one, when the row is new or its links have changed
   since its page was last read, and every run from then until two weeks after the meeting (a clerk attaches
   a file there without changing the row): new and changed rows first, then the meetings just held, then the
@@ -22,11 +22,13 @@ Each run:
   max_documents_per_run (default 60); the rest wait for the next run, which lists them again.
 
 A page that can't be read (an error, a page gone) is reported, and its board's meetings, and what the last run knew
-of the page, are left as they were.
+of the page, are left as they were. A board's page or a detail page that fails has its tries counted as a file's
+are (pipeline/revize.py Tries): given up after three runs, tried again a week on, or never where it's gone; a detail
+page given up leaves its row without what it adds.
 Three boards' pages, or detail pages, failing one after another in a way that says the site is down (no answer, a
 timeout, a server error; not a 404) stop the run with an error, as three files do (pipeline/revize.py Saver),
 rather than spend its hours on retries: the run's status and meetings are saved first, so every file's tries count
-on (pipeline/revize.py Saver: a file given up after failures that may pass is tried again a week on). A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
+on. A retry of what was given up doesn't count toward the stop. A run stopped by a refusal saves its status too. A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
 lists rows again, and the run warns: a maintenance page, or a template the reader doesn't know, isn't every meeting
 cancelled. The status file counts each page's rows, the rows with no date, and the dated tables with no record's
 anchor (a page with no row the reader can read is the sign that its template has changed, and the run warns of it).
@@ -60,8 +62,6 @@ from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.waiting import Waiting
 
 SOURCE = revize.PAGES
-# How many boards' pages failing one after another stop the run.
-PAGES_FAILED_IN_A_ROW = 3
 # How long after a meeting its detail page is read every day, for the files attached there.
 DETAIL_RECHECK_DAYS = 14
 
@@ -114,8 +114,8 @@ def with_detail(row: dict, detail: dict | None) -> dict:
         return row
     row = {**row, "links": list(row["links"])}
     extra = []
-    own = [m for m in detail["minutes"] if not revize.EXECUTIVE.search(f"{m['text']} {revize.file_name(m['url'])}")]
-    row_own = [m for m in row["minutes"] if not revize.EXECUTIVE.search(f"{m['text']} {revize.file_name(m['url'])}")]
+    own = [m for m in detail["minutes"] if not revize.executive(m)]
+    row_own = [m for m in row["minutes"] if not revize.executive(m)]
     if not row["minutes"]:
         row["minutes"] = detail["minutes"]
     elif not row_own and own:
@@ -139,11 +139,12 @@ def read(job: Run) -> dict:
     today = now.date().isoformat()
     errors, waiting = [], Waiting()
     state = {"pages": {}, "rows": [], "read_pages": set(), "skipped": [], "detail_count": 0,
-             "details_waiting": 0, "listed": set(), "created": 0, "stopped": False}
+             "details_waiting": 0, "listed": set(), "created": 0}
     details_read = dict(previous.get("details_read", {}))
     details = dict(previous.get("details", {}))
-    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
-                         previous.get("failed_files"))
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors += tries.notes
+    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60), tries)
 
     def status() -> dict:
         # What's kept of the detail pages: those of rows still listed, and of pages not read this run.
@@ -152,13 +153,14 @@ def read(job: Run) -> dict:
         def kept(record: str) -> bool:
             meeting = store.get(meeting_id(record))
             return record in on_pages or bool(meeting and meeting.get("source_url") not in state["read_pages"])
+        skipped = [f"{r['board']} {r['date']} {r['note']}".strip() for r in state["skipped"]]
         return {
             "updated_at": stamp,
             "pages": state["pages"],
             "rows_listed": len(state["rows"]),
-            "rows_without_date": sum(p["undated"] for p in state["pages"].values()),
-            # Rows not taken for a meeting: minutes of a year ("Combined 2026 Minutes"), with no agenda.
-            "rows_skipped": state["skipped"],
+            "rows_without_date": sum(p.get("undated", 0) for p in state["pages"].values()),
+            # Rows not taken for a meeting: a year's minutes ("Combined 2026 Minutes"), with no agenda.
+            **meeting_reader.new_names("rows_skipped", skipped, previous),
             "meetings_listed": len(state["listed"]),
             "meetings_created": state["created"],
             "detail_pages_read": state["detail_count"],
@@ -171,38 +173,44 @@ def read(job: Run) -> dict:
             "errors": errors,
             "details_read": {k: v for k, v in details_read.items() if kept(k)},
             "details": {k: v for k, v in details.items() if kept(k)},
-            # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
-            # (A run that stopped, or didn't read every page, keeps the tries of the files it didn't reach.)
-            "failed_files": {**({u: t for u, t in previous.get("failed_files", {}).items() if u not in saver.seen}
-                                if state["stopped"] or len(state["read_pages"]) < len(settings["boards"]) else {}),
-                             **saver.failed_files()},
+            # Each file, board's page or detail page that failed, with its tries (revize.Tries): one given up isn't
+            # asked for again until a week on, or ever, where it's gone.
+            "failed_files": tries.kept(),
         }
 
-    try:
-        read_pages(job, state, errors)
-        read_details(job, state, details, details_read, errors)
+    def record() -> None:
+        """Record the rows read so far, with the detail pages known: done before the detail pages are read, so a run
+        that stops there keeps them, and again after."""
+        state["listed"] = set()
+        state["plans"] = []
         for body, url, row in state["rows"]:
             row = with_detail(row, details.get(row["record"]))
             meeting, new = record_row(store, row, body, url, settings, stamp)
-            state["created"] += new
+            if new:
+                state["created"] += 1
             state["listed"].add(meeting["id"])
-            state.setdefault("plans", []).append((meeting, row))
+            state["plans"].append((meeting, row))
+
+    try:
+        try:
+            read_pages(job, state, errors, tries)
+        finally:
+            # The rows of the pages read are recorded, whether or not the rest could be.
+            record()
+        read_details(job, state, details, details_read, errors, tries)
+        record()
         # Upcoming meetings whose row is gone from a page read this run.
         for meeting in store.values():
             if (meeting.get("source") == SOURCE and meeting["date"] >= today and meeting["id"] not in state["listed"]
                     and meeting.get("source_url") in state["read_pages"] and meeting.get("listed", True)):
                 merge(meeting, {"listed": False}, stamp, track=True)
-        for meeting, row in sorted(state.get("plans", []), key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
+        for meeting, row in sorted(state["plans"], key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
             revize.save_all(saver, meeting, row, settings, row["record"], errors, waiting, today)
-    except revize.Stopped:
-        # The site seems down: what was read, and each file's tries, are kept for the next run; the step fails.
-        state["stopped"] = True
+    except FetchError:
+        # The site seems down (revize.Stopped), or refused, or checked the browser: what was read, and each address's
+        # tries, are kept for the next run; the step fails.
         job.save_store()
         save_status(job, status())
-        raise
-    except FetchError:
-        # A refusal or a browser check: the meetings read are kept; the run stops.
-        job.save_store()
         raise
     return status()
 
@@ -216,31 +224,40 @@ def save_status(job: Run, status: dict) -> None:
 # Minutes of a year, not of a meeting: "Combined 2026 Minutes", "2026 Annual Minutes", "Minutes for the Year 2026".
 YEARLY = re.compile(r"\b(?:combined|annual|yearly|year)\b", re.I)
 A_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+# A meeting's own words: a row or file that says it is one isn't a year's minutes.
+A_MEETING = re.compile(r"\b(?:meetings?|hearings?|session)\b", re.I)
 
 
 def year_minutes(row: dict) -> bool:
-    """Whether a row is a year's minutes rather than a meeting's: minutes and no agenda, and worded as a year's ("Combined
-    2026 Minutes": combined, annual or year, with "minutes" and a year, and no other date), whatever its date says (a
-    clerk dates it December 31). Never by its date alone: a meeting on December 31, an "Annual Meeting", a "Fiscal Year
-    2027 Budget" hearing, a "Combined Meeting with School Committee" are meetings."""
-    if row["agendas"] or not row["minutes"]:
+    """Whether a row is a year's minutes rather than a meeting's: minutes and no agenda, a note that doesn't say
+    meeting or hearing, and a minutes label or file name worded as a year's ("Combined 2026 Minutes": combined,
+    annual or year, with "minutes" and a year, no other date, and not "meeting" or "hearing"), whatever its date says
+    (a clerk dates it December 31). Never by its date alone: a meeting on December 31, an "Annual Meeting", a
+    "Fiscal Year 2027 Budget" hearing, a "Combined Meeting with School Committee" are meetings."""
+    if row["agendas"] or not row["minutes"] or A_MEETING.search(row["note"]):
         return False
     for label in [row["note"]] + [f"{m['text']} {revize.file_name(m['url'])}" for m in row["minutes"]]:
         label = re.sub(r"[_\-]+", " ", label)
         if (re.search(r"\bminutes\b", label, re.I) and YEARLY.search(label) and A_YEAR.search(label)
-                and not dates.find_date(label)):
+                and not A_MEETING.search(label) and not dates.find_date(label)):
             return True
     return False
 
 
-def read_pages(job: Run, state: dict, errors: list) -> None:
+def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries) -> None:
     """Read each board's page into state: its rows from `since`, as each page is read, and how it went. A page not
-    read keeps what the last run knew of it (its rows, or that it was emptied)."""
+    read keeps what the last run knew of it (its rows, or that it was emptied). A page that fails has its tries counted
+    as a file's are (revize.Tries): given up after three runs, tried again a week on, or never where it's gone."""
     settings, previous = job.settings, job.previous
     since = str(settings["since"])
     before = previous.get("pages", {})
-    failed_in_a_row = 0
+    streak = revize.Streak("boards' pages")
     for body, url in board_pages(settings).items():
+        tries.seen(url)
+        if tries.given_up(url):
+            if body in before:
+                state["pages"][body] = {**before[body], "unread": True}
+            continue
         try:
             page = job.client.get(url).text
         except FetchError as e:
@@ -248,16 +265,20 @@ def read_pages(job: Run, state: dict, errors: list) -> None:
             errors.append(f"{body}: {e}")
             if body in before:
                 state["pages"][body] = {**before[body], "unread": True}
-            failed_in_a_row = failed_in_a_row + 1 if revize.transient(e) else 0
-            if failed_in_a_row >= PAGES_FAILED_IN_A_ROW:
+            retrying = tries.retrying(url)
+            tries.failed(url, e)
+            try:
+                streak.failed(e, retrying)
+            except revize.Stopped:
                 # The site is down, not one page gone: the step fails, rather than spend its hours on retries. The
                 # pages not reached keep what the last run knew of them.
                 for other in settings["boards"]:
                     if other not in state["pages"] and other in before:
                         state["pages"][other] = {**before[other], "unread": True}
-                raise revize.Stopped(f"{failed_in_a_row} boards' pages failed one after another, the last {e}") from None
+                raise
             continue
-        failed_in_a_row = 0
+        streak.worked()
+        tries.worked(url)
         found = revize.parse_rows(page, url)
         listed = [r for r in found["rows"] if r["date"] >= since]
         state["pages"][body] = {"url": url, "rows": len(found["rows"]), "undated": found["undated"],
@@ -278,8 +299,10 @@ def read_pages(job: Run, state: dict, errors: list) -> None:
             state["rows"].append((body, url, row))
 
 
-def read_details(job: Run, state: dict, details: dict, details_read: dict, errors: list) -> None:
-    """Read the detail pages of the rows that are new or changed, then of recent meetings', up to the run's limit."""
+def read_details(job: Run, state: dict, details: dict, details_read: dict, errors: list, tries: revize.Tries) -> None:
+    """Read the detail pages of the rows that are new or changed, then of recent meetings', up to the run's limit. A
+    detail page that fails leaves its row without what it adds, its tries counted as a file's are (revize.Tries);
+    three failing one after another (the site down) stop the run, its rows already recorded."""
     settings, today = job.settings, job.now.date()
     limit = settings.get("max_details_per_run", 40)
     recent = (today - timedelta(days=DETAIL_RECHECK_DAYS)).isoformat()
@@ -301,8 +324,12 @@ def read_details(job: Run, state: dict, details: dict, details_read: dict, error
         ahead = date_number(row["date"]) - date_number(today.isoformat())
         return (1, ahead > 0, abs(ahead))
 
-    wanted = sorted((r for _, _, r in state["rows"] if r["detail"] and stale(r)), key=order)
-    failed_in_a_row = 0
+    for _, _, row in state["rows"]:
+        if row["detail"]:
+            tries.seen(row["detail"])
+    wanted = sorted((r for _, _, r in state["rows"] if r["detail"] and stale(r) and not tries.given_up(r["detail"])),
+                    key=order)
+    streak = revize.Streak("detail pages")
     for row in wanted:
         if state["detail_count"] >= limit:
             state["details_waiting"] += 1
@@ -313,11 +340,12 @@ def read_details(job: Run, state: dict, details: dict, details_read: dict, error
         except FetchError as e:
             revize.stop_if_refused(e)
             errors.append(str(e))
-            failed_in_a_row = failed_in_a_row + 1 if revize.transient(e) else 0
-            if failed_in_a_row >= PAGES_FAILED_IN_A_ROW:
-                raise revize.Stopped(f"{failed_in_a_row} detail pages failed one after another, the last {e}") from None
+            retrying = tries.retrying(row["detail"])
+            tries.failed(row["detail"], e)
+            streak.failed(e, retrying)
             continue
-        failed_in_a_row = 0
+        streak.worked()
+        tries.worked(row["detail"])
         details_read[row["record"]] = [signature(row), today.isoformat()]
         # Only a detail page that adds something is kept.
         if found["agendas"] or found["minutes"] or found["links"]:
@@ -346,9 +374,8 @@ def warnings(status: dict) -> list[str]:
         elif not page["rows"] and (page["undated"] or page.get("unanchored")):
             found.append(f"{body}: none of the rows of {page['url']} could be read ({page['undated']} with no date, "
                          f"{page.get('unanchored', 0)} with no record): has the page's template changed?")
-    for row in status.get("rows_skipped", []):
-        found.append(f"{row['board']}: the row of {row['date']} ({row['note'] or 'no note'}) is a year's minutes, with "
-                     "no agenda, so isn't taken for a meeting")
+    for name in status.get("new_rows_skipped", []):
+        found.append(f"{name}: a year's minutes, with no agenda, so not taken for a meeting")
     return found
 
 

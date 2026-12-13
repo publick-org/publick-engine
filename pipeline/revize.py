@@ -64,7 +64,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-from datetime import date
+from datetime import date, timedelta
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from pipeline import wordfile
@@ -90,6 +90,8 @@ FAILURES_IN_A_ROW = 3
 # How long a file given up for a failure that may pass (a server error, a timeout, a page where it should be) waits
 # before it's tried again.
 RETRY_GIVEN_UP_DAYS = 7
+# How long an address that failed is remembered after a page read last listed it.
+FORGET_AFTER_DAYS = 60
 # How many days ahead a meeting's file without ?t= is read again each run (Saver).
 RECHECK_DAYS = 7
 
@@ -119,12 +121,12 @@ SECONDARY = re.compile(r"\b(?:addend(?:um|a)|supplement(?:al)?|backup|part\s*\(?
 # Not an agenda at all, whatever it names: an attachment, an exhibit, an item of one ("Agenda Item 5 - Site Plan").
 NOT_AGENDA = re.compile(r"\b(?:attachments?|exhibits?|agenda\s+item)\b", re.I)
 # Minutes that aren't the meeting's own record: an executive session's, read in its place only when they're all there is.
-EXECUTIVE = re.compile(r"\bexecutive\s+session\b", re.I)
+EXECUTIVE = re.compile(r"(?<![a-z])executive[\s_\-]+session(?![a-z])", re.I)
 # "SECOND REVISED AGENDA": how many times it was revised.
 ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
 # An accessible copy of an agenda ("ADA AGENDA"): only the order its copies are tried in. Which is kept is the text
 # layer's to decide (Saver.save), so a town that names its copies otherwise loses nothing but a download.
-ACCESSIBLE = re.compile(r"\bADA\b")
+ACCESSIBLE = re.compile(r"(?<![A-Za-z])ADA(?![A-Za-z])")
 # The last line of a place as a US address ends it: a town and its state, with or without a ZIP code ("Fall River,
 # MA 02722", "Quincy MA 02169").
 # The states' and DC's postal abbreviations: a line's last word is one where it ends as an address does.
@@ -219,7 +221,7 @@ def links(fragment: str, base: str) -> list[dict]:
 def revision(label: str) -> int:
     """How many times an agenda was revised, by its label or file name: 0 for the first. "SECOND REVISED AGENDA"
     and "Revised Agenda 2" are 2; a file name's underscores part its words ("Planning_Revised_PBA")."""
-    label = label.replace("_", " ")
+    label = re.sub(r"[_\-]+", " ", label)
     found = REVISED.search(label)
     if not found:
         return 0
@@ -377,10 +379,15 @@ def part_number(agenda: dict) -> int:
     return int(found.group(1)) if found else 1
 
 
+def executive(minutes: dict) -> bool:
+    """Whether minutes are an executive session's, by their label or file name."""
+    return bool(EXECUTIVE.search(f"{minutes['text']} {file_name(minutes['url'])}"))
+
+
 def chosen_minutes(minutes: list[dict]) -> list[dict]:
     """The minutes to save: the last listed that are the meeting's own, not an executive session's (those only where
     they're all there is)."""
-    own = [m for m in minutes if not EXECUTIVE.search(f"{m['text']} {file_name(m['url'])}")]
+    own = [m for m in minutes if not executive(m)]
     return (own or minutes)[-1:]
 
 
@@ -460,7 +467,8 @@ def board_for(name: str, settings: dict, calendar: str | None = None, boards: li
         # where only the council is listed: a committee named right after the matched name is another body's,
         # reported, not filed under it. Not "Joint Meeting of the City Council and School Committee", "Committee of
         # the Whole", "Committee Room".
-        if not COMMITTEE.search(key) and not COMMITTEE.search(board) and committee_of(name, key):
+        known = list(boards) + list(settings.get("bodies", {})) + list(settings.get("bodies", {}).values())
+        if not COMMITTEE.search(key) and not COMMITTEE.search(board) and committee_of(name, key, known):
             return None
         return board
     calendars = settings.get("calendars")
@@ -473,35 +481,71 @@ def board_for(name: str, settings: dict, calendar: str | None = None, boards: li
 
 
 COMMITTEE = re.compile(r"\b(?:sub-?)?committees?\b", re.I)
-# Words between a board's name and "Committee" that say it isn't the board's committee: "the City Council and School
-# Committee".
-JOINING = frozenset("and or with of the to at for".split())
+# Words between a board's name and "Committee" that say it isn't the board's committee ("the City Council of ...").
+JOINING = frozenset("or with of the to at for w".split())
 
 
-def committee_of(name: str, key: str) -> bool:
+def committee_of(name: str, key: str, known: list[str] | tuple = ()) -> bool:
     """Whether a name is of a committee of the body its matched name (key) names: "Committee" or "Subcommittee" right
     after it ("City Council Committee on Finance"), or after a few words of a subject ("City Council Finance
-    Committee"), not joined by "and", "of" and their like, and not "Committee of the Whole", "Committee Room",
-    "Committee Reports"."""
-    found = re.search(re.escape(words(key).strip()) + r"((?:\s+\w+){0,3}?)\s+(sub\s?committee|committee)\b(.*)$",
-                      words(name).strip())
+    Committee", "City Council Ways and Means Committee"). Not a joint meeting: "Joint" in the name, or another known
+    board's name after it ("City Council and School Committee", "City Council / School Committee"); nor "Committee
+    of the Whole", "Committee Room", "Committee Reports"."""
+    text, matched = words(name), words(key)
+    if " joint " in text:
+        return False
+    others = [words(k) for k in known if words(k) != matched]
+    found = re.search(re.escape(matched.strip()) + r"((?:\s+\w+){0,4}?)\s+(sub\s?committee|committee)\b(.*)$", text.strip())
     if not found:
         return False
     between, after = found.group(1).split(), found.group(3).split()
     if any(w in JOINING for w in between):
         return False
+    # Another body's name after the matched one, with what follows it: a joint meeting of the two.
+    rest = " " + " ".join(between + [found.group(2)] + after) + " "
+    if any(other in rest for other in others):
+        return False
     return not (after[:3] == ["of", "the", "whole"] or after[:1] in (["room"], ["rooms"], ["reports"], ["report"]))
 
 
+# What joins two bodies' names in a joint meeting's: "and", "&", "/", a dash, a comma, "w/", "with".
+JOINED = re.compile(r"/|&|\s[-–—]\s|,|\band\b|\bw/|\bwith\b", re.I)
+
+
+def joined(name: str, first: str, second: str) -> bool:
+    """Whether two names a meeting's name has are of a joint meeting's two bodies: "Joint" in it, or a joining word
+    or mark between them ("City Council / School Committee"), not one name run on into the other ("City Council
+    Committee on Finance")."""
+    if re.search(r"\bjoint\b", name, re.I):
+        return True
+
+    low = name.lower().replace("&", " and ")
+
+    def place(key: str):
+        return re.search(r"(?<![a-z0-9])" + r"[\W_]+".join(map(re.escape, words(key).split())) + r"(?![a-z0-9])", low)
+    one, two = place(first), place(second)
+    if not one or not two:
+        return False
+    return bool(JOINED.search(low[one.end():two.start()]))
+
+
 def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str] | None:
-    """The longest of the boards (or aliases) named in a name, as find_board() finds it: (its board, the name
-    matched)."""
+    """The board a name names, as find_board() finds it (the longest of the boards or aliases named), but a joint
+    meeting's (two boards named) is the first named's: (its board, the name matched)."""
     text_words = words(name)
-    found = [(len(words(k)), target, k) for k, target in [(b, b) for b in boards] + list(aliases.items())
+    found = [(words(k), target, k) for k, target in [(b, b) for b in boards] + list(aliases.items())
              if words(k) in text_words]
     if not found:
         return None
-    _, target, key = max(found)
+    # The names not part of a longer one found ("Council" in "City Council"): two or more of them, of different
+    # boards, are a joint meeting's, which is the board named first ("City Council / School Committee"); else the
+    # longest, as find_board() takes it.
+    whole = sorted((f for f in found if not any(f[0] != g[0] and f[0] in g[0] for g in found)),
+                   key=lambda f: text_words.index(f[0]))
+    if len({target for _, target, _ in whole}) > 1 and joined(name, whole[0][2], whole[1][2]):
+        _, target, key = whole[0]
+        return target, key
+    _, target, key = max(found, key=lambda f: (len(f[0]), f[1]))
     return target, key
 
 
@@ -511,6 +555,77 @@ def excluded(name: str, settings: dict) -> bool:
 
 
 # ---- Saving documents --------------------------------------------------------------------
+
+class Tries:
+    """The addresses that failed (files, boards' pages, detail pages), each with its tries, from one run's status
+    (failed_files) to the next's: {"tries", "last" (the day of the last try), "gone" (for good: a 404, a 410, a kind
+    that isn't read), "seen" (the last day a page read listed it)}. One that has failed TRIES times is given up: for
+    good where it's gone, else until RETRY_GIVEN_UP_DAYS after its last try, so a site down for days only delays it.
+    An entry not listed for FORGET_AFTER_DAYS is forgotten. An entry kept as a bare count (an earlier version's) is
+    read as its tries, tried last today; one that can't be read is dropped, and noted."""
+
+    def __init__(self, kept: dict | None, today: str):
+        self.today = today
+        self.entries: dict[str, dict] = {}
+        self.notes: list[str] = []
+        for url, entry in (kept or {}).items() if isinstance(kept, dict) else ():
+            if isinstance(entry, int) and not isinstance(entry, bool):
+                entry = {"tries": entry, "last": today, "gone": False, "seen": today}
+            if not (isinstance(entry, dict) and isinstance(entry.get("tries"), int)):
+                self.notes.append(f"failed_files: an entry for {url} that can't be read was dropped")
+                continue
+            self.entries[url] = {"tries": entry["tries"], "last": entry.get("last") or today,
+                                 "gone": bool(entry.get("gone")), "seen": entry.get("seen") or today}
+
+    def seen(self, url: str) -> None:
+        if url in self.entries:
+            self.entries[url]["seen"] = self.today
+
+    def given_up(self, url: str) -> bool:
+        entry = self.entries.get(url)
+        if not entry or entry["tries"] < TRIES:
+            return False
+        if entry["gone"]:
+            return True
+        return (date.fromisoformat(self.today) - date.fromisoformat(entry["last"])).days < RETRY_GIVEN_UP_DAYS
+
+    def retrying(self, url: str) -> bool:
+        """Whether an address is tried again after it was given up (a week on): its failure says nothing new of the
+        site, so it doesn't count toward a stop."""
+        entry = self.entries.get(url)
+        return bool(entry and entry["tries"] >= TRIES)
+
+    def failed(self, url: str, error: FetchError) -> None:
+        gone = isinstance(error, wordfile.Unreadable) or error.status in (404, 410)
+        tries = (self.entries.get(url) or {"tries": 0})["tries"]
+        self.entries[url] = {"tries": TRIES if gone else tries + 1, "last": self.today, "gone": gone, "seen": self.today}
+
+    def worked(self, url: str) -> None:
+        self.entries.pop(url, None)
+
+    def kept(self) -> dict:
+        """The entries for the status file: those listed within FORGET_AFTER_DAYS."""
+        oldest = (date.fromisoformat(self.today) - timedelta(days=FORGET_AFTER_DAYS)).isoformat()
+        return {url: entry for url, entry in self.entries.items() if entry["seen"] >= oldest}
+
+
+class Streak:
+    """Failures one after another that say the site is down (transient()): STOP_AFTER of them stop a run (Stopped).
+    A retry of an address given up doesn't count: it says nothing new."""
+
+    def __init__(self, what: str):
+        self.what, self.count = what, 0
+
+    def failed(self, error: FetchError, retrying: bool) -> None:
+        if retrying:
+            return
+        self.count = self.count + 1 if transient(error) else 0
+        if self.count >= FAILURES_IN_A_ROW:
+            raise Stopped(f"{FAILURES_IN_A_ROW} {self.what} failed one after another, the last {error}") from None
+
+    def worked(self) -> None:
+        self.count = 0
+
 
 class Saver:
     """Saves meetings' agendas and minutes from the site's files, counting what it saved. A document is known by
@@ -528,15 +643,12 @@ class Saver:
     Before its first download, the run takes its turn at Revize's file servers (FILES_GATE), where a network limits
     how many towns download from them at once (pipeline/http.py VendorGate)."""
 
-    def __init__(self, client, storage, source: str, stamp: str, limit: int, failed: dict | None = None):
+    def __init__(self, client, storage, source: str, stamp: str, limit: int, tries: Tries | None = None):
         self.client, self.storage, self.source, self.stamp, self.limit = client, storage, source, stamp, limit
-        self.added = self.changed = self.downloads = self.failures = self.in_a_row = 0
-        # Each file that failed: its tries, the day of its last, and whether it's gone for good (a 404, 410, or a kind
-        # that isn't read). An entry kept as a bare count (an earlier version's) is read as tries alone.
-        self.failed = {url: (v if isinstance(v, dict) else {"tries": int(v), "last": None, "gone": False})
-                       for url, v in (failed or {}).items()}
-        # The addresses asked about this run: the status keeps only their tries.
-        self.seen: set[str] = set()
+        self.added = self.changed = self.downloads = self.failures = 0
+        # The addresses that failed (Tries), shared with the reader's pages where it has them.
+        self.tries = tries or Tries({}, stamp[:10])
+        self.streak = Streak("files")
         self.gated = False
 
     @property
@@ -547,19 +659,8 @@ class Saver:
     def full(self) -> bool:
         return self.saved + self.failures >= self.limit
 
-    def failed_files(self) -> dict:
-        """Each file that failed and is still listed, with its tries, for the status file."""
-        return {url: entry for url, entry in self.failed.items() if url in self.seen}
-
     def given_up(self, url: str) -> bool:
-        """Whether a file has failed its tries: for good where it's gone, else until RETRY_GIVEN_UP_DAYS after its
-        last try (a site down for days only delays it)."""
-        entry = self.failed.get(url)
-        if not entry or entry["tries"] < TRIES:
-            return False
-        if entry["gone"] or not entry.get("last"):
-            return True
-        return (date.fromisoformat(self.stamp[:10]) - date.fromisoformat(entry["last"])).days < RETRY_GIVEN_UP_DAYS
+        return self.tries.given_up(url)
 
     def up_to_date(self, meeting: dict, field: str, copies: list[dict]) -> bool:
         """Whether the meeting's latest document of `field` is one of these copies, and, if it has no text layer,
@@ -588,7 +689,8 @@ class Saver:
         meeting's latest already (or, with recheck, read again to see). Returns "saved", "same" (the latest, read
         again or not), "kept" (the latest, not read again: the run is full, or its copies failed), "waiting" (the run
         has saved its most), "failed", or "given up" (every copy has failed its tries)."""
-        self.seen.update(c["url"] for c in copies)
+        for c in copies:
+            self.tries.seen(c["url"])
         current = self.up_to_date(meeting, field, copies)
         if current and not recheck:
             return "same"
@@ -608,16 +710,13 @@ class Saver:
             except FetchError as e:
                 stop_if_refused(e)
                 errors.append(str(e))
-                gone = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
-                tries = (self.failed.get(copy["url"]) or {"tries": 0})["tries"]
-                self.failed[copy["url"]] = {"tries": TRIES if gone else tries + 1, "last": self.stamp[:10], "gone": gone}
+                retrying = self.tries.retrying(copy["url"])
+                self.tries.failed(copy["url"], e)
                 self.failures += 1
-                self.in_a_row = self.in_a_row + 1 if transient(e) else 0
-                if self.in_a_row >= FAILURES_IN_A_ROW:
-                    raise Stopped(f"{FAILURES_IN_A_ROW} files failed one after another, the last {e}") from None
+                self.streak.failed(e, retrying)
                 continue
-            self.in_a_row = 0
-            self.failed.pop(copy["url"], None)
+            self.streak.worked()
+            self.tries.worked(copy["url"])
             tried.append(copy["url"])
             if kept is None:
                 kept = (copy, content, converted)
