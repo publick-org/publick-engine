@@ -39,6 +39,17 @@ MANY = {**COUNCIL, "items": [f"Public hearing on zoning amendment {n} for the Ro
         # A deadline past when the site is built (conftest.BUILT_AT, October 2).
         "comment": {**NO_COMMENT, "deadline_words": "by noon on October 1", "deadline_date": "2026-10-01",
                     "deadline_time": "12:00", "send_to": "zba@gloucester-ma.gov"}}
+# Hearings whose names are cut short with "…" at the end of the line's sentence: the second of two, translated into
+# Spanish; and one alone, which the Spanish page names in English.
+CUT_LONG = ("Public hearing on a zoning amendment for the Rocky Neck Cultural District and its surrounding marine "
+            "industrial parcels")
+CUT_TWO = {**COUNCIL, "items": [COUNCIL["items"][0], CUT_LONG, "Minutes"], "item_actions": ["hearing", "hearing", "vote"],
+           "comment": {**NO_COMMENT, "deadline_words": "by noon on October 19", "deadline_date": "2026-10-19",
+                       "deadline_time": "12:00", "send_to": "conservation@gloucester-ma.gov"}}
+CUT_TWO_SPANISH = ["Audiencia pública sobre el estacionamiento en Wheeler Street",
+                   "Audiencia pública sobre una enmienda de zonificación para el Distrito Cultural de Rocky Neck y sus "
+                   "parcelas industriales marítimas", "Actas"]
+CUT_ONE = {**COUNCIL, "items": [CUT_LONG, "Minutes"], "item_actions": ["hearing", "vote"], "comment": NO_COMMENT}
 
 
 def test_held_items_follow_has_public_hearing():
@@ -107,7 +118,9 @@ def built(tmp_path_factory, data_dir, config):
     for n, (date, body, preview) in enumerate((("2026-12-08", "City Council", COUNCIL),
                                                ("2026-10-14", "Planning Board", ONLY_CONTINUED),
                                                ("2026-10-15", "Zoning Board of Appeals", MANY),
-                                               ("2026-09-22", "City Council", COUNCIL))):
+                                               ("2026-09-22", "City Council", COUNCIL),
+                                               ("2026-10-20", "Conservation Commission", CUT_TWO),
+                                               ("2026-10-21", "Historic District Commission", CUT_ONE))):
         sha = f"{n + 1:064x}"
         summary = {**template, **preview, "source_sha256": sha,
                    "item_action_words": [""] * len(preview["items"]),
@@ -124,13 +137,14 @@ def built(tmp_path_factory, data_dir, config):
     store_path.write_text(json.dumps(store))
     town = copy.deepcopy(config)
     town["site"]["languages"] = ["en", "es"]
-    council_sha = f"{1:064x}"
+    # The Spanish agendas, by the agenda's sha: the council's, and the Conservation Commission's.
+    spanish = {f"{1:064x}": SPANISH_ITEMS, f"{5:064x}": CUT_TWO_SPANISH}
     real_shown = translate.shown
 
     def shown(data_dir, lang, sha256, record, kind, terms=()):
-        if sha256 == council_sha and kind == "agenda":
+        if sha256 in spanish and kind == "agenda":
             return {"headline": "Audiencias públicas.", "summary": "El concejo celebra audiencias públicas.",
-                    "items": SPANISH_ITEMS, "generated_at": "2026-12-01T12:00:00-05:00"}
+                    "items": spanish[sha256], "generated_at": "2026-12-01T12:00:00-05:00"}
         return real_shown(data_dir, lang, sha256, record, kind, terms)
 
     with pytest.MonkeyPatch.context() as mp:
@@ -174,6 +188,38 @@ def test_many_hearings_stay_one_short_line(built):
     assert text.startswith("You can speak at this meeting. Public hearings on zoning amendment 1 ")
     assert text.endswith("… and 4 more. How to take part") and "…." not in text
     assert len(text) < 140
+
+
+def test_a_cut_name_ends_its_sentence_with_one_mark(built):
+    """A name cut with "…" at the sentence's end isn't followed by its full stop, whether the name is in the page's
+    language (a plain span) or in English on the Spanish page (a span with lang="en")."""
+    def speak(page):
+        start = page.index('class="speak-line"')
+        return page[start:page.index("</p>", start)]
+
+    english = built("2026-10-20", "Conservation Commission")
+    assert line(english).startswith("You can speak at this meeting. Public hearings on Wheeler Street parking and a "
+                                    "zoning amendment for the Rocky Neck")
+    # The deadline's sentence after it keeps its own full stop.
+    assert line(english).endswith("… Written comments by noon Oct 19 to conservation@gloucester-ma.gov. How to take part")
+    assert "…." not in line(english)
+    assert "…</span>." not in speak(english) and "…</span>" in speak(english)
+
+    spanish = built("2026-10-20", "Conservation Commission", "es")
+    assert line(spanish).startswith("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en "
+                                    "Wheeler Street y una enmienda de zonificación")
+    assert line(spanish).endswith("… Comentarios por escrito hasta el mediodía del 19 oct, a conservation@gloucester-ma.gov. "
+                                  "Cómo participar")
+    assert "…." not in line(spanish)
+    assert 'lang="en"' not in speak(spanish)
+
+    one = built("2026-10-21", "Historic District Commission")
+    assert line(one).startswith("You can speak at this meeting. A public hearing on a zoning amendment")
+    assert line(one).endswith("… How to take part") and "…." not in line(one)
+    named_in_english = built("2026-10-21", "Historic District Commission", "es")
+    assert '<span lang="en">' in speak(named_in_english) and "…</span>." not in speak(named_in_english)
+    assert line(named_in_english).startswith("Puede hablar en esta reunión. Una audiencia pública sobre a zoning amendment")
+    assert line(named_in_english).endswith("… Cómo participar") and "…." not in line(named_in_english)
 
 
 def test_spanish_page_shows_the_line_in_spanish(built):
