@@ -477,3 +477,142 @@ def test_a_refusal_at_the_file_servers_hop_stops_the_run(config, tmp_path, monke
     # The meetings read before it are kept; the run's status isn't written.
     assert load(tmp_path)["revize-704"]["body"] == "City Council"
     assert not (tmp_path / "meetings" / meeting_sources.status_file("revize")).exists()
+
+
+# ---- What a run doesn't do again -----------------------------------------------------------
+
+def test_a_scanned_file_saved_isnt_downloaded_again(config, tmp_path):
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(SCANNED_PDF) if ".pdf" in url else original(url))(site.get)
+    pages_fetch.run(config, site, tmp_path, now=NOW)
+    assert all(d["has_text"] is False for m in load(tmp_path).values() for d in m.get("agendas", []))
+    site.urls.clear()
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    assert not [u for u in site.urls if ".pdf" in u] and status["documents_added"] == 0
+
+
+def test_a_file_gone_isnt_asked_for_again_and_one_failing_is_tried_three_runs(config, tmp_path):
+    site = fall_river_site(missing=("Agenda Packet - November 24",))
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    gone = [u for u in status["failed_files"] if "November 24" in u]
+    assert status["failed_files"][gone[0]] == revize.TRIES and status["documents_failed"] == 1
+    site = fall_river_site(missing=("Agenda Packet - November 24",))
+    pages_fetch.run(config, site, tmp_path, now=NOW)
+    assert not any("November 24" in u for u in site.urls)
+
+    class Down(FakeSite):
+        def get(self, url):
+            if "November 24" in url:
+                self.urls.append(url)
+                raise FetchError(f"{url}: HTTP 500", 500)
+            return fall_river_site().get(url)
+    tmp = tmp_path / "again"
+    asked = []
+    for _ in range(4):
+        site = Down()
+        status = pages_fetch.run(config, site, tmp, now=NOW)
+        asked.append(sum("November 24" in u for u in site.urls))
+    assert asked == [1, 1, 1, 0]
+
+
+def test_files_failing_one_after_another_stop_the_run(config, tmp_path):
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: (_ for _ in ()).throw(FetchError(f"{url}: timed out", None))
+                if ".pdf" in url else original(url))(site.get)
+    with pytest.raises(FetchError, match="3 files failed one after another"):
+        pages_fetch.run(config, site, tmp_path, now=NOW)
+    assert load(tmp_path)["revize-704"]["body"] == "City Council"
+
+
+def test_boards_pages_failing_one_after_another_stop_the_run(config, tmp_path):
+    config["revize_meetings"]["boards"] = {"City Council": COUNCIL_PAGE, "Planning Board": "a.php",
+                                           "Board of Health": "b.php", "Licensing Board": "c.php"}
+    site = fall_river_site(missing=("/a.php", "/b.php", "/c.php"))
+    with pytest.raises(FetchError, match="3 boards' pages failed one after another"):
+        pages_fetch.run(config, site, tmp_path, now=NOW)
+    # One page failing is reported, and the run goes on.
+    config["revize_meetings"]["boards"] = {"Planning Board": "a.php", "City Council": COUNCIL_PAGE}
+    status = pages_fetch.run(config, fall_river_site(missing=("/a.php",)), tmp_path, now=NOW)
+    assert status["errors"][0].startswith("Planning Board:") and status["meetings_listed"] == 6
+
+
+def test_a_page_emptied_takes_none_of_its_meetings_for_gone(config, tmp_path):
+    before = NOW.replace(day=1)
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=before)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(b"<html><body>Site maintenance</body></html>")
+                if url.endswith(COUNCIL_PAGE) else original(url))(site.get)
+    status = pages_fetch.run(config, site, tmp_path, now=before)
+    assert load(tmp_path)["revize-704"]["listed"] is True
+    assert status["pages"]["City Council"]["emptied"] and "lists no meetings" in pages_fetch.warnings(status)[0]
+
+
+def test_a_template_without_record_anchors_is_warned_of(config, tmp_path):
+    site = fall_river_site()
+    stripped = re.sub(r'<a name="agendas_minutes_rz\d+"></a>', "", page("fall_river_city_council.html"))
+    site.get = (lambda original: lambda url: FakeResponse(stripped.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    assert status["pages"]["City Council"]["unanchored"] == 8
+    assert "with no record" in pages_fetch.warnings(status)[0]
+
+
+def test_a_calendar_with_no_events_is_an_error(config, tmp_path):
+    site = fall_river_site()
+    site.calendar = []
+    with pytest.raises(FetchError, match="no events at all"):
+        calendar_fetch.run(config, site, tmp_path, now=NOW)
+
+
+def test_a_calendar_renamed_takes_none_of_its_meetings_for_gone(config, tmp_path):
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    for item in site.calendar:
+        item["primary_calendar_name"] = "Public Meetings"
+    status = calendar_fetch.run(config, site, tmp_path, now=NOW)
+    later = next(m for m in load(tmp_path).values() if m["date"] == "2026-12-17")
+    assert later["listed"] is True and status["calendars_emptied"] and calendar_fetch.warnings(status)
+
+
+def test_an_event_moved_past_days_ahead_isnt_taken_for_gone(config, tmp_path):
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    for item in site.calendar:
+        if item["start"].startswith("2026-12-17"):
+            item["start"] = "2027-06-17T17:30:00"
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    later = next(m for m in load(tmp_path).values() if m["date"] == "2026-12-17")
+    assert later["listed"] is True
+
+
+# ---- What a link is ------------------------------------------------------------------------
+
+def test_a_detail_pages_revised_plan_isnt_the_agenda():
+    detail = page("fall_river_detail_705.html").replace(
+        "Fiscal Year 2027 Quarter 1 Budget Report (Finance Item #5)", "Revised Site Plan").replace(
+        "FY2027 Quarter 1 Budget Report.pdf", "Revised Site Plan.pdf")
+    found = revize.parse_detail(detail, f"{FALL_RIVER}/agenda_detail_T7_R705.php")
+    assert not found["agendas"] and found["links"][0]["text"] == "Revised Site Plan"
+
+
+def test_a_file_named_more_isnt_the_detail_page():
+    assert revize.link_kind("Morehouse Ave plan", f"{QUINCY}/Morehouse Ave plan.pdf") == "link"
+    assert revize.link_kind("More...", f"{QUINCY}/x.php") == "detail"
+
+
+@pytest.mark.parametrize("label, revision", [("Revised Agenda 2", 2), ("Planning_Revised_ PBA_2026_09_09", 1),
+                                             ("Revised Agenda 10-14-26", 1), ("Amended #3", 3)])
+def test_a_revisions_number(label, revision):
+    assert revize.revision(label) == revision
+
+
+def test_of_two_agendas_revised_alike_the_last_uploaded_is_taken_not_both():
+    agendas = [{"url": f"{QUINCY}/b.pdf?t=202611130000", "text": "Revised Agenda", "revision": 1},
+               {"url": f"{QUINCY}/a.pdf?t=202611140000", "text": "Revised Agenda", "revision": 1}]
+    assert [a["url"] for a in revize.chosen_agenda(agendas)] == [f"{QUINCY}/a.pdf?t=202611140000"]
+
+
+def test_a_page_named_for_two_boards_is_refused(config):
+    config["revize_meetings"]["boards"] = {"City Council": COUNCIL_PAGE, "Council": COUNCIL_PAGE}
+    with pytest.raises(SystemExit, match="names a page twice"):
+        revize.check(config)

@@ -62,7 +62,7 @@ import hashlib
 import html
 import re
 from datetime import date
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from pipeline import wordfile
 from pipeline.civicplus import is_zoom_link
@@ -80,6 +80,9 @@ WEBSPACE = re.compile(r"""RZ\.webspace\s*=\s*["']([\w-]+)["']""")
 SERVER = re.compile(r"""RZ\.protocolRelativeRevizeBaseUrl\s*=\s*["']//([\w.-]+\.revize\.com)["']""")
 # A site's refusals: the run stops rather than ask again.
 REFUSED = (401, 403, 429)
+# How many runs a file that fails is tried on, and how many failures one after another stop a run.
+TRIES = 3
+FAILURES_IN_A_ROW = 3
 
 BASE = re.compile(r"""<base\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.I)
 SCRIPT = re.compile(r"<script\b.*?</script>", re.S | re.I)
@@ -162,18 +165,26 @@ def links(fragment: str, base: str) -> list[dict]:
 
 
 def revision(label: str) -> int:
-    """How many times an agenda was revised, by its label or file name: 0 for the first."""
-    if not REVISED.search(label):
+    """How many times an agenda was revised, by its label or file name: 0 for the first. "SECOND REVISED AGENDA"
+    and "Revised Agenda 2" are 2; a file name's underscores part its words ("Planning_Revised_PBA")."""
+    label = label.replace("_", " ")
+    found = REVISED.search(label)
+    if not found:
         return 0
     words = label.lower().split()
-    return next((ORDINALS[w] for w in words if w in ORDINALS), 1)
+    ordinal = next((ORDINALS[w] for w in words if w in ORDINALS), None)
+    if ordinal:
+        return ordinal
+    # A number after the word ("Revised Agenda 2", "Amended #3"), not a date's ("Revised Agenda 10-14-26").
+    number = re.match(r"\s+(?:agenda\s+)?#?(\d)(?![\d./-])", label[found.end():], re.I)
+    return int(number.group(1)) if number else 1
 
 
 def link_kind(label: str, url: str, cell_kind: str | None = None) -> str:
     """What a row's link is: "detail", "video", "minutes", "agenda", or "link" (anything else, kept as a link).
     Its label says, else the class of the cell it's in."""
     words = label.lower()
-    if DETAIL.search(urlsplit(url).path) or words.startswith("more"):
+    if DETAIL.search(urlsplit(url).path) or (re.match(r"more\b", words) and not is_file(url)):
         return "detail"
     if recording(url) or words == "video" or cell_kind == "video":
         return "video" if recording(url) else "link"
@@ -203,16 +214,21 @@ def row_date(cell: str) -> tuple[str | None, str]:
 
 
 def parse_rows(page: str, page_url: str) -> dict:
-    """A board's "Agendas & Minutes" page: its rows, and how many rows had no date. Each row is
+    """A board's "Agendas & Minutes" page: its rows, how many had no date, and how many tables were dated with no
+    record's anchor (unanchored: not rows the reader knows). Each row is
     {"record", "date", "note", "agendas": [{"url", "text", "revision"}], "minutes": [...], "video": {...} or
     None, "detail": url or None, "links": [{"url", "text"}]}."""
     base = base_of(page, page_url)
     page = SCRIPT.sub("", page)
-    rows, undated, seen = [], 0, set()
+    rows, undated, unanchored, seen = [], 0, 0, set()
     for table in TABLE.findall(page):
         record = RECORD.findall(table)
         cells = CELL.findall(table)
-        if not record or not cells:
+        if not cells:
+            continue
+        if not record:
+            # A dated row with no record's anchor: the template has changed (the anchor is the row's identity).
+            unanchored += bool(row_date(cells[0][1])[0])
             continue
         record = record[-1]
         day, note = row_date(cells[0][1])
@@ -230,12 +246,17 @@ def parse_rows(page: str, page_url: str) -> dict:
             for link in links(cell, base):
                 add_link(row, link, cell_kind)
         rows.append(row)
-    return {"rows": rows, "undated": undated}
+    return {"rows": rows, "undated": undated, "unanchored": unanchored}
 
 
-def add_link(row: dict, link: dict, cell_kind: str | None) -> None:
+def add_link(row: dict, link: dict, cell_kind: str | None, attached: bool = False) -> None:
+    """Add a link to a row (or an event, or a detail page's findings) as what it is. An attached file (`attached`:
+    a detail page's, an event's) is an agenda only if its label or file name says "agenda": a "Revised Site Plan"
+    attached to a meeting isn't its agenda."""
     kind = link_kind(link["text"], link["url"], cell_kind)
     label = link["text"]
+    if kind == "agenda" and attached and "agenda" not in f"{label} {file_name(link['url'])}".lower():
+        kind = "link"
     if kind == "detail":
         row["detail"] = row["detail"] or link["url"]
     elif kind == "video":
@@ -263,18 +284,31 @@ def parse_detail(page: str, page_url: str) -> dict:
     section = page[start.end():]
     end = re.search(r"</main>|<section\b|<footer\b", section, re.I)
     for link in links(section[:end.start()] if end else section, base):
-        add_link(found, {**link, "text": link["text"] or file_name(link["url"])}, None)
+        add_link(found, {**link, "text": link["text"] or file_name(link["url"])}, None, attached=True)
     return found
 
 
+def uploaded(url: str) -> str:
+    """When a Revize file was uploaded, by its address's ?t=, or "" for an address without one."""
+    return (parse_qs(urlsplit(url).query).get("t") or [""])[0]
+
+
 def chosen_agenda(agendas: list[dict]) -> list[dict]:
-    """The copies of a row's or event's agenda to save, in the order to try them: the most revised, the agenda
-    itself before its packet, and an accessible copy (ADA) before another."""
+    """The copies of a row's or event's agenda to save, in the order to try them. The agenda is the most revised;
+    of two at the same revision, the agenda itself over its packet, then the last uploaded (?t=), then the last
+    listed. An accessible copy (ADA) of it is another copy of the same agenda, tried first: the other is tried
+    only where it has no text layer."""
     if not agendas:
         return []
     top = max(a["revision"] for a in agendas)
-    found = [a for a in agendas if a["revision"] == top]
-    return sorted(found, key=lambda a: (a.get("packet", False), not ACCESSIBLE.search(a["text"])))
+    found = [(i, a) for i, a in enumerate(agendas) if a["revision"] == top]
+
+    def best(group):
+        return max(group, key=lambda x: (not x[1].get("packet", False), uploaded(x[1]["url"]), x[0]))[1] if group else None
+
+    accessible = best([x for x in found if ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
+    other = best([x for x in found if not ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
+    return [a for a in (accessible, other) if a]
 
 
 # ---- The calendar ------------------------------------------------------------------------
@@ -326,7 +360,7 @@ def parse_event(item: dict, site_url: str) -> dict | None:
     event["remote_url"] = remote[0] if remote else None
     for link in found:
         if link["url"] not in remote:
-            add_link(event, {**link, "text": link["text"] or file_name(link["url"])}, None)
+            add_link(event, {**link, "text": link["text"] or file_name(link["url"])}, None, attached=True)
     return event if event["id"] else None
 
 
@@ -349,11 +383,20 @@ def excluded(name: str, settings: dict) -> bool:
 
 class Saver:
     """Saves meetings' agendas and minutes from the site's files, counting what it saved. A document is known by
-    its address (a Revize file's carries ?t=<when it was uploaded>, so a file replaced has a new one)."""
+    its address (a Revize file's carries ?t=<when it was uploaded>, so a file replaced has a new one).
 
-    def __init__(self, client, storage, source: str, stamp: str, limit: int):
+    A file that fails is tried on the next runs, up to TRIES in all, and one that can't be read (a file of a kind
+    that isn't read, Unreadable; or one gone, HTTP 404 or 410) isn't tried again: `failed` keeps each address's
+    tries, from the last run's status (failed_files) to the next's. A failure counts toward the run's limit, as a
+    save does. FAILURES_IN_A_ROW failures one after another (the file server down) stop the run with an error,
+    rather than spend its hours on retries: the step fails, and the next run tries them again."""
+
+    def __init__(self, client, storage, source: str, stamp: str, limit: int, failed: dict | None = None):
         self.client, self.storage, self.source, self.stamp, self.limit = client, storage, source, stamp, limit
-        self.added = self.changed = self.downloads = 0
+        self.added = self.changed = self.downloads = self.failures = self.in_a_row = 0
+        self.failed = dict(failed or {})
+        # The addresses asked about this run: the status keeps only their tries.
+        self.seen: set[str] = set()
 
     @property
     def saved(self) -> int:
@@ -361,7 +404,11 @@ class Saver:
 
     @property
     def full(self) -> bool:
-        return self.saved >= self.limit
+        return self.saved + self.failures >= self.limit
+
+    def failed_files(self) -> dict:
+        """The tries of each file that failed and is still listed, for the status file."""
+        return {url: tries for url, tries in self.failed.items() if url in self.seen}
 
     @staticmethod
     def up_to_date(meeting: dict, field: str, copies: list[dict]) -> bool:
@@ -374,7 +421,8 @@ class Saver:
         urls = {c["url"] for c in copies}
         if latest.get("source_url") not in urls:
             return False
-        return latest.get("has_text") is not False or urls <= set(latest.get("copies_tried", []))
+        tried = set(latest.get("copies_tried") or [latest["source_url"]])
+        return latest.get("has_text") is not False or urls <= tried
 
     def fetch(self, url: str) -> tuple[bytes, str | None]:
         self.downloads += 1
@@ -382,9 +430,14 @@ class Saver:
 
     def save(self, meeting: dict, field: str, copies: list[dict], record_id: str, errors: list) -> str:
         """Save one of a document's copies, the first with a text layer (else the first read), unless it's the
-        meeting's latest already. Returns "saved", "same", "waiting" (the run has saved its most), or "failed"."""
+        meeting's latest already. Returns "saved", "same", "waiting" (the run has saved its most), "failed", or
+        "given up" (every copy has failed its tries)."""
+        self.seen.update(c["url"] for c in copies)
         if self.up_to_date(meeting, field, copies):
             return "same"
+        copies = [c for c in copies if self.failed.get(c["url"], 0) < TRIES]
+        if not copies:
+            return "given up"
         if self.full:
             return "waiting"
         kept, tried = None, []
@@ -394,7 +447,15 @@ class Saver:
             except FetchError as e:
                 stop_if_refused(e)
                 errors.append(str(e))
+                gone = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
+                self.failed[copy["url"]] = TRIES if gone else self.failed.get(copy["url"], 0) + 1
+                self.failures += 1
+                self.in_a_row += 0 if gone else 1
+                if self.in_a_row >= FAILURES_IN_A_ROW:
+                    raise FetchError(f"{FAILURES_IN_A_ROW} files failed one after another, the last {e}") from None
                 continue
+            self.in_a_row = 0
+            self.failed.pop(copy["url"], None)
             tried.append(copy["url"])
             if kept is None:
                 kept = (copy, content, converted)
@@ -406,12 +467,12 @@ class Saver:
         copy, content, converted = kept
         record = {"title": copy["text"] or file_name(copy["url"]), "source_url": copy["url"],
                   "original_filename": file_name(copy["url"]), **({"converted_from": converted} if converted else {}),
-                  **({"copies_tried": tried} if len(copies) > 1 else {})}
+                  "copies_tried": tried}
         saved = meeting.get(field) or []
         latest = saved[-1] if saved else None
         if wordfile.unchanged(latest, content, converted, self.storage, field):
             # The same file at a new address (uploaded again): remember the address, so it isn't read again.
-            latest.update(source_url=copy["url"], **({"copies_tried": tried} if len(copies) > 1 else {}))
+            latest.update(source_url=copy["url"], copies_tried=tried)
             return "same"
         sha = hashlib.sha256(content).hexdigest()
         doc = save_document(self.storage, field, f"{self.source}-{record_id}-{sha[:8]}", content, self.stamp, sha,
@@ -471,6 +532,10 @@ def check(config: dict) -> None:
                   "the website's address, who posts it, the first meeting date to collect, and each board's page")
     _names(settings["boards"], where, "boards",
            '"Planning Board" = "government/agendas___minutes/planning_board.php"')
+    pages = [str(p).strip().lstrip("/").lower() for p in settings["boards"].values()]
+    if len(set(pages)) < len(pages):
+        raise SystemExit(f"{where}: boards names a page twice; each board's page is its own, and one page is one "
+                         "board's.")
 
 
 def check_calendar(config: dict) -> None:

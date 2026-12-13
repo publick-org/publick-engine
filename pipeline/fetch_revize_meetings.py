@@ -21,9 +21,14 @@ Each run:
   a Revize file changes when it's uploaded again (?t=...), and saved as a new version only when its content
   changed. A cancelled meeting's agenda isn't saved. `minutes = false` leaves minutes out.
 
-A page that can't be read (an error, a page gone) is reported, and its board's meetings are left as they were.
-The status file counts each page's rows, and the rows with no date (a page's rows all undated is the sign
-that its template has changed, and the run warns of it).
+A page that can't be read (an error, a page gone) is reported, and its board's meetings are left as they were; three
+boards' pages failing one after another (the site down) stop the run with an error, rather than spend its hours on
+retries. A page that listed meetings on the last run and lists none now takes none of them for gone, and the run
+warns: a maintenance page, or a template the reader doesn't know, isn't every meeting cancelled. A file that fails
+is tried on the next two runs, and one gone or of a kind that isn't read isn't asked for again; three files failing
+one after another stop the run (pipeline/revize.py Saver).
+The status file counts each page's rows, the rows with no date, and the dated tables with no record's anchor (a
+page with no row the reader can read is the sign that its template has changed, and the run warns of it).
 
 Requests are spaced request_delay (default 2) seconds apart, across every process on the machine that reads
 the same host (pipeline/http.py HostLimiter); a file's redirect to Revize's file server waits its turn there
@@ -51,6 +56,8 @@ from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.waiting import Waiting
 
 SOURCE = revize.PAGES
+# How many boards' pages failing one after another stop the run.
+PAGES_FAILED_IN_A_ROW = 3
 # How long after a meeting its detail page is read every day, for the files attached there.
 DETAIL_RECHECK_DAYS = 14
 
@@ -117,7 +124,8 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     today = now.date().isoformat()
     errors, waiting = [], Waiting()
-    pages, rows, read_pages = {}, [], set()
+    pages, rows, read_pages, failed_in_a_row = {}, [], set(), 0
+    before = previous.get("pages", {})
     for body, url in board_pages(settings).items():
         try:
             page = client.get(url).text
@@ -126,11 +134,23 @@ def read(job: Run) -> dict:
                 job.save_store()
                 raise
             errors.append(f"{body}: {e}")
+            failed_in_a_row += 1
+            if failed_in_a_row >= PAGES_FAILED_IN_A_ROW:
+                # The site is down, not one page gone: the step fails, rather than spend its hours on retries.
+                job.save_store()
+                raise FetchError(f"{failed_in_a_row} boards' pages failed one after another, the last {e}") from None
             continue
-        read_pages.add(url)
+        failed_in_a_row = 0
         found = revize.parse_rows(page, url)
         listed = [r for r in found["rows"] if r["date"] >= since]
-        pages[body] = {"url": url, "rows": len(found["rows"]), "undated": found["undated"], "since": len(listed)}
+        pages[body] = {"url": url, "rows": len(found["rows"]), "undated": found["undated"],
+                       "unanchored": found["unanchored"], "since": len(listed)}
+        if not found["rows"] and before.get(body, {}).get("rows"):
+            # A page that had rows and has none (a maintenance page, a new template): its meetings aren't taken
+            # for gone, and the run warns.
+            pages[body]["emptied"] = True
+            continue
+        read_pages.add(url)
         rows += [(body, url, r) for r in listed]
 
     # The detail pages of rows that are new or changed, newest first, up to the run's limit.
@@ -146,7 +166,9 @@ def read(job: Run) -> dict:
         return sig != signature(row) or (row["date"] >= recent and day != today)
 
     wanted = [(b, u, r) for b, u, r in rows if r["detail"] and stale(r)]
+    # A row new or changed before one read again for its recent meeting, each newest first.
     wanted.sort(key=lambda x: x[2]["date"], reverse=True)
+    wanted.sort(key=lambda x: (details_read.get(x[2]["record"]) or [None])[0] == signature(x[2]))
     detail_count, details_waiting = 0, 0
     for _, _, row in wanted:
         if detail_count >= limit:
@@ -162,7 +184,11 @@ def read(job: Run) -> dict:
             errors.append(str(e))
             continue
         details_read[row["record"]] = [signature(row), today]
-        details[row["record"]] = found
+        # Only a detail page that adds something is kept.
+        if found["agendas"] or found["minutes"] or found["links"]:
+            details[row["record"]] = found
+        else:
+            details.pop(row["record"], None)
 
     listed, created = set(), 0
     plans = []
@@ -179,7 +205,8 @@ def read(job: Run) -> dict:
                 and meeting.get("source_url") in read_pages and meeting.get("listed", True)):
             merge(meeting, {"listed": False}, stamp, track=True)
 
-    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60))
+    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
+                         previous.get("failed_files"))
     try:
         for meeting, row in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
             wanted_docs = []
@@ -191,7 +218,7 @@ def read(job: Run) -> dict:
                 if copies and saver.save(meeting, field, copies, row["record"], errors) == "waiting":
                     waiting.add(meeting["date"])
     except FetchError:
-        # A refusal or a browser check (the only errors saving re-raises): the meetings read are kept; the run stops.
+        # A refusal, a browser check, or files failing one after another: the meetings read are kept; the run stops.
         job.save_store()
         raise
 
@@ -208,11 +235,14 @@ def read(job: Run) -> dict:
         "detail_pages_waiting": details_waiting,
         "documents_added": saver.added,
         "documents_changed": saver.changed,
+        "documents_failed": saver.failures,
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         "errors": errors,
         "details_read": {k: v for k, v in details_read.items() if k in on_pages},
         "details": {k: v for k, v in details.items() if k in on_pages},
+        # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
+        "failed_files": saver.failed_files(),
     }
 
 
@@ -222,12 +252,19 @@ def failure(e: FetchError) -> str:
 
 
 def warnings(status: dict) -> list[str]:
-    return [f"{body}: none of the {page['undated']} rows of {page['url']} has a date: has the page's template changed?"
-            for body, page in status["pages"].items() if page["undated"] and not page["rows"]]
+    found = []
+    for body, page in status["pages"].items():
+        if page.get("emptied"):
+            found.append(f"{body}: {page['url']} lists no meetings, where it listed some on the last run: its meetings "
+                         "are kept as they were. Has the page's template changed, or is the site down for maintenance?")
+        elif not page["rows"] and (page["undated"] or page.get("unanchored")):
+            found.append(f"{body}: none of the rows of {page['url']} could be read ({page['undated']} with no date, "
+                         f"{page.get('unanchored', 0)} with no record): has the page's template changed?")
+    return found
 
 
 READER = Reader("revize_meetings", "revize", "The city website's agendas and minutes pages", delay=2.0,
-                shared_pace=True, hidden=("details_read", "details", "pages"), warnings=warnings, failure=failure)
+                shared_pace=True, hidden=("details_read", "details", "pages", "failed_files"), warnings=warnings, failure=failure)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

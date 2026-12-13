@@ -14,13 +14,17 @@ Each run:
   with what changed: its date, time, place, status ("Cancelled" in its title cancels it, "Special" makes it a
   special meeting), its Zoom link and other links. The time is the event's start, unless it's an all-day
   event; its end is the calendar's default length, not the meeting's, and isn't kept. An event that repeats
-  isn't read. An upcoming meeting the calendar no longer lists is marked as no longer listed;
+  isn't read. An upcoming meeting whose event the calendar no longer has is marked as no longer listed (one
+  moved past days_ahead is still listed). A calendar with no events at all is an error; one whose calendars of
+  meetings have none, where the last run listed meetings in them (a calendar renamed), takes none for gone, and
+  the run warns;
 - saves each meeting's agenda and minutes that its event links, newest meeting first, until the run has
   saved max_documents_per_run (default 60); the rest wait for the next run, which lists them again. The
   agenda is the most revised its event links ("SECOND REVISED AGENDA" over "REVISED AGENDA" over
   "AGENDA"), and of two copies of it, the one with a text layer: the accessible copy ("ADA AGENDA") is tried
   first, and the other only where it has none. A document is known by its address, and saved as a new version
-  only when its content changed. A cancelled meeting's agenda isn't saved. `minutes = false` leaves minutes
+  only when its content changed. A file that fails is tried on the next two runs, and one gone or of a kind that
+  isn't read isn't asked for again; three files failing one after another stop the run (pipeline/revize.py Saver). A cancelled meeting's agenda isn't saved. `minutes = false` leaves minutes
   out.
 
 The run keeps one copy of the calendar while it reads it: the response's bytes, then the events it records;
@@ -64,9 +68,11 @@ def calendar_names(settings: dict) -> set[str]:
     return {c.strip().lower() for c in settings["calendars"]}
 
 
-def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict], int, Counter]:
-    """The events of the calendars of meetings from start to end, the number the calendar has, and the names of
-    those whose board isn't known (by their title without dates and times)."""
+def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict], dict, Counter]:
+    """The events of the calendars of meetings from start to end; what the calendar has ({"total": its events,
+    "in_calendars": those in the calendars of meetings, "ids": their ids, whatever their date}); and the names of
+    those whose board isn't known (by their title without dates and times). A calendar with no events at all is an
+    error: the handler answers so when it's asked wrongly, never for a site with a calendar."""
     url = revize.calendar_url(settings)
     response = client.get(url)
     content = response.content
@@ -79,13 +85,18 @@ def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict
     del content, response
     if not isinstance(items, list):
         raise FetchError(f"{url}: not a list of events")
-    wanted, total, unknown = calendar_names(settings), len(items), Counter()
+    if not items:
+        raise FetchError(f"{url}: no events at all; are webspace and server the site's?")
+    wanted, unknown = calendar_names(settings), Counter()
+    found = {"total": len(items), "in_calendars": 0, "ids": set()}
     events = []
     # Each item is read and dropped in turn: what's kept is the events recorded.
     while items:
         item = items.pop()
         if not isinstance(item, dict) or str(item.get("primary_calendar_name") or "").strip().lower() not in wanted:
             continue
+        found["in_calendars"] += 1
+        found["ids"].add(str(item.get("id") or item.get("rid") or ""))
         day = str(item.get("start") or "")[:10]
         if not (start <= day <= end):
             continue
@@ -102,7 +113,7 @@ def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict
             continue
         events.append(event)
     events.sort(key=lambda e: (e["date"], e["id"]))
-    return events, total, unknown
+    return events, found, unknown
 
 
 def record_event(store: dict, event: dict, settings: dict, stamp: str) -> tuple[dict, bool]:
@@ -133,7 +144,7 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     today = now.date().isoformat()
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
-    events, total, unknown = read_events(client, settings, since, until)
+    events, calendar, unknown = read_events(client, settings, since, until)
 
     listed, created = set(), 0
     plans = []
@@ -142,13 +153,19 @@ def read(job: Run) -> dict:
         created += new
         listed.add(meeting["id"])
         plans.append((meeting, event))
+    # Upcoming meetings whose event is gone from the calendar: not one moved past days_ahead, which it still has.
+    # A calendar whose calendars of meetings have no events, where the last run listed some (renamed, or its
+    # events moved to another), takes none for gone: the run warns.
+    emptied = not calendar["in_calendars"] and bool(previous.get("meetings_listed"))
     for meeting in store.values():
-        if (meeting.get("source") == SOURCE and today <= meeting["date"] <= until and meeting["id"] not in listed
+        if (not emptied and meeting.get("source") == SOURCE and today <= meeting["date"] <= until
+                and meeting["id"] not in listed and meeting.get("event_id") not in calendar["ids"]
                 and meeting.get("listed", True)):
             merge(meeting, {"listed": False}, stamp, track=True)
 
     errors, waiting = [], Waiting()
-    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60))
+    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
+                         previous.get("failed_files"))
     try:
         for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
             wanted = []
@@ -160,22 +177,27 @@ def read(job: Run) -> dict:
                 if copies and saver.save(meeting, field, copies, event["id"], errors) == "waiting":
                     waiting.add(meeting["date"])
     except FetchError:
-        # A refusal or a browser check (the only errors saving re-raises): the meetings read are kept; the run stops.
+        # A refusal, a browser check, or files failing one after another: the meetings read are kept; the run stops.
         job.save_store()
         raise
 
     return {
         "updated_at": stamp,
-        "events_in_calendar": total,
+        "events_in_calendar": calendar["total"],
+        "events_in_calendars_of_meetings": calendar["in_calendars"],
+        "calendars_emptied": emptied,
         "meetings_listed": len(listed),
         "meetings_created": created,
         "documents_added": saver.added,
         "documents_changed": saver.changed,
+        "documents_failed": saver.failures,
         "downloads": saver.downloads,
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         **new_names("unrecognized", unknown, previous),
         "errors": errors,
+        # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
+        "failed_files": saver.failed_files(),
     }
 
 
@@ -184,8 +206,16 @@ def failure(e: FetchError) -> str:
             + (". The site refused or checked the browser; Publick doesn't work around that." if revize.refused(e) else ""))
 
 
+def warnings(status: dict) -> list[str]:
+    if status["calendars_emptied"]:
+        return ["The calendars of meetings ([revize_calendar_meetings] calendars) have no events, where the last run "
+                "listed meetings in them: its meetings are kept as they were. Has a calendar been renamed?"]
+    return []
+
+
 READER = Reader("revize_calendar_meetings", "revize", "The city website's calendar", delay=2.0, timeout=90.0,
-                shared_pace=True, unplaced=("new_unrecognized", "No listed board for {name!r}"), failure=failure)
+                shared_pace=True, hidden=("failed_files",), unplaced=("new_unrecognized", "No listed board for {name!r}"),
+                warnings=warnings, failure=failure)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
