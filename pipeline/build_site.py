@@ -1924,7 +1924,7 @@ def localize_config(config: dict, tr: TownStrings) -> dict:
             if key in section:
                 section[key] = tr(section[key])
     for part in config.get("participation", {}).values():
-        for key in ("comment", "source_title", "video_title"):
+        for key in ("comment", "written", "source_title", "video_title"):
             if key in part:
                 part[key] = tr(part[key])
     for source in config.get("freshness", {}).get("sources", []):
