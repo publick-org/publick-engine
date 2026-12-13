@@ -545,10 +545,15 @@ def test_a_first_push_stopped_before_its_manifest_is_taken_up_by_the_next_run(st
     # The next run, in a new folder, isn't refused and takes the files that push saved; its push lists them.
     again = tmp_path / "again"
     town_data.pull(store, again, "recordings", store_only=True)
+    # Its mark says the recordings manifest is a first push's, unfinished: nothing saved by it yet counts.
+    assert town_data.read_mark(again)["unfinished"] == ["recordings"]
+    assert not town_data.has_saved(again, "recordings") and town_data.has_saved(again, "daily")
     assert {n: (again / n).read_text() for n in RECORDINGS} == RECORDINGS
     assert town_data.push(store, again, "recordings", "r", at=AT)["files"] == 2
     manifest = json.loads(s3.objects["nashua-nh/manifests/recordings.json"])
     assert sorted(manifest["files"]) == sorted(RECORDINGS) and "first" not in manifest
+    # Its push finished it: the mark says so.
+    assert town_data.has_saved(again, "recordings")
     # The daily writer's files are untouched by it.
     assert town_data.pull(store, tmp_path / "b", "daily", store_only=True)["files"] == len(DAILY) + len(RECORDINGS)
 
@@ -908,3 +913,24 @@ def test_get_finds_a_file_on_another_writer_s_manifest_and_warns_of_one_the_stor
     out = town_data.get(store, reader, ["meetings/meetings.json"])
     assert out == {"got": [], "unlisted": [], "missing": ["meetings/meetings.json"]}
     assert "lists data/meetings/meetings.json, which the store doesn't have" in capsys.readouterr().out
+
+
+def test_the_pull_s_mark_says_whether_the_daily_manifest_lists_the_run_record(store, s3, tmp_path):
+    # None yet: no daily manifest.
+    data = tmp_path / "a"
+    town_data.pull(store, data, "daily", store_only=True, first=True)
+    assert town_data.read_mark(data)["recorded"] is False and not town_data.record_listed(data)
+    # A daily push with run.json: the next pull's mark says so.
+    saved(store, s3, folder(tmp_path / "b", DAILY))
+    town_data.pull(store, tmp_path / "c", "daily", store_only=True)
+    assert town_data.record_listed(tmp_path / "c")
+    # A recordings push keeps it, from the mark it pulled.
+    town_data.lock(store, "recordings", "r", at=AT)
+    town_data.pull(store, tmp_path / "c", "recordings", store_only=True)
+    folder(tmp_path / "c", RECORDINGS)
+    town_data.push(store, tmp_path / "c", "recordings", "r", at=AT)
+    assert town_data.record_listed(tmp_path / "c")
+    # A mark without the key (written before it was kept) says no.
+    mark = town_data.read_mark(tmp_path / "c")
+    town_data.write_mark(tmp_path / "c", mark["manifests"], mark["unfinished"])
+    assert "recorded" not in town_data.read_mark(tmp_path / "c") and not town_data.record_listed(tmp_path / "c")

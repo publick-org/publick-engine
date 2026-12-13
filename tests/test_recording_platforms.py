@@ -850,3 +850,37 @@ def test_a_check_gemini_is_unavailable_for_waits_with_the_parts_kept():
     post = FakeHTTP((200, interaction(meeting_text(SAID))))
     text, usage = gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k", done=kept[-1])
     assert usage["requests"] == 1 and post.calls[0][1]["json"]["input"][0]["processing"]["end_offset"] == "300s"
+
+
+def test_gemini_is_given_the_meetings_agenda_to_spell_its_streets_and_names(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    post = FakeHTTP((200, interaction("[0:00:05] The hearing on 41 Hurd Street is continued.")))
+    recording = {"id": "youtube-abc", "video_id": "abc", "seconds": 600, "title": "Planning Board", "date": "2026-11-02"}
+    youtube.transcript(None, METHUEN_SCHOOLS, recording, post=post,
+                       agenda="1. 41 HURD ST - Variance. Applicant: Thyrin Development.")
+    prompt = post.calls[0][1]["json"]["input"][1]["text"]
+    assert prompt.startswith(gemini.PROMPT.format(title="Planning Board", date="2026-11-02", start="0:00:00", end="0:10:00"))
+    assert prompt.endswith("Don't write any of them unless it is said: Hurd Street, Thyrin")
+
+
+def test_gemini_without_an_agenda_is_asked_as_before():
+    body = gemini.request("abc", 0, 600, "Planning Board", "2026-11-02")
+    assert body["input"][1]["text"] == gemini.PROMPT.format(title="Planning Board", date="2026-11-02",
+                                                            start="0:00:00", end="0:10:00")
+    assert gemini.request("abc", 0, 600, "Planning Board", "2026-11-02", vocabulary="") == body
+
+
+def test_a_part_gemini_refuses_is_asked_of_the_fallback_and_in_halves_with_the_agenda():
+    # Refused by the model and its fallback whole, then each half answered by the model.
+    post = FakeHTTP(BLOCKED, BLOCKED, (200, interaction("[0:00:05] Hurd Street.")), (200, interaction("[0:10:05] Adjourned.")))
+    gemini.transcribe(post, "abc", 1200, "x", "2026-10-26", "k", vocabulary="Hurd Street, Thyrin")
+    assert [kwargs["json"]["model"] for _, kwargs in post.calls] == [gemini.MODEL, gemini.FALLBACK, gemini.MODEL, gemini.MODEL]
+    assert all(kwargs["json"]["input"][1]["text"].endswith(": Hurd Street, Thyrin") for _, kwargs in post.calls)
+
+
+def test_a_part_kept_from_before_the_agenda_is_kept():
+    done = {"model": gemini.MODEL, "clip": 600, "parts": {"0": ["[0:00:05] Kept."]}}
+    post = FakeHTTP((200, interaction("[0:10:05] Asked with the agenda.")))
+    text, _ = gemini.transcribe(post, "abc", 1200, "x", "2026-10-26", "k", clip=600, done=done, vocabulary="Hurd Street")
+    assert text == "[0:00:05] Kept.\n[0:10:05] Asked with the agenda.\n"
+    assert len(post.calls) == 1

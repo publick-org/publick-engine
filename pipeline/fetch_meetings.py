@@ -1199,12 +1199,17 @@ def boards_listed(store: dict, owns: Callable[[dict], bool], today: date, govern
     name of one, meeting_names.GOVERNING), then those with the most meetings."""
     oldest = (today - timedelta(days=REFUSED_BOARDS_DAYS)).isoformat()
     counts: Counter = Counter()
+    unread: Counter = Counter()
     for m in store.values():
         try:
             if m.get("body") and str(m.get("date") or "") >= oldest and owns(m):
                 counts[m["body"]] += 1
-        except Exception:  # noqa: BLE001 - a record it can't read is left out; the names are only a note
-            continue
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            # A record it can't read is left out, and counted: the names are only a note.
+            unread[type(e).__name__] += 1
+    if unread:
+        print(f"::warning::{sum(unread.values())} meeting records couldn't be read for the boards a refused calendar "
+              f"lists, and were left out ({', '.join(f'{n} {kind}' for kind, n in sorted(unread.items()))})")
     names = {n.lower() for n in ([governing] if governing else GOVERNING)}
     return [body for body, _ in sorted(counts.items(), key=lambda item: (item[0].lower() not in names, -item[1], item[0]))]
 

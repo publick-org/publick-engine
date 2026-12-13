@@ -4,6 +4,7 @@ import copy
 import io
 
 import pytest
+from botocore.exceptions import ClientError
 from conftest import BUILT_AT, FETCHED_AT
 from fakes import FakeAnthropic, FakeCityClient
 
@@ -33,7 +34,7 @@ class FakeBucket:
 
     def head_object(self, Bucket, Key):
         if Key not in self.objects:
-            raise RuntimeError("404")
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return {"ContentLength": len(self.objects[Key]["body"])}
 
 

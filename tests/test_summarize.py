@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -585,6 +586,56 @@ def test_a_legistar_document_gets_its_own_text_and_no_transcription(tmp_path):
     assert "plain_text" not in record
 
 
+def test_a_pdf_a_library_cant_read_is_noted_in_its_record_and_counted(tmp_path, monkeypatch, capsys):
+    """pdfplumber failing on a document (as after an update that breaks a kind of file): it's summarized from what
+    pypdf reads, as before, and its record names the reading that failed, which the town's run record counts."""
+    from pipeline import network, pdftext
+
+    def broken(data):
+        raise ValueError("an update that can't read this file")
+
+    monkeypatch.setattr(pdftext, "_lines", broken)
+    monkeypatch.setattr(pdftext, "_warned", 0)
+    monkeypatch.setattr(pdftext, "_warned_of", set())
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path)
+    result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    assert result["summarized"] == 1
+    record = saved(tmp_path, sha)
+    assert record["read_failures"] == {"pdfplumber": "ValueError"}
+    # Not laid out (that needs pdfplumber's lines): with no text read, it's transcribed as a scan is.
+    assert record["transcript_source"] == "ai"
+    assert record["text_note"] == "couldn't be read: an update that can't read this file"
+    # Warned of once, with the document's file, hash and the error's type, though its request read it first.
+    out = capsys.readouterr().out
+    assert out.count(f"::warning::m.pdf (sha256 {sha[:12]}): its pdfplumber reading failed") == 1
+    assert "(ValueError: " in out
+    counts = network.fact_checks(tmp_path, now=datetime.fromisoformat(record["read_at"]))
+    assert (counts["read_failures"], counts["read_recently"], counts["read_failures_recently"]) == (1, 1, 1)
+
+    # Read again with pdfplumber working (its text laid out anew): the record no longer names a failure.
+    monkeypatch.undo()
+    summarize.save_record(tmp_path, sha, {**record, "text_version": 0})
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    assert "read_failures" not in saved(tmp_path, sha)
+    assert network.fact_checks(tmp_path)["read_failures"] == 0
+
+
+def test_a_failure_a_later_reading_doesnt_meet_again_is_cleared(tmp_path):
+    """A record whose text is current, read again for its fact check: the readings that now work drop their failures;
+    one that isn't done again keeps its own, not known to be past."""
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    record = saved(tmp_path, sha)
+    assert "read_failures" not in record and record["read_at"] == FETCHED_AT.isoformat(timespec="seconds")
+    summarize.save_record(tmp_path, sha, {**record, "fact_check": {**record["fact_check"], "version": 0},
+                                          "read_failures": {"pypdf": "PdfReadError", "pdfplumber": "PSSyntaxError",
+                                                            "annotations": "KeyError"}})
+    assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)["laid_out"] == 1
+    assert saved(tmp_path, sha)["read_failures"] == {"annotations": "KeyError"}
+
+
 def test_a_summary_is_checked_against_its_documents_text(tmp_path):
     """The fake summary's site plan at "12 Main St." isn't in the fixture minutes: the check says so."""
     config = load_config("gloucester")
@@ -1137,7 +1188,8 @@ def test_minutes_whose_text_cant_be_read_are_still_summarized_and_paid_for(tmp_p
 
     def unreadable(pdf):
         raise ValueError("bad xref table")
-    monkeypatch.setattr(pdftext, "lines", unreadable)
+    # pdfplumber's reading fails: lines() raises it as pdftext.Unreadable.
+    monkeypatch.setattr(pdftext, "_lines", unreadable)
     config = with_council(load_config("gloucester"))
     sha = minutes_town(tmp_path, ROLL_CALLS, date="2026-01-05")
     result = summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)

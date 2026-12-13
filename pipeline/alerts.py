@@ -87,6 +87,11 @@ KINDS = {
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
+    "not_launched": "not published yet: its data hasn't passed the launch check",
+    "first_fetches_stopped": "first fetches stopped",
+    "first_fetches_stuck": "first fetches stuck: no run ended in a day",
+    "first_fetches_not_started": "first fetches not started",
+    "first_fetches_unread": "first fetches' state couldn't be read",
     "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
 }

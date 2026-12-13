@@ -58,7 +58,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import coverage, listings, recording_meetings, recordings, transcribe, youtube
+from pipeline import coverage, listings, recording_meetings, recordings, transcribe, vocabulary, youtube
 from pipeline.absences import NOT_HELD
 from pipeline.build_site import main_boards
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
@@ -302,7 +302,7 @@ class NeverFits(FetchError):
 
 def transcribe_one(config: dict, client, recording: dict, storage, model, user_agent: str, stamp: str,
                    transcriber=transcribe.run, left: float | None = None, budget: float | None = None,
-                   meter=None) -> bool:
+                   meter=None, agenda: str = "") -> bool:
     """Read and transcribe one recording, keep its audio and transcript, and record the transcript. False,
     and nothing done, when its platform has no audio for it yet (still being processed). model is Whisper's,
     or a function that loads it, called only for a recording Whisper transcribes. A platform that reads its
@@ -311,7 +311,8 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
     other platforms' are, and its audio isn't kept where the platform says so ("keep": False). WouldNotFit,
     and nothing done, where that would take longer than left seconds; NeverFits, a failed try, where longer
     than the run's whole budget of seconds. meter: the run's youtube.Meter, given to a platform whose requests
-    are paid for (METERED)."""
+    are paid for (METERED). agenda: the text of the meeting's agendas (vocabulary.agenda_text()), given to a
+    platform whose transcriber spells their names (AGENDA)."""
     source = config["recordings"]["sources"][recording["source"]]
     module = recordings.platform(source["platform"])
     name = recording["id"]
@@ -320,8 +321,9 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         # A platform that makes its own (YouTube's, by Gemini), or reads it (Zoom's captions).
         try:
             metered = {"meter": meter} if meter is not None and getattr(module, "METERED", False) else {}
+            given = {"agenda": agenda} if agenda and getattr(module, "AGENDA", False) else {}
             made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]),
-                                     **metered)
+                                     **metered, **given)
         except FetchError:
             recording.pop("audio_only", None)
             raise
@@ -432,9 +434,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                 return model
 
             try:
+                meeting = meetings.get(moved.get(recording.get("meeting"), recording.get("meeting")))
                 if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
                                   transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
-                                  budget=None if hours is None else hours * 3600, meter=meter):
+                                  budget=None if hours is None else hours * 3600, meter=meter,
+                                  agenda=vocabulary.agenda_text(data_dir, meeting)):
                     done.append(recording["id"])
                 elif recording.get("refused_at") == today:
                     refused.append(recording["id"])

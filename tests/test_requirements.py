@@ -1,5 +1,6 @@
-"""The locked requirements: requirements.txt, requirements-recordings.txt, requirements-dev.txt and requirements-mcp.txt, each made by
-pip-compile from its .in file with every package's hashes, so an install gets exactly what was tested."""
+"""The locked requirements: requirements.txt, requirements-recordings.txt, requirements-dev.txt, requirements-mcp.txt
+and requirements-mcp-lambda.txt, each made by pip-compile from its .in file with every package's hashes, so an install
+gets exactly what was tested."""
 
 import re
 
@@ -7,7 +8,11 @@ import pytest
 
 from conftest import ROOT
 
-LOCKS = ("requirements.txt", "requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt")
+LOCKS = ("requirements.txt", "requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt",
+         "requirements-mcp-lambda.txt")
+# The locks installed with requirements.txt (pip install -r requirements.txt -r requirements-dev.txt), whose .in files
+# take in requirements.in. The MCP server's Lambda package (requirements-mcp-lambda.txt) is installed alone.
+WITH_MAIN = ("requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt")
 
 
 def pins(path) -> dict[str, str]:
@@ -42,12 +47,12 @@ def test_each_lock_is_pip_compiles_with_a_hash_for_every_package(lock):
 
 @pytest.mark.parametrize("lock", LOCKS)
 def test_each_lock_has_its_inputs_pins_as_given(lock):
-    given = pins(lock.replace(".txt", ".in")) | pins("requirements.in")
+    given = pins(lock.replace(".txt", ".in")) | (pins("requirements.in") if lock in WITH_MAIN else {})
     locked = pins(lock)
     assert {name: locked.get(name) for name in given} == given
 
 
-@pytest.mark.parametrize("lock", LOCKS[1:])
+@pytest.mark.parametrize("lock", WITH_MAIN)
 def test_a_package_in_two_locks_is_the_same_in_both(lock):
     """Installed together (pip install -r requirements.txt -r requirements-dev.txt), as the workflows do."""
     main, other = hashes("requirements.txt"), hashes(lock)
@@ -57,9 +62,11 @@ def test_a_package_in_two_locks_is_the_same_in_both(lock):
 
 @pytest.mark.parametrize("one,other", [("requirements-dev.txt", "requirements-recordings.txt"),
                                        ("requirements-dev.txt", "requirements-mcp.txt"),
-                                       ("requirements-recordings.txt", "requirements-mcp.txt")])
+                                       ("requirements-recordings.txt", "requirements-mcp.txt"),
+                                       ("requirements-mcp.txt", "requirements-mcp-lambda.txt")])
 def test_the_other_locks_agree_on_what_they_share(one, other):
-    """Installed together with requirements.txt where a run needs both (CI installs the development and MCP locks)."""
+    """Installed together with requirements.txt where a run needs both (CI installs the development and MCP locks); the
+    Lambda package's lock is made at the MCP lock's versions (-c requirements-mcp.txt), which the tests run with."""
     a, b = hashes(one), hashes(other)
     shared = set(a) & set(b)
     assert {n: sorted(a[n]) for n in shared} == {n: sorted(b[n]) for n in shared}

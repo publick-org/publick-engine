@@ -141,7 +141,7 @@ def roll_calls(pdf: bytes | pdftext.Pdf, members: list[str]) -> list[dict]:
         return []
     try:
         rows = pdftext.lines(pdf)
-    except Exception:
+    except pdftext.Unreadable:  # noted in the Pdf's failures as it was raised
         return []
     rows, _ = pdftext._drop_running(rows)
     for r in rows:

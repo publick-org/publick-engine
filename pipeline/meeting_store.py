@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from pipeline import identity
+from pipeline import identity, pdftext
 from pipeline.files import save_json
 
 # Fields whose changes are recorded in a meeting's history.
@@ -62,12 +62,14 @@ def unique_slug(slug: str, store: dict) -> str:
     return candidate
 
 
-def pdf_has_text(content: bytes) -> bool | None:
-    """True if the PDF has a text layer; False for a scanned image; None if unreadable."""
+def pdf_has_text(content: bytes, name: str = "") -> bool | None:
+    """True if the PDF has a text layer; False for a scanned image; None if unreadable (warned of, with the
+    document's name where given: pipeline/pdftext.py's failed())."""
     try:
         reader = PdfReader(io.BytesIO(content))
         return any((page.extract_text() or "").strip() for page in reader.pages[:3])
-    except Exception:
+    except Exception as e:  # pypdf's errors for a malformed file are of many types
+        pdftext.failed(pdftext.Pdf(content, name), "text layer", e)
         return None
 
 
@@ -105,7 +107,7 @@ def save_document(storage, field: str, doc_id: str, content: bytes, stamp: str, 
         "file": f"{doc_id}.pdf",
         "sha256": sha or sha256(content),
         "bytes": len(content),
-        "has_text": pdf_has_text(content),
+        "has_text": pdf_has_text(content, f"{field}/{doc_id}.pdf"),
         "fetched_at": stamp,
     }
 
