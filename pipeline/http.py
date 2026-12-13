@@ -882,11 +882,12 @@ class PoliteClient:
         return self.vendor or (urlsplit(url).hostname or "").lower()
 
     def get(self, url: str, params: dict | None = None, headers: dict | None = None, timeout: float | None = None,
-            retries: int | None = None) -> requests.Response:
+            retries: int | None = None, follow: bool = True) -> requests.Response:
         """A GET, spaced and retried. params are the query, kept out of the address an HTTP error gives; headers are
         added to the client's (an API's key). timeout and retries, if given, are this request's, in place of the
-        client's (an API whose every request counts against a quota is retried less)."""
-        return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries)
+        client's (an API whose every request counts against a quota is retried less). With follow false, a redirect
+        is answered as it is (its Location read by the caller), not followed."""
+        return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries, follow=follow)
 
     def location(self, url: str) -> str | None:
         """Where a link that redirects leads (a short link's file): the Location it answers with, read with a
@@ -987,7 +988,9 @@ class PoliteClient:
                 elif method == "HEAD":
                     response = self.session.head(url, timeout=timeout, allow_redirects=False)
                 elif not follow:
-                    response = self.session.get(url, timeout=timeout, allow_redirects=False)
+                    response = self.session.get(url, timeout=timeout, allow_redirects=False,
+                                                **({"params": params} if params else {}),
+                                                **({"headers": headers} if headers else {}))
                 else:
                     response = self.session.get(url, timeout=timeout,
                                                 **({"params": params} if params else {}),

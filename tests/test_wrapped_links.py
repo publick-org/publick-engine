@@ -54,3 +54,23 @@ def test_government_wrappers_and_a_link_that_cant_be_read():
     assert unwrap("http://[bad") == "http://[bad"
     wrapped = "https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2F%5Bbad&data=05"
     assert unwrap(wrapped) == wrapped
+
+
+def test_google_docs_viewer():
+    # Stamford's Granicus agenda links redirect here, the PDF's address in its url parameter.
+    pdf = "https://cityofstamford.granicus.com/DocumentViewer.php?file=cityofstamford_06f435fab60bf4b8.pdf&view=1"
+    wrapped = ("https://docs.google.com/gview?url=https%3A%2F%2Fcityofstamford.granicus.com%2FDocumentViewer.php"
+               "%3Ffile%3Dcityofstamford_06f435fab60bf4b8.pdf%26view%3D1&embedded=true")
+    assert unwrap(wrapped) == pdf
+    # Unencoded, as some of the same site's links give it, and by the viewer's older path.
+    plain = "https://docs.google.com/gview?url=http://boardofreps.org/Data/Sites/43/userfiles/a.pdf&embedded=true"
+    assert unwrap(plain) == "http://boardofreps.org/Data/Sites/43/userfiles/a.pdf"
+    assert unwrap("https://docs.google.com/viewer?url=https%3A%2F%2Fa.example%2Fb.pdf") == "https://a.example/b.pdf"
+    # Its current path, and under a Workspace domain.
+    assert unwrap("https://docs.google.com/viewerng/viewer?url=https://a.example/b.pdf") == "https://a.example/b.pdf"
+    assert unwrap("https://docs.google.com/a/city.example/viewer?url=https%3A%2F%2Fa.example%2Fb.pdf") == (
+        "https://a.example/b.pdf")
+    # A Google document itself, or the viewer with no address, isn't a wrapper.
+    for link in ("https://docs.google.com/document/d/abc/edit?url=https%3A%2F%2Fa.example",
+                 "https://docs.google.com/gview?embedded=true"):
+        assert unwrap(link) == link

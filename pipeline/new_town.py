@@ -134,7 +134,10 @@ BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNu
            "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
                r"community\.highbond\.com|diligent\.community|diligentoneplatform",
-           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK}
+           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK,
+           # A Granicus video site's listing pages or player, not Legistar's (legistar.com).
+           "a Granicus video site's views ([granicus_meetings], as Stamford's)":
+               r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/"}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
 # fetch_meetings.BOARD_WORD), or a meeting or hearing of any kind.
 MEETING = r"\b(meetings?|hearings?)\b"
@@ -931,14 +934,14 @@ def find_colors(town: NewTown, client) -> None:
 # ---- Step 2: codes ----------------------------------------------------------------------
 
 def bls_area(name: str, state: str, text: str) -> tuple[str, str] | None:
-    """The town's BLS area code and name: '<Town> city, MA' (a Census place, CT...), else
-    '<Town> town, MA' (a town, CS...)."""
+    """The town's BLS area code and name: '<Town> city, MA' (a Census place, CT...), or '<Town> city/town, CT' (a
+    Connecticut city whose land is its town's, CT...), else '<Town> town, MA' (a town, CS...)."""
     rows = {}
     for line in text.splitlines()[1:]:
         cells = line.rstrip("\r").split("\t")
         if len(cells) > 2:
             rows[cells[2].lower()] = cells[1]
-    for kind in ("city", "town"):
+    for kind in ("city", "city/town", "town"):
         area = f"{name} {kind}, {state}"
         if area.lower() in rows:
             return rows[area.lower()], area

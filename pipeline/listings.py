@@ -157,7 +157,9 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     out["listings"] = [{"id": m["id"], "source": m.get("source", "calendar"), "source_url": m.get("source_url"),
                         "title": m.get("posted_title") or m.get("title"), "status": m.get("status", "scheduled"),
                         "source_name": m.get("source_name"), "listed": m.get("listed", True), "slug": m["slug"],
-                        **({"fallback": True} if m.get("fallback") else {})}
+                        **({"fallback": True} if m.get("fallback") else {}),
+                        # A listing whose board posts its minutes elsewhere (pipeline/absences.py).
+                        **({"minutes_collected": False} if m.get("minutes_collected") is False else {})}
                        for m in newest]
     # Known only from fallback listings, or from another too (whose source then names it).
     if all(m.get("fallback") for m in records):
