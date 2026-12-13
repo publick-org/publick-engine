@@ -263,6 +263,9 @@ def with_published(record: dict, published: dict | None) -> dict:
     # The fetching run's seconds stay its own; the publishing run's are its own record's.
     record["published_seconds"] = published.get("seconds")
     record["published_engine"] = published.get("engine")
+    # The publish that first put the town up.
+    if published.get("launched_at") and not record.get("launched_at"):
+        record["launched_at"] = published["launched_at"]
     # A correction fixed and published since is no longer listed.
     if "corrections" in published:
         record["corrections"] = published["corrections"]
@@ -435,7 +438,8 @@ def full_fetch_at(record: dict) -> str | None:
 def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) -> list[str]:
     """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first. A town
     kept in the town data bucket alone whose record it couldn't give isn't one: its folder has no record, or an old
-    one, and it would be fetched again at every start until the bucket answers."""
+    one, and it would be fetched again at every start until the bucket answers. Nor is such a town with no record yet:
+    its first fetches haven't run."""
     at = at or datetime.now(timezone.utc)
     unknown = unread_records(root) & set(towns)
     _LEFT_OUT.setdefault(str(root.resolve()), set()).update(unknown)
@@ -444,6 +448,15 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
              f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
              + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""))
         towns = [t for t in towns if t not in unknown]
+    # A town kept in the bucket alone that has no run record there yet hasn't had its first fetches, the only runs
+    # that may start its data from empty: a daily run of it would be refused. Left out until they've run.
+    store = store_towns(root)
+    unstarted = sorted(t for t in towns if t in store and not run_record(root, t))
+    if unstarted:
+        print(f"::notice::{len(unstarted)} towns kept in the town data bucket alone haven't had their first fetches, "
+              f"so they aren't run: {', '.join(unstarted[:5])}" + (f" and {len(unstarted) - 5} more"
+                                                                   if len(unstarted) > 5 else ""), file=sys.stderr)
+        towns = [t for t in towns if t not in unstarted]
     last = {t: last_fetched(root, t) for t in towns}
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
@@ -841,7 +854,14 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                           {**keyed(env), "PUBLICK_SITE_DIR": str(site),
                            **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
     checked = any(s["name"] == "Check site" and s["ok"] for s in steps)
-    if deploy and checked:
+    # A town not yet launched is published only once its data passes the launch check (launch_held()); until then it
+    # has no site, and the network's lists leave it out (launched()).
+    before = folder_record(town_dir / "data")
+    held = None if not (deploy and checked) or launched(before) else launch_held(root, name)
+    if held:
+        result["held_back"] = f"not launched: {held}"
+        print(f"::notice::{name}: not published: {result['held_back']}.")
+    if deploy and checked and not held:
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
                                            "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
         if steps[-1]["ok"]:
@@ -856,6 +876,10 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()
+    # When the town was first put up: kept from its record (a record from before launched_at: its run's time), or now,
+    # once published.
+    result["launched_at"] = ((before.get("launched_at") or before.get("finished_at") or result["finished_at"])
+                             if launched(before) else result["finished_at"] if result["deployed"] else None)
     # The run's seconds from start to end: its steps' and the time between them.
     result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
@@ -906,7 +930,7 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
     writer), so it records them in run.json itself."""
     record = json.loads((data / RUN_RECORD).read_text(encoding="utf-8"))
     published = {"fetched_at": record.get("finished_at"), "published_at": result["finished_at"],
-                 "seconds": result.get("seconds"), "engine": result["engine"],
+                 "launched_at": result.get("launched_at"), "seconds": result.get("seconds"), "engine": result["engine"],
                  "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
         published["corrections"] = result["corrections"]
@@ -1281,6 +1305,39 @@ def fact_checks(data: Path) -> dict:
 
 def folder_bytes(folder: Path) -> int:
     return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder.is_dir() else 0
+
+
+def launched(record: dict) -> bool:
+    """Whether the town's site has been put up: its record's launched_at (set by the first run that published it), or,
+    in a record from an engine before launched_at, any record at all (the town was up then). A town with no record, or
+    whose record's launched_at is null, isn't: its site isn't published, and the network's lists leave it out."""
+    if not record:
+        return False
+    return bool(record["launched_at"]) if "launched_at" in record else True
+
+
+def launch_held(root: Path, name: str) -> str | None:
+    """Why a town not yet launched isn't published by this run, or None if it may be: its listings hold meetings, and
+    the launch check of its data as this run leaves it (pipeline/launch_check.py) passes, or has too few meetings held
+    to tell and at least one held meeting has its agenda. Read again here, before publishing: the run record's is
+    counted after."""
+    data = root / TOWNS / name / "data"
+    try:
+        meetings = json.loads((data / "meetings" / "meetings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meetings = {}
+    if not meetings:
+        return "its listings have no meetings yet"
+    check = agenda_coverage(root, name)
+    if check.get("error"):
+        return f"its agendas couldn't be counted: {check['error']}"
+    if check.get("checked"):
+        return None if check.get("ok") else "its launch check failed: " + "; ".join(check.get("problems") or [])
+    if check.get("ok") and not check.get("held") and "why" in check and "documents" in check["why"]:
+        return None  # a town that collects no documents: its meetings are what it posts
+    if check.get("with_agenda", 0) >= 1:
+        return None
+    return f"no meeting held has an agenda yet ({check.get('why') or 'too few to tell'})"
 
 
 def good(record: dict) -> bool:

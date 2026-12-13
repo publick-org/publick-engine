@@ -120,6 +120,14 @@ def no_second_bucket(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(k, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def launched_by_default(monkeypatch, request):
+    """A test town with no run record is published as one already launched, unless the test is about the launch gate
+    (the mark launch_gate), which runs launch_held() itself."""
+    if "launch_gate" not in request.keywords:
+        monkeypatch.setattr(network, "launch_held", lambda root, name: None)
+
+
 @pytest.fixture
 def steps(monkeypatch):
     """Record each step instead of running it; a step named in `failing` fails."""
@@ -1600,8 +1608,11 @@ def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
-    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "gloucester-ma"]
-    assert "1 towns kept in the town data bucket alone aren't run" in capsys.readouterr().err
+    # Lynn, with no record yet, hasn't had its first fetches: not run either.
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
+    err = capsys.readouterr().err
+    assert "1 towns kept in the town data bucket alone aren't run" in err
+    assert "1 towns kept in the town data bucket alone haven't had their first fetches" in err and "lynn-ma" in err
     # Without the bucket's keys, neither is.
     def unreachable():
         raise town_data.TownDataError("no keys")
@@ -1612,7 +1623,7 @@ def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due
     s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
-    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["lynn-ma", "salem-ma", "gloucester-ma"]
+    assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["salem-ma", "gloucester-ma"]
     # The plan lists the towns it couldn't tell about, for the workflow to raise.
     s3.objects["salem-ma/data/run.json"] = b"not json"
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
@@ -1736,3 +1747,80 @@ def test_memory_limit_is_the_control_groups_or_the_machines(monkeypatch, tmp_pat
     assert network.memory_limit_mib() == 3584
     limits["/sys/fs/cgroup/memory.max"] = "max\n"  # no limit of its own: the machine's
     assert network.memory_limit_mib() == 4096
+
+
+def meetings_of(root, name, meetings):
+    data = root / "towns" / name / "data" / "meetings"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "meetings.json").write_text(json.dumps(meetings))
+
+
+def test_launched_reads_the_record_and_takes_an_older_engine_s_record_as_launched():
+    assert not network.launched({})
+    assert not network.launched({"finished_at": "2026-12-01T09:00:00+00:00", "launched_at": None})
+    assert network.launched({"finished_at": "2026-12-01T09:00:00+00:00", "launched_at": "2026-11-01T09:00:00+00:00"})
+    # A record written before launched_at: the town was up.
+    assert network.launched({"finished_at": "2026-12-01T09:00:00+00:00"})
+
+
+@pytest.mark.launch_gate
+def test_a_town_not_launched_is_published_only_once_its_data_passes_the_launch_check(tmp_path, steps, monkeypatch):
+    calls, _ = steps
+    root = make_root(tmp_path, towns=("brockton-ma",))
+    # No meetings yet (a new town's pull request merged, before its first fetch): built and checked, not published.
+    result = network.run_town(root, "brockton-ma", fetch=False, deploy=True, reports=None)
+    assert "Publish site" not in [c["name"] for c in calls]
+    assert not result["deployed"] and result["launched_at"] is None
+    assert result["held_back"] == "not launched: its listings have no meetings yet"
+    # Meetings, but the launch check fails: still not published, and the record says why.
+    meetings_of(root, "brockton-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
+    check = {"checked": True, "ok": False, "problems": ["City Council: no agendas"], "held": 9, "with_agenda": 0}
+    monkeypatch.setattr(network, "agenda_coverage", lambda root, name: check)
+    calls.clear()
+    result = network.run_town(root, "brockton-ma", fetch=True, deploy=True, reports=None)
+    assert "Publish site" not in [c["name"] for c in calls]
+    assert result["held_back"] == "not launched: its launch check failed: City Council: no agendas"
+    record = json.loads((root / "towns" / "brockton-ma" / "data" / "run.json").read_text())
+    assert record["launched_at"] is None and not network.launched(record)
+    # Too few held to tell, and none with an agenda: held. One with an agenda: published, and launched from then on.
+    check.update(checked=False, ok=True, problems=[], held=2, with_agenda=0, why="2 meetings held: too few to tell")
+    calls.clear()
+    assert network.run_town(root, "brockton-ma", fetch=True, deploy=True, reports=None)["held_back"].startswith(
+        "not launched: no meeting held has an agenda yet")
+    check.update(with_agenda=1)
+    calls.clear()
+    result = network.run_town(root, "brockton-ma", fetch=True, deploy=True, reports=None)
+    assert "Publish site" in [c["name"] for c in calls] and result["deployed"]
+    assert result["launched_at"] == result["finished_at"] and "held_back" not in result
+    first = result["launched_at"]
+    # Launched, it publishes whatever its check says, and keeps when it was launched.
+    check.update(checked=True, ok=False, problems=["x"])
+    calls.clear()
+    result = network.run_town(root, "brockton-ma", fetch=True, deploy=True, reports=None)
+    assert "Publish site" in [c["name"] for c in calls] and result["launched_at"] == first
+
+
+@pytest.mark.launch_gate
+def test_a_town_launched_before_the_gate_keeps_publishing(tmp_path, steps):
+    calls, _ = steps
+    root = make_root(tmp_path, towns=("salem-ma",))
+    data = root / "towns" / "salem-ma" / "data"
+    data.mkdir(parents=True)
+    (data / "run.json").write_text(json.dumps({"finished_at": "2026-12-01T09:00:00+00:00", "deployed": True}))
+    result = network.run_town(root, "salem-ma", fetch=True, deploy=True, reports=None)
+    assert "Publish site" in [c["name"] for c in calls]
+    assert result["launched_at"] == "2026-12-01T09:00:00+00:00"
+
+
+@pytest.mark.launch_gate
+def test_a_publish_without_a_fetch_records_the_launch_for_the_record_s_readers(tmp_path, steps, monkeypatch):
+    root = make_root(tmp_path, towns=("brockton-ma",))
+    data = root / "towns" / "brockton-ma" / "data"
+    meetings_of(root, "brockton-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
+    (data / "run.json").write_text(json.dumps({"finished_at": "2026-12-01T09:00:00+00:00", "launched_at": None,
+                                               "deployed": False, "steps": []}))
+    monkeypatch.setattr(network, "agenda_coverage", lambda root, name: {"checked": True, "ok": True, "problems": []})
+    result = network.run_town(root, "brockton-ma", fetch=False, deploy=True, reports=None)
+    assert result["deployed"]
+    record = network.folder_record(data)
+    assert record["launched_at"] == result["finished_at"] and network.launched(record)
