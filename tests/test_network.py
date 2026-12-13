@@ -2155,3 +2155,59 @@ def test_a_bucket_town_that_lost_its_record_isn_t_run_but_one_whose_first_run_st
     mark = town_data.read_mark(data)
     town_data.write_mark(data, mark["manifests"], mark["unfinished"])
     assert network.lost_record(root, "nashua-nh") is None
+
+
+def test_the_daily_alert_lists_a_town_whose_address_alerts_send_failed_or_is_overdue(tmp_path):
+    from datetime import datetime, timezone
+    root = make_root(tmp_path)
+    for name in ("gloucester-ma", "manchester-nh", "salem-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text('[alerts]\nfollow = true\n[runs]\ndaily = "aws"\n')
+    at = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+    good = dict(finished_at="2026-12-14T10:00:00+00:00", last_good_at="2026-12-14T10:00:00+00:00", steps=[],
+                launched_at="2026-10-01T10:00:00+00:00", problems_since={})
+    # Gloucester's send went; Manchester's failed, two days in a row; Salem's last was tried three days ago.
+    write_record(root, "gloucester-ma", **good, alerts_send={"at": "2026-12-14T10:05:00+00:00", "result": "sent"})
+    write_record(root, "manchester-nh", **good, alerts_send={
+        "at": "2026-12-14T10:05:00+00:00", "result": "failed", "why": "HTTP 403: {\"ok\": false}\n | x",
+        "failed_since": "2026-12-13T10:05:00+00:00", "last_ok_at": "2026-12-12T10:05:00+00:00"})
+    write_record(root, "salem-ma", **good, alerts_send={"at": "2026-12-11T10:05:00+00:00", "result": "nothing"})
+    rows = {r["folder"]: r for r in network.behind(root, 30, at)}
+    assert "gloucester-ma" not in rows
+    assert rows["manchester-nh"]["problems"] == [
+        "address alerts: the last send failed (HTTP 403: {\"ok\": false} \\| x), 2026-12-14T10:05:00+00:00"]
+    assert rows["salem-ma"]["problems"] == ["address alerts: none sent since 2026-12-11T10:05:00+00:00"]
+    # One cause for every town, dated from when each town's sends started failing, or it became overdue (48 hours
+    # after its last); and nothing else of their records, which didn't list them.
+    found = network.alert_causes(root, list(rows.values()), at)
+    assert [c["key"] for c in found] == [network.ALERTS_SEND_KEY]
+    assert found[0]["towns"] == ["manchester-nh", "salem-ma"]
+    assert found[0]["since"].startswith("2026-12-13T10:05:00") and found[0]["since_known"]
+    assert "Address alerts" in alerts.what_broke_text(found)
+    # Overdue with no good update since its last send: listed for that, not for its alerts, which weren't due.
+    write_record(root, "salem-ma", **{**good, "last_good_at": "2026-12-11T09:00:00+00:00"},
+                 alerts_send={"at": "2026-12-11T10:05:00+00:00", "result": "nothing"})
+    assert network.alerts_send_problem(network.run_record(root, "salem-ma"), at) is None
+    # A town moved back to the towns job, whose sends aren't recorded: its last AWS send says nothing now.
+    (root / "towns" / "manchester-nh" / "config" / "manchester.toml").write_text("[alerts]\nfollow = true\n")
+    assert "manchester-nh" not in {r["folder"] for r in network.behind(root, 30, at)}
+    # A town that no longer follows alerts says nothing of its last send.
+    write_record(root, "salem-ma", **good, alerts_send={"at": "2026-12-14T10:05:00+00:00", "result": "failed"})
+    assert "salem-ma" in {r["folder"] for r in network.behind(root, 30, at)}
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[runs]\ndaily = "aws"\n')
+    assert "salem-ma" not in {r["folder"] for r in network.behind(root, 30, at)}
+    # Nor does a record without one: a town whose sends aren't recorded (run on GitHub Actions).
+    assert network.alerts_send_problem(good, at) is None
+
+
+def test_a_fetching_run_keeps_the_last_address_alerts_send_in_its_record(tmp_path, steps):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    assert network.ALERTS_SEND not in json.loads((data / network.RUN_RECORD).read_text())
+    # The send, after the run, writes its result in the record; the next run keeps it, until the next send.
+    record = json.loads((data / network.RUN_RECORD).read_text())
+    send = {"at": "2026-12-14T10:05:00+00:00", "result": "failed", "why": "HTTP 500"}
+    (data / network.RUN_RECORD).write_text(json.dumps({**record, network.ALERTS_SEND: send}))
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    assert json.loads((data / network.RUN_RECORD).read_text())[network.ALERTS_SEND] == send

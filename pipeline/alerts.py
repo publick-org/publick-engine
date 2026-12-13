@@ -94,6 +94,7 @@ KINDS = {
     "first_fetches_unread": "first fetches' state couldn't be read",
     "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
+    "alerts_send": "not sent to the town's readers: the last send failed, or none was tried lately",
 }
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
