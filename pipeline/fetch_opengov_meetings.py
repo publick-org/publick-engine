@@ -228,10 +228,11 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
     # (A status from before other_bodies kept dates gave the body alone.)
     other = {int(k): v if isinstance(v, dict) else {"body": v, "date": since}
              for k, v in previous.get("other_bodies", {}).items()}
-    other = {k: v for k, v in other.items() if v["date"] >= since}
+    # A meeting the branch's first format gave up on ("(page not read)") is tried again.
+    other = {k: v for k, v in other.items() if v["date"] >= since and v["body"] != "(page not read)"}
     unread = {int(k): v for k, v in previous.get("unread", {}).items() if v["date"] >= since}
     tries = {int(k): v for k, v in previous.get("tries", {}).items() if isinstance(v, dict)}
-    found, pages, moved, failing, waited = {}, {}, [], set(), set()
+    found, pages, moved, failing, waited, held = {}, {}, [], set(), set(), set()
     for meeting_id, item in items.items():
         # A body remembered as another's stays so, unless the town has since added it.
         if f"{opengov.SOURCE}-{meeting_id}" in store or (meeting_id in other and other[meeting_id]["body"] not in bodies):
@@ -246,18 +247,20 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
         else:
             unread[meeting_id] = {k: item[k] for k in ("date", "start_time", "location", "status")}
     unchecked = {int(m["id"].split("-", 1)[1]): m for m in store.values()
-                 if m.get("source") == opengov.SOURCE and m["date"] >= since and "portal_body" not in m}
+                 if m.get("source") == opengov.SOURCE and m["date"] >= since and not m.get("portal_body")}
     due = sorted([(item["date"], i) for i, item in unread.items()] + [(m["date"], i) for i, m in unchecked.items()],
                  reverse=True)
     asked = 0
     for day, meeting_id in due:
         tried = tries.get(meeting_id)
         if tried and tried["n"] >= TRIES and (today - date.fromisoformat(tried["last"])).days < RETRY_DAYS:
+            held.add(meeting_id)
             continue
         # Every page asked counts, read or not.
         if asked >= limit:
             waiting.add(day)
             waited.add(meeting_id)
+            held.add(meeting_id)
             continue
         asked += 1
         try:
@@ -267,9 +270,13 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             failed = str(e)
         meeting = unchecked.get(meeting_id)
         if failed:
-            errors.append(failed)
+            n = (tried or {}).get("n", 0) + 1
+            # Said as an error on its first TRIES runs; its weekly tries after are counted (pages_failing), not
+            # said again each week.
+            if n <= TRIES:
+                errors.append(failed)
             failing.add(meeting_id)
-            tries[meeting_id] = {"n": (tried or {}).get("n", 0) + 1, "last": today.isoformat()}
+            tries[meeting_id] = {"n": n, "last": today.isoformat()}
             continue
         tries.pop(meeting_id, None)
         pages[meeting_id] = page
@@ -289,7 +296,9 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
     return {"found": found, "pages": pages, "other": other, "unread": unread, "moved": moved, "failing": failing,
-            "tries": {i: n for i, n in tries.items() if i in unread or i in unchecked}, "waited": waited}
+            "tries": {i: n for i, n in tries.items() if i in unread or i in unchecked}, "waited": waited,
+            # Not read this run, to place them: nor are they for their documents, until they're placed.
+            "held": held}
 
 
 def read(job: Run) -> dict:
@@ -316,7 +325,7 @@ def read(job: Run) -> dict:
         items = town_feeds(client, settings, since, now.date(), history, not_meetings)
         placed = place(client, store, items, settings, previous, page_limit, errors, waiting, now.date())
         found, pages, failing, moved = placed["found"], placed["pages"], placed["failing"], placed["moved"]
-        waited = placed["waited"]
+        waited, failing = placed["waited"], failing | placed["held"]
         for change in moved:
             if change["to"]:
                 merge(store[change["id"]], {"body": change["to"], "title": title_for(change["to"], False)}, stamp,
@@ -371,10 +380,12 @@ def read(job: Run) -> dict:
             merge(meeting, {"listed": False}, stamp, track=True)
     reading = [m for m in ours if (m["id"] in listed or (town_wide and m["date"] < today and m.get("listed") is not False))
                and due_page(m)]
-    rechecks = None
+    rechecks, looked_now = None, {}
     if town_wide:
+        # When each was last looked at, read or not (a page whose documents keep failing keeps its page_checked).
+        looked = previous.get("looked", {})
         looks = sorted((m for m in reading if m.get("page_checked") and int(m["id"].split("-", 1)[1]) not in pages),
-                       key=lambda m: (m["date"] < today, m["page_checked"]))
+                       key=lambda m: (m["date"] < today, max(looked.get(m["id"], ""), m["page_checked"])))
         rechecks = {m["id"] for m in looks[:recheck_limit]}
     for meeting in sorted(reading, key=lambda m: (m["date"], m["id"]), reverse=True):
         meeting_id = int(meeting["id"].split("-", 1)[1])
@@ -386,6 +397,8 @@ def read(job: Run) -> dict:
             if not meeting.get("page_checked") and meeting_id not in waited:
                 waiting.add(meeting["date"])
             continue
+        if rechecks is not None:
+            looked_now[meeting["id"]] = stamp
         page = pages.get(meeting_id)
         if page is None:
             try:
@@ -438,12 +451,16 @@ def read(job: Run) -> dict:
                    **new_names("other_body_names", names, previous),
                    "other_bodies": {str(k): v for k, v in sorted(other.items())},
                    "unread": {str(k): v for k, v in sorted(placed["unread"].items())},
-                   "tries": {str(k): v for k, v in sorted(placed["tries"].items())}}
+                   "tries": {str(k): v for k, v in sorted(placed["tries"].items())},
+                   "pages_failing": len(placed["tries"]),
+                   # Kept for the meetings still read for changes.
+                   "looked": {k: v for k, v in sorted({**previous.get("looked", {}), **looked_now}.items())
+                              if k in store and store[k].get("page_checked")}}
     return status
 
 
 READER = Reader("opengov_meetings", None, "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
-                hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names"),
+                hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"),
                 unplaced=("new_other_body_names", "A public body {name} has meetings on the Open Meetings portal under "
                           "the town's prefix, and isn't in [opengov_meetings] bodies: its meetings are left out. "
                           "Add it there to read them."))

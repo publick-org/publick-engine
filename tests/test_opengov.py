@@ -551,7 +551,10 @@ def test_a_page_that_cant_be_read_is_tried_again_weekly(city, tmp_path):
     # Not asked each run after three tries, nor lost: a week on, it's read again, and placed once it can be.
     status, _, c = run(city, tmp_path, client(), now=datetime(2026, 12, 19, 7, 0, tzinfo=TZ))
     assert 1096550 not in pages(c) and "1096550" in status["unread"] and status["meetings_waiting"] == 0
-    status, _, c = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2026, 12, 20, 7, 0, tzinfo=TZ))
+    # Its weekly try, still failing, is counted, not said as an error each week.
+    status, _, c = run(city, tmp_path, client(), now=datetime(2026, 12, 20, 7, 0, tzinfo=TZ))
+    assert 1096550 in pages(c) and status["errors"] == [] and status["pages_failing"] == 1
+    status, _, c = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2026, 12, 27, 7, 0, tzinfo=TZ))
     assert 1096550 in pages(c) and status["other_bodies"]["1096550"]["body"] == OTHERS[1096550]
     assert status["tries"] == {}
 
