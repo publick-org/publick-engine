@@ -1296,13 +1296,21 @@ def test_squarespace_blog_post_leaves_out_its_read_more_link():
 
 
 def test_a_rows_date_with_no_year_its_weekday_dates():
-    """A row that gives its weekday but not its year ("Monday, October 26") is in the year nearest the row
-    before it where that day is that weekday; a weekday that fits no such year isn't guessed at."""
+    """A row that gives its weekday but not its year ("Monday, October 26") is in the year, near the row
+    before it in its table, where that day is that weekday, and its name is without them; a weekday that
+    fits no such year, or a word that only starts like one, isn't guessed at, nor is a row of another table."""
     row = '<tr><td>{}</td><td><a href="https://example.org/{}.pdf">Agenda</a></td></tr>'
-    page = "<table>" + "".join(row.format(name, i) for i, name in enumerate([
-        "Regular Meeting: Monday, November 9, 2026", "Special Meeting: Monday, October 26",
-        "Special Meeting: Wednesday, October 13", "Special Meeting: October 5"])) + "</table>"
-    assert [e["date"] for e in linkpage.entries(page, "https://example.org/board")] == [
-        "2026-11-09", "2026-10-26", None, None]
-    # The first row has no row before it to give a year.
-    assert linkpage.entries("<table>" + row.format("Monday, October 26", 0) + "</table>", "https://example.org")[0]["date"] is None
+
+    def table(*names):
+        return "<table>" + "".join(row.format(name, name.replace(" ", "")) for name in names) + "</table>"
+    page = table("Regular Meeting: Monday, November 9, 2026", "Special Meeting: Monday, October 26",
+                 "Special Meeting: Wednesday, October 13", "Special Meeting: October 5", "Monthly October 26",
+                 "Annual Meeting: Mon. May 4")
+    found = linkpage.entries(page, "https://example.org/board")
+    assert [(e["date"], e["name"]) for e in found] == [
+        ("2026-11-09", "Regular Meeting: Monday"), ("2026-10-26", "Special Meeting"),
+        (None, "Special Meeting: Wednesday, October 13"), (None, "Special Meeting: October 5"),
+        (None, "Monthly October 26"), ("2026-05-04", "Annual Meeting")]
+    # 2020's calendar is 2026's from March on: an older year's table isn't dated by the newer one's rows.
+    page = table("Regular Meeting: Monday, November 9, 2026") + "<h2>2020</h2>" + table("Monday, October 26")
+    assert [e["date"] for e in linkpage.entries(page, "https://example.org")] == ["2026-11-09", None]

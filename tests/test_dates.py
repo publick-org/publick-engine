@@ -284,3 +284,7 @@ def test_a_date_with_no_year_led_by_its_weekday():
     assert dates.weekday_date("Tuesday, October 26", near=date(2026, 11, 9)) is None
     assert dates.weekday_date("October 26", near=date(2026, 11, 9)) is None
     assert dates.weekday_date("Monday, October 26, 2026", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("Monthly October 26", near=date(2026, 11, 9)) is None
+    # Months before near, in the year its weekday fits; the found text starts at the weekday.
+    found = dates.weekday_date("Annual Meeting: Thurs. May 14", near=date(2026, 11, 9))
+    assert found.day == date(2026, 5, 14) and found.start == len("Annual Meeting: ")

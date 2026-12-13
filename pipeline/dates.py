@@ -51,9 +51,10 @@ guessed at: undecided() lists them, for the reader to report.
   undecided(text, near=, window=)   figures run together that weren't read, with their readings
 
 A date with no year that its weekday leads ("Special Meeting: Monday, October 26", a table's row whose
-other rows give their years) is read by weekday_date(text, near) only where the weekday is that of the
-day nearest `near` (the row before it): the year is the page's, and a weekday that doesn't fit isn't
-guessed at.
+other rows give their years) is read by weekday_date(text, near) in the year, within seven months of
+`near` (the row before it), where that day is that weekday: a month, day and weekday come round
+together once in five years. One that fits none isn't guessed at. The date found starts at its
+weekday, for a reader to take both out of a name.
 
   weekday_date(text, near=)    the first year-less date led by its weekday, or None
 """
@@ -229,18 +230,28 @@ def find_date(text: str | None, *, near: date | None = None, short_dashed_years:
     return found[0].day if found else None
 
 
-WEEKDAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+$", re.I)
+# A weekday as it's written before a date ("Monday, ", "Thurs. "): Monday is 0, as date.weekday() has it.
+WEEKDAY = re.compile(r"\b(?:(mon)|(tue|tues)|(wed|weds|wednes)|(thu|thur|thurs)|(fri)|(sat|satur)|(sun))(?:day)?\.?,?\s+$",
+                     re.I)
+
+
+# How far from near a date weekday_date() reads can be: a table's rows, a meeting or more a month.
+WEEKDAY_DAYS = 214
 
 
 def weekday_date(text: str | None, *, near: date) -> Found | None:
-    """The first date with no year led by its weekday ("Monday, October 26"), in the year that puts it
-    nearest `near`, where that day is that weekday; None where none is."""
+    """The first date with no year led by its weekday ("Monday, October 26"), within WEEKDAY_DAYS of near,
+    where that day is that weekday (one at most is); None where none is."""
     text = text or ""
     for start, end, year, month, day in _written(text, yearless=True, short_dashed_years=True):
         lead = WEEKDAY.search(text, 0, start)
-        value = _nearest(month, day, near) if year is None and lead else None
-        if value and value.strftime("%a").lower() == lead.group(1).lower():
-            return Found(value, start, end)
+        if year is not None or not lead:
+            continue
+        weekday = next(i for i, g in enumerate(lead.groups()) if g)
+        fits = [d for d in (_make(near.year + k, month, day) for k in (-1, 0, 1))
+                if d and d.weekday() == weekday and abs((d - near).days) <= WEEKDAY_DAYS]
+        if fits:
+            return Found(fits[0], lead.start(), end)
     return None
 
 
