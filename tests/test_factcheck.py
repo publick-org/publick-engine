@@ -1709,3 +1709,53 @@ def test_a_recordings_check_is_given_its_meetings_date(tmp_path):
     assert [p["kind"] for p in fc["problems"]] == ["date"]
     saved = {"kind": "recording", "fact_check": {**fc, "recording_version": 2}}
     assert not factcheck.current(saved)
+
+
+SIGNS = """CITY OF EXAMPLE SIGN DESIGN REVIEW COMMITTEE
+Minutes of June 11, 2026
+3. 44 Broadway, Wing Stop: wall sign. The Committee voted to deny the sign with conditions as presented.
+Vote: 0 Yea 3 Nay
+4. 12 Main Street, Corner Bakery: projecting sign. The Committee voted to approve the sign as presented.
+Vote: 3 Yea 0 Nay
+"""
+WING_STOP = "The Committee voted to deny the sign with conditions as presented"
+BAKERY = "The Committee voted to approve the sign as presented"
+
+
+def test_a_decision_that_says_its_own_motion_failed_fails():
+    # Denied, where the decision's own sentence tells a reader the motion to deny failed: the sign approved.
+    for text in ("Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3.",
+                 "The motion to deny the Wing Stop sign at 44 Broadway was defeated, 0-3.",
+                 "Defeated a motion to deny the Wing Stop sign at 44 Broadway, 0-3.",
+                 "Motion to deny the Wing Stop sign at 44 Broadway did not pass, 0-3."):
+        found = [(p["entry"], p["kind"], p["what"]) for p in decisions((text, "denied", WING_STOP), doc=SIGNS)["problems"]
+                 if p["kind"] == "outcome"]
+        assert [(e, k) for e, k, _ in found] == [(1, "outcome")], text
+        assert found[0][2].startswith("denied, but the decision says: "), found
+    # Approved, where the decision says the motion to approve failed.
+    assert [(p["entry"], p["kind"]) for p in decisions(
+        ("Motion to approve the Corner Bakery sign at 12 Main Street failed for lack of a second.", "approved", BAKERY),
+        doc=SIGNS)["problems"] if p["kind"] == "outcome"] == [(1, "outcome")]
+
+
+def test_a_decision_with_a_failed_motion_that_agrees_with_its_outcome_passes():
+    for text, outcome in (
+        ("Denied the Wing Stop sign at 44 Broadway with conditions, 0-3.", "denied"),
+        ("Motion to deny the Wing Stop sign at 44 Broadway carried, 3-0.", "denied"),
+        # A motion about the motion to deny: reconsider, table, amend.
+        ("Motion to reconsider the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Motion to table the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Motion to amend the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        # Several motions: how the decision ended is in another.
+        ("A motion to deny the Wing Stop sign at 44 Broadway failed; the Committee then denied it with conditions, 0-3.",
+         "denied"),
+        ("A motion to deny the Wing Stop sign at 44 Broadway failed. The Committee then voted to deny it with "
+         "conditions, 0-3.", "denied"),
+        # A failed motion to approve is a denial; to deny, not an approval of its own.
+        ("Motion to approve the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Failed a motion to table the Wing Stop sign at 44 Broadway, 0-3.", "denied"),
+        # "failed" about what the motion is about, not how it ended.
+        ("Motion to deny the Wing Stop sign at 44 Broadway that failed inspection carried, 3-0.", "denied"),
+    ):
+        assert factcheck.against_itself(text, outcome) is None, text
+    assert factcheck.against_itself("Motion to deny the Wing Stop sign failed, 0-3.", "other") is None
