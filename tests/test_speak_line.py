@@ -44,7 +44,8 @@ MANY = {**COUNCIL, "items": [f"Public hearing on zoning amendment {n} for the Ro
 CUT_LONG = ("Public hearing on a zoning amendment for the Rocky Neck Cultural District and its surrounding marine "
             "industrial parcels")
 CUT_TWO = {**COUNCIL, "items": [COUNCIL["items"][0], CUT_LONG, "Minutes"], "item_actions": ["hearing", "hearing", "vote"],
-           "comment": NO_COMMENT}
+           "comment": {**NO_COMMENT, "deadline_words": "by noon on October 19", "deadline_date": "2026-10-19",
+                       "deadline_time": "12:00", "send_to": "conservation@gloucester-ma.gov"}}
 CUT_TWO_SPANISH = ["Audiencia pública sobre el estacionamiento en Wheeler Street",
                    "Audiencia pública sobre una enmienda de zonificación para el Distrito Cultural de Rocky Neck y sus "
                    "parcelas industriales marítimas", "Actas"]
@@ -199,13 +200,17 @@ def test_a_cut_name_ends_its_sentence_with_one_mark(built):
     english = built("2026-10-20", "Conservation Commission")
     assert line(english).startswith("You can speak at this meeting. Public hearings on Wheeler Street parking and a "
                                     "zoning amendment for the Rocky Neck")
-    assert line(english).endswith("… How to take part") and "…." not in line(english)
+    # The deadline's sentence after it keeps its own full stop.
+    assert line(english).endswith("… Written comments by noon Oct 19 to conservation@gloucester-ma.gov. How to take part")
+    assert "…." not in line(english)
     assert "…</span>." not in speak(english) and "…</span>" in speak(english)
 
     spanish = built("2026-10-20", "Conservation Commission", "es")
     assert line(spanish).startswith("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en "
                                     "Wheeler Street y una enmienda de zonificación")
-    assert line(spanish).endswith("… Cómo participar") and "…." not in line(spanish)
+    assert line(spanish).endswith("… Comentarios por escrito hasta el mediodía del 19 oct, a conservation@gloucester-ma.gov. "
+                                  "Cómo participar")
+    assert "…." not in line(spanish)
     assert 'lang="en"' not in speak(spanish)
 
     one = built("2026-10-21", "Historic District Commission")
