@@ -313,3 +313,15 @@ def test_a_request_after_this_ones_isnt_spaced_as_its_later_hop(monkeypatch):
     c, _, _ = server({"www.example.gov": (200, "")}, monkeypatch)
     c.get("https://www.example.gov/a")
     assert c._sending is None
+
+
+def test_a_robots_txt_asking_past_the_cap_stops_the_request_and_the_host(monkeypatch):
+    c, asked, slept = server({"www.example.gov": (503, "", {"Retry-After": "86400"}),
+                              "www.other.gov": (200, "")}, monkeypatch)
+    with pytest.raises(http.RateLimited) as e:
+        c.get("https://www.example.gov/meetings")
+    assert e.value.status == 503 and asked == ["https://www.example.gov/robots.txt"] and slept == []
+    with pytest.raises(http.RateLimited):
+        c.get("https://www.example.gov/agenda.pdf")
+    assert asked == ["https://www.example.gov/robots.txt"]
+    assert c.get("https://www.other.gov/meetings").status_code == 200

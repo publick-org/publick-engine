@@ -40,13 +40,20 @@ def read_only(title: str) -> ToolAnnotations:
                            openWorldHint=False)
 
 
+# A meeting's status, as upcoming_meetings, search_meetings and get_meeting give it (meetings_query._status()).
+STATUS_HELP = ("status: scheduled; held, for a meeting today or earlier whose minutes or recording are posted; past, "
+               "for one whose day has ended in the town with neither posted yet (which doesn't say it wasn't held); "
+               "or cancelled, postponed or rescheduled, as the town lists it.")
+
+
 INSTRUCTIONS = """\
 Answers about the public meetings of {coverage}, from the agendas and minutes each town posts. \
 {only}Each meeting has the town's own document (the record), Publick's saved copy, and a \
 plain-language summary written by a language model and labeled as one, where a copy is saved (a document \
 with no saved copy is labeled so, and has no summary); the town's document is the \
 official record. A meeting marked removed_from_town_listing is one the town took off its own listing, \
-so it may not take place. Towns are named \
+so it may not take place. A meeting today or earlier is held where its minutes or a recording are posted; \
+one whose day has ended with neither posted yet is past, which doesn't say it wasn't held. Towns are named \
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
 with state=ma. Dates are YYYY-MM-DD.
 
@@ -160,7 +167,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="Upcoming meetings", annotations=read_only("Upcoming meetings"),
                  description="A town's meetings from today through the next `days` days (1 to 90, "
                              "14 if left out): board, date, time, place, remote link, agenda. agenda is null "
-                             f"when the town hasn't posted one yet. {town_help}")
+                             "when the town hasn't posted one yet. agenda_start_time, where given, is the start "
+                             "time the agenda's first page gives where it differs from the listing's start_time: "
+                             f"check the agenda. {STATUS_HELP} {town_help}")
     async def upcoming_meetings(
             town: TownArg = None,
             days: Annotated[int, about("How many days ahead of today to look: 1 to 90, 14 if left out.")] = 14,
@@ -177,7 +186,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "meetings after today with nothing posted yet are left out and counted "
                              "(later_scheduled): give date_to, or use "
                              "upcoming_meetings, for those. limit: up to 100, 20 if left out. "
-                             f"{town_help}")
+                             f"{STATUS_HELP} {town_help}")
     async def search_meetings(
             town: TownArg = None,
             text: Annotated[str | None, about(
@@ -205,7 +214,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "(recordings: address, title, length, part), place, changes since it was listed "
                              "(moved_from: the day it was first listed for), and corrections. meeting: its id or "
                              "page address, as the other tools give them. "
-                             f"{town_help}")
+                             f"{STATUS_HELP} {town_help}")
     async def get_meeting(
             meeting: Annotated[str, about(
                 "The meeting's id or its page address, as search_meetings, upcoming_meetings and "

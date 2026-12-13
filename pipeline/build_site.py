@@ -38,6 +38,7 @@ from markupsafe import Markup, escape
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
 from pipeline.documents import open_documents
 from pipeline import absences
+from pipeline import agenda_time
 from pipeline import bucket_data
 from pipeline import home_happened
 from pipeline import freshness
@@ -848,6 +849,22 @@ def from_agenda(m: dict) -> None:
         m["from_agenda"] = True
 
 
+def agenda_start(m: dict) -> str | None:
+    """The start time the meeting's agenda gives on its first page (pipeline/agenda_time.py), where it differs from
+    the one its listing gives, for the page, the feed, the calendar and the export to give beside it; the listing's is
+    kept. None where they agree, the agenda gives no clear time, its time is most likely a typo (3:00 AM, as
+    check_listing() takes a listing's), or the meeting's time isn't the listing's (from_agenda()). Read from the
+    agenda's saved text, which the summary already keeps: no model is asked. Where the summary has the start time
+    its model read from the same agenda (from_agenda()'s), the two must agree."""
+    if not m["start_time"] or m["from_agenda"] or not m["preview"]:
+        return None
+    found = agenda_time.differs(doc_text(m["preview"]), m["date"], m["start_time"])
+    read = m["preview"].get("start_time") or ""
+    if read and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", read) and read != found:
+        return None
+    return found if found and LIKELY_TIMES[0] <= found <= LIKELY_TIMES[1] else None
+
+
 def in_language(data_dir: Path, record: dict | None, kind: str, doc: dict | None, terms: list[dict] = (),
                 translation_how: str | None = None) -> dict | None:
     """A summary as the language being built shows it: its translation, when one passed the
@@ -911,6 +928,8 @@ def apply_corrections(meetings: list[dict], corrections: list[dict]) -> list[str
         if c.get("start_time"):
             m["listed_time"] = m["listed_time"] or m["start_time"]
             m["start_time"] = c["start_time"]
+            # The time is Publick's correction, said with its evidence, not the listing's.
+            m["agenda_start_time"] = None
     return problems
 
 
@@ -1335,6 +1354,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             m["preview"] = None
         if m["withheld"]["minutes"]:
             m["minutes_summary"] = None
+        # The agenda's own start time, where it isn't the listing's.
+        m["agenda_start_time"] = agenda_start(m)
         # The roll calls read from the minutes' own text (pipeline/votes.py), checked ones only, for a town that shows
         # them; none from a summary taken down, or a recording's. roll_calls_read: whether this meeting's minutes are
         # read for them (None: no minutes, or a document that isn't minutes), for the page to say which are.
@@ -2871,7 +2892,8 @@ def feed_files(pages: LanguagePages) -> None:
         (folder / "meetings").mkdir(parents=True, exist_ok=True)
         write_feed(folder / "feed.xml", meetings, config, pages.base_url, pages.built_at, pages.prefix)
     if "meetings" in config:
-        meeting_calendar.write(folder / "meetings" / "calendar.ics", meetings, config, pages.base_url, pages.built_at, pages.prefix)
+        meeting_calendar.write(folder / "meetings" / "calendar.ics", meetings, config, pages.base_url, pages.built_at, pages.prefix,
+                               format_time)
 
 
 def street_files(pages: LanguagePages, streets: StreetLookup) -> None:
@@ -3031,8 +3053,11 @@ def write_feed(path: Path, meetings: list[dict], config: dict, base_url: str, bu
             summary = text(m["preview"])
             # How it was checked, after the credit (factcheck.how_checked).
             credit = _("(AI summary of the agenda.)") + " " + checked_short(factcheck.how_checked(m["preview"], "agenda")) + "."
+            # The agenda's own start time, where it isn't the listing's (agenda_start()).
+            differs = (" " + _("Listed for {listed}; the agenda gives {time}.").format(
+                listed=format_time(m["start_time"]), time=format_time(m["agenda_start_time"])) if m.get("agenda_start_time") else "")
             items.append((m["agenda"]["fetched_at"], "agenda", _("{board}: agenda for {date}").format(board=m["body"], date=when), m,
-                          summary + " " + credit if summary else _("Agenda posted.")))
+                          (summary + " " + credit if summary else _("Agenda posted.")) + differs))
         rs = m["recording_summary"]
         if text(rs):
             summary = text(rs)
@@ -3255,7 +3280,8 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
         c = m["correction"]
         rows.append({
             "id": m["id"], "url": base_url + m["url"], "board": m["body_en"], "title": m["title"], "date": m["date"],
-            "start_time": m["start_time"], "end_time": m["end_time"], "status": m["status"], "special": m["special"],
+            "start_time": m["start_time"], "agenda_start_time": m.get("agenda_start_time"), "end_time": m["end_time"],
+            "status": m["status"], "special": m["special"],
             "listed": m["listed"], "location": {"name": m["location_name"] or None, "address": m["address"] or None,
                                                 "description": m["location"] or None},
             "remote_url": m["remote_url"], "recording_url": recording_url(m), "listing_url": m["source_url"],
@@ -3417,6 +3443,25 @@ def write_llms_txt(out_dir: Path, config: dict, langs: list[str]) -> None:
         text += ["## Other languages", "", *(f"- [{i18n.LANGUAGES[lang]}]({base_url}/{lang}/)" for lang in others), ""]
     (out_dir / "llms.txt").write_text("\n".join(text), encoding="utf-8")
 
+# How many of the meetings whose agenda gives another start time than the listing agenda_time_report() names.
+AGENDA_TIMES_LISTED = 10
+
+
+def agenda_time_report(export: dict) -> dict:
+    """For the town's run record (run.json, "agenda_times"): of the upcoming meetings in the open data export
+    (meetings_export()) that are scheduled and listed, with a listed start time and an agenda whose text was read (one
+    with a summary, whose record keeps it), how many have an agenda that gives another time (agenda_start()), and the
+    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows."""
+    today = (export.get("built_at") or "")[:10]
+    upcoming = [m for m in export.get("meetings", []) if m["date"] >= today and m.get("start_time")
+                and m.get("status") == "scheduled" and m.get("listed") is not False
+                and (m.get("agenda") or {}).get("summary")]
+    differ = [m for m in upcoming if m.get("agenda_start_time")]
+    return {"agendas": len(upcoming), "differ": len(differ),
+            "meetings": [{"id": m["id"], "date": m["date"], "start_time": m["start_time"],
+                          "agenda_start_time": m["agenda_start_time"]} for m in differ[:AGENDA_TIMES_LISTED]]}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--town", default=DEFAULT_TOWN, help="config/<town>.toml to build")
@@ -3443,8 +3488,12 @@ def main() -> None:
         print(f"::warning::{problem}")
         problems.append(problem)
     if args.report:
-        args.report.write_text(json.dumps({"corrections": list(dict.fromkeys(problems))}, indent=2) + "\n",
-                               encoding="utf-8")
+        report = {"corrections": list(dict.fromkeys(problems))}
+        # For the run record: the upcoming meetings whose agenda gives another start time than their listing.
+        export = args.out / "data" / "meetings.json"
+        if export.exists():
+            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")))
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for lang, texts in missing.items():
         if texts.get("drafted"):
             print(f"::notice::{i18n.LANGUAGES[lang]}: {len(texts.get('drafted', []))} texts are shown from machine drafts not yet "

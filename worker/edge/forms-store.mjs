@@ -17,11 +17,13 @@
 //                      And each digest list's send of its newest issue, under "digest#<list>": week (the issue's
 //                      Monday), state (sending, partial or sent), at (ISO time: when it started, or last went on, or
 //                      ended), count and failed (the emails sent, and not), cursor (the address a send stopped after).
-//   DELIVERIES_TABLE   Each alert and digest email, recorded before it's sent so none goes twice, and each address's
-//                      count of confirmation emails a day.
-//                      Key: email (S, partition), delivery (S, sort): "alert#<town>#<day>", "digest#<list>#<week>" or
-//                      "confirm#<day>".
-//                      Attributes: count (on "confirm#<day>"), expires_at. TTL: expires_at.
+//   DELIVERIES_TABLE   Each alert and digest email, recorded before it's sent so none goes twice; the newest
+//                      mention of a town each address has been sent an alert of; and each address's count of
+//                      confirmation emails a day.
+//                      Key: email (S, partition), delivery (S, sort): "alert#<town>#<day>", "alert#<town>",
+//                      "digest#<list>#<week>" or "confirm#<day>".
+//                      Attributes: through (ISO time, on "alert#<town>"), count (on "confirm#<day>"), expires_at.
+//                      TTL: expires_at.
 //   SUBSCRIBERS_TABLE  One item an address on a town's digest list.
 //                      Key: list (S, partition): "<town>-<lang>", "salem-ma-en"; email (S, sort).
 //                      Attributes: state (unconfirmed, confirmed or suppressed;
@@ -219,6 +221,24 @@ export function makeStore({ db, tables }) {
     },
 
     removeDelivery: (email, town, day) => db.delete({ TableName: t.deliveries, Key: { email, delivery: `alert#${town}#${day}` } }),
+
+    // The newest mention of a town a reader has been sent an alert of (an ISO time), or null.
+    async alertsThrough(email, town, now) {
+      const item = await get(t.deliveries, { email, delivery: `alert#${town}` });
+      return live(item, now) ? item.through : null;
+    },
+
+    // Keeps, once SES has taken a reader's alert, the newest mention it covered (`through`, an ISO time, as
+    // toISOString() writes it, so the strings compare as the times do), unless one newer is kept already.
+    alertsSent(email, town, through, expiresAt) {
+      return conditional(db.update({
+        TableName: t.deliveries, Key: { email, delivery: `alert#${town}` },
+        UpdateExpression: "SET #through = :through, #expires_at = :expires",
+        ConditionExpression: "attribute_not_exists(#through) OR #through < :through",
+        ExpressionAttributeNames: names("through", "expires_at"),
+        ExpressionAttributeValues: { ":through": through, ":expires": expiresAt },
+      }));
+    },
 
     // Counts a confirmation email to an address on a day (UTC), alerts' and the digest's together: false, and
     // not counted, if it has had `limit` that day.

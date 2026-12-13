@@ -12,7 +12,9 @@ board as the title, its place where the listing gives one, and its page on
 the site as its link. A meeting with a start time is placed at that time in
 the town's time zone (written in UTC, so the file needs no time zone
 definitions); one without is a whole-day event. A meeting's end is given
-only where its listing gives one. A cancelled or postponed meeting stays, marked
+only where its listing gives one. Where the meeting's agenda gives another start time than its
+listing (pipeline/agenda_time.py), the event stays at the listing's, and its description says
+the agenda's first. A cancelled or postponed meeting stays, marked
 cancelled (STATUS:CANCELLED), so a calendar that already had it shows it as
 called off rather than dropping it unexplained. Each event's id (UID) is the
 meeting's page and the site's domain, so it stays the same from one build to
@@ -74,8 +76,9 @@ def place(m: dict) -> str:
     return ", ".join(parts) or (m.get("location") or "")
 
 
-def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stamp: str) -> list[str]:
-    """One meeting's VEVENT, as its content lines (not yet folded)."""
+def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stamp: str, format_time=None) -> list[str]:
+    """One meeting's VEVENT, as its content lines (not yet folded). format_time: a "HH:MM" time as the site's language
+    writes it ("6:00 PM"), for the agenda's own start time where it isn't the listing's (m["agenda_start_time"])."""
     url = base_url + prefix + m["url"]
     lang = prefix.strip("/") or "en"
     slug = m["url"].strip("/").split("/")[-1]
@@ -97,15 +100,20 @@ def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stam
     where = place(m)
     if where:
         lines.append(f"LOCATION:{escape_text(where)}")
-    lines += [f"URL:{url}", f"DESCRIPTION:{escape_text(url)}"]
+    description = url
+    if m.get("agenda_start_time") and format_time:
+        # Wording to translate stays out of f-strings: only Python 3.12 and later find it there.
+        description = _("The agenda gives {time}.").format(time=format_time(m["agenda_start_time"])) + "\n" + url
+    lines += [f"URL:{url}", f"DESCRIPTION:{escape_text(description)}"]
     lines.append("STATUS:CANCELLED" if status in CALLED_OFF else "STATUS:CONFIRMED")
     lines.append("END:VEVENT")
     return lines
 
 
-def write(path: Path, meetings: list[dict], config: dict, base_url: str, built_at: datetime, prefix: str = "") -> None:
+def write(path: Path, meetings: list[dict], config: dict, base_url: str, built_at: datetime, prefix: str = "",
+          format_time=None) -> None:
     """The calendar file of the site's meetings (one language's: prefix "" for English, "/es" for
-    Spanish), from DAYS_BACK days before the build on."""
+    Spanish), from DAYS_BACK days before the build on. format_time: as event()'s."""
     site = config["site"]
     zone = ZoneInfo(site["timezone"])
     since = (built_at.date() - timedelta(days=DAYS_BACK)).isoformat()
@@ -117,7 +125,7 @@ def write(path: Path, meetings: list[dict], config: dict, base_url: str, built_a
              f"REFRESH-INTERVAL;VALUE=DURATION:{REFRESH}", f"X-PUBLISHED-TTL:{REFRESH}"]
     for m in meetings:
         if m["date"] >= since:
-            lines += event(m, base_url, prefix, site["domain"], zone, stamp)
+            lines += event(m, base_url, prefix, site["domain"], zone, stamp, format_time)
     lines.append("END:VCALENDAR")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(("\r\n".join(fold(line) for line in lines) + "\r\n").encode("utf-8"))

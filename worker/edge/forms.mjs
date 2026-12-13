@@ -302,8 +302,9 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
   }
 
   // Sends emails ({from, to, subject, text, html, unsubscribe}), each alone: {failed, inactive}, the addresses SES
-  // didn't take, to try again later, and those it refused, which won't be sent to again.
-  async function deliver(emails, what) {
+  // didn't take, to try again later, and those it refused, which won't be sent to again. accepted(email) is called
+  // as SES takes each one; its failing is logged, and fails nothing.
+  async function deliver(emails, what, accepted = async () => {}) {
     const failed = [], inactive = [];
     const errors = new Map();
     await pool(emails, SENDING, async (email) => {
@@ -313,6 +314,12 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
         (recipientRefused(error) ? inactive : failed).push(email.to);
         const name = `${error?.name || "Error"} (HTTP ${error?.$metadata?.httpStatusCode ?? "none"})`;
         errors.set(name, (errors.get(name) || 0) + 1);
+        return;
+      }
+      try {
+        await accepted(email);
+      } catch (error) {
+        log(`${what}: an email was sent, but what it covered wasn't kept: ${error?.name || "Error"}`);
       }
     });
     // By the error's name alone: SES's message may quote an address, and the logs keep none.
@@ -580,28 +587,48 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     const name = mentions.site || host;
     const from = sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town);
     const keepUntil = epoch(at) + DELIVERIES_KEEP_DAYS * DAY;
+    let held = 0;
     const emails = (await pool([...readers], READING, async ([email, found]) => {
-      // Recorded before it's sent: a send tried again the same day skips whoever has it.
-      if (!(await store.recordDelivery(email, town, today, keepUntil))) return null;
+      // The town's `through` moves on only when a whole send has: the send after one that stopped partway (some
+      // emails failed, or the Lambda ran out of time) starts where that one did. So each reader is sent only the
+      // mentions newer than the newest they've been sent, which is kept as SES takes each email. A reader with
+      // none kept (not sent to since it was) goes by the town's `through` alone.
+      const had = await store.alertsThrough(email, town, at);
+      const since = had ? Math.max(after, Date.parse(had)) : after;
+      const items = [...found.values()].filter(({ mention }) => Date.parse(mention.posted) > since)
+        .sort((a, b) => Date.parse(b.mention.posted) - Date.parse(a.mention.posted));
+      if (!items.length) return null;
+      // Recorded before it's sent: a send tried again the same day, or another at once, skips whoever has it. One
+      // skipped still has mentions they haven't been sent (a send that ran out of time recorded them, or one going
+      // on now hasn't sent them yet), so the town's `through` stays where it is, and tomorrow's send has them.
+      if (!(await store.recordDelivery(email, town, today, keepUntil))) {
+        held += 1;
+        return null;
+      }
       const token = await saveReaderToken(email);
-      const items = [...found.values()].sort((a, b) => Date.parse(b.mention.posted) - Date.parse(a.mention.posted));
       // worker/alerts.js's email, without the footer's postal address.
       return { ...alertEmail({}, name, origin, email, items, `${origin}/alerts/manage/?m=${token}`, `${origin}${UNSUBSCRIBE_PATH}?m=${token}`), from,
                tags: { kind: "alert", town } };
     })).filter(Boolean);
-    const { failed, inactive } = await deliver(emails, `Alerts for ${town}`);
+    const { failed, inactive } = await deliver(emails, `Alerts for ${town}`,
+                                               (email) => store.alertsSent(email.to, town, newest, keepUntil));
     // A reader SES won't send to again (a bounce for good, a complaint): their alerts stop, and everything about
     // them is deleted.
     for (const email of inactive) await store.forget(email);
     if (inactive.length) log(`Alerts for ${town}: ${inactive.length} readers SES won't send to were removed`);
     if (failed.length) {
-      // Taken back, so the next publish today tries them again.
+      // Taken back, so the next publish tries them again.
       for (const email of failed) await store.removeDelivery(email, town, today);
       log(`FAILED alerts for ${town}: ${failed.length} of ${emails.length} emails weren't accepted; tried again on the next publish`);
       return json({ ok: false, sent: emails.length - failed.length - inactive.length, failed: failed.length, removed: inactive.length }, 502);
     }
+    const done = { ok: true, sent: emails.length - inactive.length, removed: inactive.length, mentions: fresh.length };
+    if (held) {
+      log(`Alerts for ${town}: ${held} readers recorded today by an earlier send weren't sent its mentions; sent tomorrow`);
+      return json({ ...done, held });
+    }
     await store.sent(town, newest, today);
-    return json({ ok: true, sent: emails.length - inactive.length, removed: inactive.length, mentions: fresh.length });
+    return json(done);
   }
 
   // ---- Routing ----------------------------------------------------------------
