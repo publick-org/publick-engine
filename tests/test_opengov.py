@@ -437,8 +437,8 @@ def test_pages_read_to_place_meetings_are_limited(city, tmp_path):
     status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
     # The newest two (December 7 and 4) placed; the other three wait.
     assert sorted(status["unread"]) == ["1096219", "1096326", "1096568"]
-    # The upcoming meeting's page, past the limit too, waits with them.
-    assert status["meetings_waiting"] == 4 and status["waiting_newest"] == "2026-12-14"
+    # The upcoming meeting's feed named its body: its page is read for its agenda all the same.
+    assert status["meetings_waiting"] == 3 and status["waiting_newest"] == "2026-12-03"
     assert "opengov-1096219" not in store and "opengov-1096662" in store
     # They're read on later runs, though no feed lists them again.
     later = datetime(2027, 2, 1, 7, 0, tzinfo=TZ)
@@ -543,16 +543,17 @@ def test_a_body_added_has_its_meetings_read(city, tmp_path):
     assert store["opengov-1096326"]["body"] == "Housing Authority" and "1096326" not in status["other_bodies"]
 
 
-def test_a_page_that_cant_be_read_is_given_up(city, tmp_path):
+def test_a_page_that_cant_be_read_is_tried_again_weekly(city, tmp_path):
     client = lambda: FakeOpenGovTown(bodies=BODIES, pages={1096550: "<html>Error</html>"})  # noqa: E731
-    for _ in range(2):
+    for n in (1, 2, 3):
         status, _, c = run(city, tmp_path, client(), now=DECEMBER)
-        assert status["tries"]["1096550"] in (1, 2) and any("no public body" in e for e in status["errors"])
-    status, _, _ = run(city, tmp_path, client(), now=DECEMBER)
-    assert "1096550" not in status["unread"] and status["other_bodies"]["1096550"]["body"] == "(page not read)"
-    _, _, c = run(city, tmp_path, client(), now=DECEMBER)
-    assert 1096550 not in pages(c)
-
+        assert status["tries"]["1096550"]["n"] == n and any("no public body" in e for e in status["errors"])
+    # Not asked each run after three tries, nor lost: a week on, it's read again, and placed once it can be.
+    status, _, c = run(city, tmp_path, client(), now=datetime(2026, 12, 19, 7, 0, tzinfo=TZ))
+    assert 1096550 not in pages(c) and "1096550" in status["unread"] and status["meetings_waiting"] == 0
+    status, _, c = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2026, 12, 20, 7, 0, tzinfo=TZ))
+    assert 1096550 in pages(c) and status["other_bodies"]["1096550"]["body"] == OTHERS[1096550]
+    assert status["tries"] == {}
 
 def test_names_are_compared_as_the_portal_writes_them(city, tmp_path):
     # The config has the name with the portal's two spaces; its page has one, its upcoming item an entity.
@@ -584,13 +585,19 @@ def test_page_rechecks_are_limited(city, tmp_path):
         "South Kingstown School Committee", "Central Falls City Council")
     unread_pages = {i: no_minutes for i in (1096662, 1096568, 1097138)}
     run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages), now=DECEMBER)
-    city["opengov_meetings"]["max_pages_per_run"] = 2
-    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages), now=DECEMBER)
-    # Newest first: the upcoming meeting and December 4; December 3 waits for the next run.
-    assert pages(client) == {1097138, 1096662}
+    city["opengov_meetings"]["max_rechecks_per_run"] = 2
+    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages),
+                       now=datetime(2026, 12, 13, 8, 0, tzinfo=TZ))
+    # The upcoming meeting first, then the one looked at longest ago.
+    assert len(pages(client)) == 2 and 1097138 in pages(client)
+    first = pages(client) - {1097138}
+    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages),
+                       now=datetime(2026, 12, 13, 9, 0, tzinfo=TZ))
+    # The next run, the other of the two, in turn.
+    assert pages(client) - {1097138} == {1096662, 1096568} - first
 
 
-def test_a_recorded_meeting_whose_page_cant_be_read_is_given_up(city, tmp_path):
+def test_a_recorded_meeting_whose_page_cant_be_read_is_tried_again_weekly(city, tmp_path):
     by_body = copy.deepcopy(city)
     del by_body["opengov_meetings"]["prefix"]
     run(by_body, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
@@ -598,6 +605,19 @@ def test_a_recorded_meeting_whose_page_cant_be_read_is_given_up(city, tmp_path):
     for _ in range(3):
         _, store, c = run(city, tmp_path, broken(), now=DECEMBER)
         assert 1096662 in pages(c)
-    assert store["opengov-1096662"]["portal_body"] == "" and store["opengov-1096662"]["body"] == "City Council"
+    assert "portal_body" not in store["opengov-1096662"] and store["opengov-1096662"]["body"] == "City Council"
     _, _, c = run(city, tmp_path, broken(), now=DECEMBER)
     assert 1096662 not in pages(c)
+    _, store, c = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2026, 12, 20, 7, 0, tzinfo=TZ))
+    assert store["opengov-1096662"]["portal_body"] == "Central Falls City Council"
+
+
+def test_a_status_from_before_dates_were_kept(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    path = tmp_path / "meetings" / "opengov_status.json"
+    saved = json.loads(path.read_text())
+    saved["other_bodies"] = {k: v["body"] for k, v in saved["other_bodies"].items()}
+    saved["tries"] = {"1096550": 2}
+    path.write_text(json.dumps(saved))
+    status, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert status["errors"] == [] and not {1096550, 1096326} & pages(client)

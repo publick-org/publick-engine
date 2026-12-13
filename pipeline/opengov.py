@@ -212,7 +212,8 @@ def check(config: dict) -> None:
         if outside:
             raise SystemExit(f"{where}: {', '.join(repr(b) for b in outside)} begin with no prefix, so would never "
                              "be read: add a prefix they begin with.")
-    for key in ("recheck_days", "recheck_every_days", "max_documents_per_run", "max_pages_per_run"):
+    for key in ("recheck_days", "recheck_every_days", "max_documents_per_run", "max_pages_per_run",
+                "max_rechecks_per_run"):
         if key in settings and not (isinstance(settings[key], int) and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
     if "dockets" in settings:
