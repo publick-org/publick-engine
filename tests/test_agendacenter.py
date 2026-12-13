@@ -573,3 +573,148 @@ def test_minutes_left_for_a_later_run_are_counted_as_waiting(malden, tmp_path):
     summary = fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=NOW)
     fetch_minutes.write_status(tmp_path, [summary], now=NOW)
     assert waiting.total(tmp_path) == 0
+
+
+# A builder agenda that's only its items' headings and its files' names: Augusta's City Council's of
+# December 3, 2026 ("1. Agenda And Packet / Documents: AGENDA.PDF PACKET.PDF").
+COVER = (FIXTURES / "agendacenter_builder_cover.pdf").read_bytes()
+COVER_URL = "https://www.augustamaine.gov/AgendaCenter/ViewFile/Agenda/_12032026-146"
+PACKET_URL = COVER_URL + "?packet=true"
+
+
+def pdf_of(*pages: str) -> bytes:
+    from fpdf import FPDF
+
+    pdf = FPDF(format="letter")
+    pdf.set_font("helvetica", size=11)
+    for text in pages:
+        pdf.add_page()
+        pdf.multi_cell(0, 6, text)
+    return bytes(pdf.output())
+
+
+PACKET = pdf_of("1. Agenda And Packet\nDocuments:\nAGENDA.PDF\nPACKET.PDF",
+                "CITY COUNCIL BUSINESS MEETING AGENDA\nCONSENT AGENDA\n26-183 Minutes of November 5",
+                "PACKET: Order 26-186, a Community Development Block Grant application")
+
+
+@pytest.mark.parametrize("text, is_cover", [
+    ("Agenda And Packet\nAGENDA.PDF\nPACKET.PDF\n1.\nDocuments:", True),
+    # Two items, a file each, read in the layout's order.
+    ("1. Agenda\n\nDocuments:\n\n09-08-2026 PLANNING BOARD MEETING - AGENDA.PDF\n\n2. Meeting Materials\n\n"
+     "Documents:\n\n09-08-2026 GENERAL REZONE - APPLICATION.PDF\nSIGNED FINDINGS.PDF", True),
+    # An item's text under its heading, in lines as a PDF's text has them: the agenda is here.
+    ("Agenda\n2026-12-08_PLANNINGBOARDAGENDA.PDF\nPublic Hearing\nAmended Major Development and Conditional Use.\n"
+     "Application of Kennebec Savings Bank to alter the parking lot design\nand landscaping.\n"
+     "APPLICATION.PDF\n1.\nDocuments:\n2.\nDocuments:", False),
+    ("1. Public Hearing\nApplication of Kennebec Savings Bank to alter the parking lot design at\n"
+     "123 Western Ave, Map 12 Lot 4.\nDocuments:\nAPPLICATION.PDF\n2. Other business\n3. Adjourn", False),
+    # Items that are the meeting's business, some with files.
+    ("City Council Regular Meeting\nDecember 3, 2026 6:00 PM\n1. Call To Order\n2. Pledge of Allegiance\n"
+     "3. Approval of Minutes\nDocuments:\nMINUTES 11-19.PDF\n4. Order 26-183 Authorizing a lease\nDocuments:\n"
+     "ORDER 26-183.PDF\n5. Adjourn", False),
+    # Files only, but nothing says the agenda is among them.
+    ("1. Exhibits\nDocuments:\nSITE PLAN.PDF", False),
+    ("No Agenda\nThere is no agenda available for this meeting. Please review the minutes.\n1.", False),
+    ("", False),
+    ("CITY COUNCIL AGENDA\n1. Call to order\n2. Roll call", False),
+])
+def test_a_builder_agenda_of_only_headings_and_files_is_a_cover(text, is_cover):
+    assert agendacenter.cover(text) is is_cover
+
+
+def test_packet_url():
+    assert agendacenter.packet_url(COVER_URL) == PACKET_URL
+    assert agendacenter.packet_url(COVER_URL + "?html=true") == PACKET_URL
+
+
+class Saves:
+    """A documents store that keeps what's put in it."""
+    def __init__(self):
+        self.files = {}
+
+    def put(self, folder, name, content):
+        self.files[f"{folder}/{name}"] = content
+
+
+class Packets:
+    """Serves an agenda and its packet (or fails the packet's request)."""
+    def __init__(self, agenda: bytes, packet: bytes | None = PACKET):
+        self.agenda, self.packet, self.urls = agenda, packet, []
+
+    def get(self, url):
+        self.urls.append(url)
+        if url == PACKET_URL:
+            if self.packet is None:
+                raise fetch_meetings.FetchError("HTTP 500", 500)
+            return FakeResponse(self.packet)
+        return FakeResponse(self.agenda)
+
+
+def save_agenda(client, packets=True):
+    meeting, store = {"date": "2026-12-03"}, Saves()
+    fetch_meetings.fetch_agenda(client, meeting, {"agenda_id": "146", "agenda_url": COVER_URL}, store,
+                                "2026-12-01T09:00:00-05:00", packets=packets)
+    return meeting, store
+
+
+def test_an_agenda_that_only_lists_its_files_is_saved_as_its_packet():
+    client = Packets(COVER)
+    meeting, store = save_agenda(client)
+    assert client.urls == [COVER_URL, PACKET_URL]
+    assert store.files == {"agendas/146.pdf": PACKET}
+    assert meeting["agendas"][-1]["id"] == "146" and meeting["agendas"][-1]["source_url"] == PACKET_URL
+
+
+def test_an_agenda_with_its_text_is_saved_as_it_is():
+    agenda = pdf_of("CITY COUNCIL AGENDA\n1. Call to order\n2. Public hearing on the budget\nDocuments:\n"
+                    "BUDGET AGENDA.PDF\n3. Adjourn")
+    client = Packets(agenda)
+    meeting, store = save_agenda(client)
+    assert client.urls == [COVER_URL] and store.files == {"agendas/146.pdf": agenda}
+    assert meeting["agendas"][-1]["source_url"] == COVER_URL
+
+
+def test_a_packet_that_cant_be_had_is_an_error_and_saves_nothing():
+    """As the agenda's own download failing would be: the next run tries again, rather than keeping the list
+    of files for good."""
+    meeting, store = Packets(COVER, packet=None), Saves()
+    m = {"date": "2026-12-03"}
+    with pytest.raises(fetch_meetings.FetchError):
+        fetch_meetings.fetch_agenda(meeting, m, {"agenda_id": "146", "agenda_url": COVER_URL}, store,
+                                    "2026-12-01T09:00:00-05:00", packets=True)
+    assert store.files == {} and not m.get("agendas")
+    # The next run has the packet.
+    meeting, store = save_agenda(Packets(COVER))
+    assert store.files == {"agendas/146.pdf": PACKET}
+
+
+def test_a_packet_no_longer_than_its_agenda_isnt_kept():
+    """Nothing attached, or the city's packet is the headings again (Augusta's of October 1, 2026)."""
+    meeting, store = save_agenda(Packets(COVER, packet=COVER + b"\n% the packet\n"))
+    assert store.files == {"agendas/146.pdf": COVER}
+
+
+def test_other_sources_agendas_arent_saved_as_packets():
+    client = Packets(COVER)
+    meeting, store = save_agenda(client, packets=False)
+    assert client.urls == [COVER_URL] and store.files == {"agendas/146.pdf": COVER}
+
+
+def test_the_agenda_centers_reader_saves_packets(malden, tmp_path):
+    """The Agenda Center's agendas are fetched with packets: one that's only its files' names is saved as its
+    packet."""
+    class Covers(FakeAgendaCenter):
+        def get(self, url):
+            if "/AgendaCenter/ViewFile/Agenda/" in url:
+                self.urls.append(url)
+                return FakeResponse(PACKET if url.endswith("?packet=true") else COVER)
+            return super().get(url)
+
+    client = Covers()
+    fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    packets = [u for u in client.urls if u.endswith("?packet=true")]
+    agendas = [u for u in client.urls if "/ViewFile/Agenda/" in u and not u.endswith("?packet=true")]
+    assert packets and len(packets) == len(agendas)
+    saved = [a for m in load_store(tmp_path).values() for a in m.get("agendas", [])]
+    assert saved and all(a["source_url"].endswith("?packet=true") for a in saved)

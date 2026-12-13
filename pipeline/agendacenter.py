@@ -26,6 +26,12 @@ city calendar's listing that links the row, where there is one
 
 An agenda keeps its number when the city posts a revised version; its posted
 time changes, so each version is told apart by both.
+
+An agenda written in the Agenda Center's builder can be nothing but its items' headings, each with the names of
+the files attached to it ("1. Agenda And Packet / Documents: AGENDA.PDF PACKET.PDF": Augusta's City Council):
+its PDF then holds no agenda at all, and the agenda is in the attachments, which the packet (the same address,
+"?packet=true") puts after the headings in one PDF. Such an agenda is saved as its packet (cover(), packet_url();
+fetch_meetings.fetch_agenda()), by this reader: the city calendar's links to an Agenda Center agenda aren't.
 """
 
 from __future__ import annotations
@@ -49,6 +55,43 @@ POSTED = re.compile(r"Posted\s+(.*?\d{4}\s+\d{1,2}:\d{2}\s*[AP]M)", re.S)
 # The row's media cell: the links to its meeting's recordings (a video, a Zoom cloud recording's share).
 MEDIA = re.compile(r'<td\b[^>]*\bclass="[^"]*\bmedia\b[^"]*"[^>]*>(.*?)</td>', re.S)
 HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
+
+
+# A builder agenda's lines (cover()): an item's number, alone or before its heading ("1.", "1. Agenda And
+# Packet"), the label over each item's files, and a file's name.
+ITEM_NUMBER = re.compile(r"^(\d{1,3})\.(?:\s+(.+))?$")
+DOCUMENTS_LABEL = re.compile(r"^Documents:$", re.I)
+FILE_NAME = re.compile(r"^.{1,200}\.(?:pdf|docx?|xlsx?|pptx?|txt|rtf|jpe?g|png|tiff?)$", re.I)
+# What a heading of such an agenda is at most: an item's title, not its text.
+HEADING_CHARS = 80
+# What says the agenda is in the files: a heading or a file named for it ("Agenda And Packet", "AGENDA.PDF").
+AGENDA_IN_FILES = re.compile(r"\b(?:agenda|packet)\b", re.I)
+
+
+def cover(text: str) -> bool:
+    """Whether a builder agenda's text is only its items' headings and their attached files' names, so its packet
+    (packet_url()) is the agenda: Augusta's City Council's "1. Agenda And Packet / Documents: AGENDA.PDF
+    PACKET.PDF". Every item has files ("Documents:"), there's a heading at most an item, each short, and a
+    heading or a file says it's the agenda or the packet. An agenda whose items are its business (Augusta's
+    Planning Board's, each hearing described under its heading; "1. Call To Order", "2. Pledge of
+    Allegiance"...), or with an item without files, isn't one."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    numbered = [ITEM_NUMBER.match(line) for line in lines]
+    items = sum(1 for m in numbered if m)
+    labels = sum(1 for line in lines if DOCUMENTS_LABEL.match(line))
+    files = [line for line in lines if FILE_NAME.match(line)]
+    # A heading: a line that's none of the above, or the text after an item's number.
+    headings = [m.group(2) if m else line for line, m in zip(lines, numbered)
+                if (m and m.group(2)) or not (m or DOCUMENTS_LABEL.match(line) or FILE_NAME.match(line))]
+    return (items > 0 and labels == items and len(files) >= labels and len(headings) <= items
+            and all(len(h) <= HEADING_CHARS for h in headings)
+            and any(AGENDA_IN_FILES.search(line) for line in headings + files))
+
+
+def packet_url(agenda_url: str) -> str:
+    """The packet of an Agenda Center agenda: its headings, then every file attached to its items, in one PDF."""
+    return agenda_url.split("?", 1)[0] + "?packet=true"
 
 
 def search_url(base_url: str, start: date, end: date) -> str:

@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, primegov,
+from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, pdftext, primegov,
                       recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
@@ -250,7 +250,8 @@ def recheck_due(meeting: dict, now: str) -> bool:
     return today.isoformat() <= meeting["date"] <= (today + timedelta(days=AGENDA_RECHECK_DAYS)).isoformat()
 
 
-def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, recheck: bool = False) -> None:
+def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, recheck: bool = False,
+                 packets: bool = False) -> None:
     """Save the agenda the details name (agenda_id, agenda_url) as the meeting's latest, if it isn't saved yet.
 
     Most sources give a revised agenda a new id (an Agenda Center's posting time, a new file). With recheck,
@@ -258,7 +259,13 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     city can replace), an agenda already saved is downloaded again in the AGENDA_RECHECK_DAYS before the
     meeting. When its content changed, it's saved as a new version, "<id>-<first 8 of its hash>"; when it's
     an earlier version again (the city put it back), that version becomes the latest again. A recheck that
-    fails keeps the saved agenda, and isn't an error: the next run tries again."""
+    fails keeps the saved agenda, and isn't an error: the next run tries again.
+
+    With packets (the Agenda Center's reader's; the city calendar's links to an Agenda Center agenda don't
+    use it), an agenda that's only its items' headings and their files' names (agendacenter.cover()) is saved
+    as its packet, which has those files, when the packet has more pages (agenda_packet()). A packet that
+    can't be downloaded is an error as the agenda's own would be: nothing is saved, and the next run tries
+    again."""
     agenda_id = details.get("agenda_id")
     if not agenda_id:
         return
@@ -279,6 +286,16 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
         if versions:
             return
         raise
+    source_url = details["agenda_url"]
+    if packets and not converted:
+        try:
+            packet = agenda_packet(client, content, details["agenda_url"])
+        except FetchError:
+            if versions:
+                return
+            raise
+        if packet:
+            response, content, source_url = packet
     sha = hashlib.sha256(content).hexdigest()
     if versions and wordfile.unchanged(versions[-1], content, converted, storage, "agendas"):
         return
@@ -295,12 +312,36 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     disposition = response.headers.get("content-disposition", "")
     filename = re.search(r'filename="?([^";]+)', disposition)
     doc = save_document(storage, "agendas", doc_id, content, now, sha,
-                        **({"revision_of": agenda_id} if versions else {}), source_url=details["agenda_url"],
+                        **({"revision_of": agenda_id} if versions else {}), source_url=source_url,
                         original_filename=filename.group(1).strip() if filename else None,
                         **({"converted_from": converted} if converted else {}))
     # The agenda posted as a file, after the same agenda typed into the meeting's page (save_page_agenda), takes
     # its place as the latest without being a revision of it.
     add_document(meeting, "agendas", "agenda", doc, now, track=not all(a.get("from_page") for a in agendas))
+
+
+def agenda_packet(client, content: bytes, agenda_url: str):
+    """(response, content, url) of an Agenda Center agenda's packet, where the agenda is only its items'
+    headings and their files' names (agendacenter.cover()) and the packet has more pages; None otherwise. A
+    packet that can't be downloaded raises the FetchError, so nothing is saved and the next run tries again."""
+    pdf = pdftext.Pdf(content, name=agenda_url)
+    if not agendacenter.cover(pdftext.plain_text(pdf)):
+        return None
+    try:
+        pages = len(pdf.reader().pages)
+    except Exception:  # pypdf's errors reading a PDF are of many types: then it's no cover to replace
+        return None
+    url = agendacenter.packet_url(agenda_url)
+    response = client.get(url)
+    packet = response.content
+    if not packet.startswith(b"%PDF"):
+        raise FetchError(f"the packet {url} of an agenda that only lists its files is not a PDF")
+    try:
+        longer = len(pdftext.Pdf(packet, name=url).reader().pages) > pages
+    except Exception as e:  # A packet pypdf can't read isn't kept
+        print(f"::warning::The packet {url} couldn't be read ({type(e).__name__}): its agenda is saved as it is")
+        return None
+    return (response, packet, url) if longer else None
 
 
 # What an event page's description has to be a meeting's agenda (page_agenda).
@@ -649,7 +690,7 @@ def agenda_center_calendar(config: dict) -> Calendar:
         return found
 
     def details(client, meeting, storage, stamp):
-        fetch_agenda(client, meeting, meeting, storage, stamp)
+        fetch_agenda(client, meeting, meeting, storage, stamp, packets=True)
 
     return Calendar("Agenda Center", events, lambda m: m.get("source") == "agendacenter", details,
                     filed_by_title=filed_by_title)
