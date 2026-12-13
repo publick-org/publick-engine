@@ -109,7 +109,7 @@
   {# Translators: after the city's own instructions for public comment; %(title)s is the page they come from. #}
   {% if part.get("comment") %}<li>{{ part.comment }} {% trans url=part.source_url, title=part.source_title %}Source: <a href="{{ url }}">{{ title }}</a>.{% endtrans %}</li>{% endif %}
   {# The board's standing instructions for written comment; its source is said once, after comment where there is one. #}
-  {% if part.get("written") %}<li>{{ part.written }}{% if not part.get("comment") %} {% trans url=part.source_url, title=part.source_title %}Source: <a href="{{ url }}">{{ title }}</a>.{% endtrans %}{% endif %}</li>{% endif %}
+  {% if part.get("written") %}<li>{{ part.written }}{% if not part.get("comment") and part.get("source_url") %} {% trans url=part.source_url, title=part.get("source_title") or part.source_url %}Source: <a href="{{ url }}">{{ title }}</a>.{% endtrans %}{% endif %}</li>{% endif %}
   {# Translators: %(title)s is a local TV station or video channel. #}
   {% if part.get("video_url") %}<li>{% trans url=part.video_url, title=part.video_title %}Meetings are broadcast and recorded by <a href="{{ url }}">{{ title }}</a>.{% endtrans %}</li>{% endif %}
   {% if meeting_links.notify %}<li>{% trans url=meeting_links.notify %}For official email or text alerts when this board posts a meeting, sign up for the city's <a href="{{ url }}">Notify Me</a> service.{% endtrans %}</li>{% endif %}

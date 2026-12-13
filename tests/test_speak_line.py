@@ -102,7 +102,10 @@ def test_short_names():
 
 
 WRITTEN = "Email written comments to the City Clerk by noon the Monday before the meeting."
+WRITTEN_ES = "Envíe sus comentarios por escrito a la Secretaría Municipal antes del mediodía del lunes anterior."
 ZBA_WRITTEN = "Mail written comments to the ZBA, 3 Pond Road, a week before the hearing."
+HDC_WRITTEN = "Email written comments to the HDC by 4 p.m. the Friday before the meeting."
+CONCOM_WRITTEN = "Written comments go to the Conservation Agent."
 
 
 @pytest.fixture(scope="module")
@@ -141,11 +144,17 @@ def built(tmp_path_factory, data_dir, config):
     store_path.write_text(json.dumps(store))
     town = copy.deepcopy(config)
     town["site"]["languages"] = ["en", "es"]
-    # Standing written-comment instructions: the council's (its 2026-12-08 agenda gives its own), the ZBA's (its agenda's
-    # deadline is past) with no comment of its own; the Planning Board has neither.
+    # Standing written-comment instructions: the council's (its 2026-12-08 agenda gives its own); the ZBA's, with no
+    # comment of its own (its agenda's deadline is past); the Historic District Commission's, with a comment (its agenda
+    # says nothing of comment); the Conservation Commission's, with no source. The Planning Board has none.
     town["participation"]["City Council"]["written"] = WRITTEN
     town["participation"]["Zoning Board of Appeals"] = {"written": ZBA_WRITTEN, "source_title": "ZBA page",
                                                         "source_url": "https://gloucester-ma.gov/zba"}
+    town["participation"]["Historic District Commission"] = {
+        "comment": "The Commission hears from residents at its hearings.", "written": HDC_WRITTEN,
+        "source_title": "HDC page", "source_url": "https://gloucester-ma.gov/hdc"}
+    town["participation"]["Conservation Commission"] = {"written": CONCOM_WRITTEN}
+    town.setdefault("strings", {}).setdefault("es", {})[WRITTEN] = WRITTEN_ES
     # The Spanish agendas, by the agenda's sha: the council's, and the Conservation Commission's.
     spanish = {f"{1:064x}": SPANISH_ITEMS, f"{5:064x}": CUT_TWO_SPANISH}
     real_shown = translate.shown
@@ -164,7 +173,8 @@ def built(tmp_path_factory, data_dir, config):
     def page(date, body, lang="en"):
         root = base / "site" / ("es" if lang == "es" else "")
         return (root / "meetings" / added[(date, body)] / "index.html").read_text()
-    page.board = lambda slug: (base / "site" / "meetings" / "boards" / slug / "index.html").read_text()
+    page.board = lambda slug, lang="en": (base / "site" / ("es" if lang == "es" else "") / "meetings" / "boards" / slug
+                                          / "index.html").read_text()
     return page
 
 
@@ -260,6 +270,8 @@ def test_how_to_comment_from_the_agenda(built):
     # A deadline already past says nothing, nor where to send what was due by it.
     page = built("2026-10-15", "Zoning Board of Appeals")
     assert "Written comments" not in page and "zba@gloucester-ma.gov" not in page
+    # Nor the board's standing instructions, which would be past too.
+    assert ZBA_WRITTEN not in page
     # A held meeting's page keeps nothing between its date and its decisions.
     assert "Written comments" not in built("2026-09-22", "City Council")
 
@@ -270,10 +282,15 @@ def test_a_boards_written_comment_instructions_on_its_page(built):
     comment = next(n for n, item in enumerate(council) if item.startswith("The Council hears from residents"))
     assert council[comment + 1] == WRITTEN
     assert "Source: City Council FAQ" in council[comment]
-    # With no comment of its own, it gives the source.
+    # With no comment of its own, it gives the source; with no source either, it's shown alone.
     assert any(item.startswith(f"{ZBA_WRITTEN} Source: ZBA page") for item in take_part(built.board("zoning-board-of-appeals")))
+    assert CONCOM_WRITTEN in take_part(built.board("conservation-commission"))
     # A board without it is as it was.
-    assert not any("written comments" in item.lower() for item in take_part(built.board("planning-board")))
+    planning = built.board("planning-board")
+    assert not any(text in planning for text in (WRITTEN, ZBA_WRITTEN, HDC_WRITTEN, CONCOM_WRITTEN))
+    # Translated as comment is: the town's own Spanish.
+    spanish = built.board("city-council", "es")
+    assert WRITTEN_ES in take_part(spanish) and WRITTEN not in spanish
 
 
 def test_a_boards_written_comment_instructions_on_a_meeting_page(built):
@@ -281,10 +298,10 @@ def test_a_boards_written_comment_instructions_on_a_meeting_page(built):
     council = take_part(built("2026-12-08", "City Council"))
     assert "Written comments by noon Dec 8 to clerk@gloucester-ma.gov. From the posted agenda." in council
     assert WRITTEN not in council
-    # The ZBA's agenda gives a deadline already past, so no line of its own: the board's instructions are shown.
-    assert any(item.startswith(f"{ZBA_WRITTEN} Source: ZBA page")
-               for item in take_part(built("2026-10-15", "Zoning Board of Appeals")))
-    # The Planning Board's agenda gives an address, and the board has no instructions of its own.
-    planning = take_part(built("2026-10-14", "Planning Board"))
-    assert planning.count("Written comments to planning@gloucester-ma.gov. From the posted agenda.") == 1
-    assert WRITTEN not in planning and ZBA_WRITTEN not in planning
+    # The Historic District Commission's agenda says nothing of comment: its instructions follow its comment, whose
+    # source isn't said again.
+    hdc = take_part(built("2026-10-21", "Historic District Commission"))
+    comment = next(n for n, item in enumerate(hdc) if item.startswith("The Commission hears from residents"))
+    assert "Source: HDC page" in hdc[comment] and hdc[comment + 1] == HDC_WRITTEN
+    # The Conservation Commission's agenda gives its own line.
+    assert CONCOM_WRITTEN not in take_part(built("2026-10-20", "Conservation Commission"))

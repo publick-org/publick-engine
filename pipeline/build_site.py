@@ -2253,7 +2253,9 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
         m["title_says_more"] = meeting_names.says_more(m["title"], m["body"], config["town"]["name"])
         m["body"] = tr.board(m["body"])
         # How its agenda says to comment in writing or remotely, without a deadline already past (pipeline/written_comment.py).
-        m["written_comment"] = written_comment.for_page((m["preview"] or {}).get("comment"), built_at, config["site"]["timezone"])
+        comment = (m["preview"] or {}).get("comment")
+        m["written_comment"] = written_comment.for_page(comment, built_at, config["site"]["timezone"])
+        m["comment_deadline_passed"] = written_comment.passed(comment, built_at, config["site"]["timezone"])
     for b in meetings["boards"]:
         b["board_name"] = board_name(b["name"])
         b["name"] = tr.board(b["name"])
