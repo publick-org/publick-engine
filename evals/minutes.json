@@ -6,9 +6,8 @@
       "url": "https://files.publick.org/malden-ma/minutes/agendacenter-4216.pdf",
       "sha256": "d38b4734a9431b09725bb3d1205bea4be7e1b4f94a1777ae6b6ba323495f6c62",
       "title": "City Council", "date": "2026-04-07",
+      "note": "Order 200-26, an order to hold an executive session, is adopted after a motion to table it fails 3-8 (\"that the Order be tabled. The motion failed by the following vote: Yea: Colon Hayes, Sica and Winslow3 - Nay: ...\"; then \"that the Order be adopted. The motion carried\"); both are procedural, not decisions, so they aren't written down, and a summary that leaves them out doesn't miss them.",
       "decisions": [
-        {"match": "\\bto table\\b|\\btabl(?:ed|ing)\\b", "outcome": "denied", "vote": "3-8", "minutes": "Order 200-26 (executive session): \"that the Order be tabled. The motion failed by the following vote: Yea: Colon Hayes, Sica and Winslow3 - Nay: ...\""},
-        {"match": "executive session", "unless": "\\bto table\\b|\\btabl(?:ed|ing)\\b", "outcome": "approved", "minutes": "Order 200-26: \"that the Order be adopted. The motion carried by the following vote: Yea: ... Luong7 - Nay: ...\""},
         {"match": "MWRA|Water Resources", "outcome": "approved", "minutes": "160-26 MWRA appropriation: \"that the Order be adopted. The motion carried\""},
         {"match": "self.storage", "outcome": "referred", "vote": "8-3", "minutes": "198-26: \"referred to the Rules & Ordinance Committee. The motion carried by an 8-3 vote\""},
         {"match": "Moose", "outcome": "referred", "minutes": "190-26 pool tables: \"The Petition was referred to the License Committee.\""}
