@@ -57,7 +57,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, 
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import BrowserCheck, FetchError, note_failed_source, vendor_client
+from pipeline.http import BrowserCheck, FetchError, note_failed_source, read_limited, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -263,9 +263,11 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
 
     With packets (the Agenda Center's reader's; the city calendar's links to an Agenda Center agenda don't
     use it), an agenda that's only its items' headings and their files' names (agendacenter.cover()) is saved
-    as its packet, which has those files, when the packet has more pages (agenda_packet()). A packet that
-    can't be downloaded is an error as the agenda's own would be: nothing is saved, and the next run tries
-    again."""
+    as its packet, which has those files, when the packet has more pages (agenda_packet()). Not with recheck:
+    a packet is put together when it's asked for, so its bytes differ each time, and every recheck would save
+    a new version."""
+    if packets and recheck:
+        raise ValueError("fetch_agenda: packets can't be rechecked (a packet's bytes differ each time it's made)")
     agenda_id = details.get("agenda_id")
     if not agenda_id:
         return
@@ -289,7 +291,7 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     source_url = details["agenda_url"]
     if packets and not converted:
         try:
-            packet = agenda_packet(client, content, details["agenda_url"])
+            packet = agenda_packet(client, content, details["agenda_url"], last_chance(meeting, now))
         except FetchError:
             if versions:
                 return
@@ -320,10 +322,29 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     add_document(meeting, "agendas", "agenda", doc, now, track=not all(a.get("from_page") for a in agendas))
 
 
-def agenda_packet(client, content: bytes, agenda_url: str):
+# A packet longer than this isn't downloaded: its agenda is saved as it is. Far past any packet seen (Augusta's
+# longest, 212 pages, is 7 MB; its largest, 17 MB), so it stops only a runaway answer.
+MAX_PACKET_BYTES = 200 * 1024 * 1024
+# How close to the meeting a packet that still can't be had (the site timing out or failing) stops being waited
+# for: the Agenda Center's agendas are fetched only for meetings from today on (agenda_center_calendar), so
+# once the day has passed, nothing would be saved at all.
+PACKET_LAST_CHANCE_DAYS = 1
+
+
+def last_chance(meeting: dict, now: str) -> bool:
+    """Whether the meeting is within PACKET_LAST_CHANCE_DAYS of now (or past): its agenda is saved this run, as a
+    list of its files if its packet can't be had."""
+    return meeting.get("date", "") <= (date.fromisoformat(now[:10]) + timedelta(days=PACKET_LAST_CHANCE_DAYS)).isoformat()
+
+
+def agenda_packet(client, content: bytes, agenda_url: str, last_chance: bool = False):
     """(response, content, url) of an Agenda Center agenda's packet, where the agenda is only its items'
-    headings and their files' names (agendacenter.cover()) and the packet has more pages; None otherwise. A
-    packet that can't be downloaded raises the FetchError, so nothing is saved and the next run tries again."""
+    headings and their files' names (agendacenter.cover()) and the packet has more pages; None otherwise, and
+    the agenda is saved as it is (with a warning, where the packet was asked for and not kept): a packet that
+    isn't a PDF (the city turned packets off, and a page answers), one longer than MAX_PACKET_BYTES or that
+    pypdf can't read, one the site refuses (HTTP 4xx). A packet the site can't give now (no answer, HTTP 5xx or
+    429) raises the FetchError, so nothing is saved and the next run tries again, until the meeting is near
+    (last_chance): then the agenda is saved as it is. A browser check always raises: the reader stops."""
     pdf = pdftext.Pdf(content, name=agenda_url)
     if not agendacenter.cover(pdftext.plain_text(pdf)):
         return None
@@ -332,14 +353,34 @@ def agenda_packet(client, content: bytes, agenda_url: str):
     except Exception:  # pypdf's errors reading a PDF are of many types: then it's no cover to replace
         return None
     url = agendacenter.packet_url(agenda_url)
-    response = client.get(url)
-    packet = response.content
+
+    def keep_cover(why: str) -> None:
+        print(f"::warning::The agenda at {agenda_url} only lists its files, and its packet {why}: "
+              "the agenda is saved as it is")
+
+    try:
+        response = client.get(url, stream=True)
+        packet = read_limited(response, MAX_PACKET_BYTES)
+    except BrowserCheck:
+        raise
+    except FetchError as e:
+        if e.status and 400 <= e.status < 500 and e.status != 429:
+            keep_cover(f"was refused ({e})")
+            return None
+        if last_chance:
+            keep_cover(f"couldn't be had by the meeting ({e})")
+            return None
+        raise
+    if packet is None:
+        keep_cover(f"is larger than {MAX_PACKET_BYTES // (1024 * 1024)} MB")
+        return None
     if not packet.startswith(b"%PDF"):
-        raise FetchError(f"the packet {url} of an agenda that only lists its files is not a PDF")
+        keep_cover("isn't a PDF")
+        return None
     try:
         longer = len(pdftext.Pdf(packet, name=url).reader().pages) > pages
     except Exception as e:  # A packet pypdf can't read isn't kept
-        print(f"::warning::The packet {url} couldn't be read ({type(e).__name__}): its agenda is saved as it is")
+        keep_cover(f"couldn't be read ({type(e).__name__})")
         return None
     return (response, packet, url) if longer else None
 

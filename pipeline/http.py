@@ -406,6 +406,29 @@ def answer_text(response) -> str | None:
     return text[:300] if isinstance(text, str) else None
 
 
+def read_limited(response, limit: int) -> bytes | None:
+    """The body of an answer asked for with stream (PoliteClient.get), or None where it's longer than limit bytes:
+    its Content-Length says so, and nothing is read, or reading it passes the limit, and the rest isn't. The answer
+    is closed either way. A body that breaks off is a FetchError, as a request's is."""
+    try:
+        length = (getattr(response, "headers", None) or {}).get("Content-Length", "")
+        if length.isdigit() and int(length) > limit:
+            return None
+        chunks, size = [], 0
+        for chunk in response.iter_content(64 * 1024):
+            size += len(chunk)
+            if size > limit:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except requests.RequestException as e:
+        raise FetchError(f"{getattr(response, 'url', '')}: {e}", None, "connection") from e
+    finally:
+        close = getattr(response, "close", None)
+        if close:
+            close()
+
+
 class FetchError(Exception):
     def __init__(self, message: str, status: int | None = None, kind: str | None = None, body: str | None = None):
         super().__init__(message)
@@ -882,12 +905,14 @@ class PoliteClient:
         return self.vendor or (urlsplit(url).hostname or "").lower()
 
     def get(self, url: str, params: dict | None = None, headers: dict | None = None, timeout: float | None = None,
-            retries: int | None = None, follow: bool = True) -> requests.Response:
+            retries: int | None = None, follow: bool = True, stream: bool = False) -> requests.Response:
         """A GET, spaced and retried. params are the query, kept out of the address an HTTP error gives; headers are
         added to the client's (an API's key). timeout and retries, if given, are this request's, in place of the
         client's (an API whose every request counts against a quota is retried less). With follow false, a redirect
-        is answered as it is (its Location read by the caller), not followed."""
-        return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries, follow=follow)
+        is answered as it is (its Location read by the caller), not followed. With stream, the answer's body isn't
+        read yet: the caller reads it (iter_content(), as read_limited() does) and closes it."""
+        return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries, follow=follow,
+                             stream=stream)
 
     def location(self, url: str) -> str | None:
         """Where a link that redirects leads (a short link's file): the Location it answers with, read with a
@@ -919,9 +944,9 @@ class PoliteClient:
     def _request(self, url: str, body: dict | None = None, method: str = "GET",
                  follow: bool = True, params: dict | None = None, headers: dict | None = None,
                  timeout: float | None = None, retries: int | None = None,
-                 answer_errors: bool = False) -> requests.Response:
+                 answer_errors: bool = False, stream: bool = False) -> requests.Response:
         try:
-            return self._send(url, body, method, follow, params, headers, timeout, retries, answer_errors)
+            return self._send(url, body, method, follow, params, headers, timeout, retries, answer_errors, stream)
         except FetchError as e:
             parts = urlsplit(url)
             # The host and path only: never the query, which may carry a key.
@@ -930,7 +955,7 @@ class PoliteClient:
 
     def _send(self, url: str, body: dict | None, method: str, follow: bool, params: dict | None = None,
               headers: dict | None = None, timeout: float | None = None,
-              retries: int | None = None, answer_errors: bool = False) -> requests.Response:
+              retries: int | None = None, answer_errors: bool = False, stream: bool = False) -> requests.Response:
         if listing() and body is None and method == "GET" and follow and DOCUMENT_ADDRESS.search(url):
             # A listing pass learns a document's address, and asks nothing of its host for it (LISTING_ENV).
             return stub_response(requests.Request("GET", url, params=params).prepare().url if params else url)
@@ -966,13 +991,13 @@ class PoliteClient:
         self._sending = None if answer_errors else (requests.Request("GET", first).prepare().url, host.lower(), timeout)
         try:
             return self._send_checked(url, body, method, follow, params, headers, timeout, retries, answer_errors,
-                                      host, parts, lane, crawl_delay)
+                                      host, parts, lane, crawl_delay, stream)
         finally:
             # Only this request's later hops are spaced as its own (_before_hop).
             self._sending = None
 
     def _send_checked(self, url, body, method, follow, params, headers, timeout, retries, answer_errors,
-                      host, parts, lane, crawl_delay) -> requests.Response:
+                      host, parts, lane, crawl_delay, stream=False) -> requests.Response:
         last_error, asked = None, None
         for attempt in range((self.retries if retries is None else retries) + 1):
             if attempt:
@@ -994,7 +1019,8 @@ class PoliteClient:
                 else:
                     response = self.session.get(url, timeout=timeout,
                                                 **({"params": params} if params else {}),
-                                                **({"headers": headers} if headers else {}))
+                                                **({"headers": headers} if headers else {}),
+                                                **({"stream": True} if stream else {}))
             except requests.RequestException as e:
                 last_error, asked = e, None
                 continue

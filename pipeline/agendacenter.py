@@ -64,17 +64,21 @@ DOCUMENTS_LABEL = re.compile(r"^Documents:$", re.I)
 FILE_NAME = re.compile(r"^.{1,200}\.(?:pdf|docx?|xlsx?|pptx?|txt|rtf|jpe?g|png|tiff?)$", re.I)
 # What a heading of such an agenda is at most: an item's title, not its text.
 HEADING_CHARS = 80
-# What says the agenda is in the files: a heading or a file named for it ("Agenda And Packet", "AGENDA.PDF").
-AGENDA_IN_FILES = re.compile(r"\b(?:agenda|packet)\b", re.I)
+# Lines before the first item that name the meeting (its board, date, place) rather than an item: not headings.
+HEADER_LINES = 3
+# What says the agenda is in the files: a heading or a file named for it ("Agenda And Packet", "AGENDA.PDF",
+# "MEETING_AGENDA.PDF").
+AGENDA_IN_FILES = re.compile(r"(?<![A-Za-z])(?:agenda|packet)(?![A-Za-z])", re.I)
 
 
 def cover(text: str) -> bool:
     """Whether a builder agenda's text is only its items' headings and their attached files' names, so its packet
     (packet_url()) is the agenda: Augusta's City Council's "1. Agenda And Packet / Documents: AGENDA.PDF
     PACKET.PDF". Every item has files ("Documents:"), there's a heading at most an item, each short, and a
-    heading or a file says it's the agenda or the packet. An agenda whose items are its business (Augusta's
-    Planning Board's, each hearing described under its heading; "1. Call To Order", "2. Pledge of
-    Allegiance"...), or with an item without files, isn't one."""
+    heading or a file says it's the agenda or the packet. Up to HEADER_LINES short lines before the first item
+    (the meeting's name, date and place), in text read in the page's order, aren't headings. An agenda whose
+    items are its business (Augusta's Planning Board's, each hearing described under its heading; "1. Call To
+    Order", "2. Pledge of Allegiance"...), or with an item without files, isn't one."""
     lines = [" ".join(line.split()) for line in text.splitlines()]
     lines = [line for line in lines if line]
     numbered = [ITEM_NUMBER.match(line) for line in lines]
@@ -82,11 +86,19 @@ def cover(text: str) -> bool:
     labels = sum(1 for line in lines if DOCUMENTS_LABEL.match(line))
     files = [line for line in lines if FILE_NAME.match(line)]
     # A heading: a line that's none of the above, or the text after an item's number.
-    headings = [m.group(2) if m else line for line, m in zip(lines, numbered)
+    headings = [(n, m.group(2) if m else line) for n, (line, m) in enumerate(zip(lines, numbered))
                 if (m and m.group(2)) or not (m or DOCUMENTS_LABEL.match(line) or FILE_NAME.match(line))]
+    first_item = next((n for n, m in enumerate(numbered) if m), len(lines))
+    first_file = next((n for n, line in enumerate(lines) if FILE_NAME.match(line)), len(lines))
+    # Only where the text is in the page's order, each item's number before its files: read in another (pypdf's,
+    # every heading and file before the numbers), the lines before the first item are the items' headings.
+    header = [h for n, h in headings if n < first_item][:HEADER_LINES] if first_item < first_file else []
+    headings = [h for _, h in headings]
+    if all(len(h) <= HEADING_CHARS for h in header):
+        headings = headings[len(header):]
     return (items > 0 and labels == items and len(files) >= labels and len(headings) <= items
             and all(len(h) <= HEADING_CHARS for h in headings)
-            and any(AGENDA_IN_FILES.search(line) for line in headings + files))
+            and any(AGENDA_IN_FILES.search(line) for line in headings + header + files))
 
 
 def packet_url(agenda_url: str) -> str:

@@ -615,6 +615,12 @@ PACKET = pdf_of("1. Agenda And Packet\nDocuments:\nAGENDA.PDF\nPACKET.PDF",
      "ORDER 26-183.PDF\n5. Adjourn", False),
     # Files only, but nothing says the agenda is among them.
     ("1. Exhibits\nDocuments:\nSITE PLAN.PDF", False),
+    # The meeting's name, date and place before the first item aren't headings.
+    ("City Council Business Meeting\nDecember 3, 2026 7:00 PM\nCouncil Chambers, 16 Cony Street\n"
+     "1. Agenda And Packet\nDocuments:\nAGENDA.PDF\nPACKET.PDF", True),
+    # A file named for the agenda among other words.
+    ("1. Materials\nDocuments:\n12-03-2026_MEETING_AGENDA.PDF", True),
+    ("1. Materials\nDocuments:\nAGENDAITEMS.PDF", False),
     ("No Agenda\nThere is no agenda available for this meeting. Please review the minutes.\n1.", False),
     ("", False),
     ("CITY COUNCIL AGENDA\n1. Call to order\n2. Roll call", False),
@@ -637,22 +643,40 @@ class Saves:
         self.files[f"{folder}/{name}"] = content
 
 
-class Packets:
-    """Serves an agenda and its packet (or fails the packet's request)."""
-    def __init__(self, agenda: bytes, packet: bytes | None = PACKET):
-        self.agenda, self.packet, self.urls = agenda, packet, []
+class Streamed(FakeResponse):
+    """An answer asked for with stream, read in chunks (http.read_limited)."""
+    def __init__(self, content: bytes, headers: dict | None = None):
+        super().__init__(content, headers)
+        self.closed = False
 
-    def get(self, url):
+    def iter_content(self, size):
+        for i in range(0, len(self.content), size):
+            yield self.content[i:i + size]
+
+    def close(self):
+        self.closed = True
+
+
+class Packets:
+    """Serves an agenda and its packet, or fails the packet's request with error."""
+    def __init__(self, agenda: bytes, packet: bytes = PACKET, error: Exception | None = None,
+                 headers: dict | None = None):
+        self.agenda, self.packet, self.error, self.headers, self.urls = agenda, packet, error, headers, []
+        self.answers = []
+
+    def get(self, url, stream=False):
         self.urls.append(url)
         if url == PACKET_URL:
-            if self.packet is None:
-                raise fetch_meetings.FetchError("HTTP 500", 500)
-            return FakeResponse(self.packet)
+            assert stream
+            if self.error:
+                raise self.error
+            self.answers.append(Streamed(self.packet, self.headers))
+            return self.answers[-1]
         return FakeResponse(self.agenda)
 
 
-def save_agenda(client, packets=True):
-    meeting, store = {"date": "2026-12-03"}, Saves()
+def save_agenda(client, packets=True, date="2026-12-03"):
+    meeting, store = {"date": date}, Saves()
     fetch_meetings.fetch_agenda(client, meeting, {"agenda_id": "146", "agenda_url": COVER_URL}, store,
                                 "2026-12-01T09:00:00-05:00", packets=packets)
     return meeting, store
@@ -661,7 +685,7 @@ def save_agenda(client, packets=True):
 def test_an_agenda_that_only_lists_its_files_is_saved_as_its_packet():
     client = Packets(COVER)
     meeting, store = save_agenda(client)
-    assert client.urls == [COVER_URL, PACKET_URL]
+    assert client.urls == [COVER_URL, PACKET_URL] and client.answers[0].closed
     assert store.files == {"agendas/146.pdf": PACKET}
     assert meeting["agendas"][-1]["id"] == "146" and meeting["agendas"][-1]["source_url"] == PACKET_URL
 
@@ -675,18 +699,62 @@ def test_an_agenda_with_its_text_is_saved_as_it_is():
     assert meeting["agendas"][-1]["source_url"] == COVER_URL
 
 
-def test_a_packet_that_cant_be_had_is_an_error_and_saves_nothing():
+def test_a_packet_the_site_cant_give_now_is_an_error_and_saves_nothing():
     """As the agenda's own download failing would be: the next run tries again, rather than keeping the list
     of files for good."""
-    meeting, store = Packets(COVER, packet=None), Saves()
-    m = {"date": "2026-12-03"}
+    client, store = Packets(COVER, error=fetch_meetings.FetchError("HTTP 503", 503)), Saves()
+    meeting = {"date": "2026-12-10"}
     with pytest.raises(fetch_meetings.FetchError):
-        fetch_meetings.fetch_agenda(meeting, m, {"agenda_id": "146", "agenda_url": COVER_URL}, store,
+        fetch_meetings.fetch_agenda(client, meeting, {"agenda_id": "146", "agenda_url": COVER_URL}, store,
                                     "2026-12-01T09:00:00-05:00", packets=True)
-    assert store.files == {} and not m.get("agendas")
+    assert store.files == {} and not meeting.get("agendas")
     # The next run has the packet.
-    meeting, store = save_agenda(Packets(COVER))
+    meeting, store = save_agenda(Packets(COVER), date="2026-12-10")
     assert store.files == {"agendas/146.pdf": PACKET}
+
+
+@pytest.mark.parametrize("error", [fetch_meetings.FetchError("HTTP 503", 503),
+                                   fetch_meetings.FetchError("timed out", None, "timeout")])
+def test_by_the_meeting_an_agenda_whose_packet_cant_be_had_is_saved_as_it_is(error, capsys):
+    """The Agenda Center's agendas are fetched only for meetings from today on: the day before, the list of
+    files is kept rather than nothing."""
+    meeting, store = save_agenda(Packets(COVER, error=error), date="2026-12-02")
+    assert store.files == {"agendas/146.pdf": COVER} and meeting["agendas"][-1]["source_url"] == COVER_URL
+    assert "couldn't be had by the meeting" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("client, said", [
+    # The city turned packets off: a page answers.
+    (Packets(COVER, packet=b"<!DOCTYPE html><html><body>Not found</body></html>"), "isn't a PDF"),
+    (Packets(COVER, error=fetch_meetings.FetchError("HTTP 404", 404)), "was refused"),
+    (Packets(COVER, headers={"Content-Length": str(fetch_meetings.MAX_PACKET_BYTES + 1)}), "is larger than"),
+])
+def test_a_packet_that_wont_do_leaves_the_agenda_as_it_is(client, said, capsys):
+    meeting, store = save_agenda(client)
+    assert store.files == {"agendas/146.pdf": COVER} and meeting["agendas"][-1]["source_url"] == COVER_URL
+    assert said in capsys.readouterr().out
+
+
+def test_a_packet_past_the_limit_isnt_read_further(monkeypatch):
+    """With no Content-Length, reading stops once the limit is passed."""
+    monkeypatch.setattr(fetch_meetings, "MAX_PACKET_BYTES", 1000)
+    client = Packets(COVER)
+    meeting, store = save_agenda(client)
+    assert store.files == {"agendas/146.pdf": COVER} and client.answers[0].closed
+
+
+def test_a_browser_check_on_the_packet_stops_the_reader():
+    with pytest.raises(fetch_meetings.BrowserCheck):
+        save_agenda(Packets(COVER, error=fetch_meetings.BrowserCheck("browser check", 403)), date="2026-12-02")
+
+
+def test_packets_arent_rechecked():
+    """A packet is made when it's asked for, with other bytes each time: a recheck would save a new version
+    every run."""
+    with pytest.raises(ValueError):
+        fetch_meetings.fetch_agenda(Packets(COVER), {"date": "2026-12-03"},
+                                    {"agenda_id": "146", "agenda_url": COVER_URL}, Saves(),
+                                    "2026-12-01T09:00:00-05:00", recheck=True, packets=True)
 
 
 def test_a_packet_no_longer_than_its_agenda_isnt_kept():
@@ -705,10 +773,10 @@ def test_the_agenda_centers_reader_saves_packets(malden, tmp_path):
     """The Agenda Center's agendas are fetched with packets: one that's only its files' names is saved as its
     packet."""
     class Covers(FakeAgendaCenter):
-        def get(self, url):
+        def get(self, url, stream=False):
             if "/AgendaCenter/ViewFile/Agenda/" in url:
                 self.urls.append(url)
-                return FakeResponse(PACKET if url.endswith("?packet=true") else COVER)
+                return Streamed(PACKET) if url.endswith("?packet=true") else FakeResponse(COVER)
             return super().get(url)
 
     client = Covers()
