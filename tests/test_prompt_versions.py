@@ -52,8 +52,10 @@ PINNED = {
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
     "summary of an agenda (summarize.KINDS)": (12, "c91090bb26958054"),
-    "summary of minutes (summarize.KINDS)": (7, "9ef1e3bf9d44df47"),
-    "summary of a recording's transcript (summarize.KINDS)": (7, "f3160fd7bfebad5c"),
+    # The line on a finding that carried and lets a change go ahead (approved) was added to minutes and recordings without a
+    # bump: such a finding given other, as before, still reads true, so those summaries stay rather than all made again.
+    "summary of minutes (summarize.KINDS)": (7, "66317df91eb33910"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "0279195956839dd4"),
     "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),
     "translation (translate.VERSION)": (8, "f06ed605563e3f18"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and
