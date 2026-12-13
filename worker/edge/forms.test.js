@@ -425,9 +425,13 @@ test("a send emails each reader once, with what they follow, and not again that 
   assert.equal(answer.skipped, "sent today");
   answer = body(await sendAt("2026-11-08T10:00:00Z"));
   assert.equal(answer.sent, 2);
-  // Each delivery is kept for 30 days, by DynamoDB's TTL.
+  // Each delivery is kept for 30 days, by DynamoDB's TTL, and so is the newest mention each reader has been sent.
   const delivery = db.items("deliveries").find((d) => d.delivery === "alert#salem-ma#2026-11-08");
   assert.equal(delivery.expires_at, epoch(now) + 30 * 86_400);
+  const through = db.items("deliveries").find((d) => d.email === "one@example.org" && d.delivery === "alert#salem-ma");
+  assert.deepEqual(through, { email: "one@example.org", delivery: "alert#salem-ma", through: "2026-11-07T18:00:00.000Z",
+                              expires_at: epoch(now) + 30 * 86_400 });
+  assert.equal(db.items("sends").find((s) => s.town === "salem-ma").through, "2026-11-07T18:00:00.000Z");
   // A town's readers are read by the index, never by going through the table.
   assert.ok(db.calls.some(([op, input]) => op === "query" && input.IndexName === "by_follow"));
 });
@@ -446,6 +450,137 @@ test("an email SES doesn't take is tried on the next publish, and one it took is
   const again = body(await sendAt("2026-11-07T11:00:00Z"));
   assert.deepEqual(sent.map(to), ["two@example.org"]);
   assert.equal(again.sent, 1);
+});
+
+test("a send that failed for some goes on from where each reader got to: only what they haven't had", async () => {
+  await followAndConfirm("one@example.org");
+  await followAndConfirm("two@example.org");
+  await followAndConfirm("three@example.org", "7", "HIGH ST");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  refuse = (input) => (to(input) === "two@example.org" ? sesError("TooManyRequestsException", 429) : null);
+  assert.equal((await sendAt("2026-11-07T10:00:00Z")).statusCode, 502);
+  assert.deepEqual(sent.map(to).sort(), ["one@example.org", "two@example.org"]);
+  // The next day's send starts from the town's old `through`, with a new mention on each street.
+  mentionsJson = MENTIONS([
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"]),
+    mention("2026-11-08T04:00:00-05:00", ["62 MAIN ST"], { line: "A variance at 62 MAIN ST" }),
+    mention("2026-11-08T05:00:00-05:00", ["7 HIGH ST"]),
+  ]);
+  sent = [];
+  refuse = () => null;
+  const answer = body(await sendAt("2026-11-08T10:00:00Z"));
+  assert.deepEqual([answer.ok, answer.sent], [true, 3]);
+  const byReader = Object.fromEntries(sent.map((m) => [to(m), text(m)]));
+  // One had the first mention: only the new one.
+  assert.match(byReader["one@example.org"], /A variance at 62 MAIN ST/);
+  assert.doesNotMatch(byReader["one@example.org"], /A site plan at 62 MAIN ST/);
+  // Two's email failed: both.
+  assert.match(byReader["two@example.org"], /A variance at 62 MAIN ST/);
+  assert.match(byReader["two@example.org"], /A site plan at 62 MAIN ST/);
+  assert.match(byReader["three@example.org"], /A site plan at 7 HIGH ST/);
+  assert.equal(db.items("sends").find((s) => s.town === "salem-ma").through, "2026-11-08T10:00:00.000Z");
+});
+
+test("a send the Lambda didn't finish goes on from where each reader got to", async () => {
+  await followAndConfirm("one@example.org");
+  await followAndConfirm("two@example.org");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  // The Lambda runs out of time once SES has taken one's email, and before it has answered for two's.
+  handler = makeForms({
+    env, store, now: () => now, log: (message) => logged.push(message), getObject: async (key) => (key === "blobs/mentions" ? mentionsJson : objects[key] ?? null),
+    sendEmail: async (input) => {
+      sent.push(input);
+      if (to(input) === "two@example.org") await new Promise(() => {});
+      return { MessageId: "m" };
+    },
+  });
+  now = new Date("2026-11-07T10:00:00Z");
+  handler(event("/alerts/send", { headers: { authorization: `Bearer ${HOOK}`, origin: undefined, "content-type": undefined } }));
+  for (let i = 0; i < 100; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.map(to).sort(), ["one@example.org", "two@example.org"]);
+  mentionsJson = MENTIONS([
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"]),
+    mention("2026-11-08T04:00:00-05:00", ["62 MAIN ST"], { line: "A variance at 62 MAIN ST" }),
+  ]);
+  sent = [];
+  handler = lambda();
+  assert.equal(body(await sendAt("2026-11-08T10:00:00Z")).sent, 2);
+  const byReader = Object.fromEntries(sent.map((m) => [to(m), text(m)]));
+  assert.doesNotMatch(byReader["one@example.org"], /A site plan at 62 MAIN ST/);
+  assert.match(byReader["one@example.org"], /A variance at 62 MAIN ST/);
+  // SES may or may not have taken two's: it's sent again rather than not at all.
+  assert.match(byReader["two@example.org"], /A site plan at 62 MAIN ST/);
+  assert.match(byReader["two@example.org"], /A variance at 62 MAIN ST/);
+});
+
+test("a reader a send recorded but didn't send to before it ran out of time is sent it the next day", async () => {
+  await followAndConfirm("one@example.org");
+  await followAndConfirm("two@example.org");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  // SES never answers for two's email: the Lambda runs out of time with two recorded for the day, and not sent.
+  handler = makeForms({
+    env, store, now: () => now, log: (message) => logged.push(message),
+    getObject: async (key) => (key === "blobs/mentions" ? mentionsJson : objects[key] ?? null),
+    sendEmail: async (input) => {
+      if (to(input) === "two@example.org") await new Promise(() => {});
+      sent.push(input);
+      return { MessageId: "m" };
+    },
+  });
+  now = new Date("2026-11-07T10:00:00Z");
+  handler(event("/alerts/send", { headers: { authorization: `Bearer ${HOOK}`, origin: undefined, "content-type": undefined } }));
+  for (let i = 0; i < 100; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.map(to), ["one@example.org"]);
+  // A publish later that day: two is recorded for the day, so isn't sent, and the town's `through` stays.
+  handler = lambda();
+  sent = [];
+  const again = body(await sendAt("2026-11-07T15:00:00Z"));
+  assert.deepEqual([again.ok, again.sent, again.held], [true, 0, 1]);
+  assert.equal(db.items("sends").find((s) => s.town === "salem-ma").through, "2026-11-06T10:00:00.000Z");
+  // The next day two has it, and one isn't sent it again.
+  mentionsJson = MENTIONS([
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"]),
+    mention("2026-11-08T04:00:00-05:00", ["62 MAIN ST"], { line: "A variance at 62 MAIN ST" }),
+  ]);
+  sent = [];
+  const next = body(await sendAt("2026-11-08T10:00:00Z"));
+  assert.deepEqual([next.ok, next.sent, next.held], [true, 2, undefined]);
+  const byReader = Object.fromEntries(sent.map((m) => [to(m), text(m)]));
+  assert.doesNotMatch(byReader["one@example.org"], /A site plan at 62 MAIN ST/);
+  assert.match(byReader["two@example.org"], /A site plan at 62 MAIN ST/);
+  assert.match(byReader["two@example.org"], /A variance at 62 MAIN ST/);
+  assert.equal(db.items("sends").find((s) => s.town === "salem-ma").through, "2026-11-08T09:00:00.000Z");
+});
+
+test("a reader whose state is from before claims were kept gets what's after the town's last send", async () => {
+  await followAndConfirm("one@example.org");
+  await followAndConfirm("two@example.org");
+  await followAndConfirm("three@example.org");
+  sent = [];
+  // As sends left it before claims were kept: the town's through and day, and one a day each address was sent.
+  await db.put({ TableName: "sends", Item: { town: "salem-ma", through: "2026-11-06T09:00:00.000Z", day: "2026-11-06" } });
+  await db.put({ TableName: "deliveries", Item: { email: "one@example.org", delivery: "alert#salem-ma#2026-11-06",
+                                                    expires_at: epoch(new Date("2026-12-06T10:00:00Z")) } });
+  // Three was sent today's alert by a send that then failed for others.
+  await db.put({ TableName: "deliveries", Item: { email: "three@example.org", delivery: "alert#salem-ma#2026-11-07",
+                                                    expires_at: epoch(new Date("2026-12-07T09:00:00Z")) } });
+  mentionsJson = MENTIONS([
+    mention("2026-11-05T04:00:00-05:00", ["62 MAIN ST"], { line: "An old plan at 62 MAIN ST" }),
+    mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"]),
+  ]);
+  const answer = body(await sendAt("2026-11-07T10:00:00Z"));
+  assert.deepEqual([answer.ok, answer.sent], [true, 2]);
+  assert.deepEqual(sent.map(to).sort(), ["one@example.org", "two@example.org"]);
+  for (const message of sent) {
+    assert.match(text(message), /A site plan at 62 MAIN ST/);
+    assert.doesNotMatch(text(message), /An old plan/);
+  }
 });
 
 test("a reader SES won't send to is removed, not tried again", async () => {

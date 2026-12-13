@@ -180,9 +180,10 @@ def test_the_network_is_found_from_the_towns_folder_or_by_name(tmp_path, monkeyp
     ("[terms]\nADA = 1\n", r"\[terms\] ADA should be a string \(its definition\) or a table of languages"),
     ('[terms.ZBA]\nes = { term = "x", definition = "y" }\n', r"\[terms\] ZBA should be a table with an en column"),
     ('[terms.ZBA]\nen = { definition = "d" }\nes = { definition = "y" }\n', r"\[terms\] ZBA should be a table whose es column has its term"),
-    ('[terms.ZBA]\nen = { definition = "d", plural = "x" }\n', r"\[terms\] ZBA should be a table of languages, each with term, definition, also, pattern"),
+    ('[terms.ZBA]\nen = { definition = "d", plural = "x" }\n', r"\[terms\] ZBA should be a table of languages, each with term, definition, also, pattern, context"),
     ('[terms.ZBA]\nen = { definition = "d", also = "x" }\n', r"\[terms\] ZBA should be a table whose en.also is a list of strings"),
     ('[terms.ZBA]\nen = { definition = "d", pattern = "(" }\n', r"\[terms\] ZBA should be a table whose en.pattern is a regular expression"),
+    ('[terms.ZBA]\nen = { definition = "d", context = "[" }\n', r"\[terms\] ZBA should be a table whose en.context is a regular expression"),
     ('[terms.ZBA]\nen = { definition = "d" }\nspanish = { term = "x", definition = "y" }\n', r"by their two-letter code, not 'spanish'"),
     ("[summaries]\neffort = 'hihg'\n", r'\[summaries\] effort should be one of "low", "medium", "high", "xhigh", "max", not \'hihg\''),
     ("[summaries]\ntranslation_effort = 'none'\n", r"\[summaries\] translation_effort should be one of"),
@@ -191,6 +192,20 @@ def test_the_network_is_found_from_the_towns_folder_or_by_name(tmp_path, monkeyp
 def test_a_layer_may_set_only_the_keys_it_carries(tmp_path, layer, message):
     root, path = make_network(tmp_path, network_layer=layer)
     with pytest.raises(SystemExit, match=message):
+        read_config(path, root)
+
+
+def test_the_support_link_is_the_networks_alone(tmp_path):
+    """[site] support_url reaches every town from the network's layer; a state's layer or a town's file can't set it."""
+    url = "https://example.org/support"
+    layer = NETWORK.replace('network = "Publick"\n', f'network = "Publick"\nsupport_url = "{url}"\n')
+    root, path = make_network(tmp_path / "network", network_layer=layer)
+    assert read_config(path, root)["site"]["support_url"] == url
+    root, path = make_network(tmp_path / "state", state_layer=STATE + f'\n[site]\nsupport_url = "{url}"\n')
+    with pytest.raises(SystemExit, match=r"defaults/states/ma.toml: \[site\] support_url holds for every town"):
+        read_config(path, root)
+    root, path = make_network(tmp_path / "town", town=TOWN.replace("[site]\n", f'[site]\nsupport_url = "{url}"\n', 1))
+    with pytest.raises(SystemExit, match=r"\[site\] support_url holds for every town of the network at once"):
         read_config(path, root)
 
 

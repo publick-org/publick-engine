@@ -259,6 +259,62 @@ def test_a_not_in_what_was_decided_isnt_a_no():
     assert [(p["entry"], p["kind"]) for p in decisions(*wrong, doc=doc)["problems"]] == [(1, "outcome")]
 
 
+def test_a_veto_overridden_isnt_a_no():
+    # Waltham's City Council, 2026-08-03: two orders the Mayor vetoed, passed over the veto.
+    doc = ("3. The Ordinances and Rules Committee recommended the Order # 36946 RCI 1, 2, 3 be \napproved notwithstanding "
+           "the disapproval of the Mayor. Councillor Harris moved that \nthe action of the Committee be the action of the "
+           "Council. Roll call required.\nIn favor: Councillors Bradley-MacArthur, Dunn, Durkee, Hanley, Harris, Katz, "
+           "King, \nLaFauci, McLaughlin, Tzioumis, Vidal and President Logan.\nOpposed: LeBlanc.\nRecused: None.\n"
+           "Absent: Brasco, LaCava.\nApproved: 12-1-0-2.\n")
+    quote = ("The Ordinances and Rules Committee recommended the Order # 36946 RCI 1, 2, 3 be approved notwithstanding the "
+             "disapproval of the Mayor...Approved: 12-1-0-2.")
+    for decision in ("Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 notwithstanding the disapproval of the Mayor, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 over the Mayor's disapproval, 12-1-0-2.",
+                     "Overrode the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 despite the Mayor's objection, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3; the Mayor's disapproval was overridden, 12-1-0-2."):
+        assert [p["kind"] for p in decisions((decision, "approved", quote), doc=doc)["problems"]] == [], decision
+        assert factcheck.labeled(decision, "approved") == "approved", decision
+    # A headline that says so is the decision's yes, not a no.
+    record = {"kind": "minutes", "headline": "Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval",
+              "summary": "Overrode the Mayor's disapproval of Order #36946 RCI 1, 2, 3.",
+              "decisions": ["Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2."],
+              "decision_evidence": [{"outcome": "approved", "quote": quote}]}
+    assert factcheck.check(record, "minutes", [doc])["problems"] == []
+    # A veto that stood, or an override that failed, is still a no; and so is a disapproval that wasn't overridden.
+    for decision in ("Disapproved Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Failed to override the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Did not approve Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2.",
+                     "Sustained the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Denied Order #36946 RCI 1, 2, 3 notwithstanding the committee's recommendation, 12-1-0-2."):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "approved", quote), doc=doc)["problems"]], decision
+    # An override the decision doesn't say carried keeps the disapproval's no, in a decision, a label and a headline.
+    short = ("A motion to override the disapproval of the Mayor was made. Roll call: 7 in favor, 6 opposed. Two-thirds "
+             "being required, the order remains disapproved.\n")
+    for decision in ("Voted 7-6 to override the Mayor's disapproval of Order 36946, short of the two-thirds required.",
+                     "An attempt to override the Mayor's disapproval of Order 36946 fell short.",
+                     "Lacked the two-thirds needed to override the Mayor's disapproval of Order 36946.",
+                     "Did not have the votes to override the Mayor's disapproval of Order 36946.",
+                     "Failed to override the Mayor's disapproval of Order 36946."):
+        assert "outcome" in [p["kind"] for p in decisions(
+            (decision, "approved", "A motion to override the disapproval of the Mayor was made"), doc=short)["problems"]], decision
+        assert factcheck.says_no(decision) and factcheck.labeled(decision, "approved") is None, decision
+    lacks = {"kind": "minutes", "headline": "Council lacks votes to override Mayor's disapproval of Waltham Street sidewalks",
+             "summary": "", "decisions": ["Approved the Waltham Street sidewalk order."],
+             "decision_evidence": [{"outcome": "approved", "quote": "A motion to override the disapproval of the Mayor was made"}]}
+    assert "outcome" in [p["kind"] for p in factcheck.check(lacks, "minutes", [short])["problems"] if p["field"] == "headline"]
+    # Nor is a disapproval the decision made "over" something an override.
+    for decision in ("Voted over two sessions to disapprove the site plan for 5 Main Street.",
+                     "Debated over whether to disapprove the site plan for 5 Main Street."):
+        assert factcheck.says_no(decision) and factcheck.labeled(decision, "approved") is None, decision
+    failed = doc.replace("Approved: 12-1-0-2.", "The motion to override failed, 7-6, two-thirds being required.")
+    assert "outcome" in [p["kind"] for p in decisions(
+        ("Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval.", "approved",
+         "be approved notwithstanding the disapproval of the Mayor. ... The motion to override failed, 7-6"),
+        doc=failed)["problems"]]
+
+
 def test_a_two_thirds_vote_can_fail_with_more_for():
     doc = "A motion to override the tax cap. The motion failed on a roll call vote, 9-5, needing 10 votes."
     record = {"kind": "minutes", "headline": "", "summary": "", "decisions": ["Rejected a motion to override the tax cap, 9-5."],
@@ -318,6 +374,126 @@ def test_a_motion_held_to_the_next_meeting_is_continued():
     held = doc.replace("until the next meeting, under the rules", "under the rules")
     quote = entry[2].replace("until the next meeting, under the rules", "under the rules")
     assert [p["kind"] for p in decisions(("Held the appointment.", "continued", quote), doc=held)["problems"]] == ["outcome"]
+
+
+def test_a_policy_marked_hold_is_continued():
+    # Methuen's School Committee policy subcommittee, 2026-09-18: each policy's code and how it ended, "HOLD" for one
+    # kept for a later meeting, as "PASSED" for one adopted.
+    doc = ("9. Review and Approval of Recommendations for Section J\n- JL: HOLD\n- JLA: Removed\n- JLCA: PASSED\n"
+           "- JLCD: Hold for review by our nurses\n- JQ:PASSED\n- JRD: HOLD\n- Hold for legal council as in DCF etc\n"
+           "6. Initial Review of Proposed E-Bike Policy\n- MASC: recommends legal consultation\n- HOLD\n"
+           "7. Initial Review of Proposed Artificial Intelligence Policy\n- must define terms better\n- HOLD for now\n"
+           "8. Public hearing\n- The committee will hold a hearing on the household hazardous waste policy.\n"
+           "- JLB: Hold Harmless agreement PASSED\n- JLC: Hold\n")
+    for decision, quote in (("Held policy JL for further review.", "JL: HOLD"),
+                            ("Held policy JLCD for review by nurses.", "JLCD: Hold for review by our nurses"),
+                            ("Held policy JRD for legal counsel review.", "JRD: HOLD"),
+                            ("Held the proposed E-Bike Policy for further review.", "HOLD"),
+                            ("Held the proposed Artificial Intelligence Policy for further review.", "HOLD for now"),
+                            ("Continued policy JL to a later meeting.", "JL: HOLD")):
+        assert [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]] == [], quote
+        if decision.startswith("Held"):
+            assert [p["kind"] for p in decisions((decision, "tabled", quote), doc=doc)["problems"]] == [], quote
+    # A hold in a sentence isn't the mark; nor "Hold" that isn't in capitals, or a mark and the next one.
+    for decision, quote in (("Held the hazardous waste policy for review.", "The committee will hold a hearing"),
+                            ("Held the household hazardous waste policy for review.", "household hazardous waste policy"),
+                            ("Held the Hold Harmless agreement for review.", "JLB: Hold Harmless agreement PASSED"),
+                            ("Held policy JLC for review.", "JLC: Hold"),
+                            ("Held policy JLA for review.", "JL: HOLD\n- JLA: Removed")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
+    # Nor does the mark make a decision continued whose words don't say it was held or put off, or held for review.
+    for decision in ("Approved policy JL.", "Reviewed policy JL.", "Held a hearing on policy JL.",
+                     "Held a hearing for policy JL.", "Held a vote for policy JL and passed it."):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", "JL: HOLD"), doc=doc)["problems"]], decision
+    # A policy's mark is that policy's: not another's, and a mark without a code isn't one that names a code.
+    for decision, quote in (("Held policy JLCA for further review.", "JL: HOLD"),
+                            ("Held policy JLCA for further review.", "HOLD")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
+    # Other lines that start with HOLD aren't the mark.
+    other = doc + "HOLD PUBLIC HEARING ON ZONING AMENDMENT\nHOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0\n"
+    for decision, quote in (("Held a public hearing for the zoning amendment.", "HOLD PUBLIC HEARING ON ZONING AMENDMENT"),
+                            ("Held the YMCA agreement pending review.", "HOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=other)["problems"]], quote
+    # The subcommittee's other marks (2026's minutes).
+    for quote in ("JL: HOLD", "JLCD: Hold for review by our nurses", "HOLD", "HOLD for now", "J-1.2: HOLD.", "IKB- HOLD",
+                  "JIHA: HOLD", "JFABC: HOLD contingent on title", "JI: HOLD for questions about rights listed",
+                  "IHCA:HOLD for “enrichment” language", "JJF and JJF-R: Hold for Business Office review"[11:],
+                  "- HOLD for district advisement", "IJNDD- hold for review"):
+        assert factcheck.HOLD_MARK.fullmatch(quote), quote
+    for quote in ("hold a hearing", "household", "HOLD HARMLESS", "Hold Harmless Grant", "Motion to HOLD the item",
+                  "TO HAVE AND TO HOLD", "THRESH HOLDS FOR", "Hold Item #10c CC Under Privilege", "hold", "Hold",
+                  "JL: HOLD. JLA: PASSED", "on hold pending review", "Robert Millar/Annie Schneider:Hold- Belonging",
+                  "JL: HOLD lifted, PASSED 5-0", "hold for two weeks then vote", "Hold for attic stock of carpet",
+                  "HOLD-HARMLESS AGREEMENT", "HOLD PUBLIC HEARING ON ZONING AMENDMENT"):
+        assert not factcheck.HOLD_MARK.fullmatch(quote), quote
+
+
+def test_an_item_held_under_privilege_is_continued():
+    # Worcester's City Council, 2026-11-24: a councilor's hold puts an item over to the next regular meeting.
+    doc = ("Mayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll call vote of \n"
+           "11 Yeas and 0 Nays.\nHeld Under Privilege as Amended – King\n"
+           "November 24, 2026 Journal of the City Council Page 16 of 39\n"
+           "10c. FROM THE COMMITTEE ON MUNICIPAL AND LEGISLATIVE OPERATIONS - That the Rules of City Council be amended.\n"
+           "Mayor Petty read the item.\nHeld Under Privilege – Rosen\n")
+    for decision, quote in (("Held under privilege, as amended, the change to Rule 4's meeting time.",
+                             "Held Under Privilege as Amended – King"),
+                            ("Held the Rule 39 change under privilege.", "Held Under Privilege – Rosen")):
+        assert anchor_problems_in(doc, (decision, "continued", quote)) == [], quote
+        assert anchor_problems_in(doc, (decision, "tabled", quote)) == [], quote
+    # A decision's words may abbreviate a street ("St.") before saying so.
+    for decision in ("Held the signage request at Salisbury St. and Monadnock Rd. under privilege.",
+                     "Held the request on Dr. Martin Luther King Jr. Blvd. under privilege."):
+        assert anchor_problems_in(doc, (decision, "continued", "Held Under Privilege – Rosen")) == [], decision
+    # A motion to hold, which can fail, isn't a hold: "Motion failed on a roll call vote of 3 Yeas and 8 Nays".
+    moved = ("Councilor King then moved to Hold Item #10c CC Under Privilege.\nMayor Petty moved for a roll call vote "
+             "on Councilor King's motion to Hold Item #10c CC Under Privilege. Motion failed on a roll call vote of "
+             "3 Yeas and 8 Nays.\nMayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll "
+             "call vote of 11 Yeas and 0 Nays.\n")
+    assert "outcome" in [p["kind"] for p in decisions(("Councilor King moved to hold item 10c under privilege.", "continued",
+                                                       "Councilor King then moved to Hold Item #10c CC Under Privilege."),
+                                                      doc=moved)["problems"]]
+    # Nor is the heading of the items held at the last meeting, taken up at this one.
+    heading = "21. HELD UNDER PRIVILEGE\n21a. PETITION of Donald J. O'Neil on behalf of 416 Belmont St.\n"
+    assert "outcome" in [p["kind"] for p in decisions(("Held the 416 Belmont St. petition under privilege.", "continued",
+                                                       "21. HELD UNDER PRIVILEGE\n21a."), doc=heading)["problems"]]
+    # Nor a hold noted in brackets, its date cut off, or with its date abbreviated or in figures.
+    for note in ("(Held Under Privilege - Petty", "Held Under Privilege - King Oct. 6, 2026",
+                 "Held Under Privilege - King 10/6/2026"):
+        assert "outcome" in [p["kind"] for p in decisions(("Held the request under privilege.", "continued", note),
+                                                          doc=COUNCIL + note + "\n")["problems"]], note
+    # A quote that runs on into the page's header is still the hold.
+    assert anchor_problems_in(doc, ("Held the Rule 4 change under privilege.", "continued",
+                                    "Held Under Privilege as Amended – King\nNovember 24, 2026 Journal of the City Council")) == []
+    # The heading quoted on one line, and an earlier hold quoted without its bracket or date, aren't this meeting's.
+    held_before = (COUNCIL + "21. HELD UNDER PRIVILEGE\n21a. PETITION of Donald J. O'Neil on behalf of 416 Belmont St. "
+                   "(Held Under Privilege - Bilotta November 10, 2026)\nReferred to Planning Board on a roll call vote "
+                   "of 10 Yeas and 0 Nays\n8b. Tax classification regulations (Original submitted \nto City Council on "
+                   "November 10, 2026 and Held Under Privilege - Petty\nNovember 17, 2026)\nPlaced on file.\n")
+    for quote in ("21. HELD UNDER PRIVILEGE 21a. PETITION of Donald J. O'Neil", "Held Under Privilege - Bilotta",
+                  "November 10, 2026 and Held Under Privilege - Petty"):
+        assert "outcome" in [p["kind"] for p in decisions(("Held the item under privilege.", "continued", quote),
+                                                          doc=held_before)["problems"]], quote
+    # Nor another item's hold that the quote runs on into, nor an earlier hold whose date runs onto the next line.
+    assert "outcome" in [p["kind"] for p in decisions(("Held the Rule 39 change under privilege.", "continued",
+                                                       "Order adopted on a roll call vote of \n11 Yeas and 0 Nays.\n"
+                                                       "Held Under Privilege as Amended – King"), doc=doc)["problems"]]
+    wrapped = COUNCIL + ("(Original submitted to City Council on November 10, 2026,\nHeld Under Privilege - Petty November\n"
+                         "17, 2026)\nOrder adopted on a roll call vote of 11 Yeas and 0 Nays\n")
+    assert "outcome" in [p["kind"] for p in decisions(("Held the tax rate hearing under privilege.", "continued",
+                                                       "Held Under Privilege - Petty November"), doc=wrapped)["problems"]]
+    for line in ("Held Under Privilege - Petty And", "Held Under Privilege - Petty and", "Held Under Privilege - petty"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
+    for line in ("Held Under Privilege – Mero-Carlson", "Held Under Privilege – Martinez", "Held Under Privilege - Mayor Petty",
+                 "Held Under Privilege - Novak", "Held Under Privilege - Augustine"):
+        assert factcheck.HELD_LINE.fullmatch(line), line
+    for line in ("Held Under Privilege - Petty Nov.", "Held Under Privilege - Petty Sept", "Held Under Privilege - May"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
+    # A hold noted with its date is an earlier meeting's, not this one's.
+    earlier = ("Request City Manager conduct an equity audit of all city departments every five (5) years. "
+               "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024 and Tabled - Nguyen January 7, 2025)\n")
+    assert [p["kind"] for p in decisions(("Held the equity audit request under privilege.", "continued",
+                                          "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024"), doc=earlier)["problems"]
+            if p["kind"] == "outcome"] == ["outcome"]
 
 
 def test_an_item_sent_on_to_the_full_board_is_referred():
@@ -1413,6 +1589,41 @@ def test_an_amount_with_a_space_after_each_thousands_comma_is_found():
     assert ("number", "12,931,640") in problems("Approved $12,931,640.", doc="The amount voted tonight was $12,\n931, 640 in all.")
 
 
+def test_an_amounts_cents_with_a_space_after_the_point_are_found():
+    # Bangor's council minutes (December 2026): "Amount of$ 5, 534, 795 from the FAA, $ 145, 652.50 from\nMDOT, and$ 575,
+    # 578. 50 Local Match".
+    doc = ("26- 271 RESOLVE Accepting and Appropriating an Airport Improvement Grant LEONARD\nUnder the Bipartisan "
+           "Infrastructure Law Program in the\nAmount of$ 5, 534, 795 from the FAA, $ 145, 652.50 from\nMDOT, and$ 575, "
+           "578. 50 Local Match for the Rehabilitation\nof Taxiway A and Taxiway Mat Bangor International Airport\n"
+           "Action:   First Reading\n")
+    assert problems("Gave first reading to a grant of $5,534,795 from the FAA, $145,652.50 from MDOT, and $575,578.50 "
+                    "local match.", doc=doc) == []
+    # Read as the amounts written without the spaces are.
+    unspaced = doc.replace("$ 5, 534, 795", "$5,534,795").replace("$ 145, 652.50", "$145,652.50").replace("$ 575, 578. 50", "$575,578.50")
+    for decision in ("A $575,578.05 local match.", "A $575,578 local match.", "A $575,579 local match."):
+        assert problems(decision, doc=doc) == problems(decision, doc=unspaced), decision
+    assert ("number", "575,578.05") in problems("A $575,578.05 local match.", doc=doc)
+    assert problems("Total of $1,234,567.89.", doc="The total was 1, 234, 567.89 in all.") == []
+    # Bangor's council minutes (April 2026), with a space only after the point: "$ 6,032. 50", "$ 2, 050. 64".
+    assert problems("Accepted $6,032.50 and $2,050.64.", doc="to Accept$ 6,032. 50 and$ 2, 050. 64 in grants") == []
+    # Cents are two figures, and only an amount with a spaced comma takes them: a sentence's end and the next one's
+    # number aren't joined, nor a list's numbers.
+    for doc, joined in (("A local match of $ 575, 578. 500 residents.", "575578.5"),
+                        ("The fee is $575. 50 residents came.", "575.5"),
+                        ("The fee is $ 575. 50 residents came.", "575.5"),
+                        ("The fee is $6,032.\n50 residents came.", "6032.5"),
+                        ("The fee is $6,032. 500 residents came.", "6032.5"),
+                        ("The fee is $6,032. 50 residents came.", "6032.5"),
+                        ("Votes: 1, 200, 300. 45 residents attended.", "1200300.45"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "5.1"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "510"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "56"),
+                        # Nor across a line's end.
+                        ("A match of $ 575, 578.\n50 residents came.", "575578.5")):
+        numbers_, amounts_, _, _, money_, _ = factcheck.facts(doc)
+        assert float(joined) not in {float(factcheck.value(n)) for n in numbers_ | money_} | set(amounts_), (doc, joined)
+
+
 def test_a_name_broken_at_a_lines_end_with_a_hyphen_is_found():
     # Manchester's Committee on Community Improvement agenda (December 2026).
     doc = ("Amending Resolution and Budget Authorization providing for the acceptance\n"
@@ -1498,3 +1709,62 @@ def test_a_recordings_check_is_given_its_meetings_date(tmp_path):
     assert [p["kind"] for p in fc["problems"]] == ["date"]
     saved = {"kind": "recording", "fact_check": {**fc, "recording_version": 2}}
     assert not factcheck.current(saved)
+
+
+SIGNS = """CITY OF EXAMPLE SIGN DESIGN REVIEW COMMITTEE
+Minutes of June 11, 2026
+3. 44 Broadway, Wing Stop: wall sign. The Committee voted to deny the sign with conditions as presented.
+Vote: 0 Yea 3 Nay
+4. 12 Main Street, Corner Bakery: projecting sign. The Committee voted to approve the sign as presented.
+Vote: 3 Yea 0 Nay
+"""
+WING_STOP = "The Committee voted to deny the sign with conditions as presented"
+BAKERY = "The Committee voted to approve the sign as presented"
+
+
+def test_a_decision_that_says_its_own_motion_failed_fails():
+    # Denied, where the decision's own sentence tells a reader the motion to deny failed: the sign approved.
+    for text in ("Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3.",
+                 "The motion to deny the Wing Stop sign at 44 Broadway was defeated, 0-3.",
+                 "Defeated a motion to deny the Wing Stop sign at 44 Broadway, 0-3.",
+                 "Motion to deny the Wing Stop sign at 44 Broadway did not pass, 0-3.",
+                 # A yes beside it says the same; how it failed isn't a yes; an abbreviation isn't a sentence's end.
+                 "Motion to deny the Wing Stop sign at 44 Broadway failed 0-3, so the sign was approved.",
+                 "Motion to deny the Wing Stop sign at 44 Broadway failed to receive approval, 0-3.",
+                 "Motion to formally deny the sign of Mr. Smith's Wing Stop at 44 Broadway failed due to a tie vote."):
+        found = [(p["entry"], p["kind"], p["what"]) for p in decisions((text, "denied", WING_STOP), doc=SIGNS)["problems"]
+                 if p["kind"] == "outcome"]
+        assert [(e, k) for e, k, _ in found] == [(1, "outcome")], text
+        assert found[0][2].startswith("denied, but the decision says: "), found
+    # Approved, where the decision says the motion to approve failed.
+    assert [(p["entry"], p["kind"]) for p in decisions(
+        ("Motion to approve the Corner Bakery sign at 12 Main Street failed for lack of a second.", "approved", BAKERY),
+        doc=SIGNS)["problems"] if p["kind"] == "outcome"] == [(1, "outcome")]
+
+
+def test_a_decision_with_a_failed_motion_that_agrees_with_its_outcome_passes():
+    for text, outcome in (
+        ("Denied the Wing Stop sign at 44 Broadway with conditions, 0-3.", "denied"),
+        ("Motion to deny the Wing Stop sign at 44 Broadway carried, 3-0.", "denied"),
+        # A motion about the motion to deny: reconsider, table, amend.
+        ("Motion to reconsider the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Motion to table the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Motion to amend the motion to deny the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        # Several motions: how the decision ended is in another.
+        ("A motion to deny the Wing Stop sign at 44 Broadway failed; the Committee then denied it with conditions, 0-3.",
+         "denied"),
+        ("A motion to deny the Wing Stop sign at 44 Broadway failed. The Committee then voted to deny it with "
+         "conditions, 0-3.", "denied"),
+        # A failed motion to approve is a denial; to deny, not an approval of its own.
+        ("Motion to approve the Wing Stop sign at 44 Broadway failed, 0-3.", "denied"),
+        ("Failed a motion to table the Wing Stop sign at 44 Broadway, 0-3.", "denied"),
+        # "failed" about what the motion is about, not how it ended.
+        ("Motion to deny the Wing Stop sign at 44 Broadway that failed inspection carried, 3-0.", "denied"),
+        ("Motion to deny the Wing Stop sign at 44 Broadway because the sign failed inspection, carried 3-0.", "denied"),
+        ("Voted 3-0 on a motion to deny the Wing Stop sign at 44 Broadway because it failed inspection.", "denied"),
+        # Not a motion to do what the outcome says: to pass over an article, to deny reconsideration.
+        ("Motion to pass over the article failed 30-100.", "approved"),
+        ("A vote to deny reconsideration of the Wing Stop sign failed.", "denied"),
+    ):
+        assert factcheck.against_itself(text, outcome) is None, text
+    assert factcheck.against_itself("Motion to deny the Wing Stop sign failed, 0-3.", "other") is None

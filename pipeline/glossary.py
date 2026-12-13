@@ -21,6 +21,11 @@ permits"). In another language, by its wording there without the English after i
 ("junta de gobierno" for "Junta de Gobierno (Select Board)"), in any case, without minding accents,
 each word in the singular or the plural ("permisos especiales"); or by that language's own also or
 pattern.
+
+A term with more than one sense can be kept to the glossary's with a context, in any language's column: a
+pattern the sentence it's used in must have too. "abatement", a reduction of a tax, has one of tax words, so
+lead abatement and opioid abatement funds aren't it. Only a use in such a sentence is linked, lists the term
+among a meeting's, and has the translation checked for its wording.
 """
 
 from __future__ import annotations
@@ -165,8 +170,39 @@ def _english_words(term: str, own: str | None, also: tuple[str, ...]) -> tuple[t
     return tuple(w for w in words if is_acronym(w)), tuple(w.lower() for w in words if not is_acronym(w))
 
 
+# Where a sentence ends: its stop before a word that doesn't begin in lowercase ("12 Elm St. property owners" is
+# one sentence), a semicolon, or a blank line (a document's text breaks its sentences across lines).
+_SENTENCE_END = re.compile(r"[.!?](?=\s+[^a-z\s]|\s*$)|;(?=\s)|\n[^\S\n]*\n")
+# The furthest a sentence is looked for from a term each way: a document's text may have no stop for pages.
+_SENTENCE_REACH = 1000
+
+
+@lru_cache(maxsize=4096)
+def _context_regex(own: str) -> re.Pattern:
+    return re.compile(own, re.I)
+
+
+def context(entry: dict, lang: str = "en") -> re.Pattern | None:
+    """What the sentence a term is used in must also have for it to be the glossary's sense (a column's
+    "context"), if anything. Another language's is to be matched against plain() text, as its pattern."""
+    own = entry.get("languages", {}).get(lang, {}).get("context")
+    if not own:
+        return None
+    # Written with its accents or without: it's matched against plain() text.
+    return _context_regex(own if lang == "en" else plain(own))
+
+
+def sentence(text: str, start: int, end: int) -> tuple[int, int]:
+    """Where the sentence around text[start:end] begins and ends, as far as _SENTENCE_REACH each way."""
+    low = max(0, start - _SENTENCE_REACH)
+    begin = max((m.end() for m in _SENTENCE_END.finditer(text, low, start)), default=low)
+    stop = _SENTENCE_END.search(text, end, min(len(text), end + _SENTENCE_REACH))
+    return begin, stop.start() if stop else min(len(text), end + _SENTENCE_REACH)
+
+
 def found(entry: dict, text: str, lang: str = "en") -> re.Match | None:
-    """Where the term is first used in a text in the language, if it is."""
+    """Where the term is first used in a text in the language, if it is: with a context, the first use in
+    a sentence that has it."""
     if lang == "en":
         # Without its pattern, where the text hasn't any of the term's words: most texts haven't most terms.
         column = entry.get("languages", {}).get("en", {})
@@ -176,7 +212,11 @@ def found(entry: dict, text: str, lang: str = "en") -> re.Match | None:
     p = pattern(entry, lang)
     if p is None:
         return None
-    return p.search(text if lang == "en" else plain(text))
+    text = text if lang == "en" else plain(text)
+    near = context(entry, lang)
+    if near is None:
+        return p.search(text)
+    return next((m for m in p.finditer(text) if near.search(text, *sentence(text, m.start(), m.end()))), None)
 
 
 def shown(config: dict, lang: str, tr=None) -> list[dict]:

@@ -97,13 +97,12 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
-    wordpress, wpdocs,
+    agendacenter, civicclerk, civiclive, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import BOARD_WORD, matches
-from pipeline.meeting_store import pdf_has_text
 from pipeline.http import FetchError, NetworkBlock, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
 from pipeline.meeting_names import GOVERNING, parse_name, words
@@ -126,15 +125,16 @@ SEECLICKFIX_PLACES = "https://seeclickfix.com/api/v2/places"
 
 # Meeting platforms the engine doesn't read, found by their marks on the city's homepage.
 OTHER_PLATFORMS = {"Govstack": r"govstack", "Legistar, without its public API": r"legistar\.com", "BoardDocs": r"boarddocs\.com",
-                   "Municode Meetings": r"municodemeetings\.com", "Drupal": r'name="Generator" content="Drupal',
-                   # CivicLive's file servers, which serve the site's own pages (not a link to another body's site).
-                   "CivicLive": r"//cdnsm\d*-[\w-]+\.civiclive\.com/"}
+                   "Municode Meetings": r"municodemeetings\.com", "Drupal": r'name="Generator" content="Drupal'}
 # What on a site's homepage says it's WordPress: its files' folder, or its REST API's link.
 WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 # Platforms the engine reads that the helper doesn't set up: a config by hand, from the town named.
 BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
+           "a Revize website ([revize_meetings] for its boards' Agendas & Minutes pages, as Quincy's, and "
+           "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
-               r"community\.highbond\.com|diligent\.community|diligentoneplatform"}
+               r"community\.highbond\.com|diligent\.community|diligentoneplatform",
+           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
 # fetch_meetings.BOARD_WORD), or a meeting or hearing of any kind.
 MEETING = r"\b(meetings?|hearings?)\b"
@@ -306,6 +306,12 @@ def find_platform(town: NewTown, client) -> None:
     base = f"{parts.scheme}://{parts.netloc}"
     site = town.site
     site.update(base_url=base, home=page, platforms=[])
+    on_revize = revize.site_of(page)
+    if on_revize:
+        site["platforms"].append("Revize")
+        town.found(1, "Website", f"Revize (the homepage names its webspace, {on_revize['webspace']}, on "
+                   f"{on_revize['server'] or 'a server it does not name'}): webspace and server for "
+                   "[revize_calendar_meetings]", town.url)
     if re.search(r"civicplus", page, re.I):
         site["platforms"].append("CivicPlus")
         town.found(1, "Website", "CivicPlus (the homepage names it)", town.url)
@@ -688,6 +694,19 @@ def minutes_files(town: NewTown) -> list[dict]:
     return sorted(found, key=lambda m: m["date"], reverse=True)
 
 
+def read_pdf(content: bytes) -> tuple[int | None, bool | None, Exception | None]:
+    """A PDF's pages, whether its first pages have a text layer (False for a scan), and the error that stopped
+    reading it, if one did. pypdf raises many kinds of error on a broken file (its own, ValueError, KeyError,
+    RecursionError...), so any is caught: one file isn't worth stopping the helper for."""
+    pages = None
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        pages = len(reader.pages)
+        return pages, any((page.extract_text() or "").strip() for page in reader.pages[:3]), None
+    except Exception as error:
+        return pages, None, error
+
+
 def check_minutes(town: NewTown, client, sample: int = 3) -> None:
     """Download a few of the main board's newest minutes: text, or scans the model transcribes?"""
     files = minutes_files(town)
@@ -705,15 +724,14 @@ def check_minutes(town: NewTown, client, sample: int = 3) -> None:
         if not response.content.startswith(b"%PDF"):
             read.append({**m, "pdf": False})
             continue
-        try:
-            pages = len(PdfReader(io.BytesIO(response.content)).pages)
-        except Exception:
-            pages = None
-        read.append({**m, "pdf": True, "pages": pages, "text": pdf_has_text(response.content)})
+        pages, text, error = read_pdf(response.content)
+        if error:
+            town.note(1, f"The minutes at {m['url']} could not be read as a PDF ({type(error).__name__}).")
+        read.append({**m, "pdf": True, "pages": pages, "text": text})
     town.site["minutes"] = {"count": len(files), "read": read}
     for m in read:
         what = ("not a PDF (minutes as Word files or web pages aren't read)" if not m["pdf"]
-                else f"{m['pages']} pages, " + ("text" if m["text"] else "a scan" if m["text"] is False else "unreadable"))
+                else (f"{m['pages']} pages, " if m["pages"] is not None else "") + ("text" if m["text"] else "a scan" if m["text"] is False else "unreadable"))
         town.found(1, f"Minutes, {m['board']} {m['date']}", what, m["url"])
     scans = [m for m in read if m["pdf"] and m["text"] is False]
     if scans:
@@ -1261,7 +1279,8 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     c.blank()
     c.fill_in(5, f'how residents can take part, per board ([participation."{governing}"], [participation."School '
               'Committee"]): comment, source_title, source_url, video_title, video_url, each from the board\'s own '
-              "rules or agendas.")
+              "rules or agendas; and optionally written, the board's standing instructions for written comment "
+              "(address, deadline, subject line), kept out of comment.")
     terms = c.inherited.get("terms", {})
     # Terms the layers give by language are in every town's glossary already (pipeline/glossary.py).
     given = [t for t, v in terms.items() if isinstance(v, dict)]

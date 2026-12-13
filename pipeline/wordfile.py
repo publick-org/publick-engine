@@ -33,7 +33,8 @@ import io
 import zipfile
 import zlib
 from datetime import datetime, timezone
-from xml.etree import ElementTree
+
+from defusedxml import DefusedXmlException, ElementTree
 
 from pipeline import pdftext
 from pipeline.http import FetchError
@@ -164,7 +165,10 @@ def as_pdf(content: bytes, url: str) -> tuple[bytes, str | None]:
     if is_docx(content):
         try:
             return to_pdf(content), "docx"
-        except (KeyError, zipfile.BadZipFile, zlib.error, ElementTree.ParseError) as e:
+        # zipfile raises RuntimeError for an encrypted member, NotImplementedError for a compression it doesn't
+        # read, and EOFError for one cut short.
+        except (KeyError, zipfile.BadZipFile, zlib.error, ElementTree.ParseError, DefusedXmlException, RuntimeError,
+                NotImplementedError, EOFError) as e:
             raise Unreadable(f"{url}: a Word (.docx) file that can't be read ({e})") from None
     if not content.startswith(b"%PDF"):
         if other_kind(content):

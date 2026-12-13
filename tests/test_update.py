@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline import update
+from pipeline import browser_checks, http, update
 
 TOWN_WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "town.yml"
 
@@ -74,6 +74,12 @@ def fake_steps(monkeypatch, tmp_path):
                        "[http.note_failed_source('schedule_meetings', 'District schedule') for _ in range(2)]; "
                        "http.note_failed_source('meetings.civicclerk', 'CivicClerk', http.FetchError('x', 503)); "
                        "sys.exit(1)",
+            # A reader a host asked to keep away for longer than is waited (pipeline/http.py RATE_LIMITED_KIND), which
+            # goes on without it and exits 0.
+            "rate_limited": "from pipeline import http; "
+                            "http.note_browser_check('https://example.org/a.pdf', kind=http.RATE_LIMITED_KIND); "
+                            "http.note_browser_check('https://example.org/b.pdf', True, http.RATE_LIMITED_KIND); "
+                            "http.note_fetch_error(http.RateLimited('x', 429, 'rate_limited'), 'https://example.org/a.pdf')",
             "checks": "import sys; from pipeline import http; "
                       "[http.note_browser_check(f'https://example.org/Town Meeting {n}.pdf') for n in range(5)]; "
                       "sys.exit(1)",
@@ -153,6 +159,20 @@ def test_a_steps_many_browser_checks_are_counted_and_its_exit_kept(fake_steps):
                              "and 2 more; exited with status 1")
 
 
+def test_a_host_that_asked_for_a_longer_wait_than_is_kept_is_the_steps_error_but_not_held(fake_steps):
+    fake_steps["Fetch meetings"] = "rate_limited"
+    step = update.run("gloucester")["steps"][0]
+    assert not step["ok"] and step["rate_limited"] == ["https://example.org/a.pdf", "https://example.org/b.pdf"]
+    assert step["rate_limited_held"] == ["https://example.org/b.pdf"]
+    assert step["error"] == ("asked for no requests for longer than 300s (Retry-After): https://example.org/a.pdf, "
+                             "https://example.org/b.pdf")
+    assert (step["error_kind"], step["error_status"]) == ("rate_limited", 429)
+    # Not a screening: nothing for checks.json to hold the host back by on the next run.
+    assert not any(step.get(f) for f in browser_checks.FIELDS)
+    assert http.parse_note(http.note_line("https://example.org/a b.pdf", True, http.RATE_LIMITED_KIND)) == (
+        http.RATE_LIMITED_KIND, True, "https://example.org/a b.pdf")
+
+
 def test_hung_step_is_stopped(fake_steps):
     fake_steps["Fetch minutes"] = "hang"
     result = update.run("gloucester", timeout=1)
@@ -181,6 +201,9 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's WordPress meetings": "no [wordpress_meetings] in the config",
                        "Fetch the city's meeting documents": "no [meetingdocs_meetings] in the config",
                        "Fetch the town's Laserfiche documents": "no [laserfiche_meetings] in the config",
+                       "Fetch the city website's agendas and minutes pages": "no [revize_meetings] in the config",
+                       "Fetch the city website's calendar": "no [revize_calendar_meetings] in the config",
+                       "Fetch the city's CivicLive meetings": "no [civiclive_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",
@@ -231,7 +254,8 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
         "Fetch school board documents", "Fetch Diligent Community meetings", "Fetch BoardBook meetings",
         "Fetch Open Meetings portal meetings", "Fetch the city's meeting documents",
         "Fetch the city website's meetings", "Fetch the city's WordPress meetings", "Fetch the town's Laserfiche documents",
-            "Fetch the school district's minutes library", "Summarize agendas", "Move saved documents to storage", "Fetch 311 requests",
+        "Fetch the city website's agendas and minutes pages", "Fetch the city website's calendar",
+            "Fetch the city's CivicLive meetings", "Fetch the school district's minutes library", "Summarize agendas", "Move saved documents to storage", "Fetch 311 requests",
         "Fetch 311 requests from an open data portal", "Compute 311 scorecard"}
     assert given["Summarize agendas"] == sorted(["ANTHROPIC_API_KEY", *storage])
     assert given["Fetch unemployment"] == ["BLS_API_KEY"]

@@ -86,6 +86,44 @@ def test_footer_names_the_network(page_files, config):
         assert f"Part of {network}, free to" in html, page
 
 
+def test_support_link_only_when_the_network_sets_one(tmp_path, page_files, data_dir, config):
+    """With [site] support_url, the footer of every page and the About page link it, in each language; without it,
+    no page does."""
+    from conftest import BUILT_AT
+    assert config["site"].get("support_url") is None
+    assert not any("Support Publick" in page.read_text() for page in page_files)
+    url = "https://example.org/support"
+    town = copy.deepcopy(config)
+    town["site"]["support_url"] = url
+    town["site"]["languages"] = ["en", "es"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: town)
+        build_site.build("gloucester", tmp_path / "site", data_dir=data_dir, now=BUILT_AT)
+    site = tmp_path / "site"
+    # An outside link, so it opens in a new tab and says so, as the footer's others do.
+    a = f'<a href="{url}" class="external" target="_blank" rel="noopener">'
+    link = f'<li>{a}Support Publick<span class="visually-hidden"> (opens in new tab)</span></a></li>'
+    for page in site.rglob("*.html"):
+        text = page.read_text()
+        if 'class="footer-links"' in text and not page.is_relative_to(site / "es"):
+            assert link in text, page
+    for page in (site / "es").rglob("*.html"):
+        text = page.read_text()
+        if 'class="footer-links"' in text:
+            assert f'<li>{a}Apoye a Publick<span class="visually-hidden">' in text, page
+    about = (site / "about" / "index.html").read_text()
+    assert f'<p>{a}Support Publick<span class="visually-hidden"> (opens in new tab)</span></a>.</p>' in about[:about.index('class="footer-links"')]
+    spanish = (site / "es" / "about" / "index.html").read_text()
+    assert f'<p>{a}Apoye a Publick<span class="visually-hidden">' in spanish
+    # An empty value, or only spaces, is no link.
+    town["site"]["support_url"] = "  "
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: town)
+        build_site.build("gloucester", tmp_path / "blank", data_dir=data_dir, now=BUILT_AT)
+    assert not any("Support Publick" in p.read_text() or "Apoye a" in p.read_text()
+                   for p in (tmp_path / "blank").rglob("*.html"))
+
+
 def test_share_image(site_dir, config):
     image = f"https://{config['site']['domain']}/static/share/{config['slug']}.png"
     assert f'<meta property="og:image" content="{image}?v=' in (site_dir / "311" / "index.html").read_text()

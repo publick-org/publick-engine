@@ -165,8 +165,11 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
 # opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
-# the town's own name (town_words()).
-VERSION = 12
+# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued. 14: an amount's cents with a
+# space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued; a veto overridden
+# ("approved notwithstanding the disapproval of the Mayor") not as a no. 15: a decision whose own words say the motion
+# to do what its outcome says didn't carry ("Motion to deny the sign failed 0-3", denied: against_itself()).
+VERSION = 15
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -807,8 +810,15 @@ def decision_page(located: Located, quote: str | None, at) -> int | None:
 # A word broken at a line's end with a hyphen ("Go-\nNorth"), a soft one or a hyphen's own character, read whole too.
 LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad\u2010][^\S\n]*\n\s*(?=[^\W\d_])")
 # An amount with a space after each thousands comma ("$12, 931, 640", "$28, 949.06"): after a dollar sign, or with two
-# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one.
-SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+(?!\d)|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
+# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one. And an amount's
+# cents with a space after the point ("$ 575, 578. 50", "$ 6,032. 50"), two figures and no more, where the amount itself
+# is spaced as these PDFs space it (after its dollar sign or its commas): a point and a space after an amount written
+# plainly ("$6,032. 50 residents attended") or with no dollar sign are as likely a sentence's end and the next one's
+# number. A spaced amount at a sentence's end before a number of two figures is still read with them as its cents.
+SPACED_CENTS = r"(?:\.[^\S\n]*\d{2})?(?!\d)"
+SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+" + SPACED_CENTS +
+                              r"|\$[^\S\n]+\d{1,3}(?:,\d{3})+\.[^\S\n]+\d{2}(?!\d)"
+                              r"|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
 def facts(doc: str) -> tuple:
@@ -859,15 +869,94 @@ SAYS_NO = re.compile(FAILED.pattern + r"|\bden(?:y|ied|ies|ying)\b|\bdisapprov\w
 CONDITION = re.compile(r"\b(?:if|unless|should|in\s+case)\b[^.;:,]*$", re.I)
 
 
+# A veto overridden: what passed over a mayor's disapproval. Waltham's council "approved notwithstanding the disapproval
+# of the Mayor"; "over the Mayor's disapproval", "overrode the Mayor's disapproval", "despite the Mayor's objection",
+# "the disapproval was overridden". The disapproval isn't the decision's no: it's left out of what's read for one
+# (unvetoed()), but only where the text says the override carried: in its own words ("overrode", "overridden"), or with
+# a yes beside it ("approved notwithstanding ..."). An override that didn't ("failed to override", "lacked the votes to
+# override", "Voted 7-6 to override ..., short of two-thirds") keeps its no.
+VETO = r"(?:(?:the|a|an|his|her|its|their)\s+)?(?:[\w.-]+(?:'s|’s|s’)\s+|mayoral\s+)?(?:disapproval|vetoe?s?|objections?)\b"
+OVERRIDDEN = re.compile(rf"\b(?:notwithstanding|despite|over|over-?rid(?:e|es|ing)|over-?rode)\s+{VETO}"
+                        rf"(?:\s+of\s+(?:the\s+)?[\w.'’-]+)?|\b{VETO}\s+(?:was|were|has\s+been|had\s+been|being)\s+over-?ridden\b",
+                        re.I)
+NOT_OVERRIDDEN = re.compile(r"\b(?:fail\w*|not|never|n't|refus\w*|declin\w*|unable|insufficient)\s+(?:\w+\s+)?(?:to\s+)?$", re.I)
+
+
+def unvetoed(text: str) -> str:
+    """A decision's or headline's text without a veto it says it overrode (OVERRIDDEN)."""
+    found = [m for m in OVERRIDDEN.finditer(text) if not NOT_OVERRIDDEN.search(text[max(0, m.start() - 40):m.start()])]
+    if not found:
+        return text
+    yes = bool(SAYS_YES.search(PROPOSED.sub(" ", OVERRIDDEN.sub(" ", text))))
+    for m in reversed(found):
+        if yes or re.search(r"\bover-?(?:rode|ridden)\b", m.group(0), re.I):
+            text = text[:m.start()] + " " + text[m.end():]
+    return text
+
+
 def says_no(text: str) -> bool:
     """Whether a decision or quote says no (SAYS_NO), outside a condition: Nashua's "a three-part motion: accept
-    a one-time payment if it satisfies 100% of the principal; ... if that is not accepted, proceed" was approved."""
+    a one-time payment if it satisfies 100% of the principal; ... if that is not accepted, proceed" was approved. A
+    veto it overrode isn't its no (unvetoed())."""
+    text = unvetoed(text)
     return any(not CONDITION.search(text[:m.start()]) for m in SAYS_NO.finditer(text))
 
 
 # A decision that says no, in the model's own words, which are about how it ended: "Rejected a motion to
 # pass ...", "Motion to approve the June 4 minutes failed", "voted down a motion to adopt".
 DECISION_NO = re.compile(SAYS_NO.pattern + r"|\b(?:fail(?:s|ed)|reject(?:s|ed)|defeat(?:s|ed)|voted\s+down|turned\s+down)\b", re.I)
+# A motion a decision names by what it would have done, to deny or to approve, that it says didn't carry: "Motion to
+# deny the sign at 44 Broadway with conditions failed 0-3", "the motion to adopt the order was defeated", "Defeated a
+# motion to deny the permit". Said of a decision whose outcome is the motion's own (denied, or approved), the decision
+# tells a reader the opposite of its outcome (against_itself()). Its verb comes right after "to": a motion to
+# reconsider, table or amend a motion to deny that failed isn't one. Between the motion and its end, no other motion or
+# clause (a semicolon), and no more than a sentence's worth of words.
+MOTION_VERBS = {"denied": r"den(?:y|ial\s+of)|reject|disapprove|decline",
+                "approved": r"approv(?:e|al\s+of)|adopt|accept|grant|pass(?!\s+over\b)|authorize|award|issue|ratify|confirm|endorse"}
+# "To formally deny the application"; not a motion to deny a motion ("to deny reconsideration").
+MOTION_TO = r"\b(?:motion|vote)\s+to\s+(?:\w+ly\s+)?(?:{verbs})\b(?!\s+(?:reconsideration|(?:the|a)\s+motion)\b)"
+# The motion's end: what follows its "failed" is the sentence's end, a count, or how it failed ("failed for lack of a
+# second", "failed to carry", "failed due to a tie vote"), not what it's about ("the sign that failed inspection").
+MOTION_FAILED = (r"(?:fail(?:s|ed)|(?:was|were)\s+(?:defeated|rejected|voted\s+down|unsuccessful)|"
+                 r"did\s+not\s+(?:carry|pass|prevail|succeed)|didn't\s+(?:carry|pass|succeed)|"
+                 r"(?:was|were)\s+not\s+(?:carried|adopted|approved|passed)|lost(?=\s*,?\s*\d))"
+                 r"(?=\s*(?:$|[.,;:(\d]|by\b|on\b|for\s+lack\b|to\s+(?:carry|pass|receive|get|win|gain)\b|unanimous\w*|"
+                 r"with\b|in\s+a\b|due\s+to\b|after\s+a\b))")
+# How it failed, after "failed", that's no yes of its own: "failed to pass", "failed to receive approval".
+FAILED_TAIL = re.compile(r"\s*to\s+(?:carry|pass|receive|get|win|gain)\b[^.,;:]*", re.I)
+MOTION_DEFEATED = r"\b(?:defeat(?:s|ed)|reject(?:s|ed)|voted\s+down|turned\s+down)\s+(?:a|the)\s+"
+# Between the motion's verb and its end, the words of what it's about: one more sentence ends there, a reason given
+# ("because the septic system failed") may be where its "failed" is, and an abbreviation's period ("Mr. Smith", "St.
+# Mary's") isn't a sentence's end.
+MOTION_GAP = (r"(?:(?!\bmotions?\b|\b(?:because|since|which|that|when|whereas|due\s+to|given)\b)[^.;!?]|"
+              r"(?:(?<=\b(?-i:[A-Z]))|(?<=\b(?-i:Mr|Ms|Dr|St|Mt|Ft|Jr|Sr|No|Rd))|(?<=\b(?-i:Mrs|Ave)))\.|\.(?=\s*[\da-z])){0,200}?")
+# What says the decision ended another way than the motion did: another motion, a vote taken again, its own ending.
+ANOTHER_ENDING = re.compile(r"\bmotions?\b|\bvot(?:e|es|ed|ing)\s+(?:again|then|instead)\b|\bthen\b|\blater\b|\binstead\b|"
+                            r"\bcarri(?:ed|es)\b|\bprevail\w*|\bsuccessful\b", re.I)
+
+
+def against_itself(text: str, outcome: str) -> str | None:
+    """A decision that says its own motion didn't carry, where its outcome is what that motion would have done:
+    "Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3", denied, tells a reader the sign was
+    approved; "Defeated a motion to approve the minutes", approved. The motion's words, or None. Only a decision about
+    the one motion is read: one with another motion or ending (ANOTHER_ENDING), or that says its outcome outside the
+    motion's own words ("A motion to deny failed 1-2; the board denied it on a new motion, 3-0"), may be about how the
+    decision ended after it. A yes beside a denial (or a no beside an approval) only says the same as the motion's end:
+    "Motion to deny the sign failed 0-3, so the sign was approved"."""
+    if outcome not in MOTION_VERBS:
+        return None
+    motion = MOTION_TO.format(verbs=MOTION_VERBS[outcome])
+    m = re.search(rf"{motion}{MOTION_GAP}\b{MOTION_FAILED}|{MOTION_DEFEATED}{motion}", text, re.I)
+    if not m:
+        return None
+    after = FAILED_TAIL.sub("", text[m.end():], count=1) if FAILED_TAIL.match(text[m.end():]) else text[m.end():]
+    rest = text[:m.start()] + " " + after
+    same = DECISION_NO if outcome == "denied" else SAYS_YES
+    if ANOTHER_ENDING.search(rest) or same.search(rest):
+        return None
+    return " ".join(m.group(0).split())
+
+
 # What the decision and the quote each say, for an outcome that has words of its own.
 SAYS = {
     # "Held in the Finance and Property Committee", Somerville's "Kept in committee": a committee keeping an
@@ -895,6 +984,65 @@ SAYS = {
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
     "withdrawn": re.compile(r"\bwithdr\w*", re.I),
 }
+# Worcester's council: an item a councilor holds is marked "Held Under Privilege – Rosen" (or "Held Under Privilege as
+# Amended – King", "Held Under Privilege - Petty (See Item #8a CC)") on a line of its own, and taken up at the next
+# regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
+# "Hold the Item Under Privilege", which can fail; not the heading ("11. HELD UNDER PRIVILEGE") of the items held at
+# the last meeting; nor an item's note of its earlier holds, "(Held Under Privilege - King October 6, 2026 and ...)".
+# A councilor's name: capitalized words, none of them a month's name (an earlier hold's date, "- Petty November") or
+# "and" (a note of more holds, "- Petty And").
+HELD_NAME = (r"(?!(?:and|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+             r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?![\w'’-]))(?-i:[A-Z])[\w'’.-]*")
+HELD_LINE = re.compile(r"held\s+under\s+privilege(?:\s+as\s+amended)?\s*[-–—]\s*" + HELD_NAME + r"(?:\s+" + HELD_NAME + r")?"
+                       r"(?:\s*\(\s*see\s+item\s+#?\s*\w+(?:\s+\w+)?\s*\))?", re.I)
+# A decision's own words for it: "Held the rodeo draft ordinance under privilege".
+HELD_TEXT = re.compile(r"\bheld\b[^;]{0,150}?\bunder\s+privilege\b", re.I)
+
+
+def held_under_privilege(text: str, doc: str, places: list[tuple[int, int]]) -> bool:
+    """Whether a decision says it was held under privilege (HELD_TEXT), and its quote is, at one of the places it's
+    found in the minutes, from the start of a line that is a councilor's hold at this meeting and nothing else (HELD_LINE), after a
+    line that doesn't leave a note of earlier holds open ("(", "and")."""
+    if not HELD_TEXT.search(text):
+        return False
+    for s, _ in places:
+        # The line the quote starts on, not another item's hold the quote runs on into; the quote can run on past it
+        # (into a page's header).
+        start, stop = doc.rfind("\n", 0, s) + 1, doc.find("\n", s)
+        line = doc[start:len(doc) if stop < 0 else stop].strip()
+        if HELD_LINE.fullmatch(line) and not re.search(r"(?:\(|\band)$", doc[:start].rstrip(), re.I):
+            return True
+    return False
+
+
+# Methuen's School Committee policy subcommittee marks a policy it keeps for a later meeting "HOLD", after the policy's
+# code or alone, with what it waits for or not ("JL: HOLD", "IKB- HOLD", "- HOLD", "JFABC: HOLD contingent on title",
+# "JI: HOLD for questions about rights listed"), or "Hold for review by our nurses". Only a quote that's that mark and
+# nothing more (HOLD_MARK): "HOLD" in capitals, alone or with what it waits for ("for", "pending", "until",
+# "contingent"), as the minutes mark a policy PASSED or REMOVED; or "Hold for ... review". Not a "hold" in a sentence
+# ("hold a hearing", "household", "TO HAVE AND TO HOLD", "HOLD-HARMLESS AGREEMENT", "HOLD PUBLIC HEARING"). A mark with
+# a policy's code is that policy's: the decision names the code; a mark without one isn't a decision's that names a code.
+HOLD_MARK = re.compile(r"(?:-\s*)?(?:(?P<code>[A-Z][\w.-]{0,19}?)\s*[:-]\s*)?"
+                       r"(?:HOLD(?:\s+(?:for|pending|until|contingent)\b[^.;\n]*)?|[Hh]old\s+for\s+[^.;\n]*?\breview\b[^.;\n]*)\.?")
+# A policy's code, as the subcommittee writes it: "JL", "JLCDC", "JJF-R", "J-1.2".
+POLICY_CODE = re.compile(r"(?<![\w-])(?:[A-Z]{2,6}(?:-[A-Z\d]+(?:\.\d+)*)?|[A-Z]-\d+(?:\.\d+)*)(?![\w-])")
+# The decision's words for it: "Held policy JL for further review", "held ... pending legal review" (HELD_FOR), or the
+# words for continued (SAYS). Not just "held ... for": "Held a vote for policy JL".
+HELD_FOR = re.compile(r"\bheld\b[^.;]{0,150}?\b(?:for\s+(?:\S+\s+){0,4}?(?:review|input|advisement|questions?|edits|"
+                      r"language|consultation)\b|for\s+now\b|pending\b|until\b|contingent\b)", re.I)
+
+
+def held_for_review(text: str, quote: str) -> bool:
+    """Whether a decision is a policy held for a later meeting: its quote is the minutes' mark for it (HOLD_MARK), with
+    the policy's code the decision names or none, and its words say it was held for review (HELD_FOR) or continued."""
+    mark = HOLD_MARK.fullmatch(quote.strip())
+    if not mark or not (HELD_FOR.search(text) or SAYS["continued"].search(text)):
+        return False
+    code = mark.group("code")
+    named = {c.lower() for c in POLICY_CODE.findall(text)}
+    return code.lower() in named if code else not named
+
+
 # A vote's count in the minutes' words: "5-0", "3 in favor, 2 opposed", "Yea: 10 ... Nay: 1",
 # "In Favor: 2 ... In Opposition: 3", "2 yea to 11 nay"; a roll call's names before each count, as
 # Nashua's minutes give it ("Yea: Alderman Thibeault, ... Alderwoman Kelly 6 Nay: Alderman Johnson 1");
@@ -1226,7 +1374,8 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
             problems.append({"kind": "outcome", "what": "approved, but the decision or the minutes say no"})
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
-        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)):
+        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
+                outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)
@@ -1241,6 +1390,12 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if (FAILED.search(quote) or (counted and counted[0] < counted[1]) or failed) and not DECISION_NO.search(text):
             problems.append({"kind": "outcome", "what": "other, but the minutes say the motion didn't carry, "
                                                         "and the decision doesn't say no"})
+    # A decision whose own sentence says the motion to do what its outcome says didn't carry ("Motion to deny the sign
+    # failed 0-3", denied): its reader is told the opposite of its outcome, whatever the minutes say.
+    if not any(p["kind"] == "outcome" for p in problems):
+        contrary = against_itself(text, outcome)
+        if contrary:
+            problems.append({"kind": "outcome", "what": f"{outcome}, but the decision says: {contrary[:120]}"})
     # Approved, where neither the quote nor its passage says how the motion ended: listed, not held back.
     # (Another outcome is in the quote's own words, or needs none.)
     if outcome == "approved" and not any(ended):
@@ -1280,7 +1435,7 @@ def labeled(text: str, outcome: str | None) -> str | None:
     words say otherwise ("Voted that the Commission does not object", approved; "Approved the joint
     stipulation of denial", denied): the decision's own check says so, and the clause can't be held to
     either."""
-    if outcome == "approved" and (DECISION_NO.search(text) or re.search(r"\bnot\b|n't\b", text, re.I)):
+    if outcome == "approved" and (DECISION_NO.search(unvetoed(text)) or re.search(r"\bnot\b|n't\b", text, re.I)):
         return None
     if outcome == "denied" and not DECISION_NO.search(text) and SAYS_YES.search(text):
         return None
@@ -1312,7 +1467,8 @@ def says_outcome(record: dict, text: str, outcomes: list[str | None]) -> list[di
     clause that says both, or neither, isn't checked."""
     scored_decisions = [(subject_words(decision), outcome) for decision, outcome in zip(record.get("decisions") or [], outcomes)]
     problems = []
-    for clause in clauses_of(text):
+    # A veto overridden isn't a no (unvetoed()), read in the whole sentence: its yes may be in another clause.
+    for clause in clauses_of(unvetoed(text)):
         says_no, says_yes = bool(DECISION_NO.search(clause)), bool(SAYS_YES.search(PROPOSED.sub(" ", clause)))
         if says_no == says_yes:
             continue
@@ -1353,7 +1509,7 @@ def against_minutes(recording: dict, minutes: dict) -> list[dict]:
             [("discussion", i + 1, d) for i, d in enumerate(recording.get("discussion") or [])]
     problems = []
     for field, entry, text in texts:
-        for clause in clauses_of(text):
+        for clause in clauses_of(unvetoed(text)):
             says_no, says_yes = bool(DECISION_NO.search(clause)), bool(SAYS_YES.search(PROPOSED.sub(" ", clause)))
             if says_no == says_yes or (says_no and PROPOSED.search(clause)):
                 continue
@@ -1455,10 +1611,13 @@ def pages(pdf) -> list[str] | None:
     read, or has no text at all), with text in a font with no map to characters read in the standard glyph order
     (page_text())."""
     from pipeline import pdftext
+    pdf = pdftext.read(pdf)
     try:
-        texts = [page_text(page) for page in pdftext.read(pdf).reader().pages]
-    except Exception:
+        texts = [page_text(page) for page in pdf.reader().pages]
+    except Exception as e:  # pdftext.Unreadable, or pypdf's error reading a page, of many types
+        pdftext.failed(pdf, "fact check's text", e)
         return None
+    pdftext.worked(pdf, "fact check's text")
     return texts if any(t.strip() for t in texts) else None
 
 

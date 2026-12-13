@@ -300,7 +300,7 @@ Return:
 - is_minutes: true if this document is minutes of a meeting that took place; false if it is something else, such as an agenda or notice filed under minutes.
 - decisions: each motion, vote, or other decision the minutes record, in order. Skip procedural motions such as adjourning or accepting the agenda. For each:
   - decision: a short plain-English sentence that includes the outcome (for example "Approved ... 5-0" or "Continued ... to October 22, 2026").
-  - outcome: what happened, in one word: approved (also adopted, accepted, granted, or passed), denied (also rejected, or any motion that failed), tabled, continued, referred, recommended, withdrawn, or other (anything else, such as placed on file or no action taken).
+  - outcome: what happened, in one word: approved (also adopted, accepted, granted, or passed), denied (also rejected, or any motion that failed), tabled, continued, referred, recommended, withdrawn, or other (anything else, such as placed on file or no action taken). A finding that carried and lets a change go ahead (for example, that there is no substantial increase in a nonconformity) is approved.
   - quote: the minutes' own words that record this decision, copied exactly, character for character: the item or motion, with its number, address, or amount if the minutes give one, and how it ended. One passage of at most 60 words; if the motion and how it ended are far apart, give both, joined by "...". Never reword, shorten, or correct the minutes' words.""" + DECISION_LABELS,
         "schema": {
             "type": "object",
@@ -370,7 +370,7 @@ Return:
 - summary: 1 to 4 short sentences. First what the headline leaves out about its matter: the specifics the meeting gave (names of projects, companies, and places; sizes and dollar amounts; dates; what happens next, where the meeting said). Then any other main matter, then what else was decided. Do not repeat the board's name, the date, the time, or the place.
 - decisions: each motion or vote whose result the transcript records, in order. Skip procedural motions such as adjourning, accepting the agenda, or approving minutes. For each:
   - decision: a short plain-English sentence that includes the outcome (for example "Approved ... 7-3" or "Referred ... to the Finance Subcommittee").
-  - outcome: what happened, in one word: approved (also adopted, accepted, granted, or passed), denied (also rejected, or any motion that failed), tabled, continued, referred, recommended, withdrawn, or other.
+  - outcome: what happened, in one word: approved (also adopted, accepted, granted, or passed), denied (also rejected, or any motion that failed), tabled, continued, referred, recommended, withdrawn, or other. A finding that carried and lets a change go ahead (for example, that there is no substantial increase in a nonconformity) is approved.
   - quote: the transcript's own words that record this decision, copied exactly, character for character, without the times in brackets: the motion and how it ended. One passage of at most 60 words; if the motion and how it ended are far apart, give both, joined by "...". Never reword, shorten, or correct the transcript's words.
   - time: the time in brackets that starts the paragraph where the vote is taken (the motion, or the count or the chair saying how it ended), copied exactly as the transcript writes it, without the brackets (for example "1:12:30").""" + DECISION_LABELS + """
 - discussion: the matters the meeting spent the most time on, or that members of the public spoke on, at most 5, each in one or two sentences: what was discussed, with the specifics given (names, figures, dates, next steps), and the views raised, without saying who raised them except as the rule on estimates and claims allows. Start each with a short name for the matter, of at most 5 words, then a colon (for example "Law Department funding: Members debated whether ..."). An empty list if there was little discussion.""",
@@ -891,10 +891,14 @@ class StoppedEarly(RuntimeError):
 
 
 def page_count(pdf: bytes | pdftext.Pdf) -> int | None:
+    pdf = pdftext.read(pdf)
     try:
-        return len(pdftext.read(pdf).reader().pages)
-    except Exception:
+        count = len(pdf.reader().pages)
+    except Exception as e:  # pdftext.Unreadable, or pypdf's error reading the page tree, of many types
+        pdftext.failed(pdf, "page count", e)
         return None
+    pdftext.worked(pdf, "page count")
+    return count
 
 
 def document(storage, kind: str, doc: dict) -> bytes:
@@ -902,6 +906,9 @@ def document(storage, kind: str, doc: dict) -> bytes:
     recorded in parts (pipeline/recordings.py)."""
     folder = KINDS[kind]["folder"]
     if not doc.get("parts"):
+        # Its name, for a warning that a reading of it failed while its request is made from its bytes alone.
+        if doc.get("sha256"):
+            pdftext.named(doc["sha256"], doc["file"])
         return storage.get(folder, doc["file"])
     return "\n".join(f"Part {i}: {part.get('title') or ''}\n" + storage.get(folder, part["file"]).decode("utf-8")
                      for i, part in enumerate(doc["parts"], 1)).encode("utf-8")
@@ -951,8 +958,8 @@ def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tupl
     document being sent, whose request and cost log entry are made from the same bytes. part: (its first page, the
     whole document's pages), for a part of a longer document (part_ranges()), whose pages are marked with their
     numbers in the whole."""
+    pdf = pdftext.Pdf(content)
     try:
-        pdf = pdftext.Pdf(content)
         pages = pdftext.pages(pdf)
         if not pages:
             return None
@@ -965,7 +972,8 @@ def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tupl
                   if i in images else f"[Page {i + first - 1} of {whole}]\n{page['text'].strip()}"
                   for i, page in enumerate(pages, 1)]
         return "\n\n".join(marked), pages_of(pdf, images) if images else None, count, count - len(images)
-    except Exception:
+    except Exception as e:  # pypdf's error copying the image pages (pages_of()), of many types: sent whole
+        pdftext.failed(pdf, "image pages", e)
         return None
 
 
@@ -1326,6 +1334,24 @@ def own_text(record: dict, pdf: bytes) -> dict:
         record["text_note"] = why
         # A scan longer than MAX_PAGES (summarized in parts) isn't transcribed: transcribe_scans() leaves it out.
         record["needs_transcript"] = pdftext.page_texts(pdf) is None and (page_count(pdf) or 0) <= MAX_PAGES
+    return with_failures(record, pdf)
+
+
+def with_failures(record: dict, pdf: pdftext.Pdf, kept: bool = False, at: datetime | None = None) -> dict:
+    """The record with when its PDF was last read ("read_at") and the readings of it that failed then
+    (pdftext.failed(): "read_failures", {reading: the error's type}), or none where none did; kept: with those it
+    already has too, but those this reading did again (pdftext.worked()), for a record whose text wasn't read again.
+    The town's run record counts the documents read in its last days, and those with a failure (pipeline/network.py's
+    fact_checks()), so a status page shows a town whose share of documents that can't be read jumps (a PDF library
+    update that fails every document of a kind), which a warning in a run's log alone wouldn't."""
+    failures = pdf.failures if isinstance(pdf, pdftext.Pdf) else {}
+    done = pdf.read if isinstance(pdf, pdftext.Pdf) else set()
+    before = {k: v for k, v in (record.get("read_failures") or {}).items() if k not in done} if kept else {}
+    found = {**before, **failures}
+    record = {k: v for k, v in record.items() if k != "read_failures"}
+    record["read_at"] = (at or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    if found:
+        record["read_failures"] = dict(sorted(found.items()))
     return record
 
 
@@ -1507,12 +1533,13 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
         # A recording's transcript: no roll calls are read from it (pipeline/votes.py reads the minutes').
         record = check_recording(config, meeting, record, pdf, words, data_dir, records)
     else:
-        pdf = pdftext.Pdf(pdf)
+        pdf = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
         record = votes.read(own_text(record, pdf), pdf, votes.members_for(config, meeting["body"]))
         if record.get("is_minutes") is not False:
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
             words |= translate.summary_words(record) | factcheck.town_words(config)
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
+        record = with_failures(record, pdf, kept=True, at=now)
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
     new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage,
@@ -2143,7 +2170,7 @@ class SummaryRun:
         reason of the moment (transient()) counts a try, and the document is given up on after MAX_TRIES, as a
         single request's is. False when nothing more can be sent."""
         settings, sha = self.settings, doc["sha256"]
-        parsed = pdftext.Pdf(pdf)
+        parsed = pdftext.Pdf(pdf, doc.get("file") or sha)
         entry = parts_entry(self.data_dir, sha) or {}
         contents: dict[int, bytes] = {}
         if entry.get("pages") != pages or not entry.get("parts"):
@@ -2393,12 +2420,13 @@ class SummaryRun:
                 continue
             try:
                 # Read once for its text, roll calls and check.
-                pdf = pdftext.Pdf(pdf)
+                pdf = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
                 record = votes.read(record if text_current else own_text(record, pdf), pdf, members)
                 if record.get("is_minutes") is not False:
                     # A new record: the one read may be the run's (Records), kept as it's saved.
                     record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.check_words,
                                                                       meeting_date=meeting["date"])}
+                record = with_failures(record, pdf, kept=True, at=self.now)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
                 self.errors.append(f"{kind} {doc['id']}: its text couldn't be read ({e})")
@@ -2462,7 +2490,7 @@ class SummaryRun:
                 self.errors.append(f"{kind} {doc['id']}: {e}")
                 continue
             # Read once for its length and its check.
-            parsed = pdftext.Pdf(pdf)
+            parsed = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
             pages = page_count(parsed)
             if pages and pages > MAX_PAGES:
                 continue
@@ -2533,6 +2561,7 @@ class SummaryRun:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
                     record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.check_words,
                                                             meeting_date=meeting["date"])
+                record = with_failures(record, parsed, kept=True, at=self.now)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1

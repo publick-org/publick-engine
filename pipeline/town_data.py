@@ -29,9 +29,10 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
 - `pull`: read every writer's manifest and, in "store" mode, download the files whose sha256 the folder
   doesn't already have, a few at once. With `--compare`, write how the folder's files differ from the
   manifests' (by sha256, nothing downloaded). A town the store can't be read for isn't built: the command
-  fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless
-  `--first` says it's the town's first run, or it's the recordings or publish writer and the store has none of
-  its files (its first run since the town moved). A pull that finishes leaves a mark in the folder
+  fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless the
+  store has none of its files and no deleted manifest, and it's the recordings or publish writer (its first run
+  since the town moved), or `--first` says it's the town's first run (the daily writer, with no snapshot
+  either). A pull that finishes leaves a mark in the folder
   (data/.town-data/), which push needs.
 - `push`: only by the run holding the writer's lock, from a folder a pull finished in, while the writer's
   manifest is still the one pulled. Upload the files the writer owns that differ from its manifest or that
@@ -425,17 +426,27 @@ def write_mark(data_dir: Path, etags: dict) -> None:
 
 # ---- Pull --------------------------------------------------------------------------------------------
 
-def may_start_empty(store: Store, writer: str, listed: set[str]) -> bool:
-    """Whether a writer with no manifest may start from empty in "store" mode without --first: the recordings and
-    publish writers, which a town may run for the first time long after it moved (its first recording, its first
-    push), if their manifest was never deleted and the store has none of their files, so none was ever saved (a
-    first push saves an empty manifest before any file, so one stopped partway leaves a manifest). The daily writer
-    never: a town moves to "store" after its daily runs saved its data, so a daily writer with no manifest has lost
-    it. listed: the files the other writers' manifests list, which aren't this writer's though it would own them (a
-    newer engine moved them)."""
-    if writer == "daily" or store.deleted(store.key("manifests", f"{writer}.json")):
-        return False
-    return not any(owner(name) == writer and name not in listed for name in store.stored())
+def why_not_empty(store: Store, writer: str, listed: set[str], first: bool = False) -> str | None:
+    """Why a writer with no manifest may not start from empty in "store" mode, or None if it may: only if its manifest
+    was never deleted and the store has none of its files, so none was ever saved (a first push saves an empty
+    manifest before any file, so one stopped partway leaves a manifest). The recordings and publish writers may, which
+    a town may run for the first time long after it moved (its first recording, its first push). The daily writer only
+    with `first` (--first, a town's first fetch: a town kept in "store" from the start), and only if the town has no
+    snapshot either, which only a daily push makes and the engine never deletes: a town that moved to "store" after
+    its daily runs saved its data, and whose daily manifest is gone, has lost it, and --first doesn't start it over.
+    listed: the files the other writers' manifests list, which aren't this writer's though it would own them (a newer
+    engine moved them)."""
+    # What says the writer saved before, first: only a store with none of it is a town's first run, so only then is
+    # --first the answer.
+    if writer == "daily" and snapshot_dates(store):
+        return "it has snapshots, so its daily data was saved before"
+    if store.deleted(store.key("manifests", f"{writer}.json")):
+        return "its manifest was deleted"
+    if any(owned(name, writer) and name not in listed for name in store.stored()):
+        return f"the store has {writer} files"
+    if writer == "daily" and not first:
+        return "--first for a town's first run"
+    return None
 
 
 def unfinished(manifest: dict | None) -> bool:
@@ -452,12 +463,12 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     manifest, with no object in the store)."""
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
-    if store_only and manifests[writer][0] is None and not first:
+    if store_only and manifests[writer][0] is None:
         listed = {n for w, (m, _) in manifests.items() if w != writer for n in (m or {}).get("files", {})}
-        if not may_start_empty(store, writer, listed):
+        if why := why_not_empty(store, writer, listed, first):
             raise TownDataError(f"town data: the store has no {writer} manifest for {store.prefix}, which keeps its "
                                 f"data only there (a manifest lost, or deleted, or a writer that must have one); its "
-                                f"data isn't started from empty (--first for a town's first run)")
+                                f"data isn't started from empty: {why}")
         print(f"::notice::town data: {store.prefix}'s {writer} data starts from empty: the store has none of its files and no deleted manifest.")
     files: dict[str, dict] = {}
     for w, (manifest, _) in manifests.items():
@@ -601,7 +612,7 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
     old = (old_manifest or {}).get("files", {})
     if old_manifest is None:
         # A first push: an empty manifest before any file, marked as a first push's, so one stopped partway leaves
-        # a manifest: the files it saved are never taken for a writer that never saved (may_start_empty()), and
+        # a manifest: the files it saved are never taken for a writer that never saved (why_not_empty()), and
         # the next pull takes them (unfinished()).
         empty = {"writer": writer, "town": store.town, "run": run, "saved_at": stamp(at), "files": {}, "first": True}
         try:
@@ -760,7 +771,9 @@ def main() -> int:
                         help=f"lock: how long the lock lasts if not let go, as long as the job may run "
                              f"(default {LOCK_HOURS})")
     parser.add_argument("--compare", type=Path, help="pull: write how the folder's files differ from the store's here")
-    parser.add_argument("--first", action="store_true", help="pull: the town's first run, so an empty store is right")
+    parser.add_argument("--first", action="store_true",
+                        help="pull: the town's first fetch, so the daily writer may start from empty while the store "
+                             "has none of its data and no snapshot")
     args = parser.parse_args()
     if not (MARGIN.total_seconds() / 3600 < args.hours <= MOST_HOURS):  # NaN fails it too.
         parser.error(f"--hours is more than {MARGIN.total_seconds() / 3600:g} and at most {MOST_HOURS}")

@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
+from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -378,7 +378,8 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
             'vendor.css" rel="stylesheet"></head><body><img src="https://cityoflynn.hosted2.civiclive.com/'
             'UserFiles/Servers/Server_109726/Image/logo.svg"></body></html>')
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
-    assert code == 2 and "its meetings on CivicLive" in town.stopped
+    # The engine reads it ([civiclive_meetings]); the helper doesn't set it up.
+    assert code == 2 and "a CivicLive website ([civiclive_meetings]" in town.stopped and "by hand" in town.stopped
     # The report shows the homepage answered, and what it was.
     assert [(a.what, a.answer) for a in town.answers if a.what == "Homepage"] == [
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]
@@ -398,7 +399,7 @@ def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
 def test_helper_does_not_take_a_link_to_a_civiclive_site_for_the_citys():
     # A link to another body's site on CivicLive (a school district) isn't the city's own files.
     page = '<a href="https://lynnschools.civiclive.com/">Schools</a>'
-    assert not re.search(new_town.OTHER_PLATFORMS["CivicLive"], page, re.I)
+    assert not re.search(civiclive.MARK, page, re.I)
 
 
 def test_helper_stops_at_a_diligent_portal_to_set_up_by_hand(tmp_path, network):
@@ -648,6 +649,14 @@ def test_a_platform_the_engine_reads_but_the_helper_does_not_set_up(tmp_path, ne
     assert code == 2 and "[meetings.dnn]" in town.stopped and "by hand" in town.stopped and "reader" not in town.stopped
 
 
+def test_a_revize_site_is_named_with_its_webspace_and_left_to_a_person(tmp_path, network):
+    home = ('<html><head><base href="https://www.beverlyma.gov/" /></head><body><script>RZ.webspace = "beverly";\n'
+            "RZ.protocolRelativeRevizeBaseUrl='//cms2.revize.com'</script></body></html>")
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "[revize_meetings]" in town.stopped and "by hand" in town.stopped
+    assert any(a.what == "Website" and "beverly, on cms2.revize.com" in a.answer for a in town.answers)
+
+
 def test_a_census_place_without_figures_is_left_to_a_person():
     # BLS lists Methuen under place 40675, which Census Reporter has no figures for (its own is "Methuen Town").
     town = new_town.NewTown("Methuen", "MA", "https://www.methuen.gov", today=TODAY)
@@ -849,3 +858,46 @@ def test_helper_reads_an_archive_centers_agendas(tmp_path, network):
         "Done", (), {"returncode": 0, "stdout": "", "stderr": ""})())
     names = [c["name"] for c in town.checks]
     assert names.index("Fetch Archive Center agendas and minutes") < names.index("Agendas")
+
+
+def test_helper_asks_for_each_boards_written_comment_instructions(tmp_path, network):
+    # [participation."<board>"] written (the board's standing address and deadline) is named for a person to fill
+    # in, apart from comment.
+    town, out, _ = beverly(tmp_path, network)
+    left = [text for _, text in town.todo if text.startswith("how residents can take part")]
+    assert len(left) == 1
+    assert "optionally written, the board's standing instructions for written comment" in left[0]
+    assert "kept out of comment" in left[0]
+
+
+def test_helper_notes_minutes_it_cannot_read_as_a_pdf(monkeypatch):
+    # A file that starts as a PDF but pypdf can't open is noted, with the error's kind, and the check goes on.
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY, governing="City Council")
+    files = [{"date": "2026-10-01", "board": "City Council", "url": "https://example.org/broken.pdf"},
+             {"date": "2026-09-01", "board": "City Council", "url": "https://example.org/page"}]
+    monkeypatch.setattr(new_town, "minutes_files", lambda town: files)
+    bodies = {"https://example.org/broken.pdf": b"%PDF-1.4 not really a PDF", "https://example.org/page": b"<html>"}
+    monkeypatch.setattr(new_town, "try_get", lambda client, url: type("R", (), {"content": bodies[url]})())
+    new_town.check_minutes(town, client=None)
+    read = town.site["minutes"]["read"]
+    assert [(m["pdf"], m.get("pages")) for m in read] == [(True, None), (False, None)]
+    [(step, note)] = town.notes
+    assert step == 1 and "https://example.org/broken.pdf" in note
+    assert re.search(r"\(\w+\)\.$", note)
+    # The report says it's unreadable, without a page count it doesn't have.
+    found = {a.what: a.answer for a in town.answers}
+    assert found["Minutes, City Council 2026-10-01"] == "unreadable"
+
+
+def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
+    pages, text, error = new_town.read_pdf(b"%PDF-1.4 not really a PDF")
+    assert pages is None and text is None and isinstance(error, Exception)
+
+    # A PDF that opens but whose text can't be extracted: its pages counted, and the error kept for the note.
+    class Page:
+        def extract_text(self):
+            raise KeyError("/Font")
+
+    monkeypatch.setattr(new_town, "PdfReader", lambda stream: type("R", (), {"pages": [Page(), Page()]})())
+    pages, text, error = new_town.read_pdf(b"%PDF-1.4")
+    assert pages == 2 and text is None and isinstance(error, KeyError)

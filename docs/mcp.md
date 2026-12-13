@@ -30,6 +30,21 @@ record) and Publick's saved copy; each summary is labeled as written by a langua
 server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
+A meeting's `status` in `upcoming_meetings`, `search_meetings` and `get_meeting` is the export's, except
+that a `scheduled` meeting on or before the town's today becomes:
+
+- `held` where the record shows it took place: its minutes (saved, or linked by the town where no copy is
+  saved) or a recording of it (transcribed, or matched to it with a length). A saved file the summary found
+  isn't minutes (`is_minutes: false`, such as a notice filed as minutes), a matched stream with no length
+  (one yet to run, or that never ran), and an agenda, posted before the meeting, don't count.
+- `past` once its day has ended with neither posted yet. Minutes are often posted weeks later, so `past`
+  doesn't say the meeting wasn't held.
+
+A meeting today with nothing posted stays `scheduled` until the day ends. The town's today is the date
+where it is, taken from the UTC offset of its export's `built_at`. The export's other statuses
+(`cancelled`, `postponed`, `rescheduled`) are given as they are. The export itself keeps its own
+`status`: the open-data format doesn't change.
+
 The instructions open with what the server covers: one town by name, or Publick's towns with their states,
 taken from the network's town list when the server is built (so a new state is named from its first town),
 and that it covers those towns only, not every town in those states. `list_towns` says whether a town is
@@ -234,8 +249,8 @@ function caught is logged on a line that starts `FAILED`, and answered with a 50
 
 ### The package
 
-`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK and requests, nothing else of the
-engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
+`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK, requests, and defusedxml (for the
+network's sitemap index), nothing else of the engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
 arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
 `mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
 nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`, and

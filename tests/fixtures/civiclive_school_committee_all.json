@@ -1,0 +1,412 @@
+{
+ "top": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "2019",
+     "Title": "2019",
+     "Type": "content_folder",
+     "ItemId": 143273,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691511350000)/",
+     "ModifiedDate": "/Date(1691511350000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 26
+    },
+    {
+     "Name": "2020",
+     "Title": "2020",
+     "Type": "content_folder",
+     "ItemId": 143198,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691510604000)/",
+     "ModifiedDate": "/Date(1691510604000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 37
+    },
+    {
+     "Name": "2021",
+     "Title": "2021",
+     "Type": "content_folder",
+     "ItemId": 143139,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691509989000)/",
+     "ModifiedDate": "/Date(1691509989000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 29
+    },
+    {
+     "Name": "2022",
+     "Title": "2022",
+     "Type": "content_folder",
+     "ItemId": 143084,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691509348000)/",
+     "ModifiedDate": "/Date(1691509348000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 27
+    },
+    {
+     "Name": "2023",
+     "Title": "2023",
+     "Type": "content_folder",
+     "ItemId": 143048,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691508700000)/",
+     "ModifiedDate": "/Date(1703624302000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 24
+    },
+    {
+     "Name": "2024",
+     "Title": "2024",
+     "Type": "content_folder",
+     "ItemId": 175949,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1703624291000)/",
+     "ModifiedDate": "/Date(1735245715000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 28
+    },
+    {
+     "Name": "2025",
+     "Title": "2025",
+     "Type": "content_folder",
+     "ItemId": 275088,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1735245722000)/",
+     "ModifiedDate": "/Date(1735245722000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 24
+    },
+    {
+     "Name": "2026",
+     "Title": "2026",
+     "Type": "content_folder",
+     "ItemId": 310605,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1767752472000)/",
+     "ModifiedDate": "/Date(1767752472000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 22
+    },
+    {
+     "Name": "Interview Schedule 2023",
+     "Title": "Interview Schedule 2023",
+     "Type": "content_folder",
+     "ItemId": 143029,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691507095000)/",
+     "ModifiedDate": "/Date(1701115983000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 1
+    },
+    {
+     "Name": "Interview Schedule 2024",
+     "Title": "Interview Schedule 2024",
+     "Type": "content_folder",
+     "ItemId": 179603,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1706058351000)/",
+     "ModifiedDate": "/Date(1706058351000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 1
+    },
+    {
+     "Name": "Superintendent Search Committee - 2022/2023",
+     "Title": "Superintendent Search Committee - 2022/2023",
+     "Type": "content_folder",
+     "ItemId": 143034,
+     "ParentId": 143028,
+     "Extension": "",
+     "CreationDate": "/Date(1691507188000)/",
+     "ModifiedDate": "/Date(1691507188000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 1
+    }
+   ]
+  }
+ },
+ "2026": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "20260406150004985",
+     "Title": "20260406150004985",
+     "Type": "content_item",
+     "ItemId": 318472,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1775517524000)/",
+     "ModifiedDate": "/Date(1775517525000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=CNwEAPMj",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Amended - School Committee Meeting May 14, 2026",
+     "Title": "Amended - School Committee Meeting May 14, 2026",
+     "Type": "content_item",
+     "ItemId": 321958,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1778699649000)/",
+     "ModifiedDate": "/Date(1778699649000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=pukEAF0W",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting April 30, 2026",
+     "Title": "School Committee Meeting April 30, 2026",
+     "Type": "content_item",
+     "ItemId": 320452,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1777396102000)/",
+     "ModifiedDate": "/Date(1777396102000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=xOMEAD8c",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting December 10, 2026",
+     "Title": "School Committee Meeting December 10, 2026",
+     "Type": "content_item",
+     "ItemId": 341446,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1796775537000)/",
+     "ModifiedDate": "/Date(1796775537000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=xjUFADzK",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting Feb. 12, 2026",
+     "Title": "School Committee Meeting Feb. 12, 2026",
+     "Type": "content_item",
+     "ItemId": 313916,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1770688034000)/",
+     "ModifiedDate": "/Date(1770688034000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=PMoEAMc1",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting February 12, 2026",
+     "Title": "School Committee Meeting February 12, 2026",
+     "Type": "content_item",
+     "ItemId": 314141,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1770754729000)/",
+     "ModifiedDate": "/Date(1770754729000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=HcsEAOY0",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting February 26, 2026",
+     "Title": "School Committee Meeting February 26, 2026",
+     "Type": "content_item",
+     "ItemId": 315284,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1771972380000)/",
+     "ModifiedDate": "/Date(1771972381000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=lM8EAG8w",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting January 27, 2026",
+     "Title": "School Committee Meeting January 27, 2026",
+     "Type": "content_item",
+     "ItemId": 312682,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1769129955000)/",
+     "ModifiedDate": "/Date(1769129955000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=asUEAJE6",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting January 29, 2026",
+     "Title": "School Committee Meeting January 29, 2026",
+     "Type": "content_item",
+     "ItemId": 313101,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1769574104000)/",
+     "ModifiedDate": "/Date(1769574104000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=DccEAPY4",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting January 8, 2026  pdf",
+     "Title": "School Committee Meeting January 8, 2026  pdf",
+     "Type": "content_item",
+     "ItemId": 310606,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1767752486000)/",
+     "ModifiedDate": "/Date(1767752486000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=Tr0EALVC",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting June 11, 2026",
+     "Title": "School Committee Meeting June 11, 2026",
+     "Type": "content_item",
+     "ItemId": 324690,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1781034674000)/",
+     "ModifiedDate": "/Date(1781034674000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=UvQEAKkL",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting March 12, 2026",
+     "Title": "School Committee Meeting March 12, 2026",
+     "Type": "content_item",
+     "ItemId": 316661,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1773172631000)/",
+     "ModifiedDate": "/Date(1773172631000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=9dQEAA4r",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting March 26, 2026",
+     "Title": "School Committee Meeting March 26, 2026",
+     "Type": "content_item",
+     "ItemId": 317528,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1774294580000)/",
+     "ModifiedDate": "/Date(1774294580000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=WNgEAKMn",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting May 14, 2026",
+     "Title": "School Committee Meeting May 14, 2026",
+     "Type": "content_item",
+     "ItemId": 321843,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1778611927000)/",
+     "ModifiedDate": "/Date(1778611927000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=M%2bkEAMgW",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting May 28, 2026",
+     "Title": "School Committee Meeting May 28, 2026",
+     "Type": "content_item",
+     "ItemId": 323428,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1779845114000)/",
+     "ModifiedDate": "/Date(1779845114000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=ZO8EAJ8Q",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting November 12, 2026",
+     "Title": "School Committee Meeting November 12, 2026",
+     "Type": "content_item",
+     "ItemId": 339592,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1794261461000)/",
+     "ModifiedDate": "/Date(1794261461000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=iC4FAHLR",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting October 13, 2026",
+     "Title": "School Committee Meeting October 13, 2026",
+     "Type": "content_item",
+     "ItemId": 337304,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1791401355000)/",
+     "ModifiedDate": "/Date(1791401355000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=mCUFAGLa",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting October 8, 2026",
+     "Title": "School Committee Meeting October 8, 2026",
+     "Type": "content_item",
+     "ItemId": 337032,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1791241405000)/",
+     "ModifiedDate": "/Date(1791241405000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=iCQFAHLb",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting September 10, 2026",
+     "Title": "School Committee Meeting September 10, 2026",
+     "Type": "content_item",
+     "ItemId": 334310,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1788540198000)/",
+     "ModifiedDate": "/Date(1788540198000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=5hkFABzm",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee Meeting September 24, 2026",
+     "Title": "School Committee Meeting September 24, 2026",
+     "Type": "content_item",
+     "ItemId": 335845,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1790100343000)/",
+     "ModifiedDate": "/Date(1790100343000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=5R8FAB%2fg",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee October 29, 2026",
+     "Title": "School Committee October 29, 2026",
+     "Type": "content_item",
+     "ItemId": 338851,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1793205725000)/",
+     "ModifiedDate": "/Date(1793205725000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=oysFAFnU",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "School Committee-Meeting June 25, 2026",
+     "Title": "School Committee-Meeting June 25, 2026",
+     "Type": "content_item",
+     "ItemId": 325593,
+     "ParentId": 310605,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1782171844000)/",
+     "ModifiedDate": "/Date(1782171845000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=2fcEACII",
+     "ChildrenCount": 0
+    }
+   ]
+  }
+ }
+}

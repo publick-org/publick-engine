@@ -18,6 +18,14 @@ since a page of members' photos often names them only there. A page that names
 none of the members as first fetched is read again in a browser, if one is
 installed, with its collapsed sections opened: many school districts' pages
 fill in their members with JavaScript, some only once a section is opened.
+The browser's answer is screened as the reader's is (pipeline/http.py
+refusal_kind()): a browser check, or a network's block, is the page's error, of
+its kind (error_kind: browser_check), and the page isn't read further. Like the
+reader's, it's held: the browser isn't opened on the page again for HOLD_DAYS
+(held_until), and the page is reported as refused until then. The hold is the
+check's own, not the step's: the host answered the reader's request for the
+same page, so its other pages (a town's meetings) are still read. Nothing tries
+to pass one.
 
 It runs when the last check is CHECK_DAYS old, or when a body's members or page
 differ from those last checked (a person fixed the list: the lead goes away
@@ -44,12 +52,14 @@ import sys
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pipeline import officials
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import REFUSED_AS, BrowserCheck, FetchError, refusal, refusal_kind, vendor_client
 
 RESULT_FILE = "officials_check.json"
 CHECK_DAYS = 7
@@ -60,6 +70,8 @@ UNREAD_DAYS = 7
 # Endings that aren't a surname: "David P. Beauregard, Jr." is looked for as "beauregard".
 SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
 BROWSER_TIMEOUT_MS = 45_000
+# A page whose browser was answered with a browser check isn't opened in a browser again for this many days.
+HOLD_DAYS = 7
 
 
 def plain(text: str) -> str:
@@ -127,9 +139,29 @@ MOST_OPENED = 30
 READ = """() => document.body.innerText + " " + [...document.images].map(i => i.alt || "").join(" ")"""
 
 
+def screen(url: str, response) -> None:
+    """Raise BrowserCheck (NetworkBlock) if the browser's answer to url (a Playwright Response, or None for none)
+    is a browser check or a network's block, as the reader tells one (refusal_kind()). It isn't noted in the step's
+    file of refusals, which would hold the host back from every step: the reader was just answered by it."""
+    if response is None:
+        return
+    try:
+        text = response.text()
+    except Exception:  # noqa: BLE001 - a body the browser no longer has is read by its status and headers alone
+        text = ""
+    kind = refusal_kind(SimpleNamespace(status_code=response.status, headers=response.headers, text=text))
+    if not kind:
+        return
+    parts = urlsplit(url)
+    # The host and path only, as the reader says one: never the query.
+    raise refusal(kind, f"{parts.scheme}://{parts.hostname or ''}{parts.path}: {REFUSED_AS[kind]} in a browser",
+                  response.status)
+
+
 def rendered(url: str, user_agent: str) -> str | None:
     """The page's text once its scripts have run and its collapsed sections are open, from a browser; None
-    if no browser is installed."""
+    if no browser is installed. Raises BrowserCheck (screen()) if the browser is answered with a browser check
+    or a network's block: it's checked as soon as the answer comes, before its scripts are waited for."""
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
@@ -139,7 +171,8 @@ def rendered(url: str, user_agent: str) -> str | None:
             browser = p.chromium.launch()
             try:
                 page = browser.new_page(user_agent=user_agent)
-                page.goto(url, wait_until="networkidle", timeout=BROWSER_TIMEOUT_MS)
+                screen(url, page.goto(url, wait_until="commit", timeout=BROWSER_TIMEOUT_MS))
+                page.wait_for_load_state("networkidle", timeout=BROWSER_TIMEOUT_MS)
                 collapsed = page.locator(COLLAPSED)
                 for i in range(min(collapsed.count(), MOST_OPENED)):
                     try:
@@ -185,19 +218,33 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
             continue
         names = members(body, where, now.date())
         result = {"name": body["name"], "url": body["url"], "members": names}
+        before = last.get((body["name"], body["url"]), {})
+        held = before.get("held_until") and datetime.fromisoformat(before["held_until"]) > now
+        in_browser = False
         try:
             # A page shared by two bodies (a council's page with its mayor) is read once.
             if body["url"] not in pages:
                 pages[body["url"]] = page_text(client.get(body["url"]).text)
             text = pages[body["url"]]
             result["read"] = "page"
-            if not any(named(n, text) for n in names) and (shown := browser(body["url"], user_agent)) is not None:
-                text, result["read"] = shown, "browser"
+            if not any(named(n, text) for n in names):
+                in_browser = True
+                if held:
+                    # Answered with a browser check in a browser before: not opened again until the hold ends.
+                    raise refusal(before["error_kind"], f"{body['url']}: {REFUSED_AS[before['error_kind']]} in a "
+                                  f"browser; not opened again before {before['held_until'][:10]}", None)
+                if (shown := browser(body["url"], user_agent)) is not None:
+                    text, result["read"] = shown, "browser"
             result["missing"] = [n for n in names if not named(n, text)]
             result["read_at"] = stamp
         except FetchError as e:
             result["error"] = str(e)
-            before = last.get((body["name"], body["url"]), {})
+            if e.kind:
+                # browser_check, network_block, http, timeout or connection (FetchError.kind).
+                result["error_kind"] = e.kind
+            if in_browser and isinstance(e, BrowserCheck):
+                result["held_until"] = before["held_until"] if held else (
+                    now + timedelta(days=HOLD_DAYS)).isoformat(timespec="seconds")
             result["failing_since"] = (before.get("failing_since") or previous["checked_at"]) if before.get("error") else stamp
             # What the page's last read found stands until it's read again, if the members are the same.
             if "missing" in before and before["members"] == names:

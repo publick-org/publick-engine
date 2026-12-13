@@ -190,24 +190,38 @@ def refusal_kind(response) -> str | None:
     return BROWSER_CHECK_KIND if is_browser_check(response) else NETWORK_BLOCK_KIND if is_network_block(response) else None
 
 
-# The longest a server's Retry-After is waited for, in seconds.
+# The longest a server's Retry-After is waited for, in seconds. A 429 or 503 asking for longer (PAST_CAP_STATUS) isn't
+# asked again early: its host isn't asked again for the rest of the process (PoliteClient._past_cap()).
 MAX_RETRY_AFTER = 300
+# The answers whose Retry-After asks a client to stay away (RFC 6585's 429, RFC 9110's 503).
+PAST_CAP_STATUS = {429, 503}
+# The longest the machine's other processes (HostLimiter.hold_past_cap()) keep away from a host that asked for longer
+# than MAX_RETRY_AFTER, should its Retry-After name a date far off.
+MAX_PAST_CAP = 24 * 3600
+# A refusal's kind (FetchError.kind) for a host that asked for longer than MAX_RETRY_AFTER: noted in the step's file of
+# refusals (note_line()) and of failed requests, but never held back past the run, as a browser check is.
+RATE_LIMITED_KIND = "rate_limited"
 
 
-def retry_after(value: str, now: datetime | None = None) -> float | None:
+def asked_wait(value: str, now: datetime | None = None) -> float | None:
     """A Retry-After header in seconds, given as seconds ("120") or as a date
-    ("Wed, 21 Oct 2026 07:28:00 GMT"), at most MAX_RETRY_AFTER; None if it has neither."""
+    ("Wed, 21 Oct 2026 07:28:00 GMT"), however long; None if it has neither."""
     value = (value or "").strip()
-    if value.isdigit():
-        return min(int(value), MAX_RETRY_AFTER)
+    if value.isascii() and value.isdigit():
+        return float(int(value))
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, IndexError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    seconds = (when - (now or datetime.now(timezone.utc))).total_seconds()
-    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
+    return max((when - (now or datetime.fromtimestamp(time.time(), timezone.utc))).total_seconds(), 0.0)
+
+
+def retry_after(value: str, now: datetime | None = None) -> float | None:
+    """A Retry-After header in seconds (asked_wait()), at most MAX_RETRY_AFTER; None if it has neither."""
+    seconds = asked_wait(value, now)
+    return None if seconds is None else min(seconds, MAX_RETRY_AFTER)
 
 
 # The folder of HostLimiter's files: by default one in the system's temporary folder, shared by
@@ -239,11 +253,19 @@ class HostLimiter:
             f.write(json.dumps(state))
             f.flush()
 
-    def wait(self, host: str, interval: float, lane: str | None = None, lane_interval: float = 0.0) -> None:
+    def wait(self, host: str, interval: float, lane: str | None = None,
+             lane_interval: float = 0.0) -> tuple[float, int | None] | None:
         """Wait until interval seconds after the host was last asked by any process, and past any
         Retry-After it gave; then mark it asked now. A request in a lane (one path of the host, such
-        as an API's listing) also waits lane_interval after the lane was last asked."""
+        as an API's listing) also waits lane_interval after the lane was last asked. A host held past the
+        cap (hold_past_cap()) isn't waited for or marked: its (until, status) is returned instead, read under
+        the lock, so a process that queued for it before the hold sends nothing either."""
+        held = []
+
         def turn(state: dict) -> dict:
+            if (until := float(state.get("past_cap", 0.0) or 0.0)) > time.time():
+                held.append((until, state.get("past_cap_status")))
+                return state
             lanes = state.get("lanes", {})
             ready = max(state.get("last", 0.0) + interval, state.get("until", 0.0),
                         lanes.get(lane, 0.0) + lane_interval if lane else 0.0)
@@ -254,10 +276,29 @@ class HostLimiter:
             asked = time.time()
             return {**state, "last": asked, **({"lanes": {**lanes, lane: asked}} if lane else {})}
         self._update(host, turn)
+        return held[0] if held else None
 
     def hold(self, host: str, seconds: float) -> None:
         """The host asked for no requests for this many seconds (Retry-After): every process waits."""
         self._update(host, lambda state: {**state, "until": max(state.get("until", 0.0), time.time() + seconds)})
+
+    def hold_past_cap(self, host: str, seconds: float, status: int | None = None) -> None:
+        """The host asked for no requests for longer than MAX_RETRY_AFTER, answering status: no process on the
+        machine asks it for this many seconds (at most MAX_PAST_CAP)."""
+        until = time.time() + min(seconds, MAX_PAST_CAP)
+        self._update(host, lambda state: {**state, "past_cap": max(float(state.get("past_cap", 0.0) or 0.0), until),
+                                          "past_cap_status": status})
+
+    def held_past_cap(self, host: str) -> tuple[float, int | None] | None:
+        """Until when (a time.time()) a process on the machine was asked to keep away from the host for longer than
+        MAX_RETRY_AFTER, and the status it was asked with; or None. Read without the lock, to send nothing before
+        the host's turn is even waited for: wait() reads it again under the lock."""
+        try:
+            state = json.loads((self.directory / f"{host}.json").read_text(encoding="utf-8"))
+            until = float(state.get("past_cap", 0) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+        return (until, state.get("past_cap_status")) if until > time.time() else None
 
     def refuse(self, host: str, lane: str, seconds: float) -> None:
         """The host refused a lane: no process asks it again for this many seconds."""
@@ -356,11 +397,13 @@ def robots_text(response) -> str:
 
 
 def answer_text(response) -> str | None:
-    """The start of a server's answer, as an error keeps it."""
+    """The start of a server's answer, as an error keeps it; None where its body can't be read (a connection that
+    broke while it was read, a body already read) or it has none, which the error goes on without."""
     try:
-        return response.text[:300]
-    except Exception:
+        text = getattr(response, "text", None)
+    except (requests.RequestException, RuntimeError):
         return None
+    return text[:300] if isinstance(text, str) else None
 
 
 class FetchError(Exception):
@@ -392,8 +435,14 @@ def refusal(kind: str, message: str, status: int | None) -> BrowserCheck:
         message, status, BROWSER_CHECK_KIND)
 
 
+class RateLimited(FetchError):
+    """The host answered a 429 or 503 asking for no requests for longer than MAX_RETRY_AFTER (or did so earlier in
+    the process): it isn't asked again for the rest of the process, nor, with a HostLimiter, by the machine's other
+    processes until the time it asked for. Not a BrowserCheck: it's never held back past the run."""
+
+
 def note_line(where: str, held: bool = False, kind: str = BROWSER_CHECK_KIND) -> str:
-    """A line of the step's file of refusals: [HELD][network_block ]address."""
+    """A line of the step's file of refusals: [HELD][network_block |rate_limited ]address."""
     return (HELD if held else "") + ("" if kind == BROWSER_CHECK_KIND else kind + " ") + where
 
 
@@ -402,8 +451,9 @@ def parse_note(line: str) -> tuple[str, bool, str]:
     address, which may have spaces of its own (a file's name)."""
     held = line.startswith(HELD)
     rest = line.removeprefix(HELD)
-    if rest.startswith(NETWORK_BLOCK_KIND + " "):
-        return NETWORK_BLOCK_KIND, held, rest.removeprefix(NETWORK_BLOCK_KIND + " ")
+    for kind in (NETWORK_BLOCK_KIND, RATE_LIMITED_KIND):
+        if rest.startswith(kind + " "):
+            return kind, held, rest.removeprefix(kind + " ")
     return BROWSER_CHECK_KIND, held, rest
 
 
@@ -429,6 +479,10 @@ def note_fetch_error(error: FetchError, where: str) -> None:
             pass  # The error raised still says so.
 
 
+# Whether a failure to note a page's platform (note_platform()) has been warned of in this process.
+_platform_warned = False
+
+
 def note_platform(host: str, response) -> None:
     """Note the platform a page shows, if it shows one (pipeline/platforms.py), when the environment names a file."""
     path = os.environ.get(PLATFORMS_ENV)
@@ -440,8 +494,12 @@ def note_platform(host: str, response) -> None:
         if name:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"{host}\t{name}\n")
-    except Exception:  # noqa: BLE001 - a note for the alert never stops a fetch
-        pass
+    except Exception as e:  # noqa: BLE001 - a note for the alert never stops a fetch
+        # Said once a process: a page the platforms' patterns fail on would otherwise be said on every fetch.
+        global _platform_warned
+        if not _platform_warned:
+            _platform_warned = True
+            print(f"::warning::{host}: the platform its pages show isn't noted ({type(e).__name__}: {str(e)[:200]})")
 
 
 def note_failed_source(table: str, name: str, error: Exception | None = None, kind: str | None = None) -> None:
@@ -482,7 +540,16 @@ def browser_check_hold() -> dict:
 
 # How a step's error and a reader's message say each kind of refusal.
 REFUSED_AS = {BROWSER_CHECK_KIND: "answered with a browser check",
-              NETWORK_BLOCK_KIND: "refused by a bot manager or network block (HTTP 403)"}
+              NETWORK_BLOCK_KIND: "refused by a bot manager or network block (HTTP 403)",
+              RATE_LIMITED_KIND: f"asked for no requests for longer than {MAX_RETRY_AFTER}s (Retry-After)"}
+
+# The hosts that asked this process for no requests for longer than MAX_RETRY_AFTER: {host: (until, status)}, until
+# being when they said they may be asked again (a time.time()). None is asked again for the rest of the process,
+# whichever client asks (PoliteClient._past_cap()).
+PAST_CAP: dict[str, tuple[float, int | None]] = {}
+# The hosts in PAST_CAP a request not sent to was noted for: once a host, so a reader that goes on through every
+# document on it doesn't write a line for each into the step's file of refusals.
+PAST_CAP_NOTED: set[str] = set()
 
 
 class Refused(FetchError):
@@ -656,12 +723,54 @@ class PoliteClient:
         # The host and path only: never the query, which may carry a key.
         return Refused(f"{host}{lane.path}: HTTP {status}", status)
 
-    def _wait(self, host: str, lane: Lane | None, crawl_delay: float | None = None) -> None:
+    @staticmethod
+    def _wanted(response) -> float | None:
+        """The seconds a 429 or 503 asked for no requests (Retry-After), when that's longer than MAX_RETRY_AFTER; else
+        None, and the answer is retried as before, waiting at most MAX_RETRY_AFTER."""
+        if response.status_code not in PAST_CAP_STATUS:
+            return None
+        wanted = asked_wait((response.headers or {}).get("Retry-After", ""))
+        return wanted if wanted is not None and wanted > MAX_RETRY_AFTER else None
+
+    def _past_cap(self, host: str, where: str, seconds: float, status: int) -> RateLimited:
+        """The host asked for no requests for longer than MAX_RETRY_AFTER: it isn't asked again by this process
+        (PAST_CAP), nor, with a limiter, by the machine's other processes until then. Noted in the step's file of
+        refusals, as a browser check is; where is the address without its query."""
+        PAST_CAP[host.lower()] = (time.time() + seconds, status)
+        if self.limiter:
+            self.limiter.hold_past_cap(host.lower(), seconds, status)
+        note_browser_check(where, kind=RATE_LIMITED_KIND)
+        return RateLimited(f"{where}: HTTP {status} asking for no requests for {seconds / 60:.0f} minutes, longer "
+                           f"than the {MAX_RETRY_AFTER}s waited; {host} isn't asked again this run",
+                           status, RATE_LIMITED_KIND)
+
+    def _check_past_cap(self, host: str, where: str) -> None:
+        """Raise RateLimited, sending nothing, for a host that asked this process, or with a limiter any process on
+        the machine, for no requests for longer than MAX_RETRY_AFTER (_past_cap())."""
+        host = host.lower()
+        held = PAST_CAP.get(host)
+        if held is None and self.limiter and (found := self.limiter.held_past_cap(host)):
+            held = PAST_CAP[host] = found
+        if held is None:
+            return
+        until, status = held
+        if host not in PAST_CAP_NOTED:
+            PAST_CAP_NOTED.add(host)
+            note_browser_check(where, held=True, kind=RATE_LIMITED_KIND)
+        ends = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        raise RateLimited(f"{where}: {REFUSED_AS[RATE_LIMITED_KIND]} until {ends}; not asked again this run",
+                          status, RATE_LIMITED_KIND)
+
+    def _wait(self, host: str, lane: Lane | None, crawl_delay: float | None = None, where: str | None = None) -> None:
         """Wait the client's delay since the last request (to the host, with a limiter), or the host's Crawl-delay
-        where that's longer, and the lane's interval."""
+        where that's longer, and the lane's interval. With a limiter, a host another process was asked to keep
+        away from while this one waited its turn raises RateLimited for where (_check_past_cap())."""
         delay = max(self.delay, crawl_delay or 0.0)
         if self.limiter:
-            self.limiter.wait(host, delay, lane.path if lane else None, lane.interval if lane else 0.0)
+            held = self.limiter.wait(host, delay, lane.path if lane else None, lane.interval if lane else 0.0)
+            if held:
+                PAST_CAP[host.lower()] = held
+                self._check_past_cap(host, where or f"https://{host}/")
             return
         ready = max(self._last + delay, self._lane_last.get(lane.path, 0.0) + lane.interval if lane else 0.0)
         wait = ready - time.monotonic()
@@ -684,7 +793,7 @@ class PoliteClient:
         rules, problem = None, None
         self._reading_robots = True
         try:
-            self._wait(host, None)
+            self._wait(host, None, where=where)
             # Another process may have read it while this one waited its turn.
             if kept := self._fresh_robots(key):
                 return kept[1]
@@ -695,6 +804,9 @@ class PoliteClient:
                 response = self.session.get(where, timeout=timeout, stream=True)
                 if response.status_code >= 500 or response.status_code == 429:
                     problem = f"HTTP {response.status_code}"
+                    if (wanted := self._wanted(response)) is not None:
+                        # Asked for longer than is waited: the request robots.txt was read for isn't sent either.
+                        raise self._past_cap(host, where, wanted, response.status_code)
                     asked = retry_after(response.headers.get("Retry-After", ""))
                     if asked and self.limiter:
                         self.limiter.hold(host, asked)
@@ -754,10 +866,13 @@ class PoliteClient:
         its Crawl-delay, when it's another host (Session.before_send)."""
         if self._reading_robots or not self._sending or request.url == self._sending[0]:
             return
-        host = (urlsplit(request.url).hostname or "").lower()
+        hop = urlsplit(request.url)
+        host = (hop.hostname or "").lower()
+        if host != self._sending[1]:
+            self._check_past_cap(host, f"{hop.scheme}://{host}{hop.path}")
         crawl_delay = self._crawl_delay(request.url, host, self._sending[2])
         if host != self._sending[1]:
-            self._wait(host, None, crawl_delay)
+            self._wait(host, None, crawl_delay, f"{hop.scheme}://{host}{hop.path}")
             self._last = time.monotonic()
             self.request_count += 1
 
@@ -835,6 +950,9 @@ class PoliteClient:
             note_browser_check(where, held=True, kind=kind)
             raise refusal(kind, f"{where}: {REFUSED_AS[kind]} since {str(hold.get('since', ''))[:10]}; "
                                 f"not asked again before {str(hold['until'])[:10]}", None)
+        if not answer_errors:
+            # An API that reads its own errors is never held (as above): its 429s are its caller's to read.
+            self._check_past_cap(host, f"{parts.scheme}://{host}{parts.path}")
         if gate := vendor_gate():
             # The vendor's turn, taken once a process, before its first request to the vendor (_request notes a
             # busy vendor as the request's error).
@@ -859,7 +977,7 @@ class PoliteClient:
             if attempt:
                 # 10s, 30s, 90s, or longer if the server asked for longer.
                 time.sleep(max(10 * 3 ** (attempt - 1), asked or 0))
-            self._wait(host, lane, crawl_delay)
+            self._wait(host, lane, crawl_delay, f"{parts.scheme}://{host}{parts.path}")
             self._last = time.monotonic()
             self.request_count += 1
             try:
@@ -888,6 +1006,15 @@ class PoliteClient:
                     # A refused lane all the same: no process on the machine asks it again within its cool-down.
                     self._refuse(host, lane, response.status_code)
                 raise refusal(kind, f"{where}: {REFUSED_AS[kind]}", response.status_code)
+            if (wanted := self._wanted(response)) is not None:
+                if lane:
+                    # A lane keeps its own quota: refused for its cool-down, as one still answering 429 is, and the
+                    # rest of the host is asked as before.
+                    raise self._refuse(host, lane, response.status_code)
+                # The host that answered: the last hop of a redirect, which only a 3xx is followed past.
+                answered = urlsplit(getattr(response, "url", None) or url)
+                at = (answered.hostname or host).lower()
+                raise self._past_cap(at, f"{answered.scheme}://{at}{answered.path}", wanted, response.status_code)
             if response.status_code in RETRY_STATUS:
                 last_error = FetchError(f"HTTP {response.status_code}", response.status_code, body=answer_text(response))
                 asked = retry_after(response.headers.get("Retry-After", ""))

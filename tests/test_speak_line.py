@@ -39,6 +39,17 @@ MANY = {**COUNCIL, "items": [f"Public hearing on zoning amendment {n} for the Ro
         # A deadline past when the site is built (conftest.BUILT_AT, October 2).
         "comment": {**NO_COMMENT, "deadline_words": "by noon on October 1", "deadline_date": "2026-10-01",
                     "deadline_time": "12:00", "send_to": "zba@gloucester-ma.gov"}}
+# Hearings whose names are cut short with "…" at the end of the line's sentence: the second of two, translated into
+# Spanish; and one alone, which the Spanish page names in English.
+CUT_LONG = ("Public hearing on a zoning amendment for the Rocky Neck Cultural District and its surrounding marine "
+            "industrial parcels")
+CUT_TWO = {**COUNCIL, "items": [COUNCIL["items"][0], CUT_LONG, "Minutes"], "item_actions": ["hearing", "hearing", "vote"],
+           "comment": {**NO_COMMENT, "deadline_words": "by noon on October 19", "deadline_date": "2026-10-19",
+                       "deadline_time": "12:00", "send_to": "conservation@gloucester-ma.gov"}}
+CUT_TWO_SPANISH = ["Audiencia pública sobre el estacionamiento en Wheeler Street",
+                   "Audiencia pública sobre una enmienda de zonificación para el Distrito Cultural de Rocky Neck y sus "
+                   "parcelas industriales marítimas", "Actas"]
+CUT_ONE = {**COUNCIL, "items": [CUT_LONG, "Minutes"], "item_actions": ["hearing", "vote"], "comment": NO_COMMENT}
 
 
 def test_held_items_follow_has_public_hearing():
@@ -90,6 +101,13 @@ def test_short_names():
     assert hearings.names(sets, sets) == ["Wheeler Street parking"]
 
 
+WRITTEN = "Email written comments to the City Clerk by noon the Monday before the meeting."
+WRITTEN_ES = "Envíe sus comentarios por escrito a la Secretaría Municipal antes del mediodía del lunes anterior."
+ZBA_WRITTEN = "Mail written comments to the ZBA, 3 Pond Road, a week before the hearing."
+HDC_WRITTEN = "Email written comments to the HDC by 4 p.m. the Friday before the meeting."
+CONCOM_WRITTEN = "Written comments go to the Conservation Agent."
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory, data_dir, config):
     """The test town with meetings added whose agendas hold hearings: Gloucester's City Council of 2026-12-08, one to come
@@ -107,7 +125,9 @@ def built(tmp_path_factory, data_dir, config):
     for n, (date, body, preview) in enumerate((("2026-12-08", "City Council", COUNCIL),
                                                ("2026-10-14", "Planning Board", ONLY_CONTINUED),
                                                ("2026-10-15", "Zoning Board of Appeals", MANY),
-                                               ("2026-09-22", "City Council", COUNCIL))):
+                                               ("2026-09-22", "City Council", COUNCIL),
+                                               ("2026-10-20", "Conservation Commission", CUT_TWO),
+                                               ("2026-10-21", "Historic District Commission", CUT_ONE))):
         sha = f"{n + 1:064x}"
         summary = {**template, **preview, "source_sha256": sha,
                    "item_action_words": [""] * len(preview["items"]),
@@ -124,13 +144,25 @@ def built(tmp_path_factory, data_dir, config):
     store_path.write_text(json.dumps(store))
     town = copy.deepcopy(config)
     town["site"]["languages"] = ["en", "es"]
-    council_sha = f"{1:064x}"
+    # Standing written-comment instructions: the council's (its 2026-12-08 agenda gives its own); the ZBA's, with no
+    # comment of its own (its agenda's deadline is past); the Historic District Commission's, with a comment (its agenda
+    # says nothing of comment); the Conservation Commission's, with no source. The Planning Board has none.
+    town["participation"]["City Council"]["written"] = WRITTEN
+    town["participation"]["Zoning Board of Appeals"] = {"written": ZBA_WRITTEN, "source_title": "ZBA page",
+                                                        "source_url": "https://gloucester-ma.gov/zba"}
+    town["participation"]["Historic District Commission"] = {
+        "comment": "The Commission hears from residents at its hearings.", "written": HDC_WRITTEN,
+        "source_title": "HDC page", "source_url": "https://gloucester-ma.gov/hdc"}
+    town["participation"]["Conservation Commission"] = {"written": CONCOM_WRITTEN}
+    town.setdefault("strings", {}).setdefault("es", {})[WRITTEN] = WRITTEN_ES
+    # The Spanish agendas, by the agenda's sha: the council's, and the Conservation Commission's.
+    spanish = {f"{1:064x}": SPANISH_ITEMS, f"{5:064x}": CUT_TWO_SPANISH}
     real_shown = translate.shown
 
     def shown(data_dir, lang, sha256, record, kind, terms=()):
-        if sha256 == council_sha and kind == "agenda":
+        if sha256 in spanish and kind == "agenda":
             return {"headline": "Audiencias públicas.", "summary": "El concejo celebra audiencias públicas.",
-                    "items": SPANISH_ITEMS, "generated_at": "2026-12-01T12:00:00-05:00"}
+                    "items": spanish[sha256], "generated_at": "2026-12-01T12:00:00-05:00"}
         return real_shown(data_dir, lang, sha256, record, kind, terms)
 
     with pytest.MonkeyPatch.context() as mp:
@@ -141,6 +173,8 @@ def built(tmp_path_factory, data_dir, config):
     def page(date, body, lang="en"):
         root = base / "site" / ("es" if lang == "es" else "")
         return (root / "meetings" / added[(date, body)] / "index.html").read_text()
+    page.board = lambda slug, lang="en": (base / "site" / ("es" if lang == "es" else "") / "meetings" / "boards" / slug
+                                          / "index.html").read_text()
     return page
 
 
@@ -176,6 +210,38 @@ def test_many_hearings_stay_one_short_line(built):
     assert len(text) < 140
 
 
+def test_a_cut_name_ends_its_sentence_with_one_mark(built):
+    """A name cut with "…" at the sentence's end isn't followed by its full stop, whether the name is in the page's
+    language (a plain span) or in English on the Spanish page (a span with lang="en")."""
+    def speak(page):
+        start = page.index('class="speak-line"')
+        return page[start:page.index("</p>", start)]
+
+    english = built("2026-10-20", "Conservation Commission")
+    assert line(english).startswith("You can speak at this meeting. Public hearings on Wheeler Street parking and a "
+                                    "zoning amendment for the Rocky Neck")
+    # The deadline's sentence after it keeps its own full stop.
+    assert line(english).endswith("… Written comments by noon Oct 19 to conservation@gloucester-ma.gov. How to take part")
+    assert "…." not in line(english)
+    assert "…</span>." not in speak(english) and "…</span>" in speak(english)
+
+    spanish = built("2026-10-20", "Conservation Commission", "es")
+    assert line(spanish).startswith("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en "
+                                    "Wheeler Street y una enmienda de zonificación")
+    assert line(spanish).endswith("… Comentarios por escrito hasta el mediodía del 19 oct, a conservation@gloucester-ma.gov. "
+                                  "Cómo participar")
+    assert "…." not in line(spanish)
+    assert 'lang="en"' not in speak(spanish)
+
+    one = built("2026-10-21", "Historic District Commission")
+    assert line(one).startswith("You can speak at this meeting. A public hearing on a zoning amendment")
+    assert line(one).endswith("… How to take part") and "…." not in line(one)
+    named_in_english = built("2026-10-21", "Historic District Commission", "es")
+    assert '<span lang="en">' in speak(named_in_english) and "…</span>." not in speak(named_in_english)
+    assert line(named_in_english).startswith("Puede hablar en esta reunión. Una audiencia pública sobre a zoning amendment")
+    assert line(named_in_english).endswith("… Cómo participar") and "…." not in line(named_in_english)
+
+
 def test_spanish_page_shows_the_line_in_spanish(built):
     page = built("2026-12-08", "City Council", "es")
     assert line(page) == ("Puede hablar en esta reunión. Audiencias públicas sobre el estacionamiento en Wheeler Street "
@@ -204,5 +270,38 @@ def test_how_to_comment_from_the_agenda(built):
     # A deadline already past says nothing, nor where to send what was due by it.
     page = built("2026-10-15", "Zoning Board of Appeals")
     assert "Written comments" not in page and "zba@gloucester-ma.gov" not in page
+    # Nor the board's standing instructions, which would be past too.
+    assert ZBA_WRITTEN not in page
     # A held meeting's page keeps nothing between its date and its decisions.
     assert "Written comments" not in built("2026-09-22", "City Council")
+
+
+def test_a_boards_written_comment_instructions_on_its_page(built):
+    """[participation."<board>"] written: always on the board's page, after comment, its source said once."""
+    council = take_part(built.board("city-council"))
+    comment = next(n for n, item in enumerate(council) if item.startswith("The Council hears from residents"))
+    assert council[comment + 1] == WRITTEN
+    assert "Source: City Council FAQ" in council[comment]
+    # With no comment of its own, it gives the source; with no source either, it's shown alone.
+    assert any(item.startswith(f"{ZBA_WRITTEN} Source: ZBA page") for item in take_part(built.board("zoning-board-of-appeals")))
+    assert CONCOM_WRITTEN in take_part(built.board("conservation-commission"))
+    # A board without it is as it was.
+    planning = built.board("planning-board")
+    assert not any(text in planning for text in (WRITTEN, ZBA_WRITTEN, HDC_WRITTEN, CONCOM_WRITTEN))
+    # Translated as comment is: the town's own Spanish.
+    spanish = built.board("city-council", "es")
+    assert WRITTEN_ES in take_part(spanish) and WRITTEN not in spanish
+
+
+def test_a_boards_written_comment_instructions_on_a_meeting_page(built):
+    """On an upcoming meeting's page, only where its agenda gives no written-comment line: not said twice."""
+    council = take_part(built("2026-12-08", "City Council"))
+    assert "Written comments by noon Dec 8 to clerk@gloucester-ma.gov. From the posted agenda." in council
+    assert WRITTEN not in council
+    # The Historic District Commission's agenda says nothing of comment: its instructions follow its comment, whose
+    # source isn't said again.
+    hdc = take_part(built("2026-10-21", "Historic District Commission"))
+    comment = next(n for n, item in enumerate(hdc) if item.startswith("The Commission hears from residents"))
+    assert "Source: HDC page" in hdc[comment] and hdc[comment + 1] == HDC_WRITTEN
+    # The Conservation Commission's agenda gives its own line.
+    assert CONCOM_WRITTEN not in take_part(built("2026-10-20", "Conservation Commission"))

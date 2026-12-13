@@ -30,6 +30,9 @@ pipeline/                   Python package
   fetch_wordpress_meetings.py     Daily: every board's meetings (a city's WordPress calendar, The Events Calendar), and their agendas and minutes (the site's document library, what changed since the last run) -> data/meetings/
   fetch_boardbook_meetings.py   Daily: a school board's meetings, agendas and minutes (its organization's page on BoardBook Premier) -> data/meetings/
   fetch_laserfiche_meetings.py   Daily: every board's agendas and minutes (a town's Laserfiche repository, by the portal's search) -> data/meetings/
+  fetch_revize_meetings.py       Daily: every board's meetings, agendas and minutes (the boards' pages of a city's Revize website) -> data/meetings/
+  fetch_revize_calendar_meetings.py  Daily: every board's meetings, and the agendas and minutes their events link (a city's Revize calendar) -> data/meetings/
+  fetch_civiclive_meetings.py     Daily: every board's agendas and minutes (a city's CivicLive website's libraries) -> data/meetings/
   fetch_sharpschool_meetings.py   Daily: a board's minutes (a library of them on a district's SharpSchool website) -> data/meetings/
   fetch_opengov_meetings.py    Daily: public bodies' meetings, agendas and minutes (Rhode Island's Open Meetings portal), and their
                             videos as a clerk's dockets on ClerkBase link them (clerkbase.py) -> data/meetings/
@@ -136,7 +139,7 @@ pipeline/                   Python package
                             can't be read for a week, tried again each run until then) the run record keeps for
                             network.py officials, one issue for a person; it never changes the list
   rhythms.py                How often each figure source publishes: when it's checked, and when it's behind
-  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), schedule.py, seeclickfix.py, socrata.py   Source parsers
+  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), revize.py (a Revize site's agendas pages and calendar), schedule.py, seeclickfix.py, socrata.py   Source parsers
   meeting_names.py          Which board a calendar entry is for, from its name
   dates.py                  Dates in titles, file names, labels and pages, read the same way by every source parser
   geo.py                    Ward/precinct point-in-polygon lookup

@@ -22,69 +22,26 @@ at its end ("515", "5:15", "5:15 PM") is the start time, in the afternoon for an
 to 7 without "am" or "pm" (the board doesn't meet at 1 to 7 in the morning). A file with
 neither is reported, not guessed at.
 
-This module has the parts that need no network or storage; the run is
-pipeline/fetch_sharpschool_meetings.py.
+The library's service is pipeline/contentitems.py. This module has the parts that need no network or
+storage; the run is pipeline/fetch_sharpschool_meetings.py.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
-from urllib.parse import urljoin
-from zoneinfo import ZoneInfo
 
 from pipeline import dates
+# The library's service, shared with CivicLive's sites (pipeline/contentitems.py), and named here too for this
+# module's callers.
+from pipeline.contentitems import (LIBRARY, SERVICE, changed, is_folder, items, library,  # noqa: F401
+                                  request_body, service_url, year_folders)
 from pipeline.meeting_names import words
 
 SOURCE = "sharpschool"
-SERVICE = "/portal/svc/ContentItemSvc.asmx/GetItemList"
 
-# The library's script on the page: its folder's id and its settings.
-LIBRARY = re.compile(r"new ContentItemListUI\('(\d+)',\s*null,\s*'\[\]',\s*(\{.*?\}),\s*selectMultiSwitch", re.S)
 MINUTES = re.compile(r"\bminutes?\b", re.I)
 # A start time at the end of the name: "515", "5:15", "5:15 PM", "530pm".
 TIME = re.compile(r"\s+(\d{1,2}):?(\d{2})\s*(?:([ap])\.?\s*m\.?)?\s*$", re.I)
-CHANGED = re.compile(r"/Date\((-?\d+)\)/")
-YEAR = re.compile(r"\b(20\d{2})\b")
-
-
-def library(page: str) -> tuple[str, str] | None:
-    """The library's folder id and its settings (the JSON the service is posted), from its page."""
-    found = LIBRARY.search(page)
-    return (found.group(1), found.group(2)) if found else None
-
-
-def service_url(page_url: str) -> str:
-    return urljoin(page_url, SERVICE)
-
-
-def request_body(folder: str, settings: str) -> dict:
-    return {"parentId": folder, "Params": settings}
-
-
-def items(answer: dict) -> list[dict]:
-    """A folder's items from the service's answer: {"d": {"DataObject": [...]}}."""
-    found = (answer.get("d") or {}).get("DataObject") or []
-    return found if isinstance(found, list) else []
-
-
-def is_folder(item: dict) -> bool:
-    return item.get("Type") == "content_folder"
-
-
-def year_folders(found: list[dict], since: str) -> list[dict]:
-    """The folders of years from `since` on: "2026 Meeting Minutes", or "2025-2026" for a school year."""
-    first = int(since[:4])
-    return [f for f in found if is_folder(f) and any(int(y) >= first for y in YEAR.findall(f.get("Name", "")))]
-
-
-def changed(item: dict, timezone_name: str) -> str:
-    """When the file was last changed, in the town's time: '2026-10-09T13:02'; '' if not given."""
-    found = CHANGED.search(str(item.get("ModifiedDate") or ""))
-    if not found:
-        return ""
-    when = datetime.fromtimestamp(int(found.group(1)) / 1000, timezone.utc).astimezone(ZoneInfo(timezone_name))
-    return when.strftime("%Y-%m-%dT%H:%M")
 
 
 def start_time(hour: int, minute: int, half: str | None) -> str | None:
