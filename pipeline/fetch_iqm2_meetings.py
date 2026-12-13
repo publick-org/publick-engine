@@ -28,9 +28,12 @@ Each run:
 - saves agendas and minutes, newest meeting first, of every listed meeting from `since` that has a link not yet
   saved, read this run or before (a first run's backlog goes on run after run), up to max_documents_per_run
   (default 30) requests a run, saved or not; the rest wait for the next. A document whose link changes (posted
-  again, under a new id) is saved again as the meeting's newest, unless it's the same file. One that isn't a
-  PDF, or that fails, is tried again a week on; a refusal (401, 403, 429), or max_failures_per_run (default 3)
-  failures in a row, ends the run's downloads, keeping the links. A cancelled meeting's documents aren't saved.
+  again, under a new id) is saved again as the meeting's newest, unless it's the same file. One that's missing
+  (404, 410) or isn't a PDF is tried again a week on, then after twice as long each time it fails again, up to
+  MAX_RETRY_DAYS; the others go on. Any other failure (a refusal, a rate limit, a server error, a timeout, a lost
+  connection) is the portal's: it ends the run's downloads, keeping the links, and the next run tries again. A
+  cancelled meeting's documents aren't saved. Links a row gives besides the agenda and the minutes (and their
+  packets and video) are listed in the status (other_links), not read.
   A document is asked for once more where it fails, not three times. The meetings and the run's status are saved
   every SAVE_EVERY documents, so a run stopped for time keeps what it read and what failed.
 - stops reading history and documents once it has run `max_run_minutes` (default 25), keeping what it read: the
@@ -64,8 +67,10 @@ from pipeline.waiting import Waiting
 
 SOURCE = iqm2.SOURCE
 POSTED_ON = "the city's IQM2 portal"
-# How long a document that failed waits before it's tried again.
+# How long a document that's missing or isn't a PDF waits before it's tried again: a week, then twice as long
+# each time it fails again, up to MAX_RETRY_DAYS.
 RETRY_DAYS = 7
+MAX_RETRY_DAYS = 112
 # The meetings are saved after this many documents, so a run stopped for time keeps them.
 SAVE_EVERY = 10
 DOCUMENTS = (("agendas", "agenda", "agenda_url"), ("minutes", "minutes", "minutes_url"))
@@ -125,12 +130,18 @@ def read_calendar(client, settings: dict, window: tuple[date, date], since: date
             errors.append(f"history before {oldest} is read by the next runs")
             break
         asked += 1
+        before = len(unread)
         try:
             add(read_span(client, host, first, last, unread))
         except BrowserCheck:
             raise
         except FetchError as e:
             errors.append(f"history before {last + timedelta(days=1)}: {e}; the next run reads it")
+            break
+        if len(unread) > before:
+            # A row that can't be read: the history stops here, and the next run asks for the span again, so its
+            # meeting isn't passed by.
+            errors.append(f"history from {first} to {last} has rows that can't be read; the next run asks for it again")
             break
         oldest = first
     return rows, oldest
@@ -171,22 +182,25 @@ def record(store: dict, row: dict, board: str, settings: dict, stamp: str) -> tu
     return meeting, created
 
 
+def retry_days(tries: int) -> int:
+    """How long a document that failed `tries` times waits: RETRY_DAYS, doubling each time, at most MAX_RETRY_DAYS."""
+    return min(MAX_RETRY_DAYS, RETRY_DAYS * 2 ** max(0, tries - 1))
+
+
 class Saver:
-    """Saves meetings' documents, up to a run's limit of requests, until the portal refuses or fails too often in a
-    row; a document that failed less than RETRY_DAYS ago waits."""
+    """Saves meetings' documents, up to a run's limit of requests, until the portal refuses or fails (the rest wait
+    for the next run); a document that's missing or isn't a PDF waits (retry_days())."""
 
     def __init__(self, client, storage, settings: dict, stamp: str, today: str, failed_documents: dict,
                  out_of_time=lambda: False):
         self.client, self.storage, self.settings, self.stamp = client, storage, settings, stamp
         self.out_of_time = out_of_time
         self.limit = settings.get("max_documents_per_run", 30)
-        self.max_failures = settings.get("max_failures_per_run", 3)
-        self.today = today
-        retry_after = (date.fromisoformat(today) - timedelta(days=RETRY_DAYS)).isoformat()
-        self.failed_documents = {k: v for k, v in failed_documents.items() if v.get("tried", "") > retry_after}
+        self.today = date.fromisoformat(today)
+        self.failed_documents = dict(failed_documents)
         self.stopped: str | None = None
         self.not_pdf: list[str] = []
-        self.added = self.asked = self.failures = 0
+        self.added = self.asked = 0
         self.waiting = Waiting()
 
     def wants(self, meeting: dict, field: str, link: str) -> bool:
@@ -200,18 +214,24 @@ class Saver:
         saved = meeting.get(field) or []
         return not saved or saved[-1].get("source_url") != url
 
+    def resting(self, url: str) -> bool:
+        """Whether a document that failed before is still waiting to be tried again."""
+        failed = self.failed_documents.get(url)
+        if not failed:
+            return False
+        tried = date.fromisoformat(str(failed.get("tried", "1970-01-01"))[:10])
+        return self.today < tried + timedelta(days=retry_days(failed.get("tries", 1)))
+
     def fail(self, url: str, error: str, errors: list) -> None:
-        self.failed_documents[url] = {"tried": self.today, "error": error[:300]}
-        errors.append(error)
-        self.failures += 1
-        if self.failures >= self.max_failures:
-            self.stopped = f"{self.failures} documents failed in a row; the rest wait for the next run"
+        tries = self.failed_documents.get(url, {}).get("tries", 0) + 1
+        self.failed_documents[url] = {"tried": self.today.isoformat(), "tries": tries, "error": error[:300]}
+        errors.append(f"{error} (tried {tries} time{'s' if tries > 1 else ''}; next in {retry_days(tries)} days)")
 
     def save(self, meeting: dict, field: str, kind: str, link: str, errors: list) -> None:
         url = meeting[link]
-        if self.stopped or url in self.failed_documents:
+        if self.resting(url):
             return
-        if self.asked >= self.limit or self.out_of_time():
+        if self.stopped or self.asked >= self.limit or self.out_of_time():
             self.waiting.add(meeting["date"])
             return
         self.asked += 1
@@ -220,19 +240,22 @@ class Saver:
         except BrowserCheck:
             raise
         except FetchError as e:
-            if e.status in (401, 403, 429):
+            if e.status in (404, 410):
+                # Not there: this document waits, the others go on.
+                self.fail(url, str(e), errors)
+            else:
+                # A refusal, a rate limit, a server error, a timeout or a lost connection: the portal's, not the
+                # document's. The run's downloads end, keeping the links, and the next run tries again.
                 self.stopped = f"{str(e)[:300]}; the rest wait for the next run"
                 errors.append(self.stopped)
-            else:
-                # A missing file, a server error, a timeout: this document waits a week, the others go on.
-                self.fail(url, str(e), errors)
+                self.waiting.add(meeting["date"])
             return
         content = response.content
         if not content.startswith(b"%PDF"):
             self.not_pdf.append(url)
             self.fail(url, f"{url}: not a PDF", errors)
             return
-        self.failures = 0
+        self.failed_documents.pop(url, None)
         sha = hashlib.sha256(content).hexdigest()
         saved = meeting.get(field) or []
         if saved and saved[-1].get("sha256") == sha:
@@ -271,6 +294,7 @@ def read(job: Run) -> dict:
 
     bodies, exclude = settings.get("bodies", {}), settings.get("exclude", [])
     listed, left_out, created, excluded = set(), set(), 0, set()
+    other_links = sorted({label for row in rows for label in row.get("other_links", [])})
     left_out |= {f"{SOURCE}-{i}" for i in unread if i}
     for row in rows:
         if row["date"] < since.isoformat():
@@ -288,8 +312,10 @@ def read(job: Run) -> dict:
                        and iqm2.board_for({"board": m["portal_board"], "type": m.get("portal_type", "")},
                                           bodies, exclude) is None]:
         del store[meeting_id]
+    # A row that can't be read and gives no id could be any meeting's: none is marked no longer listed this run.
+    unlisting = "" not in unread
     for meeting in store.values():
-        if (meeting.get("source") == SOURCE and meeting["id"] not in listed | left_out
+        if (unlisting and meeting.get("source") == SOURCE and meeting["id"] not in listed | left_out
                 and meeting.get("listed", True)
                 and today.isoformat() < meeting["date"] <= until.isoformat()
                 and meeting["date"] >= window[0].isoformat()):
@@ -297,6 +323,7 @@ def read(job: Run) -> dict:
 
     saver = Saver(client, job.storage, settings, stamp, today.isoformat(), previous.get("failed_documents", {}),
                   out_of_time)
+    linked = {m.get(link) for m in store.values() if m.get("source") == SOURCE for _, _, link in DOCUMENTS} - {None}
 
     def status() -> dict:
         return {
@@ -308,6 +335,8 @@ def read(job: Run) -> dict:
             "meetings_listed": len(listed),
             "meetings_created": created,
             "excluded": sorted(excluded),
+            # Links rows give besides the agenda and the minutes (and their packets and video), not read.
+            "other_links": other_links,
             "documents_added": saver.added,
             "documents_asked": saver.asked,
             **saver.waiting.status("documents"),
@@ -315,8 +344,9 @@ def read(job: Run) -> dict:
             "not_pdf": saver.not_pdf,
             "requests": getattr(client, "request_count", None),
             "errors": errors,
-            # Each document that failed, by its link, with when: not asked for again until RETRY_DAYS on.
-            "failed_documents": saver.failed_documents,
+            # Each document that failed, by its link, with when and how often: not asked for again until
+            # retry_days() on. Links no meeting has any more are dropped.
+            "failed_documents": {url: v for url, v in saver.failed_documents.items() if url in linked},
         }
 
     # Every listed meeting from since with a document to save, read this run or before: a backlog goes on.

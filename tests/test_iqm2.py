@@ -4,7 +4,7 @@ dates at a time as the portal serves it."""
 
 import copy
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -12,7 +12,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import fetch_iqm2_meetings, iqm2, meeting_sources
-from pipeline.http import FetchError, refusal
+from pipeline.http import FetchError, RateLimited, refusal
 from pipeline.meeting_store import load_store
 
 HOST = "providenceri.iqm2.com"
@@ -50,11 +50,12 @@ class FakeIQM2:
     ID=) answered 403, 404 or with a web page, and `checked` makes every file a browser check."""
 
     def __init__(self, rows=None, refuse=(), missing=(), html=(), checked=False, page=None, failing_before=None,
-                 timeout=()):
+                 timeout=(), server=(), rate_limited=()):
         self.rows = ROWS if rows is None else rows
         self.refuse, self.missing, self.html, self.checked = set(refuse), set(missing), set(html), checked
         # page: a function of (start, end) giving the page instead; failing_before: ranges starting before this day fail.
         self.page, self.failing_before, self.timeout = page, failing_before, set(timeout)
+        self.server, self.rate_limited = set(server), set(rate_limited)
         self.urls, self.request_count = [], 0
 
     def calendars(self) -> list[tuple[str, str]]:
@@ -85,7 +86,11 @@ class FakeIQM2:
             if file_id in self.refuse:
                 raise FetchError(f"{url}: HTTP 403", 403)
             if file_id in self.timeout:
-                raise FetchError(f"{url}: Read timed out.")
+                raise FetchError(f"{url}: Read timed out.", None, "timeout")
+            if file_id in self.server:
+                raise FetchError(f"{url}: HTTP 503", 503)
+            if file_id in self.rate_limited:
+                raise RateLimited(f"{url}: asked for no requests for an hour", 503, "rate_limited")
             if file_id in self.missing:
                 raise FetchError(f"{url}: HTTP 404", 404)
             if file_id in self.html:
@@ -341,20 +346,21 @@ def test_a_table_missing_its_keys(town):
 
 # ---- What a review of the reader found -------------------------------------------------------
 
-def test_a_timeout_waits_a_week_and_the_others_go_on(town, tmp_path):
-    # The newest agenda times out: it waits, and the older documents are saved.
-    status, store, client = run(town, tmp_path, FakeIQM2(timeout={"13190"}))
-    assert status["documents_added"] == 8 and status["stopped"] is None
-    assert list(status["failed_documents"]) == [ours(store)["iqm2-16190"]["agenda_url"]]
-    # Three in a row end the run's downloads.
-    status, store, client = run(town, tmp_path / "again", FakeIQM2(timeout={"13190", "12428", "13188"}))
-    assert status["documents_added"] == 0 and "3 documents failed in a row" in status["stopped"]
-    assert sum("FileOpen" in u for u in client.urls) == 3
+@pytest.mark.parametrize("failure", ["timeout", "server", "rate_limited"])
+def test_the_portals_failure_ends_the_runs_downloads_and_the_next_run_tries_again(town, tmp_path, failure):
+    # The newest agenda: a timeout, a 503, or a rate limit asking for no requests for long. None of them is the
+    # document's: nothing waits a week, the run's downloads end, and the next run tries again from it.
+    status, store, client = run(town, tmp_path, FakeIQM2(**{failure: {"13190"}}))
+    assert status["documents_added"] == 0 and status["stopped"] and status["failed_documents"] == {}
+    assert sum("FileOpen" in u for u in client.urls) == 1
+    # Every document not asked for waits for the next run, and says so.
+    assert status["documents_waiting"] == 9
+    status, store, client = run(town, tmp_path)
+    assert status["documents_added"] == 9
 
 
 def test_failed_requests_count_toward_the_runs_limit(town, tmp_path):
     town["iqm2_meetings"]["max_documents_per_run"] = 2
-    town["iqm2_meetings"]["max_failures_per_run"] = 9
     status, store, client = run(town, tmp_path, FakeIQM2(missing={"13190", "12428", "13188"}))
     assert status["documents_asked"] == 2 and status["documents_added"] == 0
 
@@ -440,6 +446,14 @@ def test_committee_types():
     for kind in ("Public Safety Committee", "Joint Finance Committee", "Special Committee on Education",
                  "Finance Sub-Committee Meeting", "Advisory Board"):
         assert name(kind) == f"Providence School Board {kind.removesuffix(' Meeting')}", kind
+    # A kind of body alone, or the end of the board's own name, is the board's own meeting, not a body of its own.
+    for board, kind in (("Planning Board", "Board Meeting"), ("City Council", "City Council Meeting"),
+                        ("City Council", "Council Meeting"), ("Zoning Commission", "Commission Meeting"),
+                        ("Finance Committee", "Special Committee Meeting"), ("Finance Committee", "Committee"),
+                        ("Housing Authority", "Regular Authority Meeting")):
+        assert iqm2.portal_name({"board": board, "type": kind}) == board, (board, kind)
+    # A special meeting of a committee whose Type says so keeps its flag.
+    assert iqm2.special({"board": "Finance Committee", "type": "Special Committee Meeting"})
     # A mapped board's committee, named with or without "Meeting", is one board.
     bodies = {"Providence School Board": "School Board"}
     for kind in ("Finance Committee", "Finance Committee Meeting"):
@@ -524,3 +538,55 @@ def test_a_listing_pass_fails_where_the_history_isnt_read(town, tmp_path, monkey
     status, store, client = run(town, tmp_path / "whole")
     # A listing pass reads the whole history at once, and passes.
     assert status["history_from"] == "2025-01-01" and fetch_iqm2_meetings.unfinished_listing(town, status) == 0
+
+
+def test_a_missing_document_waits_longer_each_time(town, tmp_path):
+    days = [7, 14, 28, 56, 112, 112]
+    assert [fetch_iqm2_meetings.retry_days(n) for n in range(1, 7)] == days
+    client = FakeIQM2(missing={"13190"})
+    status, store, _ = run(town, tmp_path, client)
+    url = ours(store)["iqm2-16190"]["agenda_url"]
+    assert status["failed_documents"][url]["tries"] == 1
+    # Tried again a week on, then two weeks after that.
+    day = NOW
+    for wait in (7, 14):
+        status, store, _ = run(town, tmp_path, client, now=day + timedelta(days=wait - 1))
+        assert status["failed_documents"][url]["tries"] == (1 if wait == 7 else 2)
+        day += timedelta(days=wait)
+        status, store, _ = run(town, tmp_path, client, now=day)
+        assert status["failed_documents"][url]["tries"] == (2 if wait == 7 else 3)
+    # Found at last: no longer failed.
+    status, store, _ = run(town, tmp_path, now=day + timedelta(days=28))
+    assert url not in status["failed_documents"] and ours(store)["iqm2-16190"]["agendas"]
+
+
+def test_missing_documents_dont_stop_the_others(town, tmp_path):
+    status, store, client = run(town, tmp_path, FakeIQM2(missing={"13190", "12428", "13188"}))
+    assert status["documents_added"] == 6 and status["stopped"] is None
+
+
+def test_unread_history_is_asked_for_again(town, tmp_path):
+    town["iqm2_meetings"]["since"] = "2026-01-01"
+    # A row in the history (the Council's meeting of October 1 is history from February on) that can't be read.
+    rows = [re.sub(r"Board:&#09;[^&]*&#13;", "", r) if "ID=15698" in r else r for r in ROWS]
+    later = datetime(2027, 2, 15, 7, 0, tzinfo=TZ)
+    status, store, client = run(town, tmp_path, FakeIQM2(rows=rows), now=later)
+    assert any("can't be read" in e for e in status["errors"]) and status["history_from"] > "2026-10-01"
+    # Read once it can be: the history goes on past it.
+    status, store, client = run(town, tmp_path, now=later)
+    assert "iqm2-15698" in ours(store) and status["history_from"] == "2026-01-01"
+
+
+def test_a_row_without_an_id_leaves_every_listing_as_it_was(town, tmp_path):
+    run(town, tmp_path)
+    # The School Board's meeting of October 21 is gone, and a row with no meeting page: it could be that meeting.
+    rows = [r for r in ROWS if "ID=16189" not in r] + [ROWS[5].replace("Detail_Meeting.aspx?ID=16189", "#")]
+    status, store, _ = run(town, tmp_path, FakeIQM2(rows=rows))
+    assert ours(store)["iqm2-16189"].get("listed", True) is True
+
+
+def test_other_links_are_reported(town, tmp_path):
+    rows = [r.replace(">Minutes Packet<", ">Supplemental Materials<") if "ID=16149" in r else r for r in ROWS]
+    status, store, client = run(town, tmp_path, FakeIQM2(rows=rows))
+    assert status["other_links"] == ["Supplemental Materials"]
+    assert not [u for u in client.urls if "Type=12&" in u]

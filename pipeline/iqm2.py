@@ -56,11 +56,15 @@ SUMMARY = re.compile(r'id="ContentPlaceholder1_lblFilterSummary"[^>]*>\s*Display
 DOCUMENTS = {"agenda": "agenda_url", "minutes": "minutes_url"}
 # A Type, without a last word "Meeting", that names a committee, commission or task force is the board's committee
 # ("Finance Committee", "Public Safety Committee Meeting", "Special Committee on Education"); so is one that ends in
-# a council, board or authority and doesn't start with a kind of meeting ("Regular Council Meeting" is the
-# board's own).
+# a council, board or authority ("Advisory Board"). Not one that, without a first word naming a kind of meeting,
+# is only a kind of body ("Regular Council Meeting", "Special Committee Meeting", "Board Meeting"), or the end of the
+# board's own name ("Council Meeting" of the City Council): those are the board's own meetings.
 COMMITTEE_WORD = re.compile(r"\b(?:committee|sub-?committee|commission|task force)\b", re.I)
 BODY_END = re.compile(r"\b(?:council|board|authority)$", re.I)
-MEETING_START = re.compile(r"^(?:regular|special|emergency|annual|adjourned|continued|organizational)\b", re.I)
+MEETING_START = re.compile(r"^(?:regular|special|emergency|annual|adjourned|continued|organizational|joint)\s+", re.I)
+BARE_BODY = re.compile(r"(?:committee|sub-?committee|commission|task force|council|board|authority)", re.I)
+# The links a row may have besides its agenda and minutes, which aren't read: not reported as unknown.
+KNOWN_LINKS = {"agenda packet", "minutes packet", "video", "audio/video", "audio"}
 # A row's Status, other than scheduled, as the site's statuses.
 STATUSES = (("cancel", "cancelled"), ("postpon", "postponed"), ("reschedul", "rescheduled"))
 
@@ -116,11 +120,15 @@ def parse_row(row: str, host: str) -> dict | None:
     if not fields.get("board"):
         return None
     base = f"https://{host}/Citizens/"
-    links = {}
+    links, others = {}, []
     for href, label in FILE_LINK.findall(row):
-        key = DOCUMENTS.get(" ".join(html.unescape(label).split()).lower())
+        name = " ".join(html.unescape(label).split())
+        key = DOCUMENTS.get(name.lower())
         if key and href.strip() and key not in links:
             links[key] = urljoin(base, html.unescape(href.strip()))
+        elif not key and href.strip() and name.lower() not in KNOWN_LINKS:
+            # A document this reader doesn't read (a label of a portal's own): reported, not saved.
+            others.append(name)
     video = VIDEO.search(row)
     return {"id": detail.group(2), "date": day.isoformat(),
             # A row listed at midnight has no time: a deadline, or a meeting whose time isn't set.
@@ -128,7 +136,8 @@ def parse_row(row: str, host: str) -> dict | None:
             "board": fields["board"], "type": fields.get("type", ""),
             "status": next((s for word, s in STATUSES if fields.get("status", "").lower().startswith(word)), "scheduled"),
             "location": ", ".join(place), "agenda_url": links.get("agenda_url"),
-            "minutes_url": links.get("minutes_url"), "video_url": video_url(host, video.group(1)) if video else None}
+            "minutes_url": links.get("minutes_url"), "video_url": video_url(host, video.group(1)) if video else None,
+            "other_links": others}
 
 
 def parse_calendar(page: str, host: str) -> list[dict]:
@@ -186,7 +195,10 @@ def committee(row: dict) -> str | None:
     """The committee of its board a row's Type names, without a last word "Meeting" ("Finance Committee"), or None
     where the Type is the kind of meeting ("Regular Meeting", "Regular Council Meeting", "Public Hearing")."""
     kind = re.sub(r"\s+meeting$", "", " ".join(row["type"].split()), flags=re.I)
-    if COMMITTEE_WORD.search(kind) or (BODY_END.search(kind) and not MEETING_START.search(kind)):
+    rest = MEETING_START.sub("", kind)
+    if not rest or BARE_BODY.fullmatch(rest) or row["board"].lower().endswith(rest.lower()):
+        return None
+    if COMMITTEE_WORD.search(kind) or BODY_END.search(kind):
         return kind
     return None
 
@@ -242,8 +254,8 @@ def check(config: dict) -> None:
     exclude = settings.get("exclude", [])
     if not isinstance(exclude, list) or not all(isinstance(v, str) and v for v in exclude):
         raise SystemExit(f"{where}: exclude must be a list of the portal's names of bodies to leave out.")
-    for key in ("max_documents_per_run", "days_ahead", "recheck_days", "max_days_per_request", "max_failures_per_run",
-                "max_run_minutes", "max_history_requests"):
+    for key in ("max_documents_per_run", "days_ahead", "recheck_days", "max_days_per_request", "max_run_minutes",
+                "max_history_requests"):
         if key in settings and not (isinstance(settings[key], int) and not isinstance(settings[key], bool)
                                     and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
