@@ -858,3 +858,46 @@ def test_helper_reads_an_archive_centers_agendas(tmp_path, network):
         "Done", (), {"returncode": 0, "stdout": "", "stderr": ""})())
     names = [c["name"] for c in town.checks]
     assert names.index("Fetch Archive Center agendas and minutes") < names.index("Agendas")
+
+
+def test_helper_asks_for_each_boards_written_comment_instructions(tmp_path, network):
+    # [participation."<board>"] written (the board's standing address and deadline) is named for a person to fill
+    # in, apart from comment.
+    town, out, _ = beverly(tmp_path, network)
+    left = [text for _, text in town.todo if text.startswith("how residents can take part")]
+    assert len(left) == 1
+    assert "optionally written, the board's standing instructions for written comment" in left[0]
+    assert "kept out of comment" in left[0]
+
+
+def test_helper_notes_minutes_it_cannot_read_as_a_pdf(monkeypatch):
+    # A file that starts as a PDF but pypdf can't open is noted, with the error's kind, and the check goes on.
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY, governing="City Council")
+    files = [{"date": "2026-10-01", "board": "City Council", "url": "https://example.org/broken.pdf"},
+             {"date": "2026-09-01", "board": "City Council", "url": "https://example.org/page"}]
+    monkeypatch.setattr(new_town, "minutes_files", lambda town: files)
+    bodies = {"https://example.org/broken.pdf": b"%PDF-1.4 not really a PDF", "https://example.org/page": b"<html>"}
+    monkeypatch.setattr(new_town, "try_get", lambda client, url: type("R", (), {"content": bodies[url]})())
+    new_town.check_minutes(town, client=None)
+    read = town.site["minutes"]["read"]
+    assert [(m["pdf"], m.get("pages")) for m in read] == [(True, None), (False, None)]
+    [(step, note)] = town.notes
+    assert step == 1 and "https://example.org/broken.pdf" in note
+    assert re.search(r"\(\w+\)\.$", note)
+    # The report says it's unreadable, without a page count it doesn't have.
+    found = {a.what: a.answer for a in town.answers}
+    assert found["Minutes, City Council 2026-10-01"] == "unreadable"
+
+
+def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
+    pages, text, error = new_town.read_pdf(b"%PDF-1.4 not really a PDF")
+    assert pages is None and text is None and isinstance(error, Exception)
+
+    # A PDF that opens but whose text can't be extracted: its pages counted, and the error kept for the note.
+    class Page:
+        def extract_text(self):
+            raise KeyError("/Font")
+
+    monkeypatch.setattr(new_town, "PdfReader", lambda stream: type("R", (), {"pages": [Page(), Page()]})())
+    pages, text, error = new_town.read_pdf(b"%PDF-1.4")
+    assert pages == 2 and text is None and isinstance(error, KeyError)

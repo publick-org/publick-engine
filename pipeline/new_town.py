@@ -103,7 +103,6 @@ from pipeline import (
 from pipeline import contrast as color_pairs
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import BOARD_WORD, matches
-from pipeline.meeting_store import pdf_has_text
 from pipeline.http import FetchError, NetworkBlock, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
 from pipeline.meeting_names import GOVERNING, parse_name, words
@@ -695,6 +694,19 @@ def minutes_files(town: NewTown) -> list[dict]:
     return sorted(found, key=lambda m: m["date"], reverse=True)
 
 
+def read_pdf(content: bytes) -> tuple[int | None, bool | None, Exception | None]:
+    """A PDF's pages, whether its first pages have a text layer (False for a scan), and the error that stopped
+    reading it, if one did. pypdf raises many kinds of error on a broken file (its own, ValueError, KeyError,
+    RecursionError...), so any is caught: one file isn't worth stopping the helper for."""
+    pages = None
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        pages = len(reader.pages)
+        return pages, any((page.extract_text() or "").strip() for page in reader.pages[:3]), None
+    except Exception as error:
+        return pages, None, error
+
+
 def check_minutes(town: NewTown, client, sample: int = 3) -> None:
     """Download a few of the main board's newest minutes: text, or scans the model transcribes?"""
     files = minutes_files(town)
@@ -712,15 +724,14 @@ def check_minutes(town: NewTown, client, sample: int = 3) -> None:
         if not response.content.startswith(b"%PDF"):
             read.append({**m, "pdf": False})
             continue
-        try:
-            pages = len(PdfReader(io.BytesIO(response.content)).pages)
-        except Exception:
-            pages = None
-        read.append({**m, "pdf": True, "pages": pages, "text": pdf_has_text(response.content)})
+        pages, text, error = read_pdf(response.content)
+        if error:
+            town.note(1, f"The minutes at {m['url']} could not be read as a PDF ({type(error).__name__}).")
+        read.append({**m, "pdf": True, "pages": pages, "text": text})
     town.site["minutes"] = {"count": len(files), "read": read}
     for m in read:
         what = ("not a PDF (minutes as Word files or web pages aren't read)" if not m["pdf"]
-                else f"{m['pages']} pages, " + ("text" if m["text"] else "a scan" if m["text"] is False else "unreadable"))
+                else (f"{m['pages']} pages, " if m["pages"] is not None else "") + ("text" if m["text"] else "a scan" if m["text"] is False else "unreadable"))
         town.found(1, f"Minutes, {m['board']} {m['date']}", what, m["url"])
     scans = [m for m in read if m["pdf"] and m["text"] is False]
     if scans:
@@ -1268,7 +1279,8 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     c.blank()
     c.fill_in(5, f'how residents can take part, per board ([participation."{governing}"], [participation."School '
               'Committee"]): comment, source_title, source_url, video_title, video_url, each from the board\'s own '
-              "rules or agendas.")
+              "rules or agendas; and optionally written, the board's standing instructions for written comment "
+              "(address, deadline, subject line), kept out of comment.")
     terms = c.inherited.get("terms", {})
     # Terms the layers give by language are in every town's glossary already (pipeline/glossary.py).
     given = [t for t, v in terms.items() if isinstance(v, dict)]
