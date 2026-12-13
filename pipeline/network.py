@@ -1399,10 +1399,13 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
-        if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
+        # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
+        unlaunched = not_launched_problems(root, name, record, at) if not launched(record) else []
+        if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
                 and not empty and not record.get("corrections") and not watched and not governing):
             continue
         problems = [NO_MEETINGS] if empty else []
+        problems += unlaunched
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
         problems += [f"{r['label']} behind" for r in record.get("sources") or [] if r.get("stale")]
         problems += [f"{label}: checks failing" for label in record.get("failing") or []]
@@ -1417,6 +1420,43 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         rows.append({"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"),
                      "problems": problems})
     return rows + failing_states(root) + gemini_refusals(root, hours, at)
+
+
+# A town's first fetches on AWS still "going" this long after their last run ended are taken as stuck.
+FIRST_FETCHES_STUCK_HOURS = 24
+# Where a town's first fetches stand, under its prefix in the town data bucket (publick.org's workers/daily_aws.py).
+FIRST_FETCHES_STATUS = "first-fetches.json"
+
+
+def not_launched_problems(root: Path, name: str, record: dict, at: datetime) -> list[str]:
+    """For a town not yet launched: why its last run didn't publish it (held_back), and, for a town kept in the town
+    data bucket alone, its first fetches if they stopped, or are still going FIRST_FETCHES_STUCK_HOURS after their
+    last run ended. One read a town not launched, so the report's reads follow the towns being added, not the
+    network."""
+    problems = [record["held_back"].replace("|", "\\|")] if record.get("held_back") else ["not launched"]
+    config = store_towns(root).get(name)
+    if config is None or not os.environ.get("TOWN_DATA_BUCKET"):
+        return problems
+    try:
+        from pipeline import town_data
+        store = town_data.Store(config)
+        body = store.get(f"{store.prefix}/{FIRST_FETCHES_STATUS}")
+        status = json.loads(body) if body else None
+    except Exception as e:  # its own town's problem, never the report's
+        return problems + [f"first fetches: their state couldn't be read ({type(e).__name__})"]
+    if not isinstance(status, dict):
+        return problems + ["first fetches: not started"]
+    state, why = status.get("state"), str(status.get("why") or "").replace("|", "\\|")
+    if state == "stopped":
+        problems.append(f"first fetches stopped: {why}")
+    elif state == "going":
+        try:
+            since = datetime.fromisoformat(status["at"])
+        except (KeyError, TypeError, ValueError):
+            since = None
+        if since is None or since < at - timedelta(hours=FIRST_FETCHES_STUCK_HOURS):
+            problems.append(f"first fetches stuck: going, last run ended {status.get('at') or 'unknown'} ({why})")
+    return problems
 
 
 def town_config(root: Path, name: str) -> dict:

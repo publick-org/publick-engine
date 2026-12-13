@@ -651,9 +651,10 @@ def test_behind_lists_towns_without_a_good_update(tmp_path):
     rows = network.behind(root, 30, at)
     assert [r["folder"] for r in rows] == ["manchester-nh", "salem-ma"]
     assert rows[0]["problems"] == ["Check site", "Meetings behind"]
-    assert rows[1] == {"folder": "salem-ma", "last_good_at": None, "last_run_at": None, "problems": []}
+    # No record at all: never run, so not launched either.
+    assert rows[1] == {"folder": "salem-ma", "last_good_at": None, "last_run_at": None, "problems": ["not launched"]}
     text = network.behind_text(rows, 30)
-    assert "2 of the network's towns need attention" in text and "| salem-ma | never | never | no run since |" in text
+    assert "2 of the network's towns need attention" in text and "| salem-ma | never | never | not launched |" in text
     assert network.behind_text([], 30) == ""
     write_record(root, "gloucester-ma", finished_at="2026-10-02T09:00:00+00:00", deployed=True, stale=False,
                  fetched=True, steps=[], failing=["Average tax bill (Mass. DLS)"])
@@ -1824,3 +1825,38 @@ def test_a_publish_without_a_fetch_records_the_launch_for_the_record_s_readers(t
     assert result["deployed"]
     record = network.folder_record(data)
     assert record["launched_at"] == result["finished_at"] and network.launched(record)
+
+
+@pytest.mark.launch_gate
+def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetches_stand(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("gloucester-ma", "lynn-ma", "salem-ma", "brockton-ma"))
+    for name in ("lynn-ma", "salem-ma", "brockton-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    at = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    # Gloucester, in git, ran and was held back: the reason is listed.
+    write_record(root, "gloucester-ma", finished_at="2026-12-14T09:00:00+00:00", launched_at=None,
+                 held_back="not launched: its listings have no meetings yet")
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    s3 = RecordsS3({
+        # Lynn's first fetches stopped; Salem's went quiet two days ago; Brockton's last run ended an hour ago.
+        "lynn-ma/first-fetches.json": json.dumps({"state": "stopped", "why": "run 2 couldn't fetch meetings from: x"}).encode(),
+        "salem-ma/first-fetches.json": json.dumps({"state": "going", "at": "2026-12-12T09:00:00+00:00",
+                                                   "why": "run 1 done, 40 waiting: run 2 sent"}).encode(),
+        "brockton-ma/first-fetches.json": json.dumps({"state": "going", "at": "2026-12-14T11:00:00+00:00",
+                                                      "why": "run 3 done"}).encode(),
+    })
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    monkeypatch.setattr(town_data.Store, "__init__", lambda self, config, client=None, bucket=None: (
+        setattr(self, "client", s3), setattr(self, "bucket", "town-data"),
+        setattr(self, "prefix", config["storage"]["prefix"]), setattr(self, "town", ""))[0])
+    rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
+    assert rows["gloucester-ma"][0] == "not launched: its listings have no meetings yet"
+    assert rows["lynn-ma"] == ["not launched", "first fetches stopped: run 2 couldn't fetch meetings from: x"]
+    assert rows["salem-ma"][1].startswith("first fetches stuck: going, last run ended 2026-12-12T09:00:00+00:00")
+    assert rows["brockton-ma"] == ["not launched"]
