@@ -167,8 +167,9 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
 # the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued. 14: an amount's cents with a
 # space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued; a veto overridden
-# ("approved notwithstanding the disapproval of the Mayor") not as a no.
-VERSION = 14
+# ("approved notwithstanding the disapproval of the Mayor") not as a no. 15: a decision whose own words say the motion
+# to do what its outcome says didn't carry ("Motion to deny the sign failed 0-3", denied: against_itself()).
+VERSION = 15
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -904,6 +905,58 @@ def says_no(text: str) -> bool:
 # A decision that says no, in the model's own words, which are about how it ended: "Rejected a motion to
 # pass ...", "Motion to approve the June 4 minutes failed", "voted down a motion to adopt".
 DECISION_NO = re.compile(SAYS_NO.pattern + r"|\b(?:fail(?:s|ed)|reject(?:s|ed)|defeat(?:s|ed)|voted\s+down|turned\s+down)\b", re.I)
+# A motion a decision names by what it would have done, to deny or to approve, that it says didn't carry: "Motion to
+# deny the sign at 44 Broadway with conditions failed 0-3", "the motion to adopt the order was defeated", "Defeated a
+# motion to deny the permit". Said of a decision whose outcome is the motion's own (denied, or approved), the decision
+# tells a reader the opposite of its outcome (against_itself()). Its verb comes right after "to": a motion to
+# reconsider, table or amend a motion to deny that failed isn't one. Between the motion and its end, no other motion or
+# clause (a semicolon), and no more than a sentence's worth of words.
+MOTION_VERBS = {"denied": r"den(?:y|ial\s+of)|reject|disapprove|decline",
+                "approved": r"approv(?:e|al\s+of)|adopt|accept|grant|pass(?!\s+over\b)|authorize|award|issue|ratify|confirm|endorse"}
+# "To formally deny the application"; not a motion to deny a motion ("to deny reconsideration").
+MOTION_TO = r"\b(?:motion|vote)\s+to\s+(?:\w+ly\s+)?(?:{verbs})\b(?!\s+(?:reconsideration|(?:the|a)\s+motion)\b)"
+# The motion's end: what follows its "failed" is the sentence's end, a count, or how it failed ("failed for lack of a
+# second", "failed to carry", "failed due to a tie vote"), not what it's about ("the sign that failed inspection").
+MOTION_FAILED = (r"(?:fail(?:s|ed)|(?:was|were)\s+(?:defeated|rejected|voted\s+down|unsuccessful)|"
+                 r"did\s+not\s+(?:carry|pass|prevail|succeed)|didn't\s+(?:carry|pass|succeed)|"
+                 r"(?:was|were)\s+not\s+(?:carried|adopted|approved|passed)|lost(?=\s*,?\s*\d))"
+                 r"(?=\s*(?:$|[.,;:(\d]|by\b|on\b|for\s+lack\b|to\s+(?:carry|pass|receive|get|win|gain)\b|unanimous\w*|"
+                 r"with\b|in\s+a\b|due\s+to\b|after\s+a\b))")
+# How it failed, after "failed", that's no yes of its own: "failed to pass", "failed to receive approval".
+FAILED_TAIL = re.compile(r"\s*to\s+(?:carry|pass|receive|get|win|gain)\b[^.,;:]*", re.I)
+MOTION_DEFEATED = r"\b(?:defeat(?:s|ed)|reject(?:s|ed)|voted\s+down|turned\s+down)\s+(?:a|the)\s+"
+# Between the motion's verb and its end, the words of what it's about: one more sentence ends there, a reason given
+# ("because the septic system failed") may be where its "failed" is, and an abbreviation's period ("Mr. Smith", "St.
+# Mary's") isn't a sentence's end.
+MOTION_GAP = (r"(?:(?!\bmotions?\b|\b(?:because|since|which|that|when|whereas|due\s+to|given)\b)[^.;!?]|"
+              r"(?:(?<=\b(?-i:[A-Z]))|(?<=\b(?-i:Mr|Ms|Dr|St|Mt|Ft|Jr|Sr|No|Rd))|(?<=\b(?-i:Mrs|Ave)))\.|\.(?=\s*[\da-z])){0,200}?")
+# What says the decision ended another way than the motion did: another motion, a vote taken again, its own ending.
+ANOTHER_ENDING = re.compile(r"\bmotions?\b|\bvot(?:e|es|ed|ing)\s+(?:again|then|instead)\b|\bthen\b|\blater\b|\binstead\b|"
+                            r"\bcarri(?:ed|es)\b|\bprevail\w*|\bsuccessful\b", re.I)
+
+
+def against_itself(text: str, outcome: str) -> str | None:
+    """A decision that says its own motion didn't carry, where its outcome is what that motion would have done:
+    "Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3", denied, tells a reader the sign was
+    approved; "Defeated a motion to approve the minutes", approved. The motion's words, or None. Only a decision about
+    the one motion is read: one with another motion or ending (ANOTHER_ENDING), or that says its outcome outside the
+    motion's own words ("A motion to deny failed 1-2; the board denied it on a new motion, 3-0"), may be about how the
+    decision ended after it. A yes beside a denial (or a no beside an approval) only says the same as the motion's end:
+    "Motion to deny the sign failed 0-3, so the sign was approved"."""
+    if outcome not in MOTION_VERBS:
+        return None
+    motion = MOTION_TO.format(verbs=MOTION_VERBS[outcome])
+    m = re.search(rf"{motion}{MOTION_GAP}\b{MOTION_FAILED}|{MOTION_DEFEATED}{motion}", text, re.I)
+    if not m:
+        return None
+    after = FAILED_TAIL.sub("", text[m.end():], count=1) if FAILED_TAIL.match(text[m.end():]) else text[m.end():]
+    rest = text[:m.start()] + " " + after
+    same = DECISION_NO if outcome == "denied" else SAYS_YES
+    if ANOTHER_ENDING.search(rest) or same.search(rest):
+        return None
+    return " ".join(m.group(0).split())
+
+
 # What the decision and the quote each say, for an outcome that has words of its own.
 SAYS = {
     # "Held in the Finance and Property Committee", Somerville's "Kept in committee": a committee keeping an
@@ -1337,6 +1390,12 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if (FAILED.search(quote) or (counted and counted[0] < counted[1]) or failed) and not DECISION_NO.search(text):
             problems.append({"kind": "outcome", "what": "other, but the minutes say the motion didn't carry, "
                                                         "and the decision doesn't say no"})
+    # A decision whose own sentence says the motion to do what its outcome says didn't carry ("Motion to deny the sign
+    # failed 0-3", denied): its reader is told the opposite of its outcome, whatever the minutes say.
+    if not any(p["kind"] == "outcome" for p in problems):
+        contrary = against_itself(text, outcome)
+        if contrary:
+            problems.append({"kind": "outcome", "what": f"{outcome}, but the decision says: {contrary[:120]}"})
     # Approved, where neither the quote nor its passage says how the motion ended: listed, not held back.
     # (Another outcome is in the quote's own words, or needs none.)
     if outcome == "approved" and not any(ended):
