@@ -523,18 +523,13 @@ def read(job: Run) -> dict:
             per_board[board["page"]]["other_folders"] = library["other_folders"]
         for folder in folders:
             reports[f"{board['url']} {folder['id']}"] = {k: [] for k in REPORTS}
-        # The names the library's files of minutes give, so a board's name that starts with "No" isn't taken for a
-        # cancellation ("No Place for Hate Committee Minutes").
-        minutes_names = sorted({n for item, _, kind, _ in files
-                                if (kind == "minutes" or civiclive.MINUTES.search(str(item.get("Name") or "")))
-                                and (n := civiclive.minutes_name(str(item.get("Name") or ""), town))})
         for item, folder, kind, folder_id in files:
             report = reports[f"{board['url']} {folder_id}"]
             if not item.get("DownloadLink") or item.get("ItemId") is None:
                 continue
             name = str(item.get("Name") or "").strip()
             created = contentitems.created(item, timezone_name)
-            found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town, minutes_names)
+            found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town)
             if found is None:
                 if why:
                     report["unread"].append(f"{board['name']}: {civiclive.clean(name)} ({why})")

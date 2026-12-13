@@ -941,17 +941,27 @@ def test_no_and_meeting_cancels(name, board):
 
 def test_a_name_that_starts_with_no_isnt_a_cancellation():
     name = "No Place for Hate Committee Meeting December 11, 2026"
-    # Its board's page.
+    # Its board's page, or a board `bodies` names.
     found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "No Place for Hate Committee", [], None, "Lynn")
     assert found["status"] == "scheduled"
-    # A name the library's minutes give: a file of minutes is never a cancellation.
-    minutes = civiclive.minutes_name("No Place for Hate Committee Minutes 11.5.26", "Lynn")
-    assert minutes == "no place for hate committee"
-    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "Human Rights Commission", [], None, "Lynn", [minutes])
+    bodies = {"bodies": {"No Place for Hate Committee": "No Place for Hate Committee"}}
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", bodies, "Human Rights Commission", [], None, "Lynn")
     assert found["status"] == "scheduled"
-    # Without either, "No ... Meeting" reads as a cancellation.
+    # Elsewhere, "No ... Meeting" reads as a cancellation.
     found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "Human Rights Commission", [], None, "Lynn")
     assert found["status"] == "cancelled"
+
+
+def test_minutes_named_no_meeting_dont_stop_a_cancellation(config, tmp_path):
+    answers = folder_answers()
+    minutes = item(answers, "City Council Minutes 4142026")
+    folder = next(f for f in answers.values() if any(i is minutes for i in contentitems.items(f)))
+    other = copy.deepcopy(minutes)
+    other.update(Name="No Meeting Minutes 5.5.26", ItemId=999980, DownloadLink=minutes["DownloadLink"] + "n")
+    folder["d"]["DataObject"].append(other)
+    for day in (11, 12, 13):
+        fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        assert load(tmp_path)["civiclive-2026-06-16-city-council"]["status"] == "cancelled", day
 
 
 @pytest.mark.parametrize("name, board, body", [
@@ -965,6 +975,14 @@ def test_a_name_that_starts_with_no_isnt_a_cancellation():
     ("Public Hearing - Planning Board December 11, 2026", "Zoning Board of Appeals", "Planning Board"),
     # The page's board's joint meeting with another.
     ("City Council and Board of Health Joint Meeting December 11, 2026", "City Council", "City Council"),
+    ("Regular Meeting - City Council and Planning Board December 11, 2026", "Planning Board", "Planning Board"),
+    ("Planning Board/City Council Joint Hearing December 11, 2026", "Planning Board", "Planning Board"),
+    ("City Council &amp; Planning Board December 11, 2026", "Planning Board", "Planning Board"),
+    # A place after another board's name isn't that board.
+    ("Meeting Agenda - City Council Chambers December 11, 2026", "Planning Board", "Planning Board"),
+    ("Planning Board Hearing - City Council Chambers December 11, 2026", "Planning Board", "Planning Board"),
+    # Another board's name, then what the file is: that board's.
+    ("Agenda - City Council Special Meeting December 11, 2026", "Planning Board", "City Council"),
 ])
 def test_another_boards_name_moves_a_file_only_at_the_titles_start(name, board, body):
     found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Assessors", "School Committee", "City Council",
