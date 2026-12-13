@@ -32,6 +32,7 @@ pipeline/                   Python package
   fetch_laserfiche_meetings.py   Daily: every board's agendas and minutes (a town's Laserfiche repository, by the portal's search) -> data/meetings/
   fetch_revize_meetings.py       Daily: every board's meetings, agendas and minutes (the boards' pages of a city's Revize website) -> data/meetings/
   fetch_revize_calendar_meetings.py  Daily: every board's meetings, and the agendas and minutes their events link (a city's Revize calendar) -> data/meetings/
+  fetch_civiclive_meetings.py     Daily: every board's agendas and minutes (a city's CivicLive website's libraries) -> data/meetings/
   fetch_sharpschool_meetings.py   Daily: a board's minutes (a library of them on a district's SharpSchool website) -> data/meetings/
   fetch_opengov_meetings.py    Daily: public bodies' meetings, agendas and minutes (Rhode Island's Open Meetings portal), and their
                             videos as a clerk's dockets on ClerkBase link them (clerkbase.py) -> data/meetings/

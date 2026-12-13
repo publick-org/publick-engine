@@ -77,7 +77,7 @@ The distribution's cache key is the path and the whole query string, as the redi
 
 ## What broke: the daily alert by cause
 
-After each daily run the network's workflow updates one issue for every town that needs attention (`python -m pipeline.network behind`): a town without a good update in the last 30 hours, a figure whose checks keep failing, a correction to check again, a problem with its agenda item actions. The table lists each town with what its last run says went wrong. Above it, a "What broke" section groups those towns by cause (`pipeline/alerts.py`), so one platform failing for many towns is one line, not a line per town:
+After each daily run the network's workflow updates one issue for every town that needs attention (`python -m pipeline.network behind`): a town without a good update in the last 30 hours, a figure whose checks keep failing, a correction to check again, a problem with its agenda item actions, or a document library whose reader reports more file names it can't read, a board's page with no library, a board's library failing for two days or more, boards gone from its list, other minutes found for a meeting with minutes saved, or a folder with no year it doesn't read (`network.library_names()`, from `meetings/civiclive_status.json`). The table lists each town with what its last run says went wrong. Above it, a "What broke" section groups those towns by cause (`pipeline/alerts.py`), so one platform failing for many towns is one line, not a line per town:
 
 ```
 1. **Finalsite**: answered with a browser check (HTTP 403), since Dec 1; 6 towns (finalsite0-ma, finalsite1-ma, page2-ma and 3 more). **still broken after 7 days**.

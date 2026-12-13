@@ -1,0 +1,400 @@
+{
+ "top": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "2019",
+     "Title": "2019",
+     "Type": "content_folder",
+     "ItemId": 144050,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1691575972000)/",
+     "ModifiedDate": "/Date(1691575972000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 19
+    },
+    {
+     "Name": "2020",
+     "Title": "2020",
+     "Type": "content_folder",
+     "ItemId": 144017,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1691575690000)/",
+     "ModifiedDate": "/Date(1691575690000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 16
+    },
+    {
+     "Name": "2021",
+     "Title": "2021",
+     "Type": "content_folder",
+     "ItemId": 143977,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1691575401000)/",
+     "ModifiedDate": "/Date(1691575401000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 19
+    },
+    {
+     "Name": "2022",
+     "Title": "2022",
+     "Type": "content_folder",
+     "ItemId": 143942,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1691574996000)/",
+     "ModifiedDate": "/Date(1691574996000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 17
+    },
+    {
+     "Name": "2023",
+     "Title": "2023",
+     "Type": "content_folder",
+     "ItemId": 143913,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1691574696000)/",
+     "ModifiedDate": "/Date(1703625801000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 17
+    },
+    {
+     "Name": "2024",
+     "Title": "2024",
+     "Type": "content_folder",
+     "ItemId": 175986,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1703625806000)/",
+     "ModifiedDate": "/Date(1735243470000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 18
+    },
+    {
+     "Name": "2025",
+     "Title": "2025",
+     "Type": "content_folder",
+     "ItemId": 275054,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1735243460000)/",
+     "ModifiedDate": "/Date(1735243460000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 21
+    },
+    {
+     "Name": "2026",
+     "Title": "2026",
+     "Type": "content_folder",
+     "ItemId": 311435,
+     "ParentId": 143912,
+     "Extension": "",
+     "CreationDate": "/Date(1768425977000)/",
+     "ModifiedDate": "/Date(1768425977000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 24
+    }
+   ]
+  }
+ },
+ "2026": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "Amended Zoning Meeting and Agenda July 21, 2026",
+     "Title": "Amended Zoning Meeting and Agenda July 21, 2026",
+     "Type": "content_item",
+     "ItemId": 327486,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1784158770000)/",
+     "ModifiedDate": "/Date(1792106617000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=Pv8EAMUA",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Assessors - Meeting Agenda April 17, 2026",
+     "Title": "Board of Assessors - Meeting Agenda April 17, 2026",
+     "Type": "content_item",
+     "ItemId": 319198,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1776188086000)/",
+     "ModifiedDate": "/Date(1776188086000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=3t4EACUh",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Canceled Zoning Board of Appeals Meeting and Agenda November 17, 2026",
+     "Title": "Canceled Zoning Board of Appeals Meeting and Agenda November 17, 2026",
+     "Type": "content_item",
+     "ItemId": 340225,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1794946336000)/",
+     "ModifiedDate": "/Date(1794946336000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=ATEFAPvO",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Cancelled Zoning Board of Appeals Meeting and Agenda May 5, 2026",
+     "Title": "Cancelled Zoning Board of Appeals Meeting and Agenda May 5, 2026",
+     "Type": "content_item",
+     "ItemId": 320899,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1777656024000)/",
+     "ModifiedDate": "/Date(1777656024000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=g%2bUEAHga",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals  Meeting and Agenda August 4, 2026",
+     "Title": "Zoning Board of Appeals  Meeting and Agenda August 4, 2026",
+     "Type": "content_item",
+     "ItemId": 330572,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1785277937000)/",
+     "ModifiedDate": "/Date(1785277937000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=TAsFALb0",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals  Meeting and Agenda December 1,  2026",
+     "Title": "Zoning Board of Appeals  Meeting and Agenda December 1,  2026",
+     "Type": "content_item",
+     "ItemId": 340704,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1795641384000)/",
+     "ModifiedDate": "/Date(1795641384000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=4DIFABrN",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda April 21, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda April 21, 2026",
+     "Type": "content_item",
+     "ItemId": 320029,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1776797919000)/",
+     "ModifiedDate": "/Date(1776797919000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=HeIEAOYd",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda April 7, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda April 7, 2026",
+     "Type": "content_item",
+     "ItemId": 317688,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1774304377000)/",
+     "ModifiedDate": "/Date(1774304377000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=%2bNgEAAMn",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda February 17, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda February 17, 2026",
+     "Type": "content_item",
+     "ItemId": 314426,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1770947449000)/",
+     "ModifiedDate": "/Date(1770947449000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=OswEAMEz",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda February 3, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda February 3, 2026",
+     "Type": "content_item",
+     "ItemId": 312736,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1769200056000)/",
+     "ModifiedDate": "/Date(1769200056000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=oMUEAFs6",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda January 20, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda January 20, 2026",
+     "Type": "content_item",
+     "ItemId": 311436,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1768426053000)/",
+     "ModifiedDate": "/Date(1768426053000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=jMAEAHc%2f",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda January 6, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda January 6, 2026",
+     "Type": "content_item",
+     "ItemId": 307687,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1766551948000)/",
+     "ModifiedDate": "/Date(1768426036000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=57EEABxO",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda July 21, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda July 21, 2026",
+     "Type": "content_item",
+     "ItemId": 326609,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1783357508000)/",
+     "ModifiedDate": "/Date(1783357508000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=0fsEACoE",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda June 16, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda June 16, 2026",
+     "Type": "content_item",
+     "ItemId": 324791,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1781216582000)/",
+     "ModifiedDate": "/Date(1781216582000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=t%2fQEAEwL",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda June 2, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda June 2, 2026",
+     "Type": "content_item",
+     "ItemId": 323605,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1779986663000)/",
+     "ModifiedDate": "/Date(1779986663000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=FfAEAO4P",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda March 17, 2025",
+     "Title": "Zoning Board of Appeals Meeting and Agenda March 17, 2025",
+     "Type": "content_item",
+     "ItemId": 316722,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1773267907000)/",
+     "ModifiedDate": "/Date(1773267907000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=MtUEAMkq",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda March 3, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda March 3, 2026",
+     "Type": "content_item",
+     "ItemId": 315454,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1772067497000)/",
+     "ModifiedDate": "/Date(1772067497000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=PtAEAMUv",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda May 19, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda May 19, 2026",
+     "Type": "content_item",
+     "ItemId": 321703,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1778605185000)/",
+     "ModifiedDate": "/Date(1778605185000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=p%2bgEAFwX",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda November 17, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda November 17, 2026",
+     "Type": "content_item",
+     "ItemId": 339654,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1794338635000)/",
+     "ModifiedDate": "/Date(1794338635000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=xi4FADzR",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda November 24, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda November 24, 2026",
+     "Type": "content_item",
+     "ItemId": 340417,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1795460285000)/",
+     "ModifiedDate": "/Date(1795460286000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=wTEFADvO",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda October 20, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda October 20, 2026",
+     "Type": "content_item",
+     "ItemId": 337887,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1792106652000)/",
+     "ModifiedDate": "/Date(1792106652000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=3ycFACXY",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda October 6, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda October 6, 2026",
+     "Type": "content_item",
+     "ItemId": 336065,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1790268628000)/",
+     "ModifiedDate": "/Date(1790268628000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=wSAFADvf",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda September 15, 2026",
+     "Title": "Zoning Board of Appeals Meeting and Agenda September 15, 2026",
+     "Type": "content_item",
+     "ItemId": 334520,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1788911408000)/",
+     "ModifiedDate": "/Date(1788911408000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=uBoFAELl",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Zoning Board of Appeals Meeting and Agenda September 15, 2026 (1)",
+     "Title": "Zoning Board of Appeals Meeting and Agenda September 15, 2026 (1)",
+     "Type": "content_item",
+     "ItemId": 334576,
+     "ParentId": 311435,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1788991007000)/",
+     "ModifiedDate": "/Date(1788991007000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=8BoFAArl",
+     "ChildrenCount": 0
+    }
+   ]
+  }
+ }
+}

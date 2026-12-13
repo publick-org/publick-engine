@@ -1736,3 +1736,109 @@ def test_memory_limit_is_the_control_groups_or_the_machines(monkeypatch, tmp_pat
     assert network.memory_limit_mib() == 3584
     limits["/sys/fs/cgroup/memory.max"] = "max\n"  # no limit of its own: the machine's
     assert network.memory_limit_mib() == 4096
+
+
+def write_library_status(data, unread, files=200, **status):
+    (data / "meetings").mkdir(parents=True, exist_ok=True)
+    names = [f"City Council: 2026{i:013d} (no date)" for i in range(unread)]
+    (data / "meetings" / "civiclive_status.json").write_text(json.dumps({
+        "updated_at": "2026-11-09T08:00:00-05:00", "files_listed": files, "unread": names, "new_unread": names[-2:],
+        **status}))
+
+
+def test_a_document_librarys_names_not_read_boards_failing_and_new_folders_are_named(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    assert network.library_names(data, {}) is None
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 10, boards={"city_council": {"name": "City Council", "other_folders": ["Rules Committee"]}})
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    # A town's first count: its unread files are the baseline, and its folders with no year seen long before.
+    assert network.library_problems(first) == []
+    write_library_status(data, 40, no_library=["Board of Health"],
+                         failing={"planning_board": {"name": "Planning Board", "since": "2026-11-06T08:00:00-05:00"}},
+                         boards={"city_council": {"name": "City Council",
+                                                  "other_folders": ["Rules Committee", "Budget Committee"]}})
+    later = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(later) == [
+        "document libraries: 10 to 40 files whose names aren't read, of 200 (City Council: 20260000000000038 (no date); "
+        "City Council: 20260000000000039 (no date))",
+        "document libraries: no library on the page of Board of Health",
+        "document libraries: Planning Board's library not read since 2026-11-06",
+        "document libraries: folders with no year, not read: City Council: Budget Committee"]
+    # The baseline is kept while the count stays a jump above it, so the town is named until it's fixed.
+    assert network.library_names(data, later, at=at)["civiclive_status.json"]["baseline"] == 10
+    # A folder first seen a week ago is no longer named.
+    week = network.library_names(data, later, at=datetime(2026, 11, 17, 13, 0, tzinfo=timezone.utc))
+    assert not any("folders with no year" in p for p in network.library_problems({"library_names": week}))
+
+
+def test_a_document_librarys_problems_are_a_check_for_a_persons_eye():
+    from pipeline import alerts
+    found = alerts.town_problems({}, {}, ["document libraries: no library on the page of Board of Health"])
+    assert [(p["kind"], p["severity"]) for p in found] == [("library_names", alerts.REVIEW)]
+
+
+def test_a_document_librarys_boards_gone_and_other_minutes_are_named_once(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, new_vanished=["Planning Board"], cut_short="4 of the 6 boards known before ...",
+                         new_minutes_not_replaced=["City Council 2026-04-14: Minutes final (minutes saved from 'A')"])
+    problems = network.library_problems({"library_names": network.library_names(data, {}, at=at)})
+    assert problems == ["document libraries: 4 of the 6 boards known before ...",
+                        "document libraries: gone from the list, or their library from their page: Planning Board",
+                        "document libraries: other minutes for a meeting with minutes saved, not taken: "
+                        "City Council 2026-04-14: Minutes final (minutes saved from 'A')"]
+    # The next run's status names none of them anew: the alert doesn't either.
+    write_library_status(data, 0, vanished=["Planning Board"])
+    assert network.library_problems({"library_names": network.library_names(data, {}, at=at)}) == []
+
+
+def test_a_boards_folders_are_known_by_its_page_not_its_label(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, boards={"city_council": {"name": "City Council", "other_folders": ["Rules Committee"]}})
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    write_library_status(data, 0, boards={"city_council": {"name": "Lynn City Council",
+                                                           "other_folders": ["Rules Committee"]}})
+    renamed = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(renamed) == []
+
+
+def test_the_library_status_files_are_the_sources_that_report_them():
+    from pipeline import meeting_sources
+    assert network.LIBRARY_STATUS_FILES == tuple(s.status_file for s in meeting_sources.SOURCES
+                                                 if s.reports_libraries) == ("civiclive_status.json",)
+
+
+def test_a_document_librarys_status_not_written_again_isnt_named_again(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, new_vanished=["Planning Board"],
+                         short_list_accepted="the list at ... taken as it is")
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == ["document libraries: the list at ... taken as it is",
+                                               "document libraries: gone from the list, or their library from their "
+                                               "page: Planning Board"]
+    # The reader failed the next day, so its status is the same file: nothing named anew.
+    again = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(again) == []
+
+
+def test_a_library_with_no_years_is_named_daily_and_a_page_with_none_once(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, no_years={"school_committee_all": {"name": "School Committee",
+                                                                     "since": "2026-11-06T08:00:00-05:00"}},
+                         new_pages_without_library=["Emergency Management"])
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == [
+        "document libraries: School Committee's library has no folders of years since 2026-11-06",
+        "document libraries: pages on the list with no library, not read as boards: Emergency Management"]
+    again = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(again) == [
+        "document libraries: School Committee's library has no folders of years since 2026-11-06"]

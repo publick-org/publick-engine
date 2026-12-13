@@ -187,6 +187,16 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's agendas and minutes, from their libraries on the city's CivicLive website.
+      - name: Fetch the city's CivicLive meetings
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_civiclive_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # A board's minutes, from a library of them on the school district's SharpSchool website.
       - name: Fetch the school district's minutes library
         if: inputs.sources != '311'

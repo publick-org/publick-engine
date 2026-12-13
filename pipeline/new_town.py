@@ -97,7 +97,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -126,9 +126,7 @@ SEECLICKFIX_PLACES = "https://seeclickfix.com/api/v2/places"
 
 # Meeting platforms the engine doesn't read, found by their marks on the city's homepage.
 OTHER_PLATFORMS = {"Govstack": r"govstack", "Legistar, without its public API": r"legistar\.com", "BoardDocs": r"boarddocs\.com",
-                   "Municode Meetings": r"municodemeetings\.com", "Drupal": r'name="Generator" content="Drupal',
-                   # CivicLive's file servers, which serve the site's own pages (not a link to another body's site).
-                   "CivicLive": r"//cdnsm\d*-[\w-]+\.civiclive\.com/"}
+                   "Municode Meetings": r"municodemeetings\.com", "Drupal": r'name="Generator" content="Drupal'}
 # What on a site's homepage says it's WordPress: its files' folder, or its REST API's link.
 WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 # Platforms the engine reads that the helper doesn't set up: a config by hand, from the town named.
@@ -136,7 +134,8 @@ BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNu
            "a Revize website ([revize_meetings] for its boards' Agendas & Minutes pages, as Quincy's, and "
            "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
-               r"community\.highbond\.com|diligent\.community|diligentoneplatform"}
+               r"community\.highbond\.com|diligent\.community|diligentoneplatform",
+           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
 # fetch_meetings.BOARD_WORD), or a meeting or hearing of any kind.
 MEETING = r"\b(meetings?|hearings?)\b"

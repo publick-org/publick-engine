@@ -4,7 +4,8 @@ A town's city calendar, Agenda Center, CivicClerk, Legistar, PrimeGov and file l
 pipeline/fetch_meetings.py from [meetings]. The sources here are the others: a school district's
 website or portal, the state's Open Meetings portal, a city's events calendar or website (ProudCity's,
 a WordPress site's The Events Calendar, or a Revize site's pages and calendar), a town's Laserfiche
-repository, a calendar feed, or a page of the year's dates. Each is a [<source>_meetings] table, and each meeting it lists carries its `source`.
+repository, a city's CivicLive website, a calendar feed, or a page of the year's dates. Each is a [<source>_meetings]
+table, and each meeting it lists carries its `source`.
 
 This list is the one place a source is named. The daily update's steps (pipeline/update.py), the
 config's tables and the checks run as it's loaded (pipeline/config.py), the order a meeting's listings
@@ -97,6 +98,10 @@ class MeetingSource:
     # Laserfiche), whose refusal is the town's own host's. A refusal says who hosts the refused site (operator()).
     operator: str | None = None
     hosts_site: bool = True
+    # Whether its reader's status reports what it couldn't read of a site's document libraries, as
+    # pipeline/fetch_civiclive_meetings.py's does (unread, no_library, failing, vanished, minutes_not_replaced, boards'
+    # other_folders), for the daily alert (pipeline/network.py library_names()).
+    reports_libraries: bool = False
 
     @property
     def table(self) -> str:
@@ -141,6 +146,9 @@ SOURCES = (
     MeetingSource("laserfiche", N_("city's records portal"), "Fetch the town's Laserfiche documents",
                   "pipeline.fetch_laserfiche_meetings", "pipeline.laserfiche", school=False,
                   platform="Laserfiche", hosts_site=False),
+    MeetingSource("civiclive", N_("city's website"), "Fetch the city's CivicLive meetings",
+                  "pipeline.fetch_civiclive_meetings", "pipeline.civiclive", page_key="index_url", school=False,
+                  platform="CivicLive", reports_libraries=True),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
                   "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
                   platform="SharpSchool"),
