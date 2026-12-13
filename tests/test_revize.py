@@ -519,8 +519,10 @@ def test_a_scanned_file_saved_isnt_downloaded_again(config, tmp_path):
 
 
 def test_a_file_gone_isnt_asked_for_again_and_one_failing_is_tried_three_runs(config, tmp_path):
-    site = fall_river_site(missing=("Agenda Packet - November 24",))
-    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    # A 404 is gone for good only once it has failed its tries, as any failure.
+    for _ in range(revize.TRIES):
+        site = fall_river_site(missing=("Agenda Packet - November 24",))
+        status = pages_fetch.run(config, site, tmp_path, now=NOW)
     gone = [u for u in status["failed_files"] if "November 24" in u]
     assert status["failed_files"][gone[0]]["tries"] == revize.TRIES and status["failed_files"][gone[0]]["gone"]
     assert status["documents_failed"] == 1
@@ -687,11 +689,17 @@ def test_broken_files_are_given_up_so_runs_go_on(config, tmp_path):
 
 
 def test_a_file_gone_stays_given_up_after_a_week(config, tmp_path):
-    for day in (13, 20, 27):
+    for day in (11, 12, 13, 20, 27):
         site = fall_river_site(missing=("Agenda Packet - November 24",))
         pages_fetch.run(config, site, tmp_path, now=NOW.replace(day=day))
         asked = sum("November 24" in u for u in site.urls)
-        assert asked == (1 if day == 13 else 0)
+        assert asked == (1 if day <= 13 else 0)
+
+
+def test_a_file_missing_one_day_is_saved_the_next(config, tmp_path):
+    pages_fetch.run(config, fall_river_site(missing=("Agenda Packet - November 24",)), tmp_path, now=NOW.replace(day=10))
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW.replace(day=11))
+    assert load(tmp_path)["revize-705"]["agendas"] and not status["failed_files"]
 
 
 def test_a_stop_keeps_the_tries_of_files_it_didnt_reach(config, tmp_path):
@@ -794,7 +802,9 @@ def test_a_scan_whose_other_copy_was_given_up_isnt_downloaded_again(config, tmp_
         site.get = (lambda original: lambda url: FakeResponse(SCANNED_PDF) if url.endswith("O&L 10-6-26 Agenda.pdf")
                     else original(url))(site.get)
         return site
-    calendar_fetch.run(config, site_now(), tmp_path, now=NOW)
+    # The accessible copy's 404 is given up once it has failed its tries; then neither copy is asked for again.
+    for _ in range(revize.TRIES):
+        calendar_fetch.run(config, site_now(), tmp_path, now=NOW)
     site = site_now()
     calendar_fetch.run(config, site, tmp_path, now=NOW)
     assert not any("O&L" in u for u in site.urls)
@@ -1148,3 +1158,61 @@ def test_a_row_is_a_years_minutes_only_when_every_minutes_file_is():
                        {"url": f"{FALL_RIVER}/12-31-26 City Council.pdf", "text": "Minutes"}]}
     assert not pages_fetch.year_minutes(row)
     assert not pages_fetch.year_minutes({**row, "note": "Work Sessions", "minutes": row["minutes"][:1]})
+
+
+@pytest.mark.parametrize("label", ["Revised_Agenda_3_10_26", "Revised Agenda 3 10 26", "Revised_3-10-26",
+                                   "Revised Agenda_3-10-26.pdf"])
+def test_a_date_in_any_form_isnt_a_revisions_number(label):
+    assert revize.revision(label) == 1
+
+
+def noted_sources(tmp_path, monkeypatch, config, status):
+    from pipeline import http, update
+    noted = tmp_path / "failed"
+    noted.unlink(missing_ok=True)
+    monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
+    code = pages_fetch.checks(config, status)
+    return code, update.noted_sources(noted)
+
+
+def test_a_board_page_given_up_reaches_the_daily_alert(config, tmp_path, monkeypatch):
+    for day in (11, 12, 13):
+        status = pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), tmp_path, now=NOW.replace(day=day))
+    code, sources = noted_sources(tmp_path, monkeypatch, config, status)
+    assert code == 1 and sources == [{"table": "revize_meetings", "name": "City of Fall River: City Council",
+                                      "kind": "http", "status": 404}]
+    # Still flagged on the next run, while it's given up; not once it reads again.
+    status = pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), tmp_path, now=NOW.replace(day=14))
+    assert noted_sources(tmp_path, monkeypatch, config, status)[0] == 1
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW.replace(day=20))
+    assert noted_sources(tmp_path, monkeypatch, config, status) == (0, [])
+
+
+def test_a_page_emptied_for_more_than_a_run_reaches_the_daily_alert(config, tmp_path, monkeypatch):
+    before = NOW.replace(day=1)
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=before)
+
+    def maintenance():
+        site = fall_river_site()
+        site.get = (lambda original: lambda url: FakeResponse(b"<html>Site maintenance</html>")
+                    if url.endswith(COUNCIL_PAGE) else original(url))(site.get)
+        return site
+    status = pages_fetch.run(config, maintenance(), tmp_path, now=before)
+    assert noted_sources(tmp_path, monkeypatch, config, status) == (0, [])
+    status = pages_fetch.run(config, maintenance(), tmp_path, now=before)
+    code, sources = noted_sources(tmp_path, monkeypatch, config, status)
+    assert code == 1 and sources[0]["kind"] == "reader_error"
+
+
+def test_a_board_page_with_no_agendas_list_reaches_the_daily_alert(config, tmp_path, monkeypatch):
+    config["revize_meetings"]["boards"] = {"City Council": COUNCIL_PAGE, "Planning Board": "planning.php",
+                                           "Housing Committee": "housing.php"}
+    # Planning's address is a page without the list (a wrong page); the Housing Committee's has the list, no rows yet.
+    empty_list = b"<html><body><script>RZ.module = 'agendas_minutes';</script><!--Agenda Minutes List Starts--></body></html>"
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(b"<html><body>Planning</body></html>")
+                if url.endswith("planning.php") else FakeResponse(empty_list) if url.endswith("housing.php")
+                else original(url))(site.get)
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    code, sources = noted_sources(tmp_path, monkeypatch, config, status)
+    assert code == 1 and [s["name"] for s in sources] == ["City of Fall River: Planning Board"]

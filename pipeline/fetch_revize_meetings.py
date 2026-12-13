@@ -24,7 +24,9 @@ Each run:
 A page that can't be read (an error, a page gone) is reported, and its board's meetings, and what the last run knew
 of the page, are left as they were. A board's page or a detail page that fails has its tries counted as a file's
 are (pipeline/revize.py Tries): given up after three runs, and tried again a week on, whatever it answered (only a
-file is ever gone for good); a board's page given up is reported every run until it's read again. A detail
+file is ever gone for good); a board's page given up is reported every run until it's read again. While a board's
+page is given up, has listed nothing for more than one run, or has no agendas and minutes list, the step fails and notes the
+board for the daily alert (checks()). A detail
 page given up leaves its row without what it adds.
 Three boards' pages failing one after another in a way that says the site is down (no answer, a timeout, a server
 error; not a 404) stop the run with an error, as three files do (pipeline/revize.py Saver), rather than spend its
@@ -298,9 +300,14 @@ def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries) -> None
         had = before.get(body, {})
         if not found["rows"] and (had.get("rows") or had.get("rows_before")):
             # A page that had rows and has none (a maintenance page, a new template): its meetings aren't taken for
-            # gone, on this run or the next, until it lists rows again; the run warns.
-            state["pages"][body].update(emptied=True, rows_before=had.get("rows_before") or had["rows"])
+            # gone, on this run or the next, until it lists rows again; the run warns, and after a run more, fails.
+            state["pages"][body].update(emptied=True, rows_before=had.get("rows_before") or had["rows"],
+                                        emptied_runs=had.get("emptied_runs", 0) + 1)
             continue
+        if not found["rows"] and not found["module"]:
+            # A page with no agendas and minutes list at all: a wrong address in the config. (A page with the list and
+            # no rows yet is a board that hasn't posted any: Quincy has several.)
+            state["pages"][body]["never_listed"] = True
         state["read_pages"].add(url)
         for row in listed:
             if year_minutes(row):
@@ -376,6 +383,33 @@ def date_number(day: str) -> int:
     return datetime.fromisoformat(day).toordinal()
 
 
+def checks(config: dict, status: dict) -> int:
+    """Fail the step, and note each source for the daily alert (pipeline/http.py note_failed_source(), grouped by
+    cause as Revize | kind), while a board's page has been given up (its last failure's kind), has been emptied for
+    more than one run, or has no agendas and minutes list at all (a wrong page in `boards`): until it reads again, or
+    its `boards` entry is mended."""
+    from pipeline.http import note_failed_source
+    settings = config["revize_meetings"]
+    failed = 0
+    for body, url in board_pages(settings).items():
+        page, entry = status["pages"].get(body, {}), status.get("failed_files", {}).get(url) or {}
+        name = f"{settings['source_name']}: {body}"
+        if entry.get("tries", 0) >= revize.TRIES:
+            note_failed_source(READER.table, name, FetchError(url, entry.get("status"), entry.get("kind") or "reader_error"))
+            print(f"::error::{body}: {url} has failed on {revize.TRIES} runs and is given up until a week after its last try")
+        elif page.get("emptied") and page.get("emptied_runs", 1) > 1:
+            note_failed_source(READER.table, name, kind="reader_error")
+            print(f"::error::{body}: {url} has listed no meetings for {page['emptied_runs']} runs, where it listed some "
+                  "before: has the page's template changed?")
+        elif page.get("never_listed"):
+            note_failed_source(READER.table, name, kind="reader_error")
+            print(f"::error::{body}: {url} has no agendas and minutes list: is it the board's page ([revize_meetings] boards)?")
+        else:
+            continue
+        failed += 1
+    return 1 if failed else 0
+
+
 def failure(e: FetchError) -> str:
     return (f"The city website's agendas and minutes pages could not be read: {e}"
             + (". The site refused or checked the browser; Publick doesn't work around that." if revize.refused(e) else ""))
@@ -400,7 +434,8 @@ def warnings(status: dict) -> list[str]:
 # No vendor: each town's pages are on its own address, known by their host (a network's vendor gate keeps one turn a
 # host); Revize's shared file servers are taken a turn at as one (revize.FILES_GATE).
 READER = Reader("revize_meetings", None, "The city website's agendas and minutes pages", delay=2.0,
-                shared_pace=True, hidden=("details_read", "details", "pages", "failed_files"), warnings=warnings, failure=failure)
+                shared_pace=True, hidden=("details_read", "details", "pages", "failed_files"), warnings=warnings, failure=failure,
+                checks=checks)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

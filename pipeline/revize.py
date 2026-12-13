@@ -221,9 +221,10 @@ def links(fragment: str, base: str) -> list[dict]:
 def revision(label: str) -> int:
     """How many times an agenda was revised, by its label or file name: 0 for the first. "SECOND REVISED AGENDA"
     and "Revised Agenda 2" are 2; a file name's underscores part its words ("Planning_Revised_PBA")."""
-    # A date isn't a revision's number ("Revised Agenda 3-10-26", "Revised_PBA_2026_09_09").
-    label = re.sub(r"\b\d{1,4}[-_/.]\d{1,2}[-_/.]\d{1,4}\b", " ", label)
-    label = re.sub(r"[_\-]+", " ", label)
+    # A date isn't a revision's number ("Revised Agenda 3-10-26", "Revised_Agenda_3_10_26", "Revised Agenda 3 10 26").
+    label = label.replace("_", " ")
+    label = re.sub(r"(?<!\d)\d{1,4}[-/. ]\d{1,2}[-/. ]\d{1,4}(?!\d)", " ", label)
+    label = re.sub(r"-+", " ", label)
     found = REVISED.search(label)
     if not found:
         return 0
@@ -279,6 +280,9 @@ def parse_rows(page: str, page_url: str) -> dict:
     {"record", "date", "note", "agendas": [{"url", "text", "revision"}], "minutes": [...], "video": {...} or
     None, "detail": url or None, "links": [{"url", "text"}]}."""
     base = base_of(page, page_url)
+    # Whether the page has the module at all (its scripts and anchors name it), even with no rows: a board that
+    # hasn't posted yet, not a wrong page.
+    module = "agendas_minutes" in page
     page = SCRIPT.sub("", page)
     rows, undated, unanchored, seen = [], 0, 0, set()
     for table in TABLE.findall(page):
@@ -306,7 +310,7 @@ def parse_rows(page: str, page_url: str) -> dict:
             for link in links(cell, base):
                 add_link(row, link, cell_kind)
         rows.append(row)
-    return {"rows": rows, "undated": undated, "unanchored": unanchored}
+    return {"rows": rows, "undated": undated, "unanchored": unanchored, "module": module}
 
 
 def add_link(row: dict, link: dict, cell_kind: str | None) -> None:
@@ -584,7 +588,8 @@ class Tries:
             except (AttributeError, TypeError, ValueError):
                 self.notes.append(f"failed_files: an entry for {url} that can't be read was dropped")
                 continue
-            self.entries[url] = {"tries": entry["tries"], "last": last, "gone": bool(entry.get("gone")), "seen": seen}
+            self.entries[url] = {"tries": entry["tries"], "last": last, "gone": bool(entry.get("gone")), "seen": seen,
+                                 "kind": entry.get("kind"), "status": entry.get("status")}
 
     def seen(self, url: str) -> None:
         if url in self.entries:
@@ -605,11 +610,15 @@ class Tries:
         return bool(entry and entry["tries"] >= TRIES)
 
     def failed(self, url: str, error: FetchError, file: bool = True) -> None:
-        """Count a failed try. Only a file can be gone for good (a 404, a 410, a kind that isn't read); a page (a
-        board's, a detail page, the calendar), given up, is always tried again a week on."""
-        gone = file and (isinstance(error, wordfile.Unreadable) or error.status in (404, 410))
-        tries = (self.entries.get(url) or {"tries": 0})["tries"]
-        self.entries[url] = {"tries": TRIES if gone else tries + 1, "last": self.today, "gone": gone, "seen": self.today}
+        """Count a failed try, and keep what kind it was. Only a file can be gone for good: one of a kind that isn't
+        read at once, one that answered 404 or 410 once it has failed its tries. A board's page or a detail page,
+        given up, is always tried again a week on (the calendar's one request isn't counted here: it fails its run
+        every day it fails)."""
+        tries = (self.entries.get(url) or {"tries": 0})["tries"] + 1
+        gone = file and (isinstance(error, wordfile.Unreadable)
+                         or (error.status in (404, 410) and tries >= TRIES))
+        self.entries[url] = {"tries": TRIES if gone else tries, "last": self.today, "gone": gone, "seen": self.today,
+                             "kind": error.kind or "reader_error", "status": error.status}
 
     def worked(self, url: str) -> None:
         self.entries.pop(url, None)
