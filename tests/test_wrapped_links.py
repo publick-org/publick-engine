@@ -66,6 +66,10 @@ def test_google_docs_viewer():
     plain = "https://docs.google.com/gview?url=http://boardofreps.org/Data/Sites/43/userfiles/a.pdf&embedded=true"
     assert unwrap(plain) == "http://boardofreps.org/Data/Sites/43/userfiles/a.pdf"
     assert unwrap("https://docs.google.com/viewer?url=https%3A%2F%2Fa.example%2Fb.pdf") == "https://a.example/b.pdf"
+    # Its current path, and under a Workspace domain.
+    assert unwrap("https://docs.google.com/viewerng/viewer?url=https://a.example/b.pdf") == "https://a.example/b.pdf"
+    assert unwrap("https://docs.google.com/a/city.example/viewer?url=https%3A%2F%2Fa.example%2Fb.pdf") == (
+        "https://a.example/b.pdf")
     # A Google document itself, or the viewer with no address, isn't a wrapper.
     for link in ("https://docs.google.com/document/d/abc/edit?url=https%3A%2F%2Fa.example",
                  "https://docs.google.com/gview?embedded=true"):

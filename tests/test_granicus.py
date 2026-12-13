@@ -60,7 +60,10 @@ class FakeGranicus:
         self.urls.append(url)
         self.request_count += 1
         assert "docs.google.com" not in url
-        return self.target(url)
+        if "stamfordct.gov" in url:
+            raise FetchError(f"{url}: HTTP 403", 403)
+        # A viewer link redirects; the document it leads to doesn't.
+        return self.target(url) if "Viewer.php" in url and "DocumentViewer" not in url else None
 
     def get(self, url: str) -> FakeResponse:
         self.urls.append(url)
@@ -155,7 +158,11 @@ def test_the_name_without_its_sitting():
              "BOR Regular Meeting Pt. 2": "BOR Regular Meeting",
              "WPCA Special Board Meeting pt.1": "WPCA Special Board Meeting",
              "WPCA Regular Board Meeting 11.16.26": "WPCA Regular Board Meeting",
-             "Zoning Board of Appeal on 2026-12-15 9:30 AM": "Zoning Board of Appeal",
+             # A time is kept: it can be all that tells two sessions of a day apart.
+             "Zoning Board of Appeal on 2026-12-15 9:30 AM": "Zoning Board of Appeal 9:30 AM",
+             # A status or a revision isn't part of the meeting's name.
+             "CANCELLED - BOR Regular Board Meeting": "BOR Regular Board Meeting",
+             "BOR Regular Board Meeting - REVISED": "BOR Regular Board Meeting",
              # An executive session that is the meeting isn't a sitting of another.
              "BOE Executive Session": "BOE Executive Session",
              "BOE Special Meeting - (Replaced the Regular Meeting for Nov)": "BOE Special Meeting - (Replaced the Regular Meeting for Nov)"}
@@ -345,3 +352,103 @@ def test_it_is_a_city_source(town):
     assert meeting_sources.BY_SOURCE["granicus"].school is False
     assert meeting_sources.city_website(town) == town["granicus_meetings"]["page_url"]
     assert json.dumps(meeting_sources.posted_by(town))
+
+
+# ---- What a review of the reader found -------------------------------------------------------
+
+def test_a_board_whose_minutes_are_elsewhere_keeps_it_combined(town, tmp_path):
+    from pipeline import listings
+    # A town whose city calendar carries no minutes of its own (no Archive Center).
+    town.pop("archive", None)
+    _, store, _ = run(town, tmp_path)
+    boe = next(m for m in store.values() if m["body"] == "Board of Education" and m["posted_title"] == "BOE Regular Meeting"
+               and m["date"] == "2026-12-01")
+    calendar = {"id": "calendar-1", "source": "calendar", "slug": "x", "date": boe["date"], "body": boe["body"],
+                "status": "scheduled", "start_time": "19:00", "first_seen": boe["first_seen"]}
+    together = listings.combine([calendar, boe], "same board, same day")
+    # Listed with the city calendar's, it's still a board whose minutes this site doesn't collect.
+    assert absences.minutes_gap(town, together, NOW.date()) == {"reason": "not_collected"}
+    # A view whose minutes are collected after all: its meetings say so again.
+    town["granicus_meetings"]["views"][1]["minutes"] = True
+    _, store, _ = run(town, tmp_path)
+    assert all(m["minutes_collected"] for m in store.values())
+
+
+def test_google_docs_viewer_is_never_asked(town, tmp_path):
+    class Opaque(FakeGranicus):
+        def target(self, url):
+            # A viewer link whose document's address can't be read back (a Drive file's).
+            return "https://docs.google.com/gview?srcid=abc&embedded=true"
+
+    status, store, client = run(town, tmp_path, Opaque())
+    assert status["documents_added"] == 0 and status["failed_documents"]
+    assert not any("docs.google.com" in u for u in client.urls) and not status["failed_hosts"]
+
+
+def test_a_renamed_row_stays_its_meeting(town, tmp_path):
+    _, store, _ = run(town, tmp_path)
+    [bor] = [m for m in store.values() if m["body"] == "Board of Representatives"]
+    views = FakeGranicus().views
+    views[14] = views[14].replace("BOR Regular Board Meeting", "CANCELLED - BOR Regular Board Meeting")
+    _, store, _ = run(town, tmp_path, FakeGranicus(views=views))
+    [after] = [m for m in store.values() if m["body"] == "Board of Representatives"]
+    assert after["id"] == bor["id"] and after["status"] == "cancelled" and after["listed"]
+    # A board added to the view's bodies files the same rows under it, as the same meetings.
+    ids = {m["id"] for m in store.values()}
+    town["granicus_meetings"]["views"][2]["bodies"] = {"BOF Special Meeting": "Board of Finance"}
+    _, store, _ = run(town, tmp_path)
+    assert {m["id"] for m in store.values()} == ids
+
+
+def test_two_sessions_of_a_day_by_their_times(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["granicus_meetings"] = {"host": "boston.granicus.com", "page_url": "https://boston.granicus.com/ViewPublisher.php?view_id=1",
+                                 "source_name": "City of Boston", "since": "2026-12-01",
+                                 "views": [{"view_id": 1, "body": "City Council"}]}
+
+    def row(event, name, when):
+        return (f'<tr class="listingRow"><td class="listItem" headers="Name">{name}</td>'
+                f'<td class="listItem" headers="Date">{when}</td><td class="listItem" headers="AgendaLink">'
+                f'<a href="//boston.granicus.com/AgendaViewer.php?view_id=1&event_id={event}">Agenda</a></td></tr>')
+
+    page = ("<table>" + row(1, "City Council on 2026-12-16 10:00 AM", "Dec 16, 2026 - 10:00 AM")
+            + row(2, "City Council on 2026-12-16 5:30 PM", "Dec 16, 2026 - 05:30 PM") + "</table>")
+    _, store, _ = run(town, tmp_path, FakeGranicus(views={1: page}))
+    assert sorted(m["start_time"] for m in store.values()) == ["10:00", "17:30"]
+
+
+def test_a_page_that_lists_nothing_unlists_nothing(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["granicus_meetings"] = {"host": "boston.granicus.com", "page_url": "https://boston.granicus.com/ViewPublisher.php?view_id=1",
+                                 "source_name": "City of Boston", "since": "2026-12-01",
+                                 "views": [{"view_id": 1, "body": "City Council"}, {"view_id": 2, "body": "Board"}]}
+    page = (FIXTURES / "granicus_boston_view_1.html").read_text()
+    other = (FIXTURES / "granicus_stamford_view_14.html").read_text()
+    run(town, tmp_path, FakeGranicus(views={1: page, 2: other}))
+    status, store, _ = run(town, tmp_path, FakeGranicus(views={1: "<html>Down for maintenance</html>", 2: other}))
+    assert status["views_failed"] == [1] and "no recordings or events" in status["errors"][0]
+    assert all(m["listed"] for m in store.values())
+
+
+def test_a_browser_check_on_the_granicus_site_stops_the_run(town, tmp_path):
+    class Checked(FakeGranicus):
+        def location(self, url):
+            if "AgendaViewer" in url:
+                raise refusal("browser_check", f"{url}: a browser check", 403)
+            return super().location(url)
+
+    with pytest.raises(FetchError, match="browser check"):
+        run(town, tmp_path, Checked())
+    # What it read is kept, with the run's status.
+    assert load_store(tmp_path) and (tmp_path / "meetings" / "granicus_status.json").exists()
+
+
+def test_more_of_the_table_is_checked(town):
+    for change, message in ((lambda t: t["views"][0].update(bodies={" ": "Board"}), "bodies must map"),
+                            (lambda t: t["views"][0].update(view_id=True), "its own view_id"),
+                            (lambda t: t.update(days_ahead=True), "days_ahead"),
+                            (lambda t: t.update(request_delay="slow"), "request_delay")):
+        broken = copy.deepcopy(town)
+        change(broken["granicus_meetings"])
+        with pytest.raises(SystemExit, match=message):
+            granicus.check(broken)

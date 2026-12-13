@@ -30,7 +30,9 @@ import re
 from urllib.parse import urljoin, urlsplit
 
 from pipeline import dates
+from pipeline.civicplus import REVISED_LEAD, REVISED_TAIL, without_status
 from pipeline.meeting_names import find_board, parse_name
+from pipeline.wrapped_links import GOOGLE_VIEWER
 
 SOURCE = "granicus"
 HOST = re.compile(r"[a-z0-9-]+\.granicus\.com")
@@ -116,11 +118,14 @@ def parse_listing(page: str, url: str) -> list[dict]:
 
 
 def base_name(name: str) -> str:
-    """A clip's name without its sitting, its dates and times: what's the same of every clip of one meeting.
-    '12102026 BOF Regular Monthly Meeting - Pre-Executive Session' -> 'BOF Regular Monthly Meeting'."""
+    """A clip's name without its sitting, its dates, its status ("CANCELLED -") or a revision: what's the same of
+    every clip of one meeting. '12102026 BOF Regular Monthly Meeting - Pre-Executive Session' -> 'BOF Regular
+    Monthly Meeting'. A time is kept: two sessions of a board on one day can differ by nothing else ("City Council
+    on 2026-12-16 10:00 AM" and "... 5:30 PM"), and a site that names a meeting's time names it alike in its event
+    and its clip."""
+    name = REVISED_TAIL.sub("", REVISED_LEAD.sub("", without_status(name).strip()))
     name = SITTING.sub(" ", name)
     name = FIGURES.sub(" ", dates.without_dates(name))
-    name = TIME.sub(" ", name)
     name = re.sub(r"\(\s*\)", " ", name)
     return re.sub(r"\s{2,}", " ", re.sub(r"^[\s\-–:,]+|[\s\-–:,(]+$", "", name)).strip()
 
@@ -145,6 +150,11 @@ def status_of(name: str, board: str) -> tuple[str, bool]:
 
 def host_of(url: str | None) -> str:
     return (urlsplit(url or "").hostname or "").lower()
+
+
+def never_asked(url: str) -> bool:
+    """Whether an address is one the reader never requests: Google Docs' viewer, whatever its path."""
+    return bool(GOOGLE_VIEWER.fullmatch(host_of(url)))
 
 
 # ---- The town's config ------------------------------------------------------------------
@@ -173,11 +183,12 @@ def check(config: dict) -> None:
     seen = set()
     for view in views:
         view_id = view.get("view_id")
-        if not (isinstance(view_id, int) and view_id > 0) or view_id in seen:
+        if not (isinstance(view_id, int) and not isinstance(view_id, bool) and view_id > 0) or view_id in seen:
             raise SystemExit(f"{where}: each view needs its own view_id, a whole number (the page's ?view_id=).")
         seen.add(view_id)
         bodies = view.get("bodies", {})
-        if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
+        if not isinstance(bodies, dict) or not all(isinstance(v, str) and v and str(k).strip()
+                                                   for k, v in bodies.items()):
             raise SystemExit(f'{where}: view {view_id}\'s bodies must map words in its names to board names, like '
                              '"BOR Fiscal Committee" = "Board of Representatives Fiscal Committee".')
         if "body" in view and not (isinstance(view["body"], str) and view["body"]):
@@ -190,5 +201,9 @@ def check(config: dict) -> None:
         except (re.error, TypeError) as e:
             raise SystemExit(f"{where}: exclude_pattern isn't a regular expression ({e}).") from None
     for key in ("max_documents_per_run", "days_ahead"):
-        if key in settings and not (isinstance(settings[key], int) and settings[key] > 0):
+        if key in settings and not (isinstance(settings[key], int) and not isinstance(settings[key], bool)
+                                    and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
+    delay = settings.get("request_delay", 1)
+    if isinstance(delay, bool) or not isinstance(delay, (int, float)) or delay <= 0:
+        raise SystemExit(f"{where}: request_delay must be a number of seconds above 0.")
