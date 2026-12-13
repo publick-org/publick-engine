@@ -471,9 +471,10 @@ def test_a_refusal_at_the_file_servers_hop_stops_the_run(config, tmp_path, monke
     client = http.PoliteClient("test", delay=0, retries=0)
     with pytest.raises(error) as stopped:
         pages_fetch.run(config, client, tmp_path, now=NOW)
-    assert stopped.value.status == 403 and "cms2.revize.com" in str(stopped.value) or isinstance(stopped.value, BrowserCheck)
+    assert stopped.value.status == 403
     # The first file's hop to the file server was the last request: no other file was asked for after it.
-    assert sent[-1].startswith("https://cms2.revize.com/") and sum("cms2.revize.com" in u for u in sent) == 1
+    hosts = [urlsplit(u).hostname for u in sent]
+    assert hosts[-1] == "cms2.revize.com" and hosts.count("cms2.revize.com") == 1
     # The meetings read before it are kept; the run's status isn't written.
     assert load(tmp_path)["revize-704"]["body"] == "City Council"
     assert not (tmp_path / "meetings" / meeting_sources.status_file("revize")).exists()

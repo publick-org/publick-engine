@@ -85,7 +85,7 @@ TRIES = 3
 FAILURES_IN_A_ROW = 3
 
 BASE = re.compile(r"""<base\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.I)
-SCRIPT = re.compile(r"<script\b.*?</script>", re.S | re.I)
+SCRIPT = re.compile(r"<script\b.*?</script\b[^>]*>", re.S | re.I)
 TABLE = re.compile(r"<table\b[^>]*>(.*?)</table>", re.S | re.I)
 CELL = re.compile(r"<td\b([^>]*)>(.*?)</td>", re.S | re.I)
 # Each row's record: the anchor the module's edit buttons are placed by.
