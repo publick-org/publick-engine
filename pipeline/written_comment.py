@@ -17,6 +17,13 @@ def deadline_passed(day: str, at: str | None, built_at: datetime, timezone: str)
     return ends <= (built_at if built_at.tzinfo else built_at.replace(tzinfo=zone))
 
 
+def passed(comment: dict | None, built_at: datetime, timezone: str) -> bool:
+    """Whether the agenda gave a deadline for written comment that's already past when the site is built: the page then
+    gives no instructions for written comment at all, the board's standing ones included (they'd be past too)."""
+    due = (comment or {}).get("deadline_date")
+    return bool(due and deadline_passed(due, comment.get("deadline_time"), built_at, timezone))
+
+
 def for_page(comment: dict | None, built_at: datetime, timezone: str) -> dict | None:
     """What the page says of how to comment: {"due": YYYY-MM-DD or None, "at": HH:MM or None, "send_to": an address or
     None, "email": whether send_to is an email address, "remote": whether the agenda takes remote comment}; None where
