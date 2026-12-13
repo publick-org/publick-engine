@@ -308,10 +308,15 @@ def dry_run_env(town_dir: Path, copy: Path) -> dict:
 
 def run(town: str, sources: str = "all", timeout: float | None = None, config: dict | None = None,
         data_dir: Path | None = None, force: bool = False, now: datetime | None = None,
-        dry_run: dict | None = None) -> dict:
+        dry_run: dict | None = None, only: tuple[str, ...] = ()) -> dict:
     """Run the town's update steps. With its config and data folder, figure steps that aren't due are
     skipped, and each step's result is added to data/checks.json. In a dry run, dry_run is what each step's
-    environment adds (dry_run_env()), data_dir is the copy's, and the steps a dry run leaves out aren't run."""
+    environment adds (dry_run_env()), data_dir is the copy's, and the steps a dry run leaves out aren't run. With
+    `only`, just the steps so named run (a step put off because its vendor was busy, run again later): the result's
+    sources is then "steps", a run that fetched only some."""
+    unknown = sorted(set(only) - {s.name for s in SOURCES})
+    if unknown:
+        raise ValueError(f"no update step named {', '.join(unknown)}")
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     now = now or datetime.now(timezone.utc)
     by_step = {r.step: r for r in rhythms.for_town(config)} if config is not None else {}
@@ -320,7 +325,8 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
     checks = rhythms.load_checks(data_dir) if data_dir is not None else {}
     held = browser_checks.hold(checks, now, town) if dry_run is None else {}
     steps = []
-    for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)):
+    for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)
+                   and (not only or s.name in only)):
         rhythm = by_step.get(source.name)
         cadence = rhythm.cadence if rhythm else "continuous"
         if config is not None and source.tables() and not any(t in config for t in source.tables()):
@@ -347,7 +353,7 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
         rhythms.record_checks(data_dir, steps, started, held, {s.name for s in SOURCES})
     # A dry run is for seeing what each source answers, and none of its steps is required: it fails if any did.
     ok = all(s["ok"] for s in steps if s["required"] or dry_run is not None)
-    return {"town": town, "sources": sources, "started_at": started, "ok": ok, "steps": steps,
+    return {"town": town, "sources": "steps" if only else sources, "started_at": started, "ok": ok, "steps": steps,
             **({"dry_run": True} if dry_run is not None else {})}
 
 
@@ -358,6 +364,8 @@ def main() -> int:
     parser.add_argument("--step-timeout", type=float, help="seconds before a step is stopped (default: no limit)")
     parser.add_argument("--report", type=Path, help="write each step's result to this JSON file")
     parser.add_argument("--force", action="store_true", help="check every figure source, due or not")
+    parser.add_argument("--step", action="append", default=[], metavar="NAME",
+                        help="run only this step (by its name, as a report lists it); repeatable")
     parser.add_argument("--data", type=Path, help="the town's data folder (default: data/ in the town's folder)")
     parser.add_argument("--dry-run", action="store_true",
                         help="fetch on a copy of the town's folder, saving nothing (see above)")
@@ -377,10 +385,10 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as folder:
             copy = copy_town(TOWN_DIR, args.keep_copy or Path(folder))
             result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=copy / "data",
-                         force=args.force, dry_run=dry_run_env(TOWN_DIR, copy))
+                         force=args.force, dry_run=dry_run_env(TOWN_DIR, copy), only=tuple(args.step))
     else:
         result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=args.data or DATA_DIR,
-                     force=args.force)
+                     force=args.force, only=tuple(args.step))
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

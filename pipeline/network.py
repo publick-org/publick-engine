@@ -78,7 +78,7 @@ file beside their own summaries, never another town's (translate.town_words()).
 
     python -m pipeline.network plan   [--root .] [--due-hours 12 | --slots 4 --slot N] [--towns a,b] [--changed FILE]
                                       [--batch-size 4]
-    python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--force] | --collect [--ready]]
+    python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--step NAME ...] [--force] | --collect [--ready]]
                                       [--deploy] [--sample-checks] [--reports DIR]
     python -m pipeline.network report DIR
     python -m pipeline.network behind [--root .] [--hours 30] [--new-since FILE]
@@ -724,7 +724,7 @@ COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_AC
 
 def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None,
              step_timeout: float = STEP_TIMEOUT, sample_checks: bool = False, sources: str = "all",
-             collect: bool = False, ready_only: bool = False, force: bool = False) -> dict:
+             collect: bool = False, ready_only: bool = False, force: bool = False, only_steps: tuple[str, ...] = ()) -> dict:
     """One town's run (the module docstring). Its result, with its seconds from start to end ("seconds"), is the
     run record (data/run.json) for a run that fetches. What its requests to the models cost is kept with the town's
     costs, not here (run_costs): the run record is committed, and public."""
@@ -735,7 +735,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
     result = None
     try:
         result = town_run(root, name, fetch, deploy, reports, step_timeout, sample_checks, sources, collect,
-                          ready_only, force, run, clock)
+                          ready_only, force, run, clock, only_steps)
     finally:
         # Kept even when the run stops on an error; not for a collecting run that found no batch to collect.
         if fetch or (collect and (result is None or result.get("collected", True))):
@@ -802,7 +802,7 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
 
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
              sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
-             clock: float) -> dict:
+             clock: float, only_steps: tuple[str, ...] = ()) -> dict:
     town_dir = root / TOWNS / name
     env = {**town_env(root, name), cost_log.RUN_ENV: run}
     town = env["TOWN"]
@@ -868,7 +868,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             before_311 = set_aside(folder_311, Path(aside))
             steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
                                                  "--step-timeout", str(step_timeout), "--report", str(update_report)]
-                              + (["--force"] if force else []),
+                              + (["--force"] if force else []) + [a for n in only_steps for a in ("--step", n)],
                               keyed(env, FETCH_KEYS), town_dir, None))
             # As in town.yml: without a scorecard, the 311 data isn't kept.
             if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
@@ -876,6 +876,12 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
+            if only_steps:
+                # A run of a few steps put off from the day's run: the day's other steps, as that run left them, stay
+                # in the record, so its failures still reach the daily alert.
+                earlier = (folder_record(town_dir / "data").get("update") or {}).get("steps") or []
+                ran = {s["name"]: s for s in result["update"]["steps"]}
+                result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
@@ -940,7 +946,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         record = town_dir / "data" / RUN_RECORD
         previous = folder_record(town_dir / "data")
         result["last_good_at"] = result["finished_at"] if good(result) else last_good(previous)
-        result["full_fetch_at"] = result["finished_at"] if sources == "all" else full_fetch_at(previous)
+        result["full_fetch_at"] = result["finished_at"] if sources == "all" and not only_steps else full_fetch_at(previous)
         # What the town's data takes up, and how much this run added, for the status page.
         result["data_bytes"] = folder_bytes(town_dir / "data")
         result["data_bytes_added"] = result["data_bytes"] - data_before
@@ -2386,6 +2392,9 @@ def main() -> int:
                    help="with --fetch, which data to fetch (pipeline.update's groups)")
     r.add_argument("--force", action="store_true",
                    help="with --fetch, check every figure source, due or not (pipeline.update --force)")
+    r.add_argument("--step", action="append", default=[], metavar="NAME",
+                   help="with --fetch, fetch only this step of pipeline.update (its name, as a run's update lists it: "
+                        "a step put off because its vendor was busy); repeatable")
     r.add_argument("--deploy", action="store_true", help="publish each site that passes its checks")
     r.add_argument("--reports", type=Path, help="folder for each town's result")
     r.add_argument("--step-timeout", type=float, default=STEP_TIMEOUT)
@@ -2457,8 +2466,10 @@ def main() -> int:
             raise SystemExit("--ready goes with --collect")
         if args.force and not args.fetch:
             raise SystemExit("--force goes with --fetch")
+        if args.step and not args.fetch:
+            raise SystemExit("--step goes with --fetch")
         results = [run_town(root, name, args.fetch, args.deploy, args.reports, args.step_timeout, args.sample_checks,
-                            args.sources, args.collect, args.ready, args.force)
+                            args.sources, args.collect, args.ready, args.force, tuple(args.step))
                    for name in args.towns.replace(",", " ").split()]
         for result in results:
             if not result["ok"]:
