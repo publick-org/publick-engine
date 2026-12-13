@@ -104,11 +104,38 @@ def test_the_log_names_the_app_but_nothing_else_it_sent(handler, capsys):
                                    "clientInfo": {"name": "n" * 500, "version": "1"}})
     answer(handler, body=long_name, headers={"user-agent": "  "})
     line = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert line["client"] == "n" * 64 and "agent" not in line
+    assert line["client"] == "n" * 40 and "agent" not in line
 
     answer(handler, body=rpc("initialize", {"clientInfo": {"name": 7}}))
     line = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert "client" not in line
+
+
+@pytest.mark.parametrize("sent,logged", [
+    ("Claude Desktop 0.12.3 (jane-macbook)", "Claude Desktop"),
+    ("Visual Studio Code", "Visual Studio Code"),
+    ("jane.doe@gmail.com", None),
+    ("MyBot(+mailto:jane@x.org)", None),
+    ("https://example.com/me", "https"),
+    ("1.0", None),
+    ("", None),
+])
+def test_only_an_apps_name_is_kept(sent, logged):
+    assert ml._name(sent) == logged
+
+
+@pytest.mark.parametrize("sent,logged", [
+    ("Claude-User/1.0 (+https://example.com/bot)", "Claude-User"),
+    ("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)",
+     "Claude-User"),
+    ("Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)", "ChatGPT-User"),
+    ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", "Mozilla"),
+    ("python-httpx/0.28.1", "python-httpx"),
+    ("jane.doe@gmail.com", None),
+    ("", None),
+])
+def test_the_agent_is_the_product_a_user_agent_names(sent, logged):
+    assert ml._agent(sent) == logged
 
 
 @pytest.mark.parametrize("host,path", [

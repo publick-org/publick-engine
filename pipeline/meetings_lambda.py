@@ -24,9 +24,9 @@ CloudFront. Environment:
   ORIGIN_SECRET   the secret CloudFront's origin adds in x-publick-origin-secret
 
 Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time, and the
-name of the app that sent it: the product name its User-Agent starts with on every request, and on an
-initialize the name it gives itself in clientInfo. The tool's arguments, and so the question, are never
-logged.
+name of the app that sent it: the product its User-Agent names on every request, and on an initialize the
+name it gives itself in clientInfo, each cut to the name alone (APP_NAME). The tool's arguments, and so
+the question, are never logged.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import traceback
 from collections import OrderedDict
@@ -162,7 +163,7 @@ class Handler:
         if len(body) > MAX_BODY:
             return _plain(413, "The request is too large.")
         log.update(_rpc(body))
-        agent = _name(headers.get("user-agent", "").split(" ", 1)[0].split("/", 1)[0])
+        agent = _agent(headers.get("user-agent", ""))
         if agent:
             log["agent"] = agent
         host = headers.get(HOST_HEADER, "")
@@ -249,12 +250,27 @@ async def _serve(server: MCPServer, method: str, query: str, headers: list[tuple
     return status, response_headers, b"".join(chunks)
 
 
+# An app's name as the log keeps it: up to three words of letters, digits, dots, dashes and underscores, each
+# starting with a letter, so a version ("0.12.3"), a URL, or a machine's name in brackets is left behind.
+APP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}(?: [A-Za-z][A-Za-z0-9._-]{0,19}){0,2}")
+# A crawler-style User-Agent names its product in "compatible; Name/1.0;" inside the brackets after a browser's "Mozilla/5.0".
+COMPATIBLE = re.compile(r"[(;] ?compatible; ?([^;)]+)")
+
+
 def _name(value: Any) -> str | None:
-    """A name a client sent, for the log: printable ASCII only, at most 64 characters, or None."""
-    if not isinstance(value, str):
+    """An app's name a client sent, for the log, or None: nothing past the name itself, and nothing at all from a
+    value with an @ in it, which may hold an email address."""
+    if not isinstance(value, str) or "@" in value:
         return None
-    text = "".join(c for c in value if " " <= c <= "~").strip()[:64]
-    return text or None
+    match = APP_NAME.match(value.strip())
+    return match.group(0) if match else None
+
+
+def _agent(user_agent: str) -> str | None:
+    """The product a User-Agent names: its first product's name, or a crawler's after "compatible;"."""
+    match = COMPATIBLE.search(user_agent) if user_agent.startswith("Mozilla/") else None
+    token = (match.group(1) if match else user_agent).strip().split(" ", 1)[0].split("/", 1)[0]
+    return _name(token)
 
 
 def _rpc(body: bytes) -> dict:
