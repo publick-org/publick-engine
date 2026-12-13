@@ -151,11 +151,11 @@ def test_pages_names_a_pages_board_by_its_label_or_address():
 
 def test_folders_of_years_are_named_for_a_year():
     top = contentitems.items(saved("city_council")["top"])
-    # Any folder named with a year is that year's; what it holds is read from its files' names.
-    assert [(f["name"], f["year"]) for f in civiclive.year_folders(top, lambda y: y >= 2025)] == [
-        ("2025 Meetings", 2025), ("2026 Meetings", 2026), ("City Council Meeting Schedule 2025", 2025),
-        ("City Council Meeting Schedule 2026", 2026)]
-    assert len(civiclive.other_folders(top)) == 32 - 10
+    # A folder named with a year and nothing else but what a folder of meetings holds; "City Council Meeting
+    # Schedule 2026" is a folder of something else.
+    assert [(f["name"], f["year"]) for f in civiclive.year_folders(top, lambda y: y >= 2025, "City Council")] == [
+        ("2025 Meetings", 2025), ("2026 Meetings", 2026)]
+    assert len(civiclive.other_folders(top, "City Council")) == 32 - 5
     assert civiclive.year_of({"Type": "content_folder", "Name": "MINUTES 2026"}) == 2026
     assert civiclive.year_of({"Type": "file", "Name": "2026"}) is None
 
@@ -283,12 +283,15 @@ def test_a_folders_kind_comes_before_the_name():
 @pytest.mark.parametrize("name, year", [
     ("2026", 2026), ("2026 Meetings", 2026), ("MINUTES 2026", 2026), ("2025-2026", 2026), ("FY2026", 2026),
     ("2026 Meeting Agendas and Minutes", 2026), ("School Year 2025-2026", 2026),
-    ("City Council Meeting Schedule 2026", 2026), ("Superintendent Search Committee - 2022/2023", 2023),
     ("2026 Board Meetings", 2026), ("Planning Board 2026", 2026), ("Charter Review Committee", None),
     ("2019-2026", None),
+    # Folders of something else that have a year: not read, and reported.
+    ("City Council Meeting Schedule 2026", None), ("Superintendent Search Committee - 2022/2023", None),
+    ("Budget 2026", None), ("Interview Schedule 2023/2024", None), ("Election 2026", None),
+    ("City Council Meeting Schedule 2022–2026", None),
 ])
 def test_a_folder_of_a_year_by_its_name(name, year):
-    assert civiclive.year_of({"Type": "content_folder", "Name": name}) == year
+    assert civiclive.year_of({"Type": "content_folder", "Name": name}, "Planning Board") == year
 
 
 @pytest.mark.parametrize("name, created, kind, why", [
@@ -339,6 +342,60 @@ def test_a_committee_with_no_name_of_its_own_isnt_read():
         None, "names a committee, but not which")
 
 
+@pytest.mark.parametrize("name, board, body, committee", [
+    ("Finance Sub-Committee Meeting May 5, 2026", "School Committee", "School Committee Finance Subcommittee",
+     "Finance Subcommittee"),
+    ("Committee-of-the-Whole May 5, 2026", "City Council", "City Council Committee of the Whole", "Committee of the Whole"),
+    ("Ways &amp; Means Committee May 5, 2026", "City Council", "City Council Ways and Means Committee",
+     "Ways and Means Committee"),
+    ("Ways and Means Committee May 5, 2026", "City Council", "City Council Ways and Means Committee",
+     "Ways and Means Committee"),
+    ("Committee for Community Preservation Meeting May 5, 2026", "City Council",
+     "City Council Committee for Community Preservation", "Committee for Community Preservation"),
+    ("Committee on Finance Public Hearing May 5, 2026", "City Council", "City Council Committee on Finance",
+     "Committee on Finance"),
+    ("Committee on Finance at 6pm May 5, 2026", "City Council", "City Council Committee on Finance", "Committee on Finance"),
+    ("Committee on Finance Executive Session May 5, 2026", "City Council", "City Council Committee on Finance",
+     "Committee on Finance"),
+    ("Committee on Rules and May 5, 2026", "City Council", "City Council Committee on Rules", "Committee on Rules"),
+    ("COMMITTEE ON FINANCE May 5, 2026", "City Council", "City Council Committee on Finance", "Committee on Finance"),
+    ("No Place for Hate Committee May 5, 2026", "City Council", "City Council No Place for Hate Committee",
+     "No Place for Hate Committee"),
+    # The first committee named wins.
+    ("Joint Meeting of the Ways and Means Committee and School Committee May 5, 2026", "City Council",
+     "City Council Ways and Means Committee", "Ways and Means Committee"),
+])
+def test_a_committee_as_its_title_writes_it(name, board, body, committee):
+    found, why = civiclive.parse_name(name, "2026-05-01T09:00", {}, board, ["School Committee", "City Council"],
+                                      None, "Lynn")
+    assert (found["body"], found["committee"]) == (body, committee), why
+
+
+def test_a_committees_id_doesnt_depend_on_its_boards_name_in_the_config():
+    site = {"page": "city_council"}
+    found = {}
+    for configured, title in (("City Council", "Lynn City Council Budget Committee May 5, 2026"),
+                              ("Lynn City Council", "City Council Budget Committee May 5, 2026"),
+                              ("Lynn City Council", "Lynn City Council Budget Committee May 5, 2026"),
+                              ("City Council", "City Council Budget Committee May 5, 2026")):
+        meeting, _ = civiclive.parse_name(title, "2026-05-01T09:00", {}, configured, [], None, "Lynn")
+        found[(configured, title)] = (fetch_civiclive_meetings.base_id(meeting, site, {}), meeting["body"])
+    assert {i for i, _ in found.values()} == {"civiclive-2026-05-05-city-council-budget-committee"}
+    assert {b for _, b in found.values()} == {"City Council Budget Committee", "Lynn City Council Budget Committee"}
+    assert all(b == f"{c} Budget Committee" for (c, _), (_, b) in found.items())
+
+
+def test_a_bare_subcommittee_isnt_read():
+    assert civiclive.parse_name("Subcommittee Meeting May 5, 2026", "2026-05-01T09:00", {}, "School Committee", []) == (
+        None, "names a committee, but not which")
+
+
+def test_no_meeting_after_a_mark_cancels():
+    found, _ = civiclive.parse_name("Planning Board - No Meeting June 2, 2026", "2026-05-28T09:00", {}, "Planning Board",
+                                    [])
+    assert (found["status"], found["date"]) == ("cancelled", "2026-06-02")
+
+
 def test_exclude_pattern_leaves_a_file_out_unreported():
     assert civiclive.parse_name("2026 Schedule", "2026-01-01T09:00", {"exclude_pattern": "schedule"}, "Park Commission",
                                 [], None) == (None, None)
@@ -367,14 +424,15 @@ def test_a_run_records_every_boards_meetings(config, tmp_path):
     store = load(tmp_path)
     assert status["errors"] == [] and status["no_library"] == []
     # The list, each board's page and top folder, and its folders of 2026 and those in them.
-    # The Council's "City Council Meeting Schedule 2026" is a folder of 2026 too.
-    assert status["requests"] == 1 + 5 + 5 + (4 + 1 + 3 + 1) + len(site.downloads())
+    assert status["requests"] == 1 + 5 + 5 + (3 + 1 + 3 + 1) + len(site.downloads())
     boards = status["boards"]
     assert set(boards) == {"assessors", "city_council", "health_department", "school_committee_all",
                            "zoning_board_of_appeals"}
     # A scanner's file read as no meeting's, and two meetings filed twice (February 12, and May 14 amended).
     assert boards["school_committee_all"] == {"name": "School Committee", "files": 22, "meetings": 19,
-                                              "with_agenda": 19, "with_minutes": 0}
+                                              "with_agenda": 19, "with_minutes": 0, "other_folders": [
+                                                  "Interview Schedule 2023", "Interview Schedule 2024",
+                                                  "Superintendent Search Committee - 2022/2023"]}
     # The Council's folders with no year aren't read, and are reported.
     assert "Charter Review Committee" in boards["city_council"]["other_folders"]
     council = {m["date"]: m for m in store.values() if m["body"] == "City Council"}
@@ -431,7 +489,7 @@ def test_a_second_run_reads_the_kept_libraries_and_downloads_nothing_new(config,
     again = FakeSite()
     status = fetch_civiclive_meetings.run(config, again, tmp_path, now=NOW)
     # The list of boards, and the folders of this year and those in them: no page, no top folder, no file.
-    assert status["requests"] == again.request_count == 1 + 4 + 1 + 3 + 1
+    assert status["requests"] == again.request_count == 1 + 3 + 1 + 3 + 1
     assert not again.downloads() and status["documents_added"] == status["meetings_created"] == 0
     assert status["new_unread"] == [] and len(status["unread"]) == 15
     # After a week, each library is read again.
@@ -492,7 +550,11 @@ def test_a_file_gone_from_its_folder_is_taken_off_its_meeting(config, tmp_path):
     gone = item(answers, "School Committee Meeting December 10, 2026")
     for answer in answers.values():
         answer["d"]["DataObject"] = [i for i in contentitems.items(answer) if i is not gone]
+    # Not on a run that reads the kept library: only when the library is read anew, twice.
     fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    assert load(tmp_path)["civiclive-2026-12-10-school-committee-all"]["listed"] is True
+    for day in (21, 29):
+        fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=day))
     meeting = load(tmp_path)["civiclive-2026-12-10-school-committee-all"]
     assert meeting["listed"] is False and meeting["entries"] == {}
 
@@ -557,7 +619,7 @@ def test_in_january_a_library_without_the_new_years_folder_has_only_its_top_read
     site = FakeSite()
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=january.replace(day=11))
     # The list, each library's top folder, and last year's folders.
-    assert status["requests"] == 1 + 5 + (4 + 1 + 3 + 1) and not site.downloads()
+    assert status["requests"] == 1 + 5 + (3 + 1 + 3 + 1) and not site.downloads()
 
 
 def test_a_board_left_out_on_two_runs_has_its_meetings_no_longer_listed(config, tmp_path):
@@ -568,7 +630,8 @@ def test_a_board_left_out_on_two_runs_has_its_meetings_no_longer_listed(config, 
         return [m for m in load(tmp_path).values() if m["body"] == "Zoning Board of Appeals"]
 
     status = fetch_civiclive_meetings.run(without, FakeSite(), tmp_path, now=NOW)
-    assert all(m["listed"] for m in zoning()) and status["absent"] == {f"{INDEX}/zoning_board_of_appeals": 1}
+    # Each of its files missing once.
+    assert all(m["listed"] for m in zoning()) and len(status["absent"]) == 23 and set(status["absent"].values()) == {1}
     fetch_civiclive_meetings.run(without, FakeSite(), tmp_path, now=NOW)
     assert zoning() and not any(m["listed"] for m in zoning())
 
@@ -583,15 +646,27 @@ def cut_index(site: FakeSite, *slugs: str) -> FakeSite:
     return site
 
 
-def test_a_list_cut_short_takes_nothing_off(config, tmp_path):
-    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
-    for _ in range(3):
+def test_a_list_cut_short_takes_nothing_off_until_it_holds_a_week(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+
+    def council():
+        return [m for m in load(tmp_path).values() if m["body"] == "City Council"]
+
+    for day in range(2, 10):
         status = fetch_civiclive_meetings.run(config, cut_index(FakeSite(), "city_council", "health_department",
-                                                                "zoning_board_of_appeals"), tmp_path, now=NOW)
-    assert status["cut_short"].startswith("3 of the 5 boards known before aren't linked from")
-    assert status["cut_short"] in status["errors"] and status["vanished"] == [
-        f"{INDEX}/city_council", f"{INDEX}/health_department", f"{INDEX}/zoning_board_of_appeals"]
-    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "City Council")
+                                                                "zoning_board_of_appeals"),
+                                              tmp_path, now=NOW.replace(day=day))
+        if day == 2:
+            assert status["cut_short"].startswith("3 of the 5 boards the list at")
+            assert status["cut_short"] in status["errors"]
+            assert status["vanished"] == ["Board of Health", "City Council", "Zoning Board of Appeals"]
+        assert all(m["listed"] for m in council())
+    # A week after the same shorter list was first seen, it's taken as it is: the error clears, and its boards go.
+    assert status["cut_short"] is None and status["short_list_accepted"].startswith("the list at")
+    assert not any(status["cut_short"] in e for e in status["errors"] if status["cut_short"])
+    fetch_civiclive_meetings.run(config, cut_index(FakeSite(), "city_council", "health_department",
+                                                   "zoning_board_of_appeals"), tmp_path, now=NOW.replace(day=10))
+    assert not any(m["listed"] for m in council())
 
 
 def test_boards_excluded_dont_count_toward_a_list_cut_short(config, tmp_path):
@@ -603,17 +678,44 @@ def test_boards_excluded_dont_count_toward_a_list_cut_short(config, tmp_path):
     assert not any(m["listed"] for m in load(tmp_path).values() if m["body"] == "City Council")
 
 
-def test_pages_losing_their_library_at_once_take_nothing_off(config, tmp_path):
+def test_a_page_without_its_library_is_a_failure_and_keeps_its_meetings(config, tmp_path):
     fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
     site = FakeSite()
     original = site.get
     site.get = lambda url: (Response(b"<html>New look</html>", url) if url != INDEX and "GetFile" not in url
                             else original(url))
-    # A week on, each library is read again, and none is on its page.
-    for day in (13, 14):
+    # A week on, each library is read again, and none is on its page: each board fails, day after day.
+    for day in (13, 14, 20):
         status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
-    assert status["cut_short"] and len(status["no_library"]) == 5
+    assert len(status["no_library"]) == 5 and set(status["failing"]) == {
+        "assessors", "city_council", "health_department", "school_committee_all", "zoning_board_of_appeals"}
+    assert status["cut_short"] is None and status["absent"] == {}
     assert all(m["listed"] for m in load(tmp_path).values())
+
+
+def test_a_board_losing_its_library_while_the_others_are_kept_keeps_its_meetings(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    site = FakeSite()
+    original = site.get
+    site.get = lambda url: Response(b"<html>New look</html>", url) if url.endswith("city_council") else original(url)
+    # Each board's library is read again on its own day: the Council's has gone, the others are kept or read anew.
+    for day in range(2, 16):
+        status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
+    assert "city_council" in status["failing"]
+    assert all(m["listed"] for m in load(tmp_path).values())
+
+
+def test_a_folder_moved_to_a_new_id_keeps_its_meetings_every_day(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    answers = folder_answers()
+    top = answers[contentitems.library(page("zoning_board_of_appeals"))[0]]
+    folder = next(i for i in contentitems.items(top) if i["Name"] == "2026")
+    answers["777777"] = answers.pop(str(folder["ItemId"]))
+    folder["ItemId"] = 777777
+    for day in range(2, 16):
+        fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        zoning = [m for m in load(tmp_path).values() if m["body"] == "Zoning Board of Appeals"]
+        assert len(zoning) == 19 and all(m["listed"] for m in zoning), day
 
 
 def test_a_library_showing_no_years_where_it_had_some_is_the_boards_error(config, tmp_path):
@@ -644,10 +746,9 @@ def test_a_small_towns_boards_gone_are_reported_and_taken_off(config, tmp_path):
 
     fetch_civiclive_meetings.run(config, site(only("school_committee_all", "zoning_board_of_appeals")), tmp_path, now=NOW)
     # Both boards it had are gone, and another is listed: in a town of two boards, that's taken as it is.
-    for _ in range(2):
-        status = fetch_civiclive_meetings.run(config, site(only("assessors")), tmp_path, now=NOW)
-    assert status["cut_short"] is None
-    assert status["vanished"] == [f"{INDEX}/school_committee_all", f"{INDEX}/zoning_board_of_appeals"]
+    status = fetch_civiclive_meetings.run(config, site(only("assessors")), tmp_path, now=NOW)
+    assert status["cut_short"] is None and status["new_vanished"] == ["School Committee", "Zoning Board of Appeals"]
+    fetch_civiclive_meetings.run(config, site(only("assessors")), tmp_path, now=NOW)
     assert not any(m["listed"] for m in load(tmp_path).values() if m["body"] == "Zoning Board of Appeals")
 
 
@@ -759,17 +860,19 @@ def test_minutes_are_the_newest_saved_while_listed(config, tmp_path):
     answers = folder_answers()
     a = item(answers, "City Council Minutes 4142026")
     folder = next(f for f in answers.values() if any(i is a for i in contentitems.items(f)))
-    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=1))
     b = copy.deepcopy(a)
     b.update(Name="City Council Minutes April 14, 2026", ItemId=999990, DownloadLink=a["DownloadLink"] + "b",
              CreationDate="/Date(1790000000000)/", ModifiedDate="/Date(1790000000000)/")
     folder["d"]["DataObject"] = [i for i in contentitems.items(folder) if i is not a] + [b]
-    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    # A is taken as gone once the library has been read anew twice without it.
+    for day in (9, 17):
+        fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
     c = copy.deepcopy(b)
     c.update(Name="City Council Minutes April 14, 2026 final", ItemId=999991, DownloadLink=a["DownloadLink"] + "c",
              CreationDate="/Date(1791000000000)/", ModifiedDate="/Date(1791000000000)/")
     folder["d"]["DataObject"].append(c)
-    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=18))
     meeting = load(tmp_path)["civiclive-2026-04-14-city-council"]
     assert [d["title"] for d in meeting["minutes"]] == ["City Council Minutes 4142026", "City Council Minutes April 14, 2026"]
     assert meeting["minutes_url"].endswith("b")

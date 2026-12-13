@@ -5,9 +5,10 @@ document library with the same script and service as SharpSchool (pipeline/conte
 boards' meeting notices, agendas and minutes there, a library on each board's page. Lynn, Massachusetts lists its
 boards on one page (/community/municipal_meetings_page), each linking the board's own page below it
 (/community/municipal_meetings_page/planning_board; a page can redirect elsewhere on the site, as the City
-Council's does to /cms/one.aspx?pageId=135503). Each board's library has a folder a year ("2026", "2026 Meetings";
-any folder whose name has a year, or a school or fiscal year's, "2025-2026", "FY2026"), holding the year's files, or
-folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). [civiclive_meetings.pages] names a page's board
+Council's does to /cms/one.aspx?pageId=135503). Each board's library has a folder a year ("2026", "2026 Meetings",
+"2025-2026", "FY2026", "Planning Board 2026": the year and nothing else but the board's name and words that say what a
+folder of meetings holds; "Budget 2026" and "City Council Meeting Schedule 2026" are folders of something else),
+holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). [civiclive_meetings.pages] names a page's board
 otherwise than its link's label.
 
 The service gives each file its name as the clerk typed it, when it was filed (CreationDate) and last changed
@@ -42,8 +43,11 @@ were filed) isn't guessed at or corrected: it's reported (unread).
 
 A file's board is the board whose page it's on, unless its name says otherwise: a name in [civiclive_meetings]
 bodies (the longest); else, beside its page's board's name, another board from the list (a file misfiled); else a
-committee or subcommittee, named as the title writes it: the words before "Committee" (or "Subcommittee") back to a
-mark, a figure or a word that says what the file is, and "of the Whole" or "on ..." after it. One that shares a word
+committee or subcommittee, whichever it names first, named as the title writes it: the words before "Committee" (or
+"Subcommittee", "Sub-Committee") back to a mark, a figure or a word that says what the file is, and "of the Whole",
+"on ..." or "for ..." after it, "&" read as "and" and a name in capitals as a title. The page's board's own name, with
+the town's before it or not, is taken out of the name first, so a committee's name is the same whatever the board is
+called in the config. One that shares a word
 with its page's board is the board's ("Conservation Committee" for the Conservation Commission); any other is a board
 of its own, its page's board's name before its own unless it starts with it ("Ways And Means Committee" on the City
 Council's page is the "City Council Ways And Means Committee", "Finance Subcommittee" on the School Committee's the
@@ -84,10 +88,11 @@ MINUTES_RANGE = (-300, 1)
 COPY = re.compile(r"\s*\(\d+\)\s*$")
 MINUTES = re.compile(r"\bminutes?\b", re.I)
 AGENDA_FOLDER = re.compile(r"\b(?:agendas?|notices?|postings?)\b", re.I)
-# "Cancelled", "cancellation", or "No ... meeting" as a phrase first ("NO LYNN CITY COUNCIL MEETING", "Notice: No
-# Planning Board Meeting"), not a name that starts with "No" ("No Place for Hate Committee").
-CANCELLED = re.compile(r"\bcancel(?:l?ed|lation)\b|^\s*(?:notice\s*(?:of\s*)?[:\-–]?\s*)?no\s+(?:[^\s\d]+\s+){0,6}?"
-                       r"meetings?\b", re.I)
+# "Cancelled", "cancellation", or "No ... meeting" as a phrase first or after a mark ("NO LYNN CITY COUNCIL MEETING",
+# "Notice: No Planning Board Meeting", "Planning Board - No Meeting"), not a name that starts with "No" ("No Place for
+# Hate Committee").
+CANCELLED = re.compile(r"\bcancel(?:l?ed|lation)\b|(?:^|[\-–:|]\s*)(?:notice\s*(?:of\s*)?[:\-–]?\s*)?no\s+"
+                       r"(?:[^\s\d]+\s+){0,6}?meetings?\b", re.I)
 POSTPONED = re.compile(r"\bpostponed\b", re.I)
 REVISED = re.compile(r"\b(?:amended|revised|updated|corrected)\b", re.I)
 SPECIAL = re.compile(r"\bspecial\b", re.I)
@@ -97,16 +102,22 @@ SPECIAL = re.compile(r"\bspecial\b", re.I)
 ANOTHER_DATE = re.compile(r"(?:\b(?:to|until|next\s+meeting|instead)|\b(?:rescheduled|postponed|moved)\b[^\d]{0,30}?\bfor)"
                           r"\s*[:\-–]?\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s*)?$", re.I)
 # A name's words and the marks that part its phrases ("Pickering Middle School - Building Committee").
-TOKEN = re.compile(r"[A-Za-z0-9'&]+|[-–:|,;()/]")
-COMMITTEE_TOKEN = re.compile(r"^(?:sub-?committee|committee)$", re.I)
-# Words that end a committee's name before it, or after "on ...": what the file is, the meeting's status, how it's held.
+TOKEN = re.compile(r"[A-Za-z0-9':]+(?<!:)|[-–:|,;()/]")
+# Words that end a committee's name before it, or after "on ..." or "for ...": what the file is, the meeting's
+# status, how it's held. ("No" isn't one: a cancellation's "No ... Meeting" ends at "Meeting", and "No Place for
+# Hate Committee" is a name.)
 NOT_A_NAME = frozenset("meeting meetings mtng agenda agendas minutes notice notices posting amended revised updated "
-                       "corrected cancelled canceled cancellation postponed rescheduled special regular joint no pdf "
-                       "hybrid virtual remote".split())
-# Words that join a committee's name and so don't start one.
-JOINING = frozenset("and & of the for on to at".split())
-# A folder of a year is one whose name has a year (or a school or fiscal year's: "2025-2026", "FY2026"): "2026",
-# "2026 Meetings", "MINUTES 2026", "Planning Board 2026". A name with years further apart ("2019-2026") isn't one.
+                       "corrected cancelled canceled cancellation postponed rescheduled special regular joint pdf "
+                       "hybrid virtual remote at".split())
+# Pairs of words that end an "on ..." or "for ..." after a committee's name.
+NOT_A_NAME_PAIRS = (("public", "hearing"), ("executive", "session"))
+# Words that join a committee's name and so neither start nor end one.
+JOINING = frozenset("and of the for on to at".split())
+# Words that say what a folder of a year's meetings holds (year_of): beside the year and its board's name, a folder's
+# name with any other word is a folder of something else ("Budget 2026", "Interview Schedule 2023/2024").
+YEAR_FOLDER_WORDS = frozenset("agenda agendas minutes minute meeting meetings document documents notice notices posting "
+                              "postings packet packets file files record records archive archives fy fiscal school year "
+                              "board and of the".split())
 FISCAL_YEAR = re.compile(r"\bFY\s?-?(20\d{2})\b", re.I)
 
 
@@ -157,28 +168,32 @@ def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...]
 
 # ---- A board's library --------------------------------------------------------------------
 
-def year_of(item: dict) -> int | None:
+def year_of(item: dict, board: str = "") -> int | None:
     """The year a folder of a year is for ("2026 Meetings" -> 2026; a school year's, "2025-2026", its later year), or
-    None for another folder or a file."""
+    None for another folder or a file. A folder is a year's when its name, without the year, its board's name, and
+    words that say what a folder of meetings holds (YEAR_FOLDER_WORDS), is nothing: "2026", "MINUTES 2026", "FY2026",
+    "Planning Board 2026", "2026 Board Meetings"; not "Budget 2026", "Election 2026" or "City Council Meeting Schedule
+    2026", which are folders of something else."""
     if not contentitems.is_folder(item):
         return None
     name = FISCAL_YEAR.sub(r" \1 ", str(item.get("Name") or ""))
     years = sorted({int(y) for y in contentitems.YEAR.findall(name)})
     if not years or len(years) > 2 or (len(years) == 2 and years[1] - years[0] != 1):
         return None
-    return years[-1]
+    rest = set(words(contentitems.YEAR.sub(" ", name)).split()) - set(words(board).split()) - YEAR_FOLDER_WORDS
+    return None if rest else years[-1]
 
 
-def other_folders(top: list[dict]) -> list[str]:
+def other_folders(top: list[dict], board: str = "") -> list[str]:
     """The names of a library's top folder's folders that aren't a year's: not read, but reported, so a library
     whose folders are named some other way is seen."""
-    return [str(f.get("Name") or "") for f in top if contentitems.is_folder(f) and year_of(f) is None]
+    return [str(f.get("Name") or "") for f in top if contentitems.is_folder(f) and year_of(f, board) is None]
 
 
-def year_folders(top: list[dict], years: Callable[[int], bool]) -> list[dict]:
+def year_folders(top: list[dict], years: Callable[[int], bool], board: str = "") -> list[dict]:
     """The library's folders of years `years` takes, as {"name", "id", "year"}."""
     return [{"name": str(f.get("Name") or ""), "id": str(f.get("ItemId")), "year": y}
-            for f in top if (y := year_of(f)) is not None and years(y)]
+            for f in top if (y := year_of(f, board)) is not None and years(y)]
 
 
 def folder_kind(name: str) -> str | None:
@@ -216,89 +231,129 @@ def clean(name: str) -> str:
     return " ".join(name.split())
 
 
-def committee_phrase(text: str, town: str = "") -> tuple[list[str], bool] | None:
-    """The committee or subcommittee a name gives, as its title writes it: the words before "Committee" (or
-    "Subcommittee", "Sub Committee") back to a mark, a figure, a word that says what the file is, or the town's name,
-    and after it "of the Whole" or "on ..." ("Ways And Means Committee", "Committee on Ordinances", "Subcommittee on
-    Budget"); and whether it's a subcommittee. None for a name that names none."""
-    tokens = TOKEN.findall(text)
+def committee_phrase(text: str, town: str = "") -> tuple[str, bool, int] | None:
+    """The committee or subcommittee a name gives first, as its title writes it: the words before "Committee" (or
+    "Subcommittee", "Sub Committee", "Sub-Committee") back to a mark, a figure, a word that says what the file is,
+    or the town's name; and after it "of the Whole", or "on ..." or "for ..." to such a word, a time, "Public
+    Hearing" or "Executive Session" ("Ways and Means Committee", "Committee on Ordinances", "Subcommittee on
+    Budget", "Committee for Community Preservation"). "&" is "and", and a name typed in capitals is written as a
+    title ("COMMITTEE ON FINANCE" is "Committee on Finance"). Returns the name, whether it's a subcommittee, and
+    where it starts in the text; None for a text that names none."""
+    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", " ", text).replace("&", " and ")
+    found = [(m.group(), m.start()) for m in TOKEN.finditer(text)]
+    merged = []
+    for word, at in found:
+        if word.lower() == "committee" and merged and merged[-1][0].lower() == "sub":
+            merged[-1] = ("Subcommittee", merged[-1][1])
+        else:
+            merged.append((word, at))
+    tokens = [w for w, _ in merged]
     stop = NOT_A_NAME | set(words(town).split())
+
+    def ends(word: str) -> bool:
+        return not word[0].isalnum() or any(c.isdigit() for c in word) or word.lower() in stop
+
     for i, token in enumerate(tokens):
-        sub = token.lower() in ("subcommittee", "sub-committee") or (
-            token.lower() == "committee" and i and tokens[i - 1].lower() == "sub")
-        if not COMMITTEE_TOKEN.match(token):
+        if token.lower() not in ("committee", "subcommittee"):
             continue
-        start = i - 1 if sub and token.lower() == "committee" else i
-        before = []
-        for word in reversed(tokens[:start]):
-            if not word[0].isalnum() or word.isdigit() or word.lower() in stop:
-                break
-            before.insert(0, word)
-        while before and before[0].lower() in JOINING:
-            before.pop(0)
-        after = []
-        rest = tokens[i + 1:]
-        if [w.lower() for w in rest[:3]] == ["of", "the", "whole"]:
-            after = rest[:3]
-        elif rest and rest[0].lower() == "on":
-            for word in rest[1:]:
-                if not word[0].isalnum() or word.isdigit() or word.lower() in stop:
+        sub = token.lower() == "subcommittee"
+        start = i
+        while start and not ends(tokens[start - 1]):
+            start -= 1
+        while start < i and tokens[start].lower() in JOINING:
+            start += 1
+        after = tokens[i + 1:]
+        tail = []
+        if [w.lower() for w in after[:3]] == ["of", "the", "whole"]:
+            tail = after[:3]
+        elif after and after[0].lower() in ("on", "for"):
+            for j, word in enumerate(after[1:], 1):
+                pair = tuple(w.lower() for w in after[j:j + 2])
+                if ends(word) or pair in NOT_A_NAME_PAIRS:
                     break
-                after.append(word)
-            after = ["on", *after] if after else []
-        return [*before, "Subcommittee" if sub else "Committee", *after], sub
+                tail.append(word)
+            while tail and tail[-1].lower() in JOINING:
+                tail.pop()
+            tail = [after[0], *tail] if tail else []
+        phrase = [*tokens[start:i], "Subcommittee" if sub else "Committee", *tail]
+        if all(w.isupper() for w in phrase if w.isalpha() and w not in ("Committee", "Subcommittee")):
+            phrase = [w.lower() if w.lower() in JOINING else w.title() for w in phrase]
+        return " ".join(phrase), sub, merged[start][1]
     return None
 
 
-def committee_of(text: str, board: str, town: str = "") -> tuple[str, str] | None:
+def without_board(text: str, board: str, town: str = "") -> str:
+    """A name without its page's board's name, matched by its words, a town's name before it or not, so the rest
+    is the same whether the board is named "City Council" or "Lynn City Council" in the config or the name."""
+    town_words = words(town).split()
+    core = words(board).split()
+    while core and core[0] in town_words:
+        core = core[1:]
+    if not core:
+        return text
+    town_part = r"(?:" + r"\W+".join(map(re.escape, town_words)) + r"\W+)?" if town_words else ""
+    return re.sub(r"\b" + town_part + r"\W+".join(map(re.escape, core)) + r"\b", " - ", text, count=1, flags=re.I)
+
+
+def committee_of(text: str, board: str, town: str = "") -> tuple[str, str, int] | None:
     """The board a committee or subcommittee a name gives (committee_phrase, in the name without its page's board's
-    own name) is, and the committee's own name, which its meetings' ids are made from: ("", "") for a name that
-    names none; the page's `board` for a committee sharing a word with it ("Conservation Committee" for the
-    Conservation Commission, "Pickering Middle School - Building Committee" for the Pickering Building Committee);
-    else the board's name and the committee's ("City Council Ways And Means Committee", "School Committee Finance
-    Subcommittee", "Human Rights Commission Subcommittee" for "Lynn Human Rights Sub Committee"). None for a committee
-    with no name of its own ("Joint Committee Meeting")."""
+    own name: without_board) is, the committee's own name, which its meetings' ids are made from, and where it
+    starts: ("", "", -1) for a name that names none; the page's `board` for a committee sharing a word with it
+    ("Conservation Committee" for the Conservation Commission, "Pickering Middle School - Building Committee" for the
+    Pickering Building Committee); else the board's name and the committee's, unless the committee's starts with it
+    ("City Council Ways and Means Committee", "School Committee Finance Subcommittee", "Human Rights Commission
+    Subcommittee" for "Lynn Human Rights Sub Committee"). None for a committee with no name of its own ("Joint
+    Committee Meeting", "Subcommittee Meeting")."""
     found = committee_phrase(text, town)
     if not found:
-        return "", ""
-    phrase, sub = found
-    own = [w for w in phrase if w not in ("Committee", "Subcommittee")]
-    if not own and not sub:
+        return "", "", -1
+    name, sub, at = found
+    own = [w for w in name.split() if w not in ("Committee", "Subcommittee")]
+    if not own:
         return None
-    board_words = set(words(board).split())
+    if sub and re.search(r"\bsub\s*-?\s*committee\b", board, re.I):
+        return board, "", at
     if sub:
-        kind = re.search(r"\bsub\s*-?\s*committee\b", board, re.I)
-        if kind:
-            return board, ""
         # A subcommittee named with its board's own words is the board's: "Human Rights Sub Committee".
-        while phrase and phrase[0] not in ("Subcommittee",) and phrase[0].lower() in board_words:
-            phrase = phrase[1:]
+        board_words = set(words(board).split())
+        parts = name.split()
+        while parts and parts[0] != "Subcommittee" and parts[0].lower() in board_words:
+            parts = parts[1:]
+        name = " ".join(parts)
     elif distinct_words(" ".join(own), town) & distinct_words(board, town):
-        return board, ""
-    # A name typed in capitals ("ENVIRONMENTAL AFFAIRS COMMITTEE") is written as a title.
-    name = " ".join(w.title() if all(o.isupper() for o in own if o.isalpha()) else w for w in phrase)
-    return (name if words(name).startswith(words(board)) else f"{board} {name}"), name
+        return board, "", at
+    return (name if words(name).startswith(words(board)) else f"{board} {name}"), name, at
+
+
+def named_board(text: str, others: list[str]) -> tuple[str, int] | None:
+    """The listed board a text names first (the longest, of two named at the same place), and where."""
+    found = []
+    for other in others:
+        parts = words(other).split()
+        match = re.search(r"\b" + r"\W+".join(map(re.escape, parts)) + r"\b", text, re.I) if parts else None
+        if match:
+            found.append((match.start(), -len(parts), other))
+    return (min(found)[2], min(found)[0]) if found else None
 
 
 def board_of(text: str, board: str, others: list[str], bodies: dict, town: str = ""
              ) -> tuple[str | None, bool, str]:
     """The board a name is of, whether that's another board than its page's, and, for a committee, its own name (for
-    its meetings' ids): a name in `bodies` (words in names -> boards) it has, the longest; else, beside its page's
-    board's name, another of the city's boards it names (`others`), the longest; else a committee or subcommittee it
-    names (committee_of), or None for one with no name of its own; else its page's `board`."""
+    its meetings' ids): a name in `bodies` (words in names -> boards) it has, the longest; else, in the name without
+    its page's board's name (without_board), whichever it names first of another of the city's boards (`others`) and
+    a committee or subcommittee (committee_of; a board named where a committee is, as "Committee of the Whole", is
+    the board), or None for a committee with no name of its own; else its page's `board`."""
     named = find_board(text, [], bodies)
     if named:
         return named, words(named) != words(board), ""
-    rest = dates.without_dates(text)
-    own_name = re.compile(r"\b" + r"\W+".join(map(re.escape, words(board).split())) + r"\b", re.I)
-    rest = own_name.sub(" - ", rest, count=1) if words(board).strip() else rest
-    other = find_board(rest, [o for o in others if words(o) != words(board)], {})
-    if other:
-        return other, True, ""
+    rest = without_board(dates.without_dates(text), board, town)
+    other = named_board(rest, [o for o in others if words(o) != words(board)])
     committee = committee_of(rest, board, town)
+    if other and (committee is None or not committee[0] or other[1] <= committee[2]):
+        return other[0], True, ""
     if committee is None:
         return None, False, ""
-    body, own = committee
+    body, own, _ = committee
     return (body or board), bool(body) and body != board, own
 
 

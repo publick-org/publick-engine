@@ -1132,16 +1132,20 @@ def library_names(data: Path, previous: dict, engine: str | None = None, at: dat
         base = last.get("baseline", last.get("unread"))
         seen = last.get("other_folders") or {}
         boards = status.get("boards") or {}
+        # A status the last count read already (the reader failed since): what it names anew was named then.
+        again = bool(last) and last.get("status_at") == status.get("updated_at")
         folders = sorted(f"{page}\t{folder}" for page, board in boards.items() for folder in board.get("other_folders") or [])
-        found[file] = {"at": at.isoformat(timespec="seconds"), "unread": len(unread), "files": files,
+        found[file] = {"at": at.isoformat(timespec="seconds"), "status_at": status.get("updated_at"),
+                       "unread": len(unread), "files": files,
                        "baseline": base if jumped(len(unread), base, files) else len(unread),
                        "rows": (status.get("new_unread") or unread)[:LIBRARY_LISTED],
                        "no_library": status.get("no_library") or [],
                        "failing": {page: {"name": f.get("name", page), "since": f.get("since")}
                                    for page, f in (status.get("failing") or {}).items()},
-                       "vanished": status.get("new_vanished") or [],
+                       "vanished": [] if again else status.get("new_vanished") or [],
                        "cut_short": status.get("cut_short"),
-                       "minutes_not_replaced": status.get("new_minutes_not_replaced") or [],
+                       "accepted": None if again else status.get("short_list_accepted"),
+                       "minutes_not_replaced": [] if again else status.get("new_minutes_not_replaced") or [],
                        "names": {page: board.get("name", page) for page, board in boards.items()},
                        # A town's first count takes its folders as seen long before, so only those added later are named.
                        "other_folders": {f: seen.get(f, at.isoformat() if last else "") for f in folders}}
@@ -1165,6 +1169,8 @@ def library_problems(record: dict) -> list[str]:
                             f"read, of {counts['files']}" + (f" ({rows})" if rows else ""))
         if counts.get("cut_short"):
             problems.append(f"document libraries: {counts['cut_short']}")
+        if counts.get("accepted"):
+            problems.append(f"document libraries: {counts['accepted']}")
         if counts.get("vanished"):
             problems.append(f"document libraries: gone from the list, or their library from their page: "
                             f"{listed(counts['vanished'])}")

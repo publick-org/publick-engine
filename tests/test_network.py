@@ -1811,3 +1811,18 @@ def test_the_library_status_files_are_the_sources_that_report_them():
     from pipeline import meeting_sources
     assert network.LIBRARY_STATUS_FILES == tuple(s.status_file for s in meeting_sources.SOURCES
                                                  if s.reports_libraries) == ("civiclive_status.json",)
+
+
+def test_a_document_librarys_status_not_written_again_isnt_named_again(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, new_vanished=["Planning Board"],
+                         short_list_accepted="the list at ... taken as it is")
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == ["document libraries: the list at ... taken as it is",
+                                               "document libraries: gone from the list, or their library from their "
+                                               "page: Planning Board"]
+    # The reader failed the next day, so its status is the same file: nothing named anew.
+    again = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(again) == []
