@@ -28,10 +28,10 @@ its notice is filed. So the meeting is read from the name, and the name is typed
   "20260220111947665"                                           a scanner's name for the file: no date, not read
 
 A file's kind is the folder's, where it's in a folder of minutes or of agendas (not one that names both), else
-minutes if its name says so, else the meeting's agenda or notice. "Cancelled", "canceled" or "cancellation", or "No
-Meeting" or "No", a known board's name and "Meeting", first or after a mark ("NO CITY COUNCIL MEETINGS 06.16.2026",
-"Notice: No Planning Board Meeting", "Planning Board - No Meeting"; not "No Place for Hate Committee Meeting"),
-cancels the meeting; "postponed" postpones it. A meeting's
+minutes if its name says so, else the meeting's agenda or notice. "Cancelled", "canceled" or "cancellation", or "No"
+(first, after a mark or the town's name) and, within a few words, "Meeting" ("NO CITY COUNCIL MEETINGS 06.16.2026",
+"No Regular Meeting", "Planning Board - No Meeting"), cancels the meeting, unless what starts with "No" is a name: a
+board's, a `bodies` name, or one the library's minutes give ("No Place for Hate Committee Minutes"); "postponed" postpones it. A meeting's
 newest agenda filed replaces the one before, whether or not its name says "amended" or "revised" (kept as
 `revised`). Its date is the name's (dates.find_dates): an agenda's latest, minutes' first, and a cancellation's or
 postponement's first that isn't the date it moves to ("to", "until", "next meeting", or "rescheduled ... for" before
@@ -45,8 +45,9 @@ were filed) isn't guessed at or corrected: it's reported (unread).
 
 A file's board is the board whose page it's on, unless its name says otherwise: a name in [civiclive_meetings]
 bodies (the longest); else, beside its page's board's name, another board from the list that the title's first
-phrase names (a file misfiled: "Board of Assessors - Meeting Agenda"; not "City Council Meeting - Assessors Tax
-Classification Hearing" or "Joint Meeting with School Committee"); else a
+phrase names, after what the file is set off by a mark where the title starts with that (a file misfiled: "Board of
+Assessors - Meeting Agenda", "Agenda - Board of Health"; not "City Council Meeting - Assessors Tax Classification
+Hearing", "Joint Meeting with School Committee" or "City Council and Board of Health Joint Meeting"); else a
 committee or subcommittee, whichever it names first, named as the title writes it: the words before "Committee" (or
 "Subcommittee", "Sub-Committee") back to a mark, a figure or a word that says what the file is, and "of the Whole",
 "on ..." or "for ..." after it, "&" read as "and" and a name in capitals as a title. The page's board's own name, with
@@ -96,7 +97,7 @@ CANCELLED = re.compile(r"\bcancel(?:l?ed|lation)\b", re.I)
 # "No Meeting", or "No" and a known board's name (not one that starts with "No") and "Meeting", first or after a mark:
 # "NO LYNN CITY COUNCIL MEETING", "Notice: No Planning Board Meeting", "Planning Board - No Meeting"; not "No Place for
 # Hate Committee Meeting" (cancelled()).
-NO_MEETING = r"(?:^|[\-–:|]\s*)(?:notice\s*(?:of\s*)?[:\-–]?\s*)?no\s+{board}meetings?\b"
+NO_MEETING = r"(?:^|[\-–:|]\s*|{town})(?:notice\s*(?:of\s*)?[:\-–]?\s*)?(no)\s+(?:[^\s\d]+\s+){{0,6}}?meetings?\b"
 POSTPONED = re.compile(r"\bpostponed\b", re.I)
 REVISED = re.compile(r"\b(?:amended|revised|updated|corrected)\b", re.I)
 SPECIAL = re.compile(r"\bspecial\b", re.I)
@@ -113,6 +114,10 @@ TOKEN = re.compile(r"[A-Za-z0-9':]+(?<!:)|[-–:|,;()/]")
 NOT_A_NAME = frozenset("meeting meetings mtng agenda agendas minutes notice notices posting amended revised updated "
                        "corrected cancelled canceled cancellation postponed rescheduled special regular joint pdf "
                        "hybrid virtual remote at".split())
+# What a file is, written first and set off by a mark before the board it's of: "Agenda - Board of Health", "Notice of
+# Meeting - Planning Board", "Public Hearing - Planning Board" (named_board).
+KIND_FIRST = (r"(?:(?:regular|special)\s+)?(?:agenda|minutes|notice(?:\s+of\s+(?:public\s+)?meeting)?|meeting\s+notice|"
+              r"meeting\s+agenda|public\s+hearing|hearing|posting|meeting)s?")
 # Pairs of words that end an "on ..." or "for ..." after a committee's name.
 NOT_A_NAME_PAIRS = (("public", "hearing"), ("executive", "session"))
 # Words that join a committee's name and so neither start nor end one.
@@ -299,17 +304,26 @@ def committee_phrase(text: str, town: str = "") -> tuple[str, bool, int] | None:
     return None
 
 
-def without_board(text: str, board: str, town: str = "") -> str:
-    """A name without its page's board's name, matched by its words, a town's name before it or not, so the rest
-    is the same whether the board is named "City Council" or "Lynn City Council" in the config or the name."""
+def board_pattern(board: str, town: str = "", at_start: bool = False) -> re.Pattern:
+    """A board's name, by its words, the town's name before it or not (a town's name the board's own name starts
+    with left to it); with at_start, only as the text's first words, after marks and figures. Matches nothing for a
+    board with no name."""
     town_words = words(town).split()
     core = words(board).split()
     while core and core[0] in town_words:
         core = core[1:]
     if not core:
-        return text
+        return re.compile(r"(?!)")
     town_part = r"(?:" + r"\W+".join(map(re.escape, town_words)) + r"\W+)?" if town_words else ""
-    return re.sub(r"\b" + town_part + r"\W+".join(map(re.escape, core)) + r"\b", " - ", text, count=1, flags=re.I)
+    lead = r"[\W\d_]*" if at_start else r"\b"
+    return re.compile(lead + town_part + r"\W+".join(map(re.escape, core)) + r"\b", re.I)
+
+
+def without_board(text: str, board: str, town: str = "") -> str:
+    """A name without its page's board's name, matched by its words, a town's name before it or not (board_pattern),
+    so the rest is the same whether the board is named "City Council" or "Lynn City Council" in the config or the
+    name."""
+    return board_pattern(board, town).sub(" - ", text, count=1)
 
 
 def committee_of(text: str, board: str, town: str = "") -> tuple[str, str, int] | None:
@@ -342,14 +356,20 @@ def committee_of(text: str, board: str, town: str = "") -> tuple[str, str, int] 
     return (name if words(name).startswith(words(board)) else f"{board} {name}"), name, at
 
 
-def named_board(text: str, others: list[str], town: str = "") -> tuple[str, int] | None:
+def named_board(text: str, others: list[str], town: str = "", kind_first: bool = True) -> tuple[str, int] | None:
     """The listed board a text's first phrase names (the longest), and where that phrase starts: the words after
     marks, figures and the town's name (a date taken out before), up to a mark or a word that says what the file is
     ("Board of Assessors - Meeting Agenda" names the Assessors). A board named further in ("City Council Meeting -
     Assessors Tax Classification Hearing", "Joint Meeting with School Committee") doesn't make it that board's."""
     town_part = r"(?:" + r"\W+".join(map(re.escape, words(town).split())) + r"\W+)?" if words(town).strip() else ""
-    lead = re.match(r"[\W\d_]*" + town_part, text, re.I)
+    # What the file is, first and set off by a mark ("Agenda - Board of Health"), unless the title starts with its
+    # page's board's name (kind_first False: "City Council Meeting - Assessors Tax Classification Hearing").
+    kinds = r"(?:" + KIND_FIRST + r"\s*[\-–:|]\s*)*" if kind_first else ""
+    lead = re.match(r"[\W\d_]*" + town_part + kinds + r"[\W\d_]*" + town_part, text, re.I)
     start = lead.end() if lead else 0
+    if re.match(r"(?:and|with)\b", text[start:], re.I):
+        # "<the page's board> and <another board> Joint Meeting": the page's board's.
+        return None
     phrase = []
     for word in TOKEN.findall(text[start:]):
         if not word[0].isalnum() or word.lower() in NOT_A_NAME:
@@ -370,9 +390,11 @@ def board_of(text: str, board: str, others: list[str], bodies: dict, town: str =
     named = find_board(text, [], bodies)
     if named:
         return named, words(named) != words(board), ""
-    rest = without_board(dates.without_dates(text), board, town)
+    undated = dates.without_dates(text)
+    rest = without_board(undated, board, town)
     listed = [o for o in others if words(o) != words(board)]
-    other = named_board(rest, listed, town)
+    # Whether the title starts with its page's board's name: then a kind word after it isn't skipped.
+    other = named_board(rest, listed, town, kind_first=not board_pattern(board, town, at_start=True).match(undated))
     committee = committee_of(rest, board, town)
     if other and (committee is None or not committee[0] or other[1] <= committee[2]):
         return other[0], True, ""
@@ -386,19 +408,32 @@ def board_of(text: str, board: str, others: list[str], bodies: dict, town: str =
     return (body or board), bool(body) and body != board, own
 
 
-def cancelled(text: str, boards: list[str], town: str = "") -> bool:
-    """Whether a name cancels its meeting: "Cancelled", "Canceled" or "Cancellation" in it, or "No Meeting", or "No"
-    and one of the city's `boards` (the town's name before it or not) and "Meeting", first or after a mark. A board
-    whose name starts with "No" ("No Place for Hate Committee") isn't one, so its meeting isn't."""
+def cancelled(text: str, names: list[str], town: str = "") -> bool:
+    """Whether a name cancels its meeting: "Cancelled", "Canceled" or "Cancellation" in it, or "No" (first, after a
+    mark, or after the town's name) and, within a few words, "Meeting": "NO LYNN CITY COUNCIL MEETING", "No Regular
+    Meeting", "Planning Board - No Meeting", "No ZBA Meeting". Not where what starts with "No" is a name: one of
+    `names` (the city's boards, `bodies`, and the names its minutes give: a file of minutes is never a cancellation, so
+    "No Place for Hate Committee Minutes" proves the name), as "No Place for Hate Committee Meeting" is."""
     if CANCELLED.search(text):
         return True
-    names = [""]
-    town_part = r"(?:" + r"\W+".join(map(re.escape, words(town).split())) + r"\W+)?" if words(town).strip() else ""
-    for board in boards:
-        parts = words(board).split()
-        if parts and parts[0] != "no":
-            names.append(town_part + r"\W+".join(map(re.escape, parts)) + r"\W+")
-    return any(re.search(NO_MEETING.format(board=name), text, re.I) for name in names)
+    town_part = r"\b" + r"\W+".join(map(re.escape, words(town).split())) + r"\W+" if words(town).strip() else "^"
+    for found in re.finditer(NO_MEETING.format(town=town_part), text, re.I):
+        rest = words(text[found.start(1):])
+        if not any(words(n).startswith(" no ") and rest.startswith(words(n)) for n in names):
+            return True
+    return False
+
+
+def minutes_name(name: str, town: str = "") -> str | None:
+    """The name a file of minutes gives its board, for knowing a name that starts with "No" (cancelled()): its words
+    before "Minutes", without a date or the town's name ("No Place for Hate Committee Minutes 5.5.26" -> "No Place
+    for Hate Committee"); None for a name that isn't one."""
+    text = dates.without_dates(clean(name))
+    found = MINUTES.search(text)
+    if not found:
+        return None
+    before = " ".join(w for w in words(text[:found.start()]).split() if w not in words(town).split() and w != "meeting")
+    return before or None
 
 
 def meeting_date(text: str, kind: str, created: date | None, first: bool = False) -> tuple[date | None, str | None]:
@@ -435,7 +470,8 @@ def meeting_date(text: str, kind: str, created: date | None, first: bool = False
 
 
 def parse_name(name: str, created: str, settings: dict, board: str = "", others: list[str] | None = None,
-               kind: str | None = None, town: str = "") -> tuple[dict | None, str | None]:
+               kind: str | None = None, town: str = "", names: list[str] | tuple[str, ...] = ()
+               ) -> tuple[dict | None, str | None]:
     """A file's meeting from its name: (its kind, "minutes" or "agenda"; the meeting's status, "scheduled",
     "cancelled" or "postponed"; whether it revises an agenda filed before; the date; the start time; the board; and
     whether it's a special meeting, or filed with another board's), and None; or None and why it isn't read.
@@ -448,7 +484,8 @@ def parse_name(name: str, created: str, settings: dict, board: str = "", others:
     kind = kind or ("minutes" if MINUTES.search(text) else "agenda")
     status = "scheduled"
     if kind == "agenda":
-        status = ("cancelled" if cancelled(text, [board, *(others or [])], town)
+        known = [board, *(others or []), *settings.get("bodies", {}), *settings.get("bodies", {}).values(), *names]
+        status = ("cancelled" if cancelled(text, known, town)
                   else "postponed" if POSTPONED.search(text) else "scheduled")
     day, why = meeting_date(text, kind, date.fromisoformat(created[:10]) if created else None, status != "scheduled")
     if why:

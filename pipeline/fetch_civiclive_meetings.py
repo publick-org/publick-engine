@@ -39,8 +39,8 @@ held for SHORT_LIST_DAYS, when it's taken as it is, and said so (short_list_acce
 way (vanished). A board whose page has no library (no_library), or whose library can't be read, is the run's error:
 it keeps its meetings and what the status said of it, and is named in the status (failing) with when it began to fail.
 A library that had folders of years and shows none is the run's error once; it's kept as it is, so later runs read a
-library with no folders of years (no_years, named in the daily alert each day), and its meetings go only on fresh
-evidence. A page on the list that has never had a library, and holds no meetings, isn't a board's: it's reported once
+library with no folders of years (no_years, named in the daily alert each day); its files may be posted still,
+under folders not read, so its meetings stay listed until it's excluded or its folders of years come back. A page on the list that has never had a library, and holds no meetings, isn't a board's: it's reported once
 (pages_without_library) and asked again after CACHE_DAYS. A folder read as a year's stays one (known_years), whatever
 it's named later or its board is called. A meeting left with no files is no longer listed.
 
@@ -523,13 +523,18 @@ def read(job: Run) -> dict:
             per_board[board["page"]]["other_folders"] = library["other_folders"]
         for folder in folders:
             reports[f"{board['url']} {folder['id']}"] = {k: [] for k in REPORTS}
+        # The names the library's files of minutes give, so a board's name that starts with "No" isn't taken for a
+        # cancellation ("No Place for Hate Committee Minutes").
+        minutes_names = sorted({n for item, _, kind, _ in files
+                                if (kind == "minutes" or civiclive.MINUTES.search(str(item.get("Name") or "")))
+                                and (n := civiclive.minutes_name(str(item.get("Name") or ""), town))})
         for item, folder, kind, folder_id in files:
             report = reports[f"{board['url']} {folder_id}"]
             if not item.get("DownloadLink") or item.get("ItemId") is None:
                 continue
             name = str(item.get("Name") or "").strip()
             created = contentitems.created(item, timezone_name)
-            found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town)
+            found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town, minutes_names)
             if found is None:
                 if why:
                     report["unread"].append(f"{board['name']}: {civiclive.clean(name)} ({why})")
@@ -588,7 +593,6 @@ def read(job: Run) -> dict:
     # has, or excludes. A board that failed this run, a page with no library included, keeps its meetings; so does a
     # board read from its kept library, and every board while the list is cut short. A count not added to is kept.
     absent_before, absent, by_board = job.previous.get("absent") or {}, {}, set()
-    failed_urls = {b["url"] for b in listed_boards if b["page"] in failed}
     for entry_id, meeting in list(held.items()):
         entry = meeting["entries"][entry_id]
         board_url = entry.get("board_url")
@@ -599,10 +603,14 @@ def read(job: Run) -> dict:
             # The board's going is the list's (or the config's), which the guard above weighs.
             by_board.add(entry_id)
             evidence = not cut_short
+        elif current[board_url]["page"] in no_years or current[board_url]["page"] in failed:
+            # A library that's lost its folders of years, or failed this run: its files may be posted still, under
+            # folders not read. No evidence, until it's excluded or its years come back.
+            evidence = False
         else:
             # Read anew, and the file's folder read this run, or no longer in the library (by its id).
             folder_id = entry.get("folder_id")
-            evidence = board_url not in failed_urls and board_url in read_anew and (
+            evidence = board_url in read_anew and (
                 (board_url, folder_id) in read_folders or not has_folder(libraries.get(board_url), folder_id))
         absent[entry_id] = absent_before.get(entry_id, 0) + (1 if evidence else 0)
         if not absent[entry_id]:

@@ -922,18 +922,36 @@ def test_a_folder_named_with_the_towns_name_and_the_boards_is_a_years():
     assert civiclive.year_of(folder, "Planning Board") is None
 
 
-@pytest.mark.parametrize("name, board, status", [
-    ("No Place for Hate Committee Meeting December 11, 2026", "No Place for Hate Committee", "scheduled"),
-    ("No Meeting December 11, 2026", "No Place for Hate Committee", "cancelled"),
-    ("NO LYNN CITY COUNCIL MEETING December 11, 2026", "City Council", "cancelled"),
-    ("NO CITY COUNCIL MEETINGS 12.11.2026", "City Council", "cancelled"),
-    ("No Planning Board Meeting December 11, 2026", "City Council", "cancelled"),
-    ("No Quorum Committee Meeting December 11, 2026", "City Council", "scheduled"),
+@pytest.mark.parametrize("name, board", [
+    ("No Regular Meeting December 11, 2026", "City Council"),
+    ("No Committee of the Whole Meeting December 11, 2026", "City Council"),
+    ("No City Council Budget Committee Meeting December 11, 2026", "City Council"),
+    ("No ZBA Meeting December 11, 2026", "Zoning Board of Appeals"),
+    ("No Parks &amp; Recreation Commission Meeting December 11, 2026", "Park Commission"),
+    ("No Meeting December 11, 2026", "No Place for Hate Committee"),
+    ("NO LYNN CITY COUNCIL MEETING December 11, 2026", "City Council"),
+    ("Lynn No City Council Meeting December 11, 2026", "City Council"),
+    ("No Quorum Committee Meeting December 11, 2026", "City Council"),
 ])
-def test_no_meeting_cancels_only_as_no_meeting_or_no_and_a_known_board(name, board, status):
+def test_no_and_meeting_cancels(name, board):
     found, why = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Planning Board", "City Council"], None,
                                       "Lynn")
-    assert found["status"] == status, why
+    assert found["status"] == "cancelled", why
+
+
+def test_a_name_that_starts_with_no_isnt_a_cancellation():
+    name = "No Place for Hate Committee Meeting December 11, 2026"
+    # Its board's page.
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "No Place for Hate Committee", [], None, "Lynn")
+    assert found["status"] == "scheduled"
+    # A name the library's minutes give: a file of minutes is never a cancellation.
+    minutes = civiclive.minutes_name("No Place for Hate Committee Minutes 11.5.26", "Lynn")
+    assert minutes == "no place for hate committee"
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "Human Rights Commission", [], None, "Lynn", [minutes])
+    assert found["status"] == "scheduled"
+    # Without either, "No ... Meeting" reads as a cancellation.
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, "Human Rights Commission", [], None, "Lynn")
+    assert found["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("name, board, body", [
@@ -941,9 +959,16 @@ def test_no_meeting_cancels_only_as_no_meeting_or_no_and_a_known_board(name, boa
     ("City Council Joint Meeting with School Committee December 11, 2026", "City Council", "City Council"),
     ("Board of Assessors - Meeting Agenda December 11, 2026", "Zoning Board of Appeals", "Assessors"),
     ("Lynn Board of Assessors Agenda December 11, 2026", "Zoning Board of Appeals", "Assessors"),
+    # What the file is, first and set off by a mark.
+    ("Agenda - Board of Health December 11, 2026", "Zoning Board of Appeals", "Board of Health"),
+    ("Notice of Meeting - Planning Board December 11, 2026", "Zoning Board of Appeals", "Planning Board"),
+    ("Public Hearing - Planning Board December 11, 2026", "Zoning Board of Appeals", "Planning Board"),
+    # The page's board's joint meeting with another.
+    ("City Council and Board of Health Joint Meeting December 11, 2026", "City Council", "City Council"),
 ])
 def test_another_boards_name_moves_a_file_only_at_the_titles_start(name, board, body):
-    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Assessors", "School Committee", "City Council"],
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Assessors", "School Committee", "City Council",
+                                                                          "Board of Health", "Planning Board"],
                                     None, "Lynn")
     assert found["body"] == body
 
@@ -997,3 +1022,18 @@ def test_a_page_on_the_list_that_never_had_a_library_isnt_a_board(config, tmp_pa
     status = fetch_civiclive_meetings.run(with_emergency, site, tmp_path, now=NOW.replace(day=14))
     assert status["new_pages_without_library"] == [] and status["pages_without_library"] == ["Emergency Management"]
     assert f"{INDEX}/emergency_management_department" not in site.urls
+
+
+
+def test_a_library_that_loses_its_years_keeps_its_meetings(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    # The School Committee's top becomes one "Agendas" folder, holding the folders of years as they were.
+    answers = folder_answers()
+    top_id = contentitems.library(page("school_committee_all"))[0]
+    answers["880001"] = answers[top_id]
+    answers[top_id] = {"d": {"DataObject": [{"Name": "Agendas", "Type": "content_folder", "ItemId": 880001}]}}
+    for day in range(13, 31):
+        status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        school = [m for m in load(tmp_path).values() if m["body"] == "School Committee"]
+        assert len(school) == 19 and all(m["listed"] for m in school), day
+    assert "school_committee_all" in status["no_years"] and status["absent"] == {}
