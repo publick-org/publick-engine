@@ -562,10 +562,10 @@ def test_boards_pages_failing_one_after_another_stop_the_run(config, tmp_path):
         pages_fetch.run(config, down, tmp_path, now=NOW)
     # The City Council's page, read before the others failed, has its meetings recorded all the same.
     assert len(load(tmp_path)) == 6
-    # Pages gone (404) say nothing of the site: the run goes on, and they're given up.
+    # Pages gone (404) say nothing of the site: the run goes on. A page is never gone for good: it's tried again.
     status = pages_fetch.run(config, fall_river_site(missing=("/a.php", "/b.php", "/c.php")), tmp_path, now=NOW)
     assert len(status["errors"]) == 3 and status["meetings_listed"] == 6
-    assert all(e["gone"] for u, e in status["failed_files"].items() if u.endswith(".php"))
+    assert not any(e["gone"] for u, e in status["failed_files"].items() if u.endswith(".php"))
     # One page failing is reported, and the run goes on.
     config["revize_meetings"]["boards"] = {"Planning Board": "a.php", "City Council": COUNCIL_PAGE}
     status = pages_fetch.run(config, fall_river_site(missing=("/a.php",)), tmp_path / "other", now=NOW)
@@ -993,18 +993,50 @@ def test_detail_pages_that_fail_for_good_leave_the_meetings_and_are_given_up(con
     assert not any("agenda_detail" in u for u in asked)
 
 
-def test_a_stop_at_the_detail_pages_keeps_the_meetings_read(config, tmp_path):
+def test_detail_pages_failing_one_after_another_dont_stop_the_documents(config, tmp_path):
     rows = page("fall_river_city_council.html")
-    for record in ("704", "706", "703"):
+    for record in ("704", "706", "703", "691", "690", "687"):
         rows = rows.replace(f'name="agendas_minutes_rz{record}"></a>',
                             f'name="agendas_minutes_rz{record}"></a><a href="agenda_detail_T7_R{record}.php">More...</a>')
     site = fall_river_site()
     site.get = (lambda original: lambda url: FakeResponse(rows.encode()) if url.endswith(COUNCIL_PAGE)
-                else (_ for _ in ()).throw(FetchError(f"{url}: HTTP 503", 503)) if "agenda_detail" in url
+                else (_ for _ in ()).throw(FetchError(f"{url}: HTTP 500", 500)) if "agenda_detail" in url
                 else original(url))(site.get)
-    with pytest.raises(revize.Stopped, match="detail pages"):
-        pages_fetch.run(config, site, tmp_path, now=NOW)
-    assert len(load(tmp_path)) == 6
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    # The detail pages stop being read after three in a row; the documents are saved all the same.
+    assert len(load(tmp_path)) == 6 and status["documents_added"] == 9
+    assert status["detail_pages_read"] == 3 and any("detail pages failed" in e for e in status["errors"])
+
+
+def test_a_board_page_that_fails_is_read_again_and_reported_while_given_up(config, tmp_path):
+    # A 404 once: read again the next run, once the page is back.
+    pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), tmp_path, now=NOW)
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW.replace(day=14))
+    assert status["meetings_listed"] == 6 and not status["failed_files"]
+    # A 404 on three runs: given up, and reported every run until it's read again, a week on.
+    other = tmp_path / "other"
+    for day in (13, 14, 15, 16, 17):
+        status = pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), other, now=NOW.replace(day=day))
+        assert any(e.startswith("City Council:") for e in status["errors"])
+    site = fall_river_site()
+    status = pages_fetch.run(config, site, other, now=NOW.replace(day=22))
+    assert status["meetings_listed"] == 6
+
+
+def test_a_refusal_keeps_what_the_last_run_knew_of_the_pages_not_reached(config, tmp_path):
+    config["revize_meetings"]["boards"] = {"Board of Health": "health.php", "City Council": COUNCIL_PAGE}
+    before = NOW.replace(day=1)
+
+    def maintenance(site):
+        site.get = (lambda original: lambda url: FakeResponse(b"<html>Site maintenance</html>")
+                    if url.endswith(COUNCIL_PAGE) else original(url))(site.get)
+        return site
+    pages_fetch.run(config, fall_river_site(missing=("health.php",)), tmp_path, now=before)
+    pages_fetch.run(config, maintenance(fall_river_site(missing=("health.php",))), tmp_path, now=before)
+    with pytest.raises(FetchError):
+        pages_fetch.run(config, fall_river_site(refuse=("health.php",)), tmp_path, now=before)
+    pages_fetch.run(config, maintenance(fall_river_site(missing=("health.php",))), tmp_path, now=before)
+    assert load(tmp_path)["revize-704"]["listed"] is True
 
 
 @pytest.mark.parametrize("note, minutes", [("Annual Meeting", "Annual_Meeting_Minutes_2026"),
@@ -1073,3 +1105,46 @@ def test_a_broken_status_entry_doesnt_stop_the_run(config, tmp_path):
         json.dumps({"failed_files": {"https://x.gov/a.pdf": ["no"]}}))
     status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
     assert any("can't be read" in e for e in status["errors"]) and status["meetings_listed"] == 6
+
+
+@pytest.mark.parametrize("label", ["Revised Agenda 3-10-26", "Revised Agenda 3/10/2026", "Revised Agenda 12-1-26",
+                                   "Revised Agenda 3-10-2026"])
+def test_a_date_isnt_a_revisions_number(label):
+    assert revize.revision(label) == 1
+    agendas = [{"url": f"{QUINCY}/a.pdf", "text": label, "revision": revize.revision(label)},
+               {"url": f"{QUINCY}/b.pdf", "text": "Second Revised Agenda", "revision": revize.revision("Second Revised Agenda")}]
+    assert revize.chosen_agenda(agendas)[0]["text"] == "Second Revised Agenda"
+
+
+@pytest.mark.parametrize("name", ["City Council, Committee on Finance", "City Council - Committee on Finance",
+                                  "City Council / Committee on Finance"])
+def test_a_board_and_its_own_committee_are_the_committees_meeting(name):
+    settings = {"bodies": {"Committee on Finance": "City Council Committee on Finance"}}
+    assert revize.board_for(name, settings, None, ["City Council"]) == "City Council Committee on Finance"
+
+
+def test_entries_with_dates_that_cant_be_read_are_dropped():
+    tries = revize.Tries({"https://x.gov/a.pdf": {"tries": 1, "last": "yesterday", "gone": False},
+                          "https://x.gov/b.pdf": {"tries": 1, "seen": 5}}, "2026-12-13")
+    assert not tries.entries and len(tries.notes) == 2
+
+
+def test_an_earlier_list_of_rows_skipped_is_read_or_dropped(config, tmp_path):
+    (tmp_path / "meetings").mkdir(parents=True)
+    (tmp_path / "meetings" / meeting_sources.status_file("revize")).write_text(
+        json.dumps({"rows_skipped": [{"board": "City Council", "date": "2026-12-31", "note": ""}]}))
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    assert status["rows_skipped"] == []
+
+
+@pytest.mark.parametrize("label", ["ExecutiveSession Minutes", "Executive Sessions Minutes", "Executive-Session.pdf"])
+def test_executive_sessions_minutes_in_any_spelling(label):
+    assert revize.executive({"url": f"{QUINCY}/m.pdf", "text": label})
+
+
+def test_a_row_is_a_years_minutes_only_when_every_minutes_file_is():
+    row = {"date": "2026-12-31", "note": "", "agendas": [], "video": None, "detail": None, "links": [],
+           "minutes": [{"url": f"{FALL_RIVER}/Combined 2026 Minutes.pdf", "text": "Minutes"},
+                       {"url": f"{FALL_RIVER}/12-31-26 City Council.pdf", "text": "Minutes"}]}
+    assert not pages_fetch.year_minutes(row)
+    assert not pages_fetch.year_minutes({**row, "note": "Work Sessions", "minutes": row["minutes"][:1]})

@@ -121,7 +121,7 @@ SECONDARY = re.compile(r"\b(?:addend(?:um|a)|supplement(?:al)?|backup|part\s*\(?
 # Not an agenda at all, whatever it names: an attachment, an exhibit, an item of one ("Agenda Item 5 - Site Plan").
 NOT_AGENDA = re.compile(r"\b(?:attachments?|exhibits?|agenda\s+item)\b", re.I)
 # Minutes that aren't the meeting's own record: an executive session's, read in its place only when they're all there is.
-EXECUTIVE = re.compile(r"(?<![a-z])executive[\s_\-]+session(?![a-z])", re.I)
+EXECUTIVE = re.compile(r"(?<![a-z])executive[\s_\-]*sessions?(?![a-z])", re.I)
 # "SECOND REVISED AGENDA": how many times it was revised.
 ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
 # An accessible copy of an agenda ("ADA AGENDA"): only the order its copies are tried in. Which is kept is the text
@@ -221,6 +221,8 @@ def links(fragment: str, base: str) -> list[dict]:
 def revision(label: str) -> int:
     """How many times an agenda was revised, by its label or file name: 0 for the first. "SECOND REVISED AGENDA"
     and "Revised Agenda 2" are 2; a file name's underscores part its words ("Planning_Revised_PBA")."""
+    # A date isn't a revision's number ("Revised Agenda 3-10-26", "Revised_PBA_2026_09_09").
+    label = re.sub(r"\b\d{1,4}[-_/.]\d{1,2}[-_/.]\d{1,4}\b", " ", label)
     label = re.sub(r"[_\-]+", " ", label)
     found = REVISED.search(label)
     if not found:
@@ -542,7 +544,10 @@ def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str
     # longest, as find_board() takes it.
     whole = sorted((f for f in found if not any(f[0] != g[0] and f[0] in g[0] for g in found)),
                    key=lambda f: text_words.index(f[0]))
-    if len({target for _, target, _ in whole}) > 1 and joined(name, whole[0][2], whole[1][2]):
+    # Not where the second's board is the first's own committee ("City Council, Committee on Finance" with
+    # "Committee on Finance" = "City Council Committee on Finance"): that's the committee's meeting.
+    if (len({target for _, target, _ in whole}) > 1 and joined(name, whole[0][2], whole[1][2])
+            and words(whole[0][1]) not in words(whole[1][1])):
         _, target, key = whole[0]
         return target, key
     _, target, key = max(found, key=lambda f: (len(f[0]), f[1]))
@@ -571,11 +576,15 @@ class Tries:
         for url, entry in (kept or {}).items() if isinstance(kept, dict) else ():
             if isinstance(entry, int) and not isinstance(entry, bool):
                 entry = {"tries": entry, "last": today, "gone": False, "seen": today}
-            if not (isinstance(entry, dict) and isinstance(entry.get("tries"), int)):
+            try:
+                if not isinstance(entry.get("tries"), int):
+                    raise ValueError("no tries")
+                last, seen = entry.get("last") or today, entry.get("seen") or today
+                date.fromisoformat(last), date.fromisoformat(seen)
+            except (AttributeError, TypeError, ValueError):
                 self.notes.append(f"failed_files: an entry for {url} that can't be read was dropped")
                 continue
-            self.entries[url] = {"tries": entry["tries"], "last": entry.get("last") or today,
-                                 "gone": bool(entry.get("gone")), "seen": entry.get("seen") or today}
+            self.entries[url] = {"tries": entry["tries"], "last": last, "gone": bool(entry.get("gone")), "seen": seen}
 
     def seen(self, url: str) -> None:
         if url in self.entries:
@@ -595,13 +604,22 @@ class Tries:
         entry = self.entries.get(url)
         return bool(entry and entry["tries"] >= TRIES)
 
-    def failed(self, url: str, error: FetchError) -> None:
-        gone = isinstance(error, wordfile.Unreadable) or error.status in (404, 410)
+    def failed(self, url: str, error: FetchError, file: bool = True) -> None:
+        """Count a failed try. Only a file can be gone for good (a 404, a 410, a kind that isn't read); a page (a
+        board's, a detail page, the calendar), given up, is always tried again a week on."""
+        gone = file and (isinstance(error, wordfile.Unreadable) or error.status in (404, 410))
         tries = (self.entries.get(url) or {"tries": 0})["tries"]
         self.entries[url] = {"tries": TRIES if gone else tries + 1, "last": self.today, "gone": gone, "seen": self.today}
 
     def worked(self, url: str) -> None:
         self.entries.pop(url, None)
+
+    def again_on(self, url: str) -> str | None:
+        """The day an address given up is tried again, or None for one not given up or gone for good."""
+        entry = self.entries.get(url)
+        if not entry or entry["tries"] < TRIES or entry["gone"]:
+            return None
+        return (date.fromisoformat(entry["last"]) + timedelta(days=RETRY_GIVEN_UP_DAYS)).isoformat()
 
     def kept(self) -> dict:
         """The entries for the status file: those listed within FORGET_AFTER_DAYS."""
