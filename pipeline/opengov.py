@@ -5,11 +5,18 @@ with the Secretary of State's Open Meetings portal (R.I. Gen. Laws 42-46-6
 and 42-46-7), so one reader serves any of them: South Kingstown's School
 Committee, which the town's own meeting portal doesn't carry, among them.
 
-The portal's RSS feeds list a public body's meetings by its exact name
-(`PublicBodies=`): upcoming (feedType=1), completed (3, its whole history, a
-few hundred kilobytes) and cancelled (4). Each item links the meeting's page
-(`MeetingInformation?MeetingID=`) and gives its date and time, and its
-location before "Filed on". The meeting's page names the body and lists the
+The portal's RSS feeds list meetings of the public bodies whose names begin
+with `PublicBodies=` (a prefix: "Central Falls" is every Central Falls body,
+"Pawtucket School Committee" the committee and its subcommittees; a comma
+list is read as one name): upcoming (feedType=1), completed (3, the whole
+history, a few hundred kilobytes for one body and megabytes for a city) and
+cancelled (4). `FromDate` and `ToDate` filter by month and day, in every year
+the portal has (12/01-12/13 is December 1 to 13 of each year since 2004), so
+a window's other years are dropped here, by date. Each item links the
+meeting's page (`MeetingInformation?MeetingID=`) and gives its date and
+time, and its location before "Filed on"; only an upcoming item's title names
+its body ("Central Falls City Council - 12/14/2026 06:00 PM"), a completed or
+cancelled one's is " - 12/14/2026 06:00 PM". The meeting's page names the body and lists the
 agendas filed for it, an amended agenda after the first, and the minutes,
 each a file the portal serves from `/Common/DownloadMeetingFiles?FilePath=`.
 A page marked "Annual Calendar" (the year's list of regular meetings) or
@@ -24,7 +31,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
@@ -43,9 +50,36 @@ FILED_ON = re.compile(r"filed on ([A-Z][a-z]{2})\s+(\d{1,2}) (\d{4}), (\d{1,2}):
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
-def feed_url(feed: str, body: str) -> str:
-    return (f"{BASE}/RSSFeed/Rss?feedType={FEEDS[feed]}&entityID=0&filter1=&filter2=&Keywords=&FromDate=&ToDate="
-            f"&RefineSearch=&PublicBodies={quote(body)}")
+# A town read by prefix ([opengov_meetings] prefix): its completed meetings' feed is read for the last WINDOW_DAYS,
+# its cancelled meetings' from then to CANCELLED_AHEAD_DAYS ahead (a meeting called off before its day).
+WINDOW_DAYS = 21
+CANCELLED_AHEAD_DAYS = 60
+
+
+def feed_url(feed: str, body: str, window: tuple[date, date] | None = None) -> str:
+    """A feed of the meetings of the bodies whose names begin with `body`, within window's months and days (of
+    every year) if given."""
+    start, end = (d.strftime("%m/%d/%Y") for d in window) if window else ("", "")
+    return (f"{BASE}/RSSFeed/Rss?feedType={FEEDS[feed]}&entityID=0&filter1=&filter2=&Keywords=&FromDate={start}"
+            f"&ToDate={end}&RefineSearch=&PublicBodies={quote(body)}")
+
+
+def windows(feed: str, today: date) -> list[tuple[date, date]]:
+    """The completed or cancelled feed's windows for a run on `today`, split at New Year: the portal's dates are
+    months and days, so 12/28-01/10 isn't one window."""
+    start = today - timedelta(days=WINDOW_DAYS)
+    end = today + timedelta(days=CANCELLED_AHEAD_DAYS if feed == "cancelled" else 0)
+    found = []
+    while start.year < end.year:
+        found.append((start, date(start.year, 12, 31)))
+        start = date(start.year + 1, 1, 1)
+    return found + [(start, end)]
+
+
+def prefixes(settings: dict) -> list[str]:
+    """[opengov_meetings] prefix as a list: [] for a town read body by body."""
+    prefix = settings.get("prefix")
+    return [prefix] if isinstance(prefix, str) else list(prefix or [])
 
 
 def meeting_url(meeting_id: int | str) -> str:
@@ -58,8 +92,8 @@ def file_url(path: str) -> str:
 
 
 def parse_feed(text: str) -> list[dict]:
-    """A feed's meetings: id, date, start time, and location, newest or oldest first as the feed has them.
-    An empty feed ("No Upcoming Meetings found.") has none."""
+    """A feed's meetings: id, date, start time, and location, and the body's name where the item gives it (an
+    upcoming meeting's), in the feed's order. An empty feed ("No Upcoming Meetings found.") has none."""
     try:
         root = ET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
     except (ET.ParseError, DefusedXmlException) as e:
@@ -78,8 +112,10 @@ def parse_feed(text: str) -> list[dict]:
             continue
         description = html.unescape(item.findtext("description") or "")
         place = re.split(r"<br\s*/?>|Filed on:", description)[0]
+        # "Pawtucket School Committee - Ad Hoc Subcommittee - 12/14/2026 06:00 PM": the name is before the last " - ".
+        name = (item.findtext("title") or "").rpartition(" - ")[0].strip()
         found.append({"id": int(link.group(1)), "date": when.date().isoformat(), "start_time": when.strftime("%H:%M"),
-                      "location": " ".join(place.split()).strip(" ,")})
+                      "location": " ".join(place.split()).strip(" ,"), **({"name": name} if name else {})})
     return found
 
 
@@ -148,7 +184,17 @@ def check(config: dict) -> None:
     if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
         raise SystemExit(f'{where}: bodies must map public bodies, named exactly as the portal has them, to board '
                          'names, like "South Kingstown School Committee" = "School Committee".')
-    for key in ("recheck_days", "max_documents_per_run"):
+    if "prefix" in settings:
+        given = settings["prefix"]
+        listed = [given] if isinstance(given, str) else given
+        if not (isinstance(listed, list) and listed and all(isinstance(p, str) and p.strip() for p in listed)):
+            raise SystemExit(f"{where}: prefix must be how its public bodies' names begin, like \"Central Falls\", "
+                             "or a list of them.")
+        outside = [b for b in bodies if not any(b.startswith(p) for p in listed)]
+        if outside:
+            raise SystemExit(f"{where}: {', '.join(repr(b) for b in outside)} begin with no prefix, so would never "
+                             "be read: add a prefix they begin with.")
+    for key in ("recheck_days", "recheck_every_days", "max_documents_per_run", "max_pages_per_run"):
         if key in settings and not (isinstance(settings[key], int) and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
     if "dockets" in settings:

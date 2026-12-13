@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 from conftest import TZ
-from fakes import FIXTURES, FakeOpenGov
+from fakes import FIXTURES, FakeOpenGov, FakeOpenGovTown
 
 from pipeline import absences, clerkbase, fetch_opengov_meetings, opengov, youtube
 from pipeline.meeting_store import load_store
@@ -321,3 +321,191 @@ def test_site_with_every_meeting_from_the_portal(config, data_dir, tmp_path, mon
     meetings = (out / "meetings" / "index.html").read_text()
     assert "From the Rhode Island Secretary of State" in meetings
     assert "School board meetings from the <a href=\"https://opengov" not in meetings
+
+
+# ---- A town read by prefix ------------------------------------------------------------------
+
+DECEMBER = datetime(2026, 12, 13, 7, 0, tzinfo=TZ)
+
+
+def central_falls() -> dict:
+    """[opengov_meetings] as Central Falls's config would have it, read by its prefix."""
+    return {"page_url": "https://opengov.sos.ri.gov/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201",
+            "source_name": "Rhode Island Open Meetings portal", "since": "2026-01-01", "prefix": "Central Falls",
+            "bodies": {"Central Falls City Council": "City Council", "Central Falls School Board": "School Board"}}
+
+
+@pytest.fixture
+def city(config):
+    town = copy.deepcopy(config)
+    town["opengov_meetings"] = central_falls()
+    return town
+
+
+# 2026's meetings in the completed fixture, and the upcoming one: the School Board's, two of bodies not in the
+# config, and the City Council's.
+OTHERS = {1096550: "Central Falls Zoning Board of Review", 1096326: "Central Falls Housing Authority"}
+BODIES = {1096219: "Central Falls School Board", **OTHERS}
+
+
+def feeds(client) -> list[str]:
+    return [url for url in client.urls if "/RSSFeed/" in url]
+
+
+def pages(client) -> set[int]:
+    return {int(url.rsplit("=", 1)[1]) for url in client.urls if "MeetingID=" in url}
+
+
+def test_upcoming_items_name_their_body():
+    [item] = opengov.parse_feed((FIXTURES / "opengov_town_upcoming.xml").read_text())
+    assert item["name"] == "Central Falls City Council" and item["date"] == "2026-12-14"
+    assert all("name" not in i for i in opengov.parse_feed((FIXTURES / "opengov_town_completed.xml").read_text()))
+    titled = FakeOpenGov.feed([]).replace("<channel><title>Feed</title>", "<channel><title>Feed</title>" + (
+        "<item><link>https://opengov.sos.ri.gov/OpenMeetingsPublic/MeetingInformation?MeetingID=1</link>"
+        "<title>Pawtucket School Committee - Ad Hoc Subcommittee - 12/14/2026 06:00 PM</title>"
+        "<pubDate>Mon, 14 Dec 2026 18:00:00 -0500</pubDate></item>"))
+    assert opengov.parse_feed(titled)[0]["name"] == "Pawtucket School Committee - Ad Hoc Subcommittee"
+
+
+def test_windows_split_at_new_year():
+    from datetime import date
+    assert opengov.windows("completed", date(2026, 12, 13)) == [(date(2026, 11, 22), date(2026, 12, 13))]
+    assert opengov.windows("cancelled", date(2026, 12, 13)) == [(date(2026, 11, 22), date(2026, 12, 31)),
+                                                                 (date(2027, 1, 1), date(2027, 2, 11))]
+    assert opengov.windows("completed", date(2027, 1, 5)) == [(date(2026, 12, 15), date(2026, 12, 31)),
+                                                               (date(2027, 1, 1), date(2027, 1, 5))]
+    assert opengov.feed_url("completed", "Central Falls", (date(2026, 11, 22), date(2026, 12, 13))) == (
+        "https://opengov.sos.ri.gov/RSSFeed/Rss?feedType=3&entityID=0&filter1=&filter2=&Keywords="
+        "&FromDate=11/22/2026&ToDate=12/13/2026&RefineSearch=&PublicBodies=Central%20Falls")
+
+
+def test_first_run_reads_the_whole_history_once(city, tmp_path):
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # Three feeds for the town, however many bodies: the completed and cancelled ones whole, this once.
+    assert len(feeds(client)) == 3 and all("FromDate=&" in url for url in feeds(client))
+    assert status["history"] == {"Central Falls": "2026-01-01"}
+    # 2026's meetings of the town's bodies; 2025's and 2008's are before since.
+    assert set(store) == {"opengov-1096219", "opengov-1096662", "opengov-1096568", "opengov-1097138"}
+    assert store["opengov-1096219"]["body"] == "School Board" and store["opengov-1096662"]["body"] == "City Council"
+    assert store["opengov-1096219"]["portal_body"] == "Central Falls School Board"
+    # Each completed meeting's page read once, to learn its body (and its documents, for the town's own); the
+    # upcoming one's feed named its body, and its page is read for its agenda.
+    assert sorted(pages(client)) == [1096219, 1096326, 1096550, 1096568, 1096662, 1097138]
+    assert client.request_count == len(feeds(client)) + 6 + status["documents_added"]
+    assert status["other_bodies"] == {str(k): v for k, v in OTHERS.items()}
+    assert status["unread"] == {} and status["moved"] == [] and status["errors"] == []
+    assert store["opengov-1096219"]["agendas"] and store["opengov-1096219"]["minutes"]
+
+
+def test_later_runs_read_a_window_of_weeks(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # Completed for the last three weeks; cancelled to two months ahead, in two windows across New Year.
+    from urllib.parse import parse_qs, urlsplit
+    asked = [parse_qs(urlsplit(url).query, keep_blank_values=True) for url in feeds(client)]
+    assert [(q["feedType"][0], q["FromDate"][0], q["ToDate"][0]) for q in asked] == [
+        ("3", "11/22/2026", "12/13/2026"), ("1", "", ""), ("4", "11/22/2026", "12/31/2026"), ("4", "01/01/2027", "02/11/2027")]
+    # The other bodies' meetings, and those with minutes, aren't read again; the upcoming one is.
+    assert pages(client) == {1097138}
+    assert len(store) == 4 and status["other_bodies"] == {str(k): v for k, v in OTHERS.items()}
+    assert status["meetings_listed"] == 4 and status["errors"] == []
+
+
+def test_a_window_drops_other_years(city, tmp_path):
+    _, first, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # A year on, the portal's window of November 22 to December 13 serves 2026's meetings again: another year's.
+    a_year_on = datetime(2027, 12, 13, 7, 0, tzinfo=TZ)
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=a_year_on)
+    assert all(store[k]["last_seen"] == first[k]["last_seen"] for k in first if k != "opengov-1097138")
+    assert pages(client) == set() and status["other_bodies"] == {}
+
+
+def test_pages_read_to_place_meetings_are_limited(city, tmp_path):
+    city["opengov_meetings"]["max_pages_per_run"] = 2
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # The newest two (December 7 and 4) placed; the other three wait.
+    assert sorted(status["unread"]) == ["1096219", "1096326", "1096568"]
+    assert status["meetings_waiting"] == 3 and status["waiting_newest"] == "2026-12-03"
+    assert "opengov-1096219" not in store and "opengov-1096662" in store
+    # They're read on later runs, though no feed lists them again.
+    later = datetime(2027, 2, 1, 7, 0, tzinfo=TZ)
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=later)
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=later)
+    assert status["unread"] == {} and status["meetings_waiting"] == 0
+    assert store["opengov-1096219"]["body"] == "School Board" and "opengov-1096326" not in store
+
+
+def test_a_cancelled_meeting(city, tmp_path):
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, cancelled=[1096662, 1096326]), now=DECEMBER)
+    assert store["opengov-1096662"]["status"] == "cancelled" and "agendas" not in store["opengov-1096662"]
+    assert "1096326" in status["other_bodies"]
+
+
+def test_meetings_past_the_window_are_still_read_for_minutes(city, tmp_path):
+    no_minutes = (FIXTURES / "opengov_meeting_amended.html").read_text().replace(
+        "South Kingstown School Committee", "Central Falls City Council")
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: no_minutes}), now=DECEMBER)
+    # Six weeks on, December 4 is out of the window, still without minutes.
+    later = datetime(2027, 1, 15, 7, 0, tzinfo=TZ)
+    _, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: no_minutes}), now=later)
+    assert 1096662 in pages(client) and store["opengov-1096662"]["listed"] is True
+    # Read every recheck_every_days, once it's more than a week past.
+    city["opengov_meetings"]["recheck_every_days"] = 7
+    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2027, 1, 18, 7, 0, tzinfo=TZ))
+    assert 1096662 not in pages(client)
+    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2027, 1, 22, 8, 0, tzinfo=TZ))
+    assert 1096662 in pages(client)
+
+
+def test_a_town_read_body_by_body_moves_to_its_prefix(city, tmp_path):
+    """Read body by body, the City Council's feed lists its Finance Committee's meetings as its own (the portal
+    matches a name's beginning); read by prefix, each recorded meeting's page is read once, and the committee's
+    is moved to its board, or dropped where the town has none."""
+    bodies = {**BODIES, 1096568: "Central Falls City Council Finance Committee"}
+    by_body = copy.deepcopy(city)
+    del by_body["opengov_meetings"]["prefix"]
+    _, store, _ = run(by_body, tmp_path, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    assert store["opengov-1096568"]["body"] == "City Council"
+    before = set(store)
+
+    with_committee = copy.deepcopy(city)
+    with_committee["opengov_meetings"]["bodies"]["Central Falls City Council Finance Committee"] = "Finance Committee"
+    status, store, client = run(with_committee, tmp_path, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    assert status["moved"] == [{"id": "opengov-1096568", "from": "City Council", "to": "Finance Committee"}]
+    assert store["opengov-1096568"]["body"] == "Finance Committee"
+    assert store["opengov-1096568"]["history"][-1]["field"] in ("body", "title")
+    assert set(store) == before and all(m["portal_body"] for m in store.values())
+
+    tmp = tmp_path / "dropped"
+    run(by_body, tmp, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    status, store, _ = run(city, tmp, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    assert status["moved"] == [{"id": "opengov-1096568", "from": "City Council", "to": None,
+                                "portal_body": "Central Falls City Council Finance Committee"}]
+    assert set(store) == before - {"opengov-1096568"}
+    # Checked once: the next run reads no recorded meeting's page to place it.
+    status, _, client = run(city, tmp, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    assert status["moved"] == [] and pages(client) == {1097138}
+
+
+def test_a_new_since_reads_the_history_again(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    city["opengov_meetings"]["since"] = "2025-01-01"
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert all("FromDate=&" in url for url in feeds(client)) and status["history"] == {"Central Falls": "2025-01-01"}
+    assert "opengov-1082127" in store
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({**central_falls(), "prefix": ""}, "prefix must be"),
+    ({**central_falls(), "prefix": ["Central Falls", 3]}, "prefix must be"),
+    ({**central_falls(), "prefix": "Pawtucket"}, "begin with no prefix"),
+    ({**central_falls(), "max_pages_per_run": 0}, "max_pages_per_run must be"),
+])
+def test_prefix_config_check(settings, message):
+    with pytest.raises(SystemExit, match=message):
+        opengov.check({"slug": "central-falls", "opengov_meetings": settings})
+
+
+def test_prefix_config():
+    opengov.check({"slug": "central-falls", "opengov_meetings": central_falls()})
+    opengov.check({"slug": "x", "opengov_meetings": {**central_falls(), "prefix": ["Central Falls City", "Central Falls School"]}})
