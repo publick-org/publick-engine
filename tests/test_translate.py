@@ -1391,3 +1391,25 @@ def test_an_entry_is_kept_from_the_translation_replaced_when_only_that_one_was_r
               "previous": translate.previous_of(good, "agenda")}
     keep = translate.kept_entries(tmp_path, "es", "agenda", changed, latest, translate.glossary.entries(config))
     assert keep["items"] == [None, good["items"][1], *good["items"][2:]]
+
+
+def test_an_address_s_pieces_are_not_a_summary_s_words():
+    """An email or web address's pieces aren't words a summary writes: "carson" from "jcarson@methuen.gov"
+    would make Carson an ordinary word, and the name unchecked, in every town of the network."""
+    for address in ("jcarson@ci.methuen.ma.us", "j.carson+board@methuen.gov", "https://www.cityofmethuen.net/carson?id=4",
+                    "ftp://files.methuen.gov/carson", "www.carson.org", "carson.gov", "mass.gov/info-details/carson",
+                    "methuen.gov?carson=1", "methuen.gov#carson", "bit.ly/carson-budget", "methuen.info/carson"):
+        assert translate.summary_words({"summary": f"Write to {address}, or call."}) == {"to", "or", "call"}, address
+    record = {"items": ["Forms are at andover.edu/forms (or dracut.com)."], "discussion": "See <https://lowell.gov/carson>."}
+    assert translate.summary_words(record) == {"are", "at", "or"}
+
+
+def test_words_beside_an_address_are_still_a_summary_s_words():
+    """Only the address goes: the words around it, joined to it by punctuation, still count, and words that
+    only look like a domain's ending (".net framework", "x.gov-funded", "budget.pdf") aren't an address."""
+    record = {"headline": "Questions to clerk@salem.gov; wastewater rates",
+              "summary": "See https://salem.gov/rates,pickleball courts and www.salem.org/a;sidewalk plans. The net "
+                         "income of the .net framework, a state.gov-funded grant, budget.pdf and the U.S. side."}
+    assert translate.summary_words(record) == {"to", "wastewater", "rates", "pickleball", "courts", "and", "sidewalk",
+                                               "plans", "net", "income", "of", "the", "framework", "a", "state", "gov",
+                                               "funded", "grant", "budget", "pdf", "side"}
