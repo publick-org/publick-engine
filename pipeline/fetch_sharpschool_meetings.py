@@ -76,10 +76,10 @@ def read_library(client, settings: dict) -> list[dict]:
 
     def folder_items(folder_id) -> list[dict]:
         try:
-            answer = client.post_json(url, contentitems.request_body(str(folder_id), library_settings)).json()
+            return contentitems.items(client.post_json(url, contentitems.request_body(str(folder_id),
+                                                                                    library_settings)).json())
         except ValueError as e:
-            raise FetchError(f"{url}: not JSON ({e})") from None
-        return contentitems.items(answer)
+            raise FetchError(f"{url}: not a folder's items ({e})") from None
 
     top = folder_items(folder)
     every = list(top)

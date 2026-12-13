@@ -131,24 +131,39 @@ def test_the_boards_from_the_page_that_lists_them():
     boards = civiclive.boards((FIXTURES / "civiclive_index.html").read_text(), INDEX, EXCLUDE)
     # Once each, though the site's menu links some with a slash at the end; not a page further down, another site's,
     # or one excluded.
-    assert boards == [{"name": "Assessors", "url": f"{INDEX}/assessors"},
-                      {"name": "City Council", "url": f"{INDEX}/city_council"},
-                      {"name": "Board of Health", "url": f"{INDEX}/health_department"},
-                      {"name": "School Committee", "url": f"{INDEX}/school_committee_all"},
-                      {"name": "Zoning Board of Appeals", "url": f"{INDEX}/zoning_board_of_appeals"}]
+    assert boards == [{"name": "Assessors", "url": f"{INDEX}/assessors", "page": "assessors"},
+                      {"name": "City Council", "url": f"{INDEX}/city_council", "page": "city_council"},
+                      {"name": "Board of Health", "url": f"{INDEX}/health_department", "page": "health_department"},
+                      {"name": "School Committee", "url": f"{INDEX}/school_committee_all", "page": "school_committee_all"},
+                      {"name": "Zoning Board of Appeals", "url": f"{INDEX}/zoning_board_of_appeals",
+                       "page": "zoning_board_of_appeals"}]
     assert "Lynn PAC" in names()
+
+
+def test_pages_names_a_pages_board_by_its_label_or_address():
+    renamed = civiclive.boards((FIXTURES / "civiclive_index.html").read_text(), INDEX, EXCLUDE,
+                               {"Assessors": "Board of Assessors", f"{INDEX}/health_department": "Lynn Board of Health"})
+    assert [(b["name"], b["page"]) for b in renamed][:3] == [
+        ("Board of Assessors", "assessors"), ("City Council", "city_council"), ("Lynn Board of Health", "health_department")]
 
 
 # ---- A board's library --------------------------------------------------------------------
 
 def test_folders_of_years_are_named_for_a_year():
     top = contentitems.items(saved("city_council")["top"])
+    # Any folder named with a year is that year's; what it holds is read from its files' names.
     assert [(f["name"], f["year"]) for f in civiclive.year_folders(top, lambda y: y >= 2025)] == [
-        ("2025 Meetings", 2025), ("2026 Meetings", 2026)]
-    # "City Council Meeting Schedule 2026" has a year, but isn't a folder of one.
-    assert civiclive.year_of({"Type": "content_folder", "Name": "City Council Meeting Schedule 2026"}) is None
+        ("2025 Meetings", 2025), ("2026 Meetings", 2026), ("City Council Meeting Schedule 2025", 2025),
+        ("City Council Meeting Schedule 2026", 2026)]
+    assert len(civiclive.other_folders(top)) == 32 - 10
     assert civiclive.year_of({"Type": "content_folder", "Name": "MINUTES 2026"}) == 2026
     assert civiclive.year_of({"Type": "file", "Name": "2026"}) is None
+
+
+@pytest.mark.parametrize("name, kind", [("Agendas", "agenda"), ("MINUTES 2026", "minutes"), ("Meeting Notices", "agenda"),
+                                        ("Agendas &amp; Minutes", None), ("Agendas & Minutes", None), ("Misc", None)])
+def test_a_folders_kind_by_its_name(name, kind):
+    assert civiclive.folder_kind(name) == kind
 
 
 def test_walk_reads_the_folders_one_level_down_and_their_kinds():
@@ -197,8 +212,19 @@ def test_walk_reads_the_folders_one_level_down_and_their_kinds():
      ("minutes", "2026-03-17", "scheduled", False, "Park Commission", True, None)),
     ("Housing Authority June_16_2026 Minutes", "2026-07-16T09:00", "Housing Authority", None,
      ("minutes", "2026-06-16", "scheduled", False, "Housing Authority", False, None)),
+    # A subcommittee is its own board, named for the page's board.
     ("Lynn Human Rights Sub Committee November 17, 2026. 6pm pdf", "2026-11-13T09:00", "Human Rights Commission",
-     None, None),
+     None, ("agenda", "2026-11-17", "scheduled", False, "Human Rights Commission Subcommittee", False, True)),
+    ("School Committee Finance Subcommittee Meeting May 5, 2026", "2026-05-01T09:00", "School Committee", None,
+     ("agenda", "2026-05-05", "scheduled", False, "School Committee Finance Subcommittee", False, True)),
+    ("Policy Committee Meeting May 5, 2026", "2026-05-01T09:00", "School Committee", None,
+     ("agenda", "2026-05-05", "scheduled", False, "School Committee Policy Subcommittee", False, True)),
+    # A cancellation's or postponement's own date, not the date it moves to.
+    ("May 5, 2026 POSTPONED to May 12, 2026", "2026-05-01T09:00", "Planning Board", None,
+     ("agenda", "2026-05-05", "postponed", False, "Planning Board", False, None)),
+    # A board whose name starts with "No" isn't a cancellation.
+    ("No Place for Hate Committee Agenda May 5, 2026", "2026-05-01T09:00", "No Place for Hate Committee", None,
+     ("agenda", "2026-05-05", "scheduled", False, "No Place for Hate Committee", False, None)),
     # A folder of agendas makes a file without the word an agenda, and a "Minutes" folder minutes.
     ("Board of Health October 6, 2026", "2026-09-30T09:00", "Board of Health", "agenda",
      ("agenda", "2026-10-06", "scheduled", False, "Board of Health", False, None)),
@@ -234,7 +260,8 @@ def test_a_folders_kind_comes_before_the_name():
 @pytest.mark.parametrize("name, year", [
     ("2026", 2026), ("2026 Meetings", 2026), ("MINUTES 2026", 2026), ("2025-2026", 2026), ("FY2026", 2026),
     ("2026 Meeting Agendas and Minutes", 2026), ("School Year 2025-2026", 2026),
-    ("City Council Meeting Schedule 2026", None), ("Superintendent Search Committee - 2022/2023", None),
+    ("City Council Meeting Schedule 2026", 2026), ("Superintendent Search Committee - 2022/2023", 2023),
+    ("2026 Board Meetings", 2026), ("Planning Board 2026", 2026), ("Charter Review Committee", None),
     ("2019-2026", None),
 ])
 def test_a_folder_of_a_year_by_its_name(name, year):
@@ -254,15 +281,22 @@ def test_a_folder_of_a_year_by_its_name(name, year):
     ("Zoning Board of Appeals Meeting and Agenda March 17, 2025", "2026-03-11T09:00", "agenda",
      "dated 2025-03-17, but filed 2026-03-11"),
     ("Park Commission Meeting Agenda- Cancelled August 2026", "2026-08-03T09:00", None, "no date"),
+    # Minutes with last year's date: as often a year typed wrong as minutes filed a year late.
+    ("City Council Minutes January 6, 2025", "2026-01-20T09:00", "minutes", "dated 2025-01-06, but filed 2026-01-20"),
+    # A cancellation that gives only the next meeting's date.
+    ("Cancelled - Next Meeting June 2, 2026", "2026-05-01T09:00", None, "gives only the date of another meeting"),
 ])
 def test_a_name_that_cant_be_read_says_why(name, created, kind, why):
     assert civiclive.parse_name(name, created, {}, "City Council", [], kind, "Lynn") == (None, why)
 
 
-def test_a_committee_that_isnt_the_pages_board_is_read_only_as_bodies_names_it():
+def test_a_committee_that_isnt_the_pages_board_is_its_own():
     name, created = "Budget Committee Agenda May 19, 2026", "2026-05-13T09:00"
     found, why = civiclive.parse_name(name, created, {}, "City Council", [], "agenda", "Lynn")
-    assert found is None and why == "names a committee that isn't the City Council's"
+    assert found["body"] == "City Council Budget Subcommittee" and found["misfiled"]
+    # One with no name of its own isn't read.
+    assert civiclive.parse_name("Committee Meeting May 19, 2026", created, {}, "City Council", [], "agenda") == (
+        None, "names a committee, but not which")
     bodies = {"bodies": {"Budget Committee": "City Council Budget Committee"}}
     found, why = civiclive.parse_name(name, created, bodies, "City Council", [], "agenda", "Lynn")
     assert found["body"] == "City Council Budget Committee" and found["misfiled"]
@@ -304,14 +338,16 @@ def test_a_run_records_every_boards_meetings(config, tmp_path):
     store = load(tmp_path)
     assert status["errors"] == [] and status["no_library"] == []
     # The list, each board's page and top folder, and its folders of 2026 and those in them.
-    assert status["requests"] == 1 + 5 + 5 + (3 + 1 + 3 + 1) + len(site.downloads())
+    # The Council's "City Council Meeting Schedule 2026" is a folder of 2026 too.
+    assert status["requests"] == 1 + 5 + 5 + (4 + 1 + 3 + 1) + len(site.downloads())
     boards = status["boards"]
-    assert set(boards) == {"Assessors", "City Council", "Board of Health", "School Committee", "Zoning Board of Appeals"}
+    assert set(boards) == {"assessors", "city_council", "health_department", "school_committee_all",
+                           "zoning_board_of_appeals"}
     # A scanner's file read as no meeting's, and two meetings filed twice (February 12, and May 14 amended).
-    # Its other folders aren't read, and are reported.
-    assert boards["School Committee"] == {"files": 22, "meetings": 19, "with_agenda": 19, "with_minutes": 0,
-                                          "other_folders": ["Interview Schedule 2023", "Interview Schedule 2024",
-                                                            "Superintendent Search Committee - 2022/2023"]}
+    assert boards["school_committee_all"] == {"name": "School Committee", "files": 22, "meetings": 19,
+                                              "with_agenda": 19, "with_minutes": 0}
+    # The Council's folders with no year aren't read, and are reported.
+    assert "Charter Review Committee" in boards["city_council"]["other_folders"]
     council = {m["date"]: m for m in store.values() if m["body"] == "City Council"}
     # Cancelled, by its notice; its notice isn't its agenda.
     assert council["2026-11-17"]["status"] == "cancelled" and not council["2026-11-17"].get("agenda_url")
@@ -325,14 +361,16 @@ def test_a_run_records_every_boards_meetings(config, tmp_path):
     # Filed in the Zoning Board's library, it's the Assessors' meeting.
     assessors = [m for m in store.values() if m["body"] == "Assessors"]
     assert [m["date"] for m in assessors] == ["2026-04-17"]
-    assert status["misfiled"] == ["Zoning Board of Appeals: Board of Assessors - Meeting Agenda April 17, 2026 "
-                                  "(read as Assessors)"]
+    assert ("Zoning Board of Appeals: Board of Assessors - Meeting Agenda April 17, 2026 (read as Assessors)"
+            in status["misfiled"])
+    # The Council's committees, filed in its folder of agendas.
+    budget = store["civiclive-2026-05-19-city-council-city-council-budget-subcommittee"]
+    assert budget["body"] == "City Council Budget Subcommittee" and len(status["misfiled"]) == 4
     # A folder of minutes one level down, named for its year.
     health = {m["date"]: m for m in store.values() if m["body"] == "Board of Health"}
     assert health["2026-07-07"]["status"] == "scheduled" and health["2026-07-07"].get("agenda_url")
     assert "Board of Health: 03 03 26 BOH Minutes (no date)" in status["unread"]
-    assert status["unread"] == status["new_unread"] and len(status["unread"]) == 18
-    assert "City Council: Budget Committee Agenda May 19, 2026 (names a committee that isn't the City Council's)" in status["unread"]
+    assert status["unread"] == status["new_unread"] and len(status["unread"]) == 15
 
 
 def test_what_is_downloaded(config, tmp_path):
@@ -364,9 +402,9 @@ def test_a_second_run_reads_the_kept_libraries_and_downloads_nothing_new(config,
     again = FakeSite()
     status = fetch_civiclive_meetings.run(config, again, tmp_path, now=NOW)
     # The list of boards, and the folders of this year and those in them: no page, no top folder, no file.
-    assert status["requests"] == again.request_count == 1 + 3 + 1 + 3 + 1
+    assert status["requests"] == again.request_count == 1 + 4 + 1 + 3 + 1
     assert not again.downloads() and status["documents_added"] == status["meetings_created"] == 0
-    assert status["new_unread"] == [] and len(status["unread"]) == 18
+    assert status["new_unread"] == [] and len(status["unread"]) == 15
     # After a week, each library is read again.
     later = FakeSite()
     fetch_civiclive_meetings.run(config, later, tmp_path, now=NOW.replace(day=21))
@@ -426,7 +464,7 @@ def test_a_file_gone_from_its_folder_is_taken_off_its_meeting(config, tmp_path):
     for answer in answers.values():
         answer["d"]["DataObject"] = [i for i in contentitems.items(answer) if i is not gone]
     fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
-    meeting = load(tmp_path)["civiclive-2026-12-10-school-committee"]
+    meeting = load(tmp_path)["civiclive-2026-12-10-school-committee-all"]
     assert meeting["listed"] is False and meeting["entries"] == {}
 
 
@@ -454,21 +492,34 @@ def test_a_board_whose_library_cant_be_read_is_the_runs_error(config, tmp_path):
     site.get = get
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
     assert status["errors"] == [f"Board of Health: {INDEX}/health_department: HTTP 503"]
-    assert "Board of Health" not in status["boards"] and "City Council" in status["boards"]
+    assert "health_department" not in status["boards"] and "city_council" in status["boards"]
+    assert status["failing"] == {"health_department": {"name": "Board of Health", "since": status["updated_at"],
+                                                       "error": f"{INDEX}/health_department: HTTP 503"}}
+    # Failing again the next day, since when is kept.
+    later = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=14))
+    assert later["failing"]["health_department"]["since"] == status["updated_at"]
 
 
-def test_an_older_years_folder_is_read_once_and_its_names_stay_reported(config, tmp_path):
+def test_last_years_folders_are_read_again_when_the_library_is(config, tmp_path):
     spring = datetime(2027, 4, 1, 7, 0, tzinfo=TZ)
-    first = FakeSite()
-    status = fetch_civiclive_meetings.run(config, first, tmp_path, now=spring)
-    assert len(status["unread"]) == 18 and status["files_listed"] == 143
-    for day in (2, 10):
-        site = FakeSite()
-        status = fetch_civiclive_meetings.run(config, site, tmp_path, now=spring.replace(day=day))
-        # 2026's folders aren't read again (no 2027 folder yet): its names are still reported, not warned of again.
-        assert len(status["unread"]) == 18 and status["new_unread"] == []
-        assert not [p for p in site.posted if p not in {contentitems.library(page(b))[0] for b in BOARDS} | {"139685"}]
-    assert len([m for m in load(tmp_path).values() if m.get("listed", True)]) == 49 + 19 + 7 + 20
+    status = fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=spring)
+    assert len(status["unread"]) == 15 and status["files_listed"] == 143
+    tops = {contentitems.library(page(b))[0] for b in BOARDS} | {"139685"}
+    # The next day, 2026's folders aren't read (no 2027 folder yet): its names are still reported, not warned of again.
+    site = FakeSite()
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=spring.replace(day=2))
+    assert len(status["unread"]) == 15 and status["new_unread"] == [] and not set(site.posted) - tops
+    # Minutes of December filed in April, into 2026's folder: read once the library is read again.
+    answers = folder_answers()
+    late = copy.deepcopy(item(answers, "City Council Minutes 4142026"))
+    late.update(Name="City Council Minutes December 15, 2026", ItemId=999998, CreationDate="/Date(1807185600000)/",
+                ModifiedDate="/Date(1807185600000)/", DownloadLink=late["DownloadLink"] + "late")
+    next(a for a in answers.values() if any(i["Name"] == "City Council Minutes 4142026"
+                                            for i in contentitems.items(a)))["d"]["DataObject"].append(late)
+    site = FakeSite(answers)
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=spring.replace(day=10))
+    assert set(site.posted) - tops and status["new_unread"] == []
+    assert load(tmp_path)["civiclive-2026-12-15-city-council"]["minutes_url"].endswith("late")
 
 
 def test_in_january_a_library_without_the_new_years_folder_has_only_its_top_read(config, tmp_path):
@@ -477,12 +528,89 @@ def test_in_january_a_library_without_the_new_years_folder_has_only_its_top_read
     site = FakeSite()
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=january.replace(day=11))
     # The list, each library's top folder, and last year's folders.
-    assert status["requests"] == 1 + 5 + (3 + 1 + 3 + 1) and not site.downloads()
+    assert status["requests"] == 1 + 5 + (4 + 1 + 3 + 1) and not site.downloads()
 
 
-def test_a_board_left_out_has_its_meetings_no_longer_listed(config, tmp_path):
+def test_a_board_left_out_on_two_runs_has_its_meetings_no_longer_listed(config, tmp_path):
     fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
-    fetch_civiclive_meetings.run(lynn(config, exclude=EXCLUDE + ["Zoning Board of Appeals"]), FakeSite(), tmp_path,
-                                 now=NOW)
-    zoning = [m for m in load(tmp_path).values() if m["body"] == "Zoning Board of Appeals"]
-    assert zoning and not any(m["listed"] for m in zoning)
+    without = lynn(config, exclude=EXCLUDE + ["Zoning Board of Appeals"])
+
+    def zoning():
+        return [m for m in load(tmp_path).values() if m["body"] == "Zoning Board of Appeals"]
+
+    status = fetch_civiclive_meetings.run(without, FakeSite(), tmp_path, now=NOW)
+    assert all(m["listed"] for m in zoning()) and status["absent"] == {f"{INDEX}/zoning_board_of_appeals": 1}
+    fetch_civiclive_meetings.run(without, FakeSite(), tmp_path, now=NOW)
+    assert zoning() and not any(m["listed"] for m in zoning())
+
+
+def test_a_list_cut_short_takes_nothing_off(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    only = lynn(config, exclude=EXCLUDE + ["City Council", "Board of Health", "Zoning Board of Appeals"])
+    for _ in range(3):
+        status = fetch_civiclive_meetings.run(only, FakeSite(), tmp_path, now=NOW)
+    assert "3 of the 5 boards' pages known before aren't linked now" in status["errors"][0]
+    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "City Council")
+
+
+def test_a_page_without_its_library_on_one_run_keeps_its_meetings(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    site = FakeSite()
+    original = site.get
+    site.get = lambda url: Response(b"<html>Moved</html>", url) if url.endswith("health_department") else original(url)
+    # A week on, each library is read again: the Board of Health's page has none, this once.
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
+    assert status["no_library"] == ["Board of Health"]
+    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "Board of Health")
+
+
+def test_a_malformed_answer_is_the_boards_error_and_keeps_its_meetings(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    site = FakeSite()
+    # The School Committee's folder of 2026, answered with nothing in it but null.
+    folder = next(k for k, v in site.answers.items()
+                  if any(i["Name"] == "School Committee October 29, 2026" for i in contentitems.items(v)))
+    site.answers[folder] = {"d": None}
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
+    assert status["failing"] and "not a folder's items" in status["errors"][0]
+    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "School Committee")
+
+
+def test_other_minutes_for_a_meeting_dont_replace_those_saved(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    answers = folder_answers()
+    other = copy.deepcopy(item(answers, "City Council Minutes 4142026"))
+    other.update(Name="City Council Minutes April 14, 2026 corrected", ItemId=999997, DownloadLink=other["DownloadLink"] + "2",
+                 CreationDate="/Date(1793030400000)/")
+    next(a for a in answers.values() if any(i["Name"] == "City Council Minutes 4142026"
+                                            for i in contentitems.items(a)))["d"]["DataObject"].append(other)
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    meeting = load(tmp_path)["civiclive-2026-04-14-city-council"]
+    assert len(meeting["minutes"]) == 1 and not meeting["minutes_url"].endswith("2")
+    assert status["minutes_not_replaced"] == [
+        "City Council 2026-04-14: City Council Minutes April 14, 2026 corrected (minutes saved from "
+        "'City Council Minutes 4142026')"]
+
+
+def test_an_original_filed_again_after_its_amended_agenda_isnt_saved_over_it(config, tmp_path):
+    answers = folder_answers()
+    amended = item(answers, "Amended LYNN CITY COUNCIL MEETING Novemeber 24, 2026")
+    agendas = next(a for a in answers.values() if any(i is amended for i in contentitems.items(a)))
+    agendas["d"]["DataObject"].remove(amended)
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    agendas["d"]["DataObject"].append(amended)
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    # The original filed again, after the amended one: the same file (the site serves a file by its link).
+    again = copy.deepcopy(item(answers, "LYNN CITY COUNCIL MEETING Novemeber 24, 2026"))
+    again.update(ItemId=999996, CreationDate="/Date(1795600000000)/", ModifiedDate="/Date(1795600000000)/")
+    agendas["d"]["DataObject"].append(again)
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    meeting = load(tmp_path)["civiclive-2026-11-24-city-council"]
+    assert status["documents_changed"] == status["documents_added"] == 0
+    assert [d["title"] for d in meeting["agendas"]] == ["LYNN CITY COUNCIL MEETING Novemeber 24, 2026",
+                                                         "Amended LYNN CITY COUNCIL MEETING Novemeber 24, 2026"]
+
+
+def test_each_boards_library_is_kept_its_own_number_of_days():
+    kept = {fetch_civiclive_meetings.kept_for(f"{INDEX}/{b}").days for b in BOARDS + ("assessors", "planning_board")}
+    assert kept <= {5, 6, 7} and len(kept) > 1

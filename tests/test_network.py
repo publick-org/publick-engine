@@ -1736,3 +1736,44 @@ def test_memory_limit_is_the_control_groups_or_the_machines(monkeypatch, tmp_pat
     assert network.memory_limit_mib() == 3584
     limits["/sys/fs/cgroup/memory.max"] = "max\n"  # no limit of its own: the machine's
     assert network.memory_limit_mib() == 4096
+
+
+def write_library_status(data, unread, files=200, **status):
+    (data / "meetings").mkdir(parents=True, exist_ok=True)
+    names = [f"City Council: 2026{i:013d} (no date)" for i in range(unread)]
+    (data / "meetings" / "civiclive_status.json").write_text(json.dumps({
+        "updated_at": "2026-11-09T08:00:00-05:00", "files_listed": files, "unread": names, "new_unread": names[-2:],
+        **status}))
+
+
+def test_a_document_librarys_names_not_read_boards_failing_and_new_folders_are_named(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    assert network.library_names(data, {}) is None
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 10, boards={"city_council": {"name": "City Council", "other_folders": ["Rules Committee"]}})
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    # A town's first count: its unread files are the baseline, and its folders with no year seen long before.
+    assert network.library_problems(first) == []
+    write_library_status(data, 40, no_library=["Board of Health"],
+                         failing={"planning_board": {"name": "Planning Board", "since": "2026-11-06T08:00:00-05:00"}},
+                         boards={"city_council": {"name": "City Council",
+                                                  "other_folders": ["Rules Committee", "Budget Committee"]}})
+    later = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(later) == [
+        "document libraries: 10 to 40 files whose names aren't read, of 200 (City Council: 20260000000000038 (no date); "
+        "City Council: 20260000000000039 (no date))",
+        "document libraries: no library on the page of Board of Health",
+        "document libraries: Planning Board's library not read since 2026-11-06",
+        "document libraries: folders with no year, not read: City Council: Budget Committee"]
+    # The baseline is kept while the count stays a jump above it, so the town is named until it's fixed.
+    assert network.library_names(data, later, at=at)["civiclive_status.json"]["baseline"] == 10
+    # A folder first seen a week ago is no longer named.
+    week = network.library_names(data, later, at=datetime(2026, 11, 17, 13, 0, tzinfo=timezone.utc))
+    assert not any("folders with no year" in p for p in network.library_problems({"library_names": week}))
+
+
+def test_a_document_librarys_problems_are_a_check_for_a_persons_eye():
+    from pipeline import alerts
+    found = alerts.town_problems({}, {}, ["document libraries: no library on the page of Board of Health"])
+    assert [(p["kind"], p["severity"]) for p in found] == [("library_names", alerts.REVIEW)]

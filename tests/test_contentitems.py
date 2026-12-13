@@ -3,6 +3,8 @@ website trimmed to its library's script, and saved answers of the service (tests
 
 import json
 
+import pytest
+
 from fakes import FIXTURES
 
 from pipeline import contentitems
@@ -29,7 +31,10 @@ def test_the_service_is_on_the_pages_site():
 def test_a_folders_items_and_which_are_folders():
     top = contentitems.items(folders("city_council")["top"])
     assert len(top) == 32 and all(contentitems.is_folder(i) for i in top)
-    assert contentitems.items({"d": None}) == contentitems.items({"d": {"DataObject": "x"}}) == []
+    for answer in ({"d": None}, {"d": {"DataObject": "x"}}, None, {"d": {"DataObject": [1]}}):
+        with pytest.raises(ValueError):
+            contentitems.items(answer)
+    assert contentitems.items({"d": {"DataObject": []}}) == []
     files = contentitems.items(folders("city_council")["2026 Meetings/Minutes"])
     assert not any(contentitems.is_folder(i) for i in files)
 

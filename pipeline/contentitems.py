@@ -48,10 +48,14 @@ def request_body(folder: str, settings: str) -> dict:
 
 
 def items(answer: dict) -> list[dict]:
-    """A folder's items from the service's answer: {"d": {"DataObject": [...]}}."""
+    """A folder's items from the service's answer: {"d": {"DataObject": [...]}}. ValueError for an answer that isn't
+    one ({"d": null}, an error's page read as JSON, an item that isn't an object): a reader takes it for a folder it
+    couldn't read, never for an empty one, which would take its files off their meetings."""
     inner = answer.get("d") if isinstance(answer, dict) else None
     found = inner.get("DataObject") if isinstance(inner, dict) else None
-    return [i for i in found if isinstance(i, dict)] if isinstance(found, list) else []
+    if not isinstance(found, list) or not all(isinstance(i, dict) for i in found):
+        raise ValueError("not a folder's items")
+    return found
 
 
 def is_folder(item: dict) -> bool:

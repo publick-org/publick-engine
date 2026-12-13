@@ -4,35 +4,46 @@ A city's CivicLive website lists its boards on one page ([civiclive_meetings] in
 holding a library of its meeting notices, agendas and minutes, a folder a year (see pipeline/civiclive.py).
 Meetings are recorded alongside the town's under data/meetings/, as posted by source_name, a meeting a board's
 day, so a meeting also on another of the town's listings is shown once (pipeline/identity.py), with these
-documents.
+documents. A meeting's id is made from its board's page's own name in its address (civiclive.page_id), not the
+page's label, so a page labelled anew, or renamed in [civiclive_meetings.pages], keeps its meetings.
 
 Each run reads the list of boards (one request), leaving out the pages in `exclude`, which aren't a board's. For
 each board, it needs the library's folder and settings, which its page's script gives, and the library's folders,
 which the service gives for its top folder: these are kept in the status file (libraries) and read again after
-CACHE_DAYS (a page and a request), or sooner once a request with them fails; in the first NEW_YEAR_DAYS of a year,
-a library with no folder for it yet has its top folder read each run. Then it asks the service for the folders of
-this year and, until RECENT_YEAR_DAYS into a year, last year, and for each folder in them one level down. An older
-year's folder from `since` on is read once, in full, and not again: what it gave that wasn't read stays reported.
-A library's folders that aren't a year's (civiclive.year_of) aren't read, and are named in the status (boards,
-other_folders). Lynn's 32 boards take about 30 requests a run, and about 95 once a week. Requests to the site are
+five to CACHE_DAYS days, a board's own number of them so that the boards' libraries aren't all read again on the
+same run (a page and a request), or sooner once a request with them fails; in the first NEW_YEAR_DAYS of a year, a
+library with no folder for it yet has its top folder read each run. Then it asks the service for the folders of a
+year (civiclive.year_of) from `since` on, and for each folder in them one level down: each run, this year's and,
+until RECENT_YEAR_DAYS into a year, last year's; when the library is read again, each year's that ended less than
+REREAD_DAYS ago (minutes are filed months late); and an older folder once, the first time it's seen. A library's
+folders with no year aren't read, and are named in the status (boards, other_folders). Lynn's 32 boards take about
+30 requests a run; a library read again takes a few more (its page, its top folder, and last year's folders). Requests to the site are
 spaced request_delay apart (default 1.2 seconds).
 
 A file's meeting is read from its name (pipeline/civiclive.py parse_name): its kind, date, board, start time, and
 whether the meeting is cancelled or postponed. A meeting's agenda is its newest agenda or notice filed that isn't
-a cancellation, its minutes its newest minutes, and its status its newest notice's: an amended agenda filed after
-the first replaces it, saved as a new version with the change in the meeting's history, and a copy filed twice
-("(1)") is the same file again. A file renamed so that it's another meeting's is moved off the one it was. A file
-gone from a folder read is taken off its meeting, and so are a board's files once the board is no longer listed (or
-is excluded), its page has no library, or its library no longer has their folder; a meeting left with no files is no
-longer listed. A board whose library can't be read this run is the run's error, and keeps its meetings. Names
-that can't be read (no date, a date that can't be decided or contradicts when the file was filed, a committee that
-isn't its page's board) are listed in the status file (unread), as "<board>: <name> (<why>)", and warned about once.
+a cancellation, and its status its newest notice's: an amended agenda filed after the first replaces it, saved as a
+new version with the change in the meeting's history, and a copy filed twice ("(1)") is the same file again. Its
+minutes are the first saved; another file of minutes for the same meeting isn't taken for them, and is reported
+(minutes_not_replaced). A file renamed so that it's another meeting's is moved off the one it was. A file gone from a
+folder read is taken off its meeting. So are a board's files once the board has been missing from the list (or
+excluded), or its page without a library, or its library without their folder, on ABSENT_RUNS runs in a row; but
+never when more than half the boards known are missing at once (a page cut short), which is an error of the run's
+instead. A meeting left with no files is no longer listed. A board whose library can't be read this run is the run's
+error, keeps its meetings, and is named in the status (failing) with when it began to fail.
+
+Names that can't be read (no date, a date that can't be decided or contradicts when the file was filed, a committee
+with no name of its own) are listed in the status file (unread), as "<board>: <name> (<why>)", and warned about once;
+files dated before `since` are listed too (before_since), and files read as another board's than their page's
+(misfiled). What a folder gave is kept with it (reports), so a folder not read on every run stays reported.
+pipeline/network.py watches these for the daily alert (library_names()).
 
 Each file is downloaded and saved, newest meeting first, until a run has asked for max_documents_per_run
 (default 60): the minutes of every meeting from `since`, and the agendas of meetings from agenda_days ago
-(default 30) on, a cancelled meeting's not. A Word (.docx) file is saved as a PDF of its text (pipeline/wordfile.py);
-a file of a kind that isn't read (an old .doc) is listed in the status (unreadable) and not asked for again until
-it changes.
+(default 30) on, a cancelled meeting's not. A file whose content is one of the meeting's saved versions already (an
+original filed again after its amended agenda) isn't saved again. A Word (.docx) file is saved as a PDF of its text
+(pipeline/wordfile.py); a file of a kind that isn't read (an old .doc) is listed in the status (unreadable) and not
+asked for again until it changes.
 
 A browser check, or a network's block, is never worked around (pipeline/http.py): the run stops, keeping the
 documents it saved before.
@@ -45,7 +56,8 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from datetime import datetime, timedelta
+import zlib
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -56,13 +68,22 @@ from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import add_document, merge, save_document, slugify, unique_slug
 from pipeline.waiting import Waiting
 
-# How long a board's library (its folder, settings and folders) is kept before its page is read again.
+# The most days a board's library (its folder, settings and folders) is kept before its page is read again; each
+# board's is kept for between CACHE_DAYS - CACHE_SPREAD + 1 and CACHE_DAYS days, by its address, so the boards'
+# libraries are read again on different runs.
 CACHE_DAYS = 7
+CACHE_SPREAD = 3
 # How far into a year last year's folder is still read each run: minutes are filed weeks after their meeting.
 RECENT_YEAR_DAYS = 60
+# How long after a year's end its folder is still read whenever the library is read again: minutes are filed months
+# after their meeting, and a folder's files deleted or renamed.
+REREAD_DAYS = 400
 # How far into a year a board whose library has no folder for it yet has its top folder read each run (a request), for
-# the new year's folder; after that, a folder added is found when the library is read again (CACHE_DAYS).
+# the new year's folder; after that, a folder added is found when the library is read again.
 NEW_YEAR_DAYS = 31
+# How many runs in a row a board, its library, or a folder of it must be missing before its files are taken off their
+# meetings: a list or a page cut short once doesn't take a board's meetings away.
+ABSENT_RUNS = 2
 # Agendas of meetings from this many days ago on are saved, by default (agenda_days).
 AGENDA_DAYS = 30
 # How far ahead a meeting may be: further is a mistyped year.
@@ -74,15 +95,15 @@ KINDS = ("agenda", "minutes")
 
 def read_library(client, board: dict, stamp: str, kept: dict | None = None) -> dict | None:
     """A board's library as kept: its page's address (after redirects), the top folder's id, the settings the
-    service is posted, its folders of years, the names of its other folders (not read), and the years read in full
-    before (from what was kept); None for a page with no library."""
+    service is posted, its folders of years, the names of its other folders (not read), and the folders read before
+    (from what was kept); None for a page with no library."""
     response = client.get(board["url"])
     found = contentitems.library(response.text)
     if not found:
         return None
     page_url = getattr(response, "url", None) or board["url"]
     library = {"page_url": page_url, "folder": found[0], "settings": found[1], "read_at": stamp,
-               "read_years": (kept or {}).get("read_years", [])}
+               "read_folders": (kept or {}).get("read_folders", [])}
     read_top(client, library)
     return library
 
@@ -99,64 +120,77 @@ def folder_items(client, library: dict, folder: str) -> list[dict]:
     try:
         return contentitems.items(client.post_json(url, contentitems.request_body(str(folder), library["settings"])).json())
     except ValueError as e:
-        raise FetchError(f"{url}: not JSON ({e})") from None
+        raise FetchError(f"{url}: not a folder's items ({e})") from None
 
 
-def fresh(library: dict | None, now: datetime) -> bool:
+def kept_for(board_url: str) -> timedelta:
+    """How long a board's library is kept: CACHE_DAYS less a number of days its address gives, the same every run."""
+    return timedelta(days=CACHE_DAYS - zlib.crc32(board_url.encode()) % CACHE_SPREAD)
+
+
+def fresh(library: dict | None, board_url: str, now: datetime) -> bool:
     if not library or not library.get("read_at") or "years" not in library:
         return False
     try:
         read = datetime.fromisoformat(library["read_at"])
     except ValueError:
         return False
-    return now - read < timedelta(days=CACHE_DAYS)
+    return now - read < kept_for(board_url)
 
 
 def board_files(client, board: dict, kept: dict | None, job: Run, since_year: int) -> tuple[dict | None, list, list]:
-    """A board's library (as kept: read again when it's old, or once when a folder can't be read with it), its files
-    in the folders of years read this run, as (item, folder, kind), and the folders read ("2026"). The folders read
-    are this year's and, early in the year, last year's, and each year's from `since` on not yet read in full: an
-    older year's folder is read once, not every run."""
+    """A board's library (as kept: read again when it's old, or once when a request with it fails), its files in the
+    folders of years read this run, as (item, folder, kind), and the names of the folders read ("2026")."""
     now = job.now
-    library = kept if fresh(kept, now) else None
-    if library and now.timetuple().tm_yday <= NEW_YEAR_DAYS and not any(
-            y["year"] == now.year for y in library["years"]):
-        # The new year's folder, once the clerk adds it: the top folder only.
-        library = {**library}
-        read_top(client, library)
-    cold = library is None
+    library = kept if fresh(kept, board["url"], now) else None
+    reread = library is None
     recent = (now - timedelta(days=RECENT_YEAR_DAYS)).year
     for attempt in (0, 1):
-        if library is None:
-            library = read_library(client, board, job.stamp, kept)
-            if library is None:
-                return None, [], []
-        done = set(library.get("read_years", []))
-        folders = [f for f in library["years"] if f["year"] >= since_year and (f["year"] >= recent or f["year"] not in done)]
         try:
+            if library is None:
+                library = read_library(client, board, job.stamp, kept)
+                if library is None:
+                    return None, [], []
+            elif now.timetuple().tm_yday <= NEW_YEAR_DAYS and not any(y["year"] == now.year for y in library["years"]):
+                # The new year's folder, once the clerk adds it: the top folder only.
+                library = {**library}
+                read_top(client, library)
+            done = set(library.get("read_folders", []))
+
+            def wanted(folder: dict) -> bool:
+                year = folder["year"]
+                ended = (now.date() - date(year, 12, 31)).days
+                return year >= since_year and (year >= recent or folder["id"] not in done
+                                               or (reread and ended < REREAD_DAYS))
+
+            folders = [f for f in library["years"] if wanted(f)]
             files = list(civiclive.walk(folders, lambda folder: folder_items(client, library, folder)))
         except BrowserCheck:
             raise
         except FetchError:
-            if cold or attempt:
+            if reread or attempt:
                 raise
             # The kept settings or folders may be out of date: read the page again, once.
-            library, cold = None, True
+            library, reread = None, True
             continue
-        library["read_years"] = sorted(done | {f["year"] for f in folders if f["year"] < recent})
+        library["read_folders"] = sorted(done | {f["id"] for f in folders})
         return library, files, [f["name"] for f in folders]
     raise AssertionError("unreachable")
 
 
 # ---- Meetings -----------------------------------------------------------------------------
 
-def base_id(found: dict) -> str:
-    return f"{civiclive.SOURCE}-{found['date']}-{slugify(found['body'])}"
+def base_id(found: dict, board: dict, pages: dict) -> str:
+    """A meeting's id: its date and its board's page's own name (civiclive.page_id), the page's whose board the file
+    is of, or, for a board a name gives (bodies, a committee), the page's it's on and the board's name."""
+    page = pages.get(found["body"])
+    key = page or f"{board['page']}-{found['body']}"
+    return f"{civiclive.SOURCE}-{found['date']}-{slugify(key)}"
 
 
-def new_meeting(store: dict, found: dict, board: dict, settings: dict, stamp: str) -> dict:
+def new_meeting(store: dict, meeting_id: str, found: dict, board: dict, settings: dict, stamp: str) -> dict:
     meeting = {
-        "id": base_id(found),
+        "id": meeting_id,
         "source": civiclive.SOURCE,
         "source_url": board.get("page_url") or board["url"],
         "source_name": settings["source_name"],
@@ -169,7 +203,7 @@ def new_meeting(store: dict, found: dict, board: dict, settings: dict, stamp: st
         "status": "scheduled",
         "entries": {},
     }
-    store[meeting["id"]] = meeting
+    store[meeting_id] = meeting
     return meeting
 
 
@@ -181,15 +215,25 @@ def newest(meeting: dict, kind: str, notices: bool = False) -> str | None:
     return max(found)[2] if found else None
 
 
+def minutes_entry(meeting: dict) -> str | None:
+    """The entry that is the meeting's minutes: the one its saved minutes are from, while it's listed, else its
+    newest; another file of minutes doesn't replace saved ones (minutes_conflicts)."""
+    saved = meeting.get("minutes") or []
+    first = saved[0].get("entry_id") if saved else None
+    if first in meeting.get("entries", {}):
+        return first
+    return newest(meeting, "minutes")
+
+
 def refresh(meeting: dict, stamp: str) -> None:
     """The meeting's fields from its entries: its status from its newest notice, its newest agenda's time and link,
-    its newest minutes' link. A meeting given its first agenda takes its time and status from it as first read, not
-    as a change; one left with no entries is no longer listed."""
+    its minutes' link. A meeting given its first notice takes its time and status from it as first read, not as a
+    change; one left with no entries is no longer listed."""
     entries = meeting["entries"]
     if not entries:
         merge(meeting, {"listed": False}, stamp, track=True)
         return
-    notice, agenda, minutes = newest(meeting, "agenda", True), newest(meeting, "agenda"), newest(meeting, "minutes")
+    notice, agenda, minutes = newest(meeting, "agenda", True), newest(meeting, "agenda"), minutes_entry(meeting)
     special = any(e["special"] for e in entries.values())
     named = notice or minutes
     fields = {"special": special, "title": title_for(meeting["body"], special), "posted_title": entries[named]["name"],
@@ -219,14 +263,18 @@ def holders(store: dict) -> dict:
     return {i: m for m in store.values() if m.get("source") == civiclive.SOURCE for i in m.get("entries", {})}
 
 
-def record(store: dict, held: dict, found: dict, entry: dict, board: dict, settings: dict, stamp: str) -> tuple[dict, bool]:
+def record(store: dict, held: dict, found: dict, entry: dict, board: dict, pages: dict, settings: dict,
+           stamp: str) -> tuple[dict, bool]:
     """Record an entry with its meeting, moving it off another it was recorded with. Returns the meeting, and
-    whether it's new."""
+    whether it's new. A meeting's board renamed ([civiclive_meetings.pages]) is a change to it; its slug stays."""
     was = held.get(entry["id"])
-    meeting = store.get(base_id(found))
+    meeting_id = base_id(found, board, pages)
+    meeting = store.get(meeting_id)
     created = meeting is None
     if created:
-        meeting = new_meeting(store, found, board, settings, stamp)
+        meeting = new_meeting(store, meeting_id, found, board, settings, stamp)
+    elif meeting["body"] != found["body"]:
+        merge(meeting, {"body": found["body"]}, stamp, track=True)
     previous = meeting["entries"].get(entry["id"], {})
     meeting["entries"][entry["id"]] = {
         **{k: entry[k] for k in ("name", "created", "modified", "extension", "url", "board_url", "folder")},
@@ -253,36 +301,44 @@ def forget(held: dict, entry_id: str, stamp: str) -> None:
 
 # ---- Saving -------------------------------------------------------------------------------
 
+def fetched(meeting: dict, entry_id: str) -> bool:
+    """Whether the entry's file, as it is now, was downloaded before."""
+    return meeting.get("fetched", {}).get(entry_id) == meeting["entries"][entry_id]["modified"]
+
+
 def to_save(meeting: dict, kind: str, first_agenda_day: str) -> str | None:
-    """The entry of a kind to save for a meeting: its newest, unless it's saved as it is (the same entry, not
-    changed since) or it's of a kind that isn't read; an agenda only for a meeting from first_agenda_day on that
+    """The entry of a kind to save for a meeting: its newest agenda, or its minutes (minutes_entry), unless it was
+    downloaded as it is or it's of a kind that isn't read; an agenda only for a meeting from first_agenda_day on that
     isn't cancelled."""
     if kind == "agenda" and (meeting["date"] < first_agenda_day or meeting.get("status") == "cancelled"):
         return None
-    wanted = newest(meeting, kind)
-    if not wanted:
-        return None
-    entry = meeting["entries"][wanted]
-    if entry.get("unreadable"):
-        return None
-    saved = meeting.get("agendas" if kind == "agenda" else "minutes", [])
-    if any(d.get("entry_id") == wanted and d.get("entry_modified") == entry["modified"] for d in saved):
+    wanted = newest(meeting, kind) if kind == "agenda" else minutes_entry(meeting)
+    if not wanted or meeting["entries"][wanted].get("unreadable") or fetched(meeting, wanted):
         return None
     return wanted
 
 
+def minutes_conflicts(meeting: dict) -> list[str]:
+    """The files of minutes a meeting has besides those its saved minutes are from: not taken for its minutes, and
+    reported, for a person to say which they are."""
+    saved = meeting.get("minutes") or []
+    if not saved:
+        return []
+    kept = saved[0].get("entry_id")
+    return [f"{meeting['body']} {meeting['date']}: {e['name']} (minutes saved from {saved[0].get('title')!r})"
+            for i, e in meeting["entries"].items() if e["kind"] == "minutes" and i != kept]
+
+
 def save_file(client, meeting: dict, kind: str, entry_id: str, storage, settings: dict, stamp: str,
               counts: dict) -> None:
-    """Save an entry's file as the meeting's newest of its kind, adding to `counts`."""
+    """Save an entry's file as the meeting's newest of its kind, adding to `counts`, unless its content is one of the
+    meeting's saved versions already (filed again: a copy, "(1)", or the original after its amended agenda)."""
     field = "agendas" if kind == "agenda" else "minutes"
     entry = meeting["entries"][entry_id]
     content, converted = wordfile.as_pdf(client.get(entry["url"]).content, f"{entry['url']} ({entry['name']})")
-    docs = meeting.get(field, [])
-    latest = docs[-1] if docs else None
+    meeting.setdefault("fetched", {})[entry_id] = entry["modified"]
     sha = hashlib.sha256(content).hexdigest()
-    if latest and latest["sha256"] == sha:
-        # Filed again (a copy, "(1)"), or changed, with the same content: remember it, so it isn't downloaded again.
-        latest.update(entry_id=entry_id, entry_modified=entry["modified"], source_url=entry["url"])
+    if any(d.get("sha256") == sha for d in meeting.get(field, [])):
         return
     doc = save_document(storage, field, f"{civiclive.SOURCE}-{entry_id}-{sha[:8]}", content, stamp, sha,
                         entry_id=entry_id, entry_modified=entry["modified"], title=entry["name"],
@@ -329,6 +385,9 @@ def save_documents(job: Run, held: dict, errors: list) -> tuple[dict, Waiting, l
 
 # ---- The run ------------------------------------------------------------------------------
 
+REPORTS = ("unread", "misfiled", "before_since")
+
+
 def read(job: Run) -> dict:
     client, settings, stamp, store = job.client, job.settings, job.stamp, job.store
     timezone_name = job.config["site"]["timezone"]
@@ -336,15 +395,18 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     latest_day = (job.now.date() + AHEAD).isoformat()
     index_url = settings["index_url"]
-    listed_boards = civiclive.boards(client.get(index_url).text, index_url, settings.get("exclude", []))
+    listed_boards = civiclive.boards(client.get(index_url).text, index_url, settings.get("exclude", []),
+                                     settings.get("pages", {}))
     if not listed_boards:
         raise FetchError(f"{index_url}: no boards' pages linked")
     names = [b["name"] for b in listed_boards]
+    pages = {b["name"]: b["page"] for b in listed_boards}
     kept = job.previous.get("libraries", {})
-    libraries, read_folders, no_library, failed = {}, set(), [], set()
+    libraries, read_folders, no_library, failed = {}, set(), [], {}
     listed, per_board = {}, {}
-    # What each folder of a year gave that wasn't read, or was another board's, by "<board's page> <folder>": kept for
-    # the folders not read this run, so a name is reported every run and warned about once.
+    # What each folder of a year gave that wasn't read, was another board's, or was dated before `since`, by
+    # "<board's page> <folder>": kept for the folders not read this run, so a name is reported every run and warned
+    # about once.
     reports = {}
     errors: list[str] = []
     for board in listed_boards:
@@ -355,7 +417,8 @@ def read(job: Run) -> dict:
         except FetchError as e:
             # One board's library that can't be read is the run's error; its meetings stay as they were.
             errors.append(f"{board['name']}: {e}")
-            failed.add(board["url"])
+            since_when = (job.previous.get("failing") or {}).get(board["page"], {}).get("since", stamp)
+            failed[board["page"]] = {"name": board["name"], "since": since_when, "error": str(e)[:200]}
             if board["url"] in kept:
                 libraries[board["url"]] = kept[board["url"]]
             continue
@@ -365,12 +428,13 @@ def read(job: Run) -> dict:
         libraries[board["url"]] = library
         read_folders |= {(board["url"], f) for f in folders}
         board = {**board, "page_url": library["page_url"]}
-        per_board[board["name"]] = {"files": len(files)}
+        per_board[board["page"]] = {"name": board["name"], "files": len(files)}
         if library.get("other_folders"):
-            per_board[board["name"]]["other_folders"] = library["other_folders"]
+            per_board[board["page"]]["other_folders"] = library["other_folders"]
+        for folder in folders:
+            reports[f"{board['url']} {folder}"] = {k: [] for k in REPORTS}
         for item, folder, kind in files:
-            key = f"{board['url']} {folder.split('/')[0]}"
-            report = reports.setdefault(key, {"unread": [], "misfiled": []})
+            report = reports[f"{board['url']} {folder.split('/')[0]}"]
             if not item.get("DownloadLink") or item.get("ItemId") is None:
                 continue
             name = str(item.get("Name") or "").strip()
@@ -380,11 +444,16 @@ def read(job: Run) -> dict:
                 if why:
                     report["unread"].append(f"{board['name']}: {civiclive.clean(name)} ({why})")
                 continue
-            if not since <= found["date"] <= latest_day:
+            if found["date"] < since:
+                report["before_since"].append(f"{board['name']}: {civiclive.clean(name)} ({found['date']})")
+                continue
+            if found["date"] > latest_day:
+                report["unread"].append(f"{board['name']}: {civiclive.clean(name)} (dated {found['date']}, more "
+                                        "than a year ahead)")
                 continue
             if found["misfiled"]:
                 report["misfiled"].append(f"{board['name']}: {civiclive.clean(name)} (read as {found['body']})")
-            entry = {"id": str(item.get("ItemId")), "name": civiclive.clean(name), "created": created,
+            entry = {"id": str(item["ItemId"]), "name": civiclive.clean(name), "created": created,
                      "modified": contentitems.changed(item, timezone_name),
                      "extension": str(item.get("Extension") or "").lower(),
                      "url": urljoin(library["page_url"], item["DownloadLink"]),
@@ -392,48 +461,68 @@ def read(job: Run) -> dict:
             listed[entry["id"]] = (found, entry, board)
 
     # The reports of folders not read this run, kept while their board's library still has them.
-    for key, report in job.previous.get("reports", {}).items():
+    for key, report in (job.previous.get("reports") or {}).items():
         board_url, _, folder = key.partition(" ")
         library = libraries.get(board_url)
         if key not in reports and library and any(f["name"] == folder for f in library.get("years", [])):
             reports[key] = report
-    unread = {name for r in reports.values() for name in r["unread"]}
-    misfiled = {name for r in reports.values() for name in r["misfiled"]}
+    found_reports = {k: sorted({n for r in reports.values() for n in r.get(k, [])}) for k in REPORTS}
 
     held = holders(store)
+    # Boards known before that the list doesn't have now: more than half of them at once is a list cut short, which
+    # takes nothing off.
+    current = {b["url"] for b in listed_boards}
+    known = set(kept) | {m["entries"][i].get("board_url") for i, m in held.items()}
+    missing = {u for u in known if u and u not in current}
+    cut_short = bool(known) and len(missing) * 2 > len(known)
+    if cut_short:
+        errors.append(f"{index_url}: {len(missing)} of the {len(known)} boards' pages known before aren't linked now; "
+                      "their meetings stay as they were")
     # Off their meetings: entries in a folder read this run that aren't listed now (gone, or no longer read as a
-    # meeting's), and those of a board no longer listed (or excluded), whose page has no library, or whose library
-    # no longer has their folder. A board whose library couldn't be read this run keeps its meetings as they were.
+    # meeting's); and, once missing on ABSENT_RUNS runs in a row, those of a board no longer listed (or excluded),
+    # whose page has no library, or whose library no longer has their folder. A board whose library couldn't be read
+    # this run keeps its meetings as they were.
+    absent_before, absent = job.previous.get("absent") or {}, {}
+    failed_urls = {b["url"] for b in listed_boards if b["page"] in failed}
     for entry_id, meeting in list(held.items()):
         entry = meeting["entries"][entry_id]
         board_url, folder = entry.get("board_url"), str(entry.get("folder", "")).split("/")[0]
-        if board_url in failed or entry_id in listed:
+        if board_url in failed_urls or entry_id in listed:
+            continue
+        if (board_url, folder) in read_folders:
+            forget(held, entry_id, stamp)
             continue
         library = libraries.get(board_url)
-        if (board_url, folder) in read_folders or not library or not any(f["name"] == folder for f in library["years"]):
+        if cut_short or (library and any(f["name"] == folder for f in library["years"])):
+            continue
+        key = board_url if not library else f"{board_url} {folder}"
+        absent[key] = absent_before.get(key, 0) + 1 if key not in absent else absent[key]
+        if absent[key] >= ABSENT_RUNS:
             forget(held, entry_id, stamp)
     # Agendas first, oldest filed first: a meeting's time and status are its first notice's as first read, and its
     # newest is linked.
     created_count, meetings = 0, {}
     for found, entry, board in sorted(listed.values(), key=lambda p: (p[0]["kind"] != "agenda", p[1]["created"],
                                                                      p[1]["id"])):
-        meeting, new = record(store, held, found, entry, board, settings, stamp)
+        meeting, new = record(store, held, found, entry, board, pages, settings, stamp)
         created_count += new
         meetings[meeting["id"]] = meeting
-        per_board.setdefault(board["name"], {"files": 0})
-        per_board[board["name"]].setdefault("meetings", set()).add(meeting["id"])
+        per_board.setdefault(board["page"], {"name": board["name"], "files": 0})
+        per_board[board["page"]].setdefault("meetings", set()).add(meeting["id"])
 
     try:
         counts, waiting, unreadable = save_documents(job, held, errors)
     except BrowserCheck:
         job.save_store()
         raise
-    for board, counted in per_board.items():
+    for counted in per_board.values():
         ids = counted.pop("meetings", set())
         counted.update(meetings=len(ids), with_agenda=sum(1 for i in ids if store[i].get("agenda_url")),
                        with_minutes=sum(1 for i in ids if store[i].get("minutes_url")))
+    conflicts = sorted(c for m in {m["id"]: m for m in held.values()}.values() for c in minutes_conflicts(m))
     status = {
         "updated_at": stamp,
+        # Each board read, by its page's own name: its label, files listed, meetings, and its folders with no year.
         "boards": per_board,
         "files_listed": sum(b["files"] for b in per_board.values()),
         "meetings_listed": len(meetings),
@@ -443,24 +532,34 @@ def read(job: Run) -> dict:
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # Files whose names can't be read as a meeting's: "<board>: <name> (<why>)".
-        **new_names("unread", unread, job.previous),
+        **new_names("unread", found_reports["unread"], job.previous),
         # Files read as another board's than the page's they're on.
-        "misfiled": sorted(misfiled),
+        "misfiled": found_reports["misfiled"],
+        # Files of meetings before `since`, left out.
+        "before_since": found_reports["before_since"],
+        # Files of minutes besides those saved for their meeting: not taken for them.
+        "minutes_not_replaced": conflicts,
         # Boards' pages with no library on them.
         "no_library": no_library,
+        # Boards whose library couldn't be read, by their page's own name: since when, and the last error.
+        "failing": failed,
         # Files of a kind that isn't read (an old Word .doc), by address and when changed: not downloaded again.
         "unreadable": unreadable,
         "errors": errors,
-        # Each board's library: its page, folder, settings and folders, read again after CACHE_DAYS.
+        # Each board's library: its page, folder, settings and folders, read again after CACHE_DAYS at most.
         "libraries": libraries,
-        # What each folder read gave that's reported above (unread, misfiled), kept for the folders not read each run.
+        # What each folder read gave that's reported above (unread, misfiled, before_since), kept for the folders not
+        # read each run.
         "reports": reports,
+        # The boards, and folders of them, missing from this run, and on how many runs in a row.
+        "absent": absent,
     }
     return status
 
 
 READER = Reader("civiclive_meetings", "civiclive", "The city's CivicLive website", delay=1.2,
-                hidden=("libraries", "reports"), unplaced=("new_unread", "A file whose name isn't read: {name!r}"))
+                hidden=("libraries", "reports", "absent"),
+                unplaced=("new_unread", "A file whose name isn't read: {name!r}"))
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

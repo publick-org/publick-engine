@@ -22,7 +22,8 @@ a rebuild) records that it did in the same file. report writes one table of ever
 run. A run that fetches doesn't fail when a town does: behind lists the towns
 without a good update (published, with fresh data) in the last day or so, and
 those whose figure checks keep failing, or whose run counted many listings filed anew by their
-title or agenda item actions going wrong (filed_by_title(), agenda_actions()), or whose governing body matches no
+title or agenda item actions going wrong (filed_by_title(), agenda_actions()), or document libraries whose names
+aren't read, pages or folders not read, or boards failing (library_names()), or whose governing body matches no
 board in its listings (pipeline/governing_check.py), for the one daily alert, above
 which pipeline/alerts.py groups them by cause ("What broke"); alerts prints those causes, or with --json every one,
 new and worse marked. A run that only builds, as for a pull request, fails if
@@ -1031,7 +1032,8 @@ def gemini_counts(data: Path) -> dict | None:
 # it, and the function, count(data, previous record, this run's engine).
 def watched_counts() -> list[tuple[str, str, object]]:
     return [("filed_by_title", "listings filed by their title", filed_by_title),
-            ("agenda_actions", "agenda item actions", agenda_actions)]
+            ("agenda_actions", "agenda item actions", agenda_actions),
+            ("library_names", "document libraries' files", library_names)]
 
 
 def count_watched(result: dict, data: Path, previous: dict, name: str) -> None:
@@ -1091,6 +1093,81 @@ def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dic
                        "baseline": base if jumped(filed["count"], base, listed) else filed["count"],
                        "rows": filed.get("rows") or []}
     return found or None
+
+
+# The status files of the readers of every board's document libraries (pipeline/fetch_civiclive_meetings.py), which
+# report the files whose names they couldn't read (unread), boards' pages with no library (no_library), boards whose
+# library couldn't be read and since when (failing), and each board's folders with no year, not read (boards,
+# other_folders).
+LIBRARY_STATUS_FILES = ("civiclive_status.json",)
+# The daily alert names such a town when its unread files rose above their baseline as jumped() says (counted against
+# the files listed), when a board's page has no library, when a board's library has failed for LIBRARY_FAILING_DAYS or
+# more, or for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a few of the names.
+LIBRARY_FAILING_DAYS = 2
+LIBRARY_NEW_FOLDER_DAYS = 7
+LIBRARY_LISTED = 3
+
+
+def library_names(data: Path, previous: dict, engine: str | None = None, at: datetime | None = None) -> dict | None:
+    """What each document libraries' reader's status says needs a person's eye, for the daily alert
+    (library_problems()), which reads only run records: its unread files' count, the files listed, and the baseline
+    the count is compared with (kept from run to run while the count stays a jump above it, as filed_by_title()'s);
+    the newest unread names; the boards' pages with no library; the boards failing, and since when; and each folder
+    with no year, with when it was first seen. None for a town with no such reader.
+    (engine: unused, as every watched count is given it.)"""
+    at = at or datetime.now(timezone.utc)
+    found = {}
+    for file in LIBRARY_STATUS_FILES:
+        path = data / "meetings" / file
+        if not path.exists():
+            continue
+        status = json.loads(path.read_text(encoding="utf-8"))
+        last = (previous.get("library_names") or {}).get(file) or {}
+        unread, files = status.get("unread") or [], status.get("files_listed") or 0
+        base = last.get("baseline", last.get("unread"))
+        seen = last.get("other_folders") or {}
+        folders = sorted(f"{board.get('name', page)}: {folder}" for page, board in (status.get("boards") or {}).items()
+                         for folder in board.get("other_folders") or [])
+        found[file] = {"at": at.isoformat(timespec="seconds"), "unread": len(unread), "files": files,
+                       "baseline": base if jumped(len(unread), base, files) else len(unread),
+                       "rows": (status.get("new_unread") or unread)[:LIBRARY_LISTED],
+                       "no_library": status.get("no_library") or [],
+                       "failing": {page: {"name": f.get("name", page), "since": f.get("since")}
+                                   for page, f in (status.get("failing") or {}).items()},
+                       # A town's first count takes its folders as seen long before, so only those added later are named.
+                       "other_folders": {f: seen.get(f, at.isoformat() if last else "") for f in folders}}
+    return found or None
+
+
+def library_problems(record: dict) -> list[str]:
+    """What the daily alert says about a town's document libraries, from its run record (library_names())."""
+    problems = []
+    for file, counts in (record.get("library_names") or {}).items():
+        at = parse_time(counts.get("at"))
+        if jumped(counts["unread"], counts.get("baseline"), counts["files"]):
+            rows = "; ".join(r.replace("|", "\\|") for r in counts.get("rows") or [])
+            problems.append(f"document libraries: {counts['baseline']} to {counts['unread']} files whose names aren't "
+                            f"read, of {counts['files']}" + (f" ({rows})" if rows else ""))
+        if counts.get("no_library"):
+            problems.append(f"document libraries: no library on the page of {', '.join(counts['no_library'])}")
+        for failing in (counts.get("failing") or {}).values():
+            since = parse_time(failing.get("since"))
+            if at and since and at - since >= timedelta(days=LIBRARY_FAILING_DAYS):
+                problems.append(f"document libraries: {failing['name']}'s library not read since {since.date()}")
+        new = [f for f, first in (counts.get("other_folders") or {}).items()
+               if first and at and (first_seen := parse_time(first)) and at - first_seen < timedelta(days=LIBRARY_NEW_FOLDER_DAYS)]
+        if new:
+            problems.append(f"document libraries: folders with no year, not read: {'; '.join(new[:LIBRARY_LISTED])}"
+                            + (f" and {len(new) - LIBRARY_LISTED} more" if len(new) > LIBRARY_LISTED else ""))
+    return problems
+
+
+def parse_time(stamp: str | None) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(stamp) if stamp else None
+    except (TypeError, ValueError):
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment and moment.tzinfo is None else moment
 
 
 def filed_by_title_jumps(record: dict) -> list[str]:
@@ -1243,7 +1320,7 @@ def watched_problems(record: dict, name: str) -> list[str]:
     doesn't stop the alert."""
     whats = {key: what for key, what, _ in watched_counts()}
     try:
-        problems = filed_by_title_jumps(record) + agenda_action_problems(record)
+        problems = filed_by_title_jumps(record) + agenda_action_problems(record) + library_problems(record)
         problems += [f"couldn't count {whats.get(key, key)}: {error}" for key, error in (record.get("count_errors") or {}).items()]
         return problems
     except (KeyError, TypeError, AttributeError, ValueError, ZeroDivisionError) as e:
