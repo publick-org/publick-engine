@@ -130,7 +130,8 @@ def test_minutes_whose_text_cant_be_read_have_no_roll_calls(monkeypatch):
 
     def unreadable(pdf):
         raise ValueError("bad xref table")
-    monkeypatch.setattr(pdftext, "lines", unreadable)
+    # pdfplumber's reading fails: lines() raises it as pdftext.Unreadable.
+    monkeypatch.setattr(pdftext, "_lines", unreadable)
     assert votes.roll_calls(ROLL_CALLS, COUNCIL) == []
 
 

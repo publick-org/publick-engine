@@ -891,9 +891,11 @@ class StoppedEarly(RuntimeError):
 
 
 def page_count(pdf: bytes | pdftext.Pdf) -> int | None:
+    pdf = pdftext.read(pdf)
     try:
-        return len(pdftext.read(pdf).reader().pages)
-    except Exception:
+        return len(pdf.reader().pages)
+    except Exception as e:  # pdftext.Unreadable, or pypdf's error reading the page tree, of many types
+        pdftext.failed(pdf, "page count", e)
         return None
 
 
@@ -951,8 +953,8 @@ def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tupl
     document being sent, whose request and cost log entry are made from the same bytes. part: (its first page, the
     whole document's pages), for a part of a longer document (part_ranges()), whose pages are marked with their
     numbers in the whole."""
+    pdf = pdftext.Pdf(content)
     try:
-        pdf = pdftext.Pdf(content)
         pages = pdftext.pages(pdf)
         if not pages:
             return None
@@ -965,7 +967,8 @@ def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tupl
                   if i in images else f"[Page {i + first - 1} of {whole}]\n{page['text'].strip()}"
                   for i, page in enumerate(pages, 1)]
         return "\n\n".join(marked), pages_of(pdf, images) if images else None, count, count - len(images)
-    except Exception:
+    except Exception as e:  # pypdf's error copying the image pages (pages_of()), of many types: sent whole
+        pdftext.failed(pdf, "image pages", e)
         return None
 
 
@@ -1326,6 +1329,20 @@ def own_text(record: dict, pdf: bytes) -> dict:
         record["text_note"] = why
         # A scan longer than MAX_PAGES (summarized in parts) isn't transcribed: transcribe_scans() leaves it out.
         record["needs_transcript"] = pdftext.page_texts(pdf) is None and (page_count(pdf) or 0) <= MAX_PAGES
+    return with_failures(record, pdf)
+
+
+def with_failures(record: dict, pdf: pdftext.Pdf, kept: bool = False) -> dict:
+    """The record with the readings of its PDF that failed (pdftext.failed(): {reading: the error's type}), or
+    without any where none did; kept: with those it already has too, for a record whose text wasn't read again. The
+    town's run record counts the documents with any (pipeline/network.py's fact_checks()), so a status page shows a
+    town whose share of documents that can't be read jumps (a PDF library update that fails every document of a
+    kind), which a warning in a run's log alone wouldn't."""
+    found = {**(record.get("read_failures") or {} if kept else {}),
+             **(pdf.failures if isinstance(pdf, pdftext.Pdf) else {})}
+    record = {k: v for k, v in record.items() if k != "read_failures"}
+    if found:
+        record["read_failures"] = dict(sorted(found.items()))
     return record
 
 
@@ -1507,12 +1524,13 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
         # A recording's transcript: no roll calls are read from it (pipeline/votes.py reads the minutes').
         record = check_recording(config, meeting, record, pdf, words, data_dir, records)
     else:
-        pdf = pdftext.Pdf(pdf)
+        pdf = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
         record = votes.read(own_text(record, pdf), pdf, votes.members_for(config, meeting["body"]))
         if record.get("is_minutes") is not False:
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
             words |= translate.summary_words(record) | factcheck.town_words(config)
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
+        record = with_failures(record, pdf, kept=True)
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
     new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage,
@@ -2143,7 +2161,7 @@ class SummaryRun:
         reason of the moment (transient()) counts a try, and the document is given up on after MAX_TRIES, as a
         single request's is. False when nothing more can be sent."""
         settings, sha = self.settings, doc["sha256"]
-        parsed = pdftext.Pdf(pdf)
+        parsed = pdftext.Pdf(pdf, doc.get("file") or sha)
         entry = parts_entry(self.data_dir, sha) or {}
         contents: dict[int, bytes] = {}
         if entry.get("pages") != pages or not entry.get("parts"):
@@ -2393,12 +2411,13 @@ class SummaryRun:
                 continue
             try:
                 # Read once for its text, roll calls and check.
-                pdf = pdftext.Pdf(pdf)
+                pdf = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
                 record = votes.read(record if text_current else own_text(record, pdf), pdf, members)
                 if record.get("is_minutes") is not False:
                     # A new record: the one read may be the run's (Records), kept as it's saved.
                     record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.check_words,
                                                                       meeting_date=meeting["date"])}
+                record = with_failures(record, pdf, kept=True)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
                 self.errors.append(f"{kind} {doc['id']}: its text couldn't be read ({e})")
@@ -2462,7 +2481,7 @@ class SummaryRun:
                 self.errors.append(f"{kind} {doc['id']}: {e}")
                 continue
             # Read once for its length and its check.
-            parsed = pdftext.Pdf(pdf)
+            parsed = pdftext.Pdf(pdf, doc.get("file") or doc["sha256"])
             pages = page_count(parsed)
             if pages and pages > MAX_PAGES:
                 continue
@@ -2533,6 +2552,7 @@ class SummaryRun:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
                     record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.check_words,
                                                             meeting_date=meeting["date"])
+                record = with_failures(record, parsed, kept=True)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1

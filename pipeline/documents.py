@@ -133,10 +133,26 @@ class BucketDocuments(LocalDocuments):
         return f"{self.public_url}/{self.key(folder, name)}"
 
     def stored_size(self, folder: str, name: str) -> int | None:
+        """The file's size in the bucket; None where it isn't there, or its size can't be had: upload() then saves it
+        again, and checks it arrived. The bucket's answer, where it isn't that the file isn't there, is warned of;
+        a client that can't be made (FetchError) fails the save after, which reports it."""
+        from botocore.exceptions import BotoCoreError, ClientError
         try:
             return self.client.head_object(Bucket=self.bucket, Key=self.key(folder, name))["ContentLength"]
-        except Exception:
+        except ClientError as e:
+            code = str(e.response.get("Error", {}).get("Code", ""))
+            if code not in NOT_THERE:
+                print(f"::warning::storage: {folder}/{name}'s size couldn't be had (ClientError {code})")
             return None
+        except BotoCoreError as e:
+            print(f"::warning::storage: {folder}/{name}'s size couldn't be had ({type(e).__name__})")
+            return None
+        except FetchError:
+            return None
+
+
+# The codes of a bucket's answer to a HEAD request for a file that isn't there.
+NOT_THERE = ("404", "NoSuchKey", "NotFound")
 
 
 class DryRunDocuments(BucketDocuments):

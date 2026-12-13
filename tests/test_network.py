@@ -983,7 +983,9 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
                    "fact_check": check("failed", {"field": "decisions", "entry": 1, "kind": "number", "what": "500"},
                                        {"field": "decisions", "entry": 2, "kind": "number", "what": "900"})},
         "weak": {"kind": "agenda", "headline": "Kowalczyk's permit.", "summary": "", "items": [],
-                 "fact_check": check("weak", {"field": "headline", "kind": "name", "what": "Kowalczyk"}, source="ai")},
+                 "fact_check": check("weak", {"field": "headline", "kind": "name", "what": "Kowalczyk"}, source="ai"),
+                 # A PDF pdfplumber couldn't read (pipeline/summarize.py's with_failures()).
+                 "read_failures": {"pdfplumber": "PSSyntaxError"}},
         "not yet": {"kind": "agenda", "headline": "A hearing.", "summary": "", "items": []},
         "not minutes": {"kind": "minutes", "is_minutes": False, "headline": "", "summary": "", "decisions": []},
     }
@@ -993,7 +995,7 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
     (summaries / "es" / "failed.json").write_text(json.dumps({"headline": "Aprobó una subvención."}))
     assert network.fact_checks(tmp_path) == {
         "summaries": 4, "ok": 1, "failed": 1, "weak": 1, "unchecked": 0, "not_yet": 1,
-        "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1}
+        "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1, "read_failures": 1}
     assert network.fact_checks(tmp_path / "nothing")["summaries"] == 0
 
 

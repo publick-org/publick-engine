@@ -1377,18 +1377,21 @@ def watched_problems(record: dict, name: str) -> list[str]:
 def fact_checks(data: Path) -> dict:
     """How the town's summaries fared against their documents (pipeline/factcheck.py), for the
     status page: how many summaries each result has ("not_yet": no check saved), how many of them
-    the site holds something back from, how many decisions or agenda items it leaves out, and how
-    many vote counts the documents don't give it takes out of the text."""
+    the site holds something back from, how many decisions or agenda items it leaves out, how
+    many vote counts the documents don't give it takes out of the text, and how many of their PDFs
+    a reading of failed ("read_failures": pipeline/summarize.py's with_failures()), whose share of
+    the summaries jumps when a library update fails every document of a kind."""
     # Imported here, as listings is in activity(): factcheck needs the readers' packages.
     from pipeline import factcheck
     counts = {"summaries": 0, "ok": 0, "failed": 0, "weak": 0, "unchecked": 0, "not_yet": 0,
-              "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0}
+              "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0}
     for path in sorted((data / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         # A document filed as minutes that isn't any isn't shown, or checked.
         if record.get("is_minutes") is False:
             continue
         counts["summaries"] += 1
+        counts["read_failures"] += bool(record.get("read_failures"))
         fc = record.get("fact_check")
         if not fc:
             counts["not_yet"] += 1

@@ -76,13 +76,9 @@ def update_document(client, meeting: dict, kind: str, picked: dict, storage, set
     latest = docs[-1] if docs else None
     if latest and latest["source_url"] == picked["url"] and latest.get("posted") == picked["posted"]:
         return
-    response = client.get(picked["url"])
-    content, converted = response.content, None
-    if wordfile.is_docx(content):
-        # Saved as a PDF of its text (pipeline/wordfile.py); the page links the city's own file too.
-        content, converted = wordfile.to_pdf(content), "docx"
-    if not content.startswith(b"%PDF"):
-        raise FetchError(f"{picked['url']}: not a PDF or a Word (.docx) file")
+    # A Word file is saved as a PDF of its text (pipeline/wordfile.py); the page links the city's own file too. One
+    # that can't be read raises wordfile.Unreadable, a FetchError: that one file is reported, and the rest are read.
+    content, converted = wordfile.as_pdf(client.get(picked["url"]).content, picked["url"])
     sha = hashlib.sha256(content).hexdigest()
     if wordfile.unchanged(latest, content, converted, storage, field):
         # Posted again with the same content (or, converted, the same text: pipeline/wordfile.py): remember it,
