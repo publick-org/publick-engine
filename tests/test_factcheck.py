@@ -1481,6 +1481,41 @@ def test_an_amount_with_a_space_after_each_thousands_comma_is_found():
     assert ("number", "12,931,640") in problems("Approved $12,931,640.", doc="The amount voted tonight was $12,\n931, 640 in all.")
 
 
+def test_an_amounts_cents_with_a_space_after_the_point_are_found():
+    # Bangor's council minutes (December 2026): "Amount of$ 5, 534, 795 from the FAA, $ 145, 652.50 from\nMDOT, and$ 575,
+    # 578. 50 Local Match".
+    doc = ("26- 271 RESOLVE Accepting and Appropriating an Airport Improvement Grant LEONARD\nUnder the Bipartisan "
+           "Infrastructure Law Program in the\nAmount of$ 5, 534, 795 from the FAA, $ 145, 652.50 from\nMDOT, and$ 575, "
+           "578. 50 Local Match for the Rehabilitation\nof Taxiway A and Taxiway Mat Bangor International Airport\n"
+           "Action:   First Reading\n")
+    assert problems("Gave first reading to a grant of $5,534,795 from the FAA, $145,652.50 from MDOT, and $575,578.50 "
+                    "local match.", doc=doc) == []
+    # Read as the amounts written without the spaces are.
+    unspaced = doc.replace("$ 5, 534, 795", "$5,534,795").replace("$ 145, 652.50", "$145,652.50").replace("$ 575, 578. 50", "$575,578.50")
+    for decision in ("A $575,578.05 local match.", "A $575,578 local match.", "A $575,579 local match."):
+        assert problems(decision, doc=doc) == problems(decision, doc=unspaced), decision
+    assert ("number", "575,578.05") in problems("A $575,578.05 local match.", doc=doc)
+    assert problems("Total of $1,234,567.89.", doc="The total was 1, 234, 567.89 in all.") == []
+    # Bangor's council minutes (April 2026), with a space only after the point: "$ 6,032. 50", "$ 2, 050. 64".
+    assert problems("Accepted $6,032.50 and $2,050.64.", doc="to Accept$ 6,032. 50 and$ 2, 050. 64 in grants") == []
+    # Cents are two figures, and only an amount with a spaced comma takes them: a sentence's end and the next one's
+    # number aren't joined, nor a list's numbers.
+    for doc, joined in (("A local match of $ 575, 578. 500 residents.", "575578.5"),
+                        ("The fee is $575. 50 residents came.", "575.5"),
+                        ("The fee is $ 575. 50 residents came.", "575.5"),
+                        ("The fee is $6,032.\n50 residents came.", "6032.5"),
+                        ("The fee is $6,032. 500 residents came.", "6032.5"),
+                        ("The fee is $6,032. 50 residents came.", "6032.5"),
+                        ("Votes: 1, 200, 300. 45 residents attended.", "1200300.45"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "5.1"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "510"),
+                        ("It cost $5, 10 items in all, 5, 6 and 7.", "56"),
+                        # Nor across a line's end.
+                        ("A match of $ 575, 578.\n50 residents came.", "575578.5")):
+        numbers_, amounts_, _, _, money_, _ = factcheck.facts(doc)
+        assert float(joined) not in {float(factcheck.value(n)) for n in numbers_ | money_} | set(amounts_), (doc, joined)
+
+
 def test_a_name_broken_at_a_lines_end_with_a_hyphen_is_found():
     # Manchester's Committee on Community Improvement agenda (December 2026).
     doc = ("Amending Resolution and Budget Authorization providing for the acceptance\n"

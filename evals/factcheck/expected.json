@@ -16,15 +16,11 @@
  },
  "bangor-me b3a93e9e3b11": {
   "document": "b3a93e9e3b118265c3d34eab1bdf6acac70e452e8639a40f2bf86bdbbfd5dc6b",
-  "hidden": [
-   "decisions 10"
-  ],
+  "hidden": [],
   "kind": "minutes",
   "meeting": "City Council, 2026-09-14",
-  "problems": [
-   "decisions 10: number 575,578.50"
-  ],
-  "result": "failed",
+  "problems": [],
+  "result": "ok",
   "shown": {
    "decisions": {},
    "headline": "Postponed vote on $300,000 Project HOPE funding, advanced $1,400,000 bond for 103 Maine Avenue, and approved three special amusement permits.",

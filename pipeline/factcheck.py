@@ -165,8 +165,9 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
 # opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
-# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued.
-VERSION = 13
+# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued. 14: an amount's cents with a
+# space after the point ("$ 575, 578. 50").
+VERSION = 14
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -807,8 +808,15 @@ def decision_page(located: Located, quote: str | None, at) -> int | None:
 # A word broken at a line's end with a hyphen ("Go-\nNorth"), a soft one or a hyphen's own character, read whole too.
 LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad\u2010][^\S\n]*\n\s*(?=[^\W\d_])")
 # An amount with a space after each thousands comma ("$12, 931, 640", "$28, 949.06"): after a dollar sign, or with two
-# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one.
-SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+(?!\d)|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
+# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one. And an amount's
+# cents with a space after the point ("$ 575, 578. 50", "$ 6,032. 50"), two figures and no more, where the amount itself
+# is spaced as these PDFs space it (after its dollar sign or its commas): a point and a space after an amount written
+# plainly ("$6,032. 50 residents attended") or with no dollar sign are as likely a sentence's end and the next one's
+# number. A spaced amount at a sentence's end before a number of two figures is still read with them as its cents.
+SPACED_CENTS = r"(?:\.[^\S\n]*\d{2})?(?!\d)"
+SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+" + SPACED_CENTS +
+                              r"|\$[^\S\n]+\d{1,3}(?:,\d{3})+\.[^\S\n]+\d{2}(?!\d)"
+                              r"|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
 def facts(doc: str) -> tuple:
