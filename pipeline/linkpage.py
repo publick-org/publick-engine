@@ -52,6 +52,15 @@ calendar entry a meeting. Three layouts are read:
   meeting; and a folder of years ("2024", "2025", "2026") is read through the
   years from since on (apptegy.year_folders(); the caller reads them).
 
+- A blog, a post a meeting. Montpelier Roxbury Public Schools' "2026 Agendas &
+  Meeting Documents" page (Squarespace) lists posts titled by their meeting's
+  date ("12-16-2026 Agenda and Meeting Docs", "12-2-26 Agenda and Meeting
+  Docs"), each linking "Agenda" (a Google Doc) and "Meeting Docs" (a Drive
+  folder), and its "2026 Minutes" page posts titled "11-18-2026 Minutes"
+  linking "Minutes". Each post is an entry: its date and name from its title,
+  its links from its body, never from its meta, which gives the day it was
+  posted (blog_posts).
+
 A link inside a table row belongs to that row's meeting; any other link with a
 date in its label is an entry of its own; and a document link without one
 belongs to the last short line of text with a date before it. An entry's date is the first date in its text, written out
@@ -257,11 +266,92 @@ def as_links(page: str, settings: dict) -> str:
 
 
 
+# A Squarespace blog's list of posts: an <article class="BlogList-item ..."> a post, its title a link to the post
+# (<a class="BlogList-item-title">), then its body, then its meta (Blog-meta: category, author, the date it was
+# posted, tags).
+BLOG_POST = re.compile(r'<article\b[^>]*\bclass="[^"]*\bBlogList-item\b[^"]*"[^>]*>', re.I)
+# The title: a link, or a heading around one, of class BlogList-item-title.
+BLOG_TITLE = re.compile(r'<(a|h[1-6])\b[^>]*\bclass="[^"]*\bBlogList-item-title\b[^"]*"[^>]*>(.*?)</\1>', re.S | re.I)
+BLOG_META = re.compile(r'<div\b[^>]*\bclass="[^"]*\bBlog-meta\b', re.I)
+ARTICLE_TAG = re.compile(r"<(/?)article\b", re.I)
+# Words a post's title gives its documents, not its meeting, with the "and" joining them to the agenda or
+# minutes: "Agenda and Meeting Docs", "Agenda & Meeting Documents", "Special Meeting Packet".
+POST_DOCUMENTS = re.compile(r"(?:(?:\band|&)\s+(?:meeting\s+)?)?\b(?:docs|documents|packet)\b", re.I)
+JOINER = re.compile(r"^(?:and|&)\s+|\s+(?:and|&)$", re.I)
+TITLE_HREF = re.compile(r'\bhref="([^"]+)"', re.I)
+
+
+def post_end(page: str, start: int, next_start: int | None) -> int | None:
+    """Where the post starting at start ends: after its own </article>, counting the articles inside it, and
+    never past the next post. None for a post whose end the page doesn't give."""
+    depth = 0
+    for tag in ARTICLE_TAG.finditer(page, start, next_start if next_start is not None else len(page)):
+        depth += -1 if tag.group(1) else 1
+        if depth == 0:
+            close = page.find(">", tag.end())
+            return close + 1 if close >= 0 else None
+    return next_start
+
+
+def blog_posts(page: str, page_url: str) -> tuple[list[dict], list[tuple[int, int]]]:
+    """A Squarespace blog's posts as entries, one a post (Montpelier Roxbury Public Schools' "2026 Agendas &
+    Meeting Documents" and "2026 Minutes": a post a meeting, titled "12-16-2026 Agenda and Meeting Docs" or
+    "12-2-26 Agenda and Meeting Docs", its body linking "Agenda" and "Meeting Docs"), and the span of each
+    post read, for the caller to leave out. The date and name are the title's: a title is a meeting's own
+    words, so its figures with dashes and a two-digit year are a date, where elsewhere on a page they could be
+    a phone number's. The name leaves out the words that name the post's documents, so a day's agenda and
+    minutes posts name one meeting. The links are the body's, not the title's or a "Read More" to the post's
+    own page, nor the meta's (its tags, the date it was posted). A post without a title with a date in it, or
+    whose end the page doesn't give, isn't read here: its links are read as any other's. Only the page's own
+    posts are read, not its older pages ("Older Posts")."""
+    found, spans = [], []
+    starts = [m.start() for m in BLOG_POST.finditer(page)]
+    for i, start in enumerate(starts):
+        end = post_end(page, start, starts[i + 1] if i + 1 < len(starts) else None)
+        if end is None:
+            continue
+        post = page[start:end]
+        title = BLOG_TITLE.search(post)
+        label = text(title.group(2)) if title else ""
+        dated = next(iter(dates.find_dates(label)), None)
+        if not dated:
+            continue
+        own = TITLE_HREF.search(title.group(0))
+        own = urljoin(page_url, html.unescape(own.group(1)).strip()) if own else None
+        body = post[title.end():]
+        meta = BLOG_META.search(body)
+        # A link labelled only with a date ("06-17-2026" in a post titled "06-17-2026 Minutes") is what the
+        # title says the post holds.
+        links = [{**link, "text": label} if post_date_only(link["text"]) else link
+                 for link in links_in(body[:meta.start()] if meta else body, page_url) if link["url"] != own]
+        rest = without(label, dated)
+        name = tidy(JOINER.sub("", tidy(POST_DOCUMENTS.sub(" ", DOCUMENT_WORDS.sub(" ", rest)))))
+        found.append({"start": start, "date": dated.day.isoformat(), "name": "" if words(name) == " meeting " else name,
+                      "time": time_of(rest), "links": links, "raw": label})
+        spans.append((start, end))
+    return found, spans
+
+
+def post_date_only(label: str) -> bool:
+    """Whether a link's label is a date and nothing else, read as a post's title is ("12-2-26")."""
+    dated = next(iter(dates.find_dates(label)), None)
+    return bool(dated) and not re.sub(r"[\W_]+", "", without(label, dated))
+
+
+def blank(page: str, spans: list[tuple[int, int]]) -> str:
+    """The page with each span left out, as a block tag and spaces of the same length: the text before and
+    after it stay lines of their own, and every other position stays where it was."""
+    for start, end in spans:
+        page = page[:start] + ("<p>" + " " * (end - start - 3))[:end - start] + page[end:]
+    return page
+
+
 def entries(page: str, page_url: str, name_columns: list[str] | None = None, settings: dict | None = None) -> list[dict]:
-    """Each table row with a link, and each link outside a table row: its date (or None), the
-    meeting's name, any time it gives, and its links, in the page's order."""
+    """Each table row with a link, each Squarespace blog post (blog_posts), and each link outside them: its
+    date (or None), the meeting's name, any time it gives, and its links, in the page's order."""
     page = readable(page)
-    found, headings = [], []
+    found, spans = blog_posts(page, page_url)
+    page, headings = blank(page, spans), []
     for row in ROW.finditer(page):
         links = row_links(row.group(1), headings, page_url)
         cells = [text(c) for c in CELL.findall(row.group(1))]

@@ -1158,3 +1158,137 @@ def test_a_pages_own_settings_are_checked(config, page, message):
     town["page_meetings"] = {**methuen(), "pages": {MANSD_AGENDAS: page}}
     with pytest.raises(SystemExit, match=message):
         linkpage.check(town)
+
+
+SQUARESPACE_AGENDAS = "https://www.mrpsvt.org/2026-agendas-meeting-documents"
+SQUARESPACE_MINUTES = "https://www.mrpsvt.org/2026-minutes"
+
+
+def squarespace() -> tuple[list[dict], list[str]]:
+    """Montpelier Roxbury Public Schools' agendas and minutes blogs (Squarespace), read as one list, one
+    meeting a day, as its [page_meetings] would."""
+    settings = {"page_url": SQUARESPACE_AGENDAS, "source_name": "Montpelier Roxbury Public Schools",
+                "since": "2026-01-01", "body": "School Board", "one_meeting_a_day": True}
+    minutes = (FIXTURES / "linkpage_squarespace_minutes.html").read_text(encoding="utf-8")
+    return linkpage.meetings((FIXTURES / "linkpage_squarespace_agendas.html").read_text(encoding="utf-8"),
+                             SQUARESPACE_AGENDAS, settings, more=[(minutes, SQUARESPACE_MINUTES)])
+
+
+def test_squarespace_blog_posts_are_dated_by_their_titles():
+    # Each post is its title's meeting ("12-2-26" too), never the day it was posted (its meta's
+    # <time>: December 11, November 30, December 3), and the footer's phone number is no date.
+    found, unrecognized = squarespace()
+    assert [m["date"] for m in found] == ["2026-12-16", "2026-12-02", "2026-06-17"]
+    assert unrecognized == []
+    assert {m["body"] for m in found} == {"School Board"}
+
+
+def test_squarespace_blog_posts_link_their_bodies_documents():
+    found, _ = squarespace()
+    by_date = {m["date"]: m for m in found}
+    doc = "https://docs.google.com/document/d/{}/edit?usp=sharing"
+    assert by_date["2026-12-16"]["agenda_url"] == doc.format("15eUNug5tiWTyvyIDqCPCwVvTrthZA0vx8QMFgLegrck")
+    assert "minutes_url" not in by_date["2026-12-16"]
+    assert by_date["2026-12-02"]["agenda_url"] == doc.format("15UXjIxRJrCwYw81ibFDWAULx2BRQSeoHSPdmI640l1M")
+    assert by_date["2026-12-02"]["minutes_url"] == doc.format("1S-HphEMyjR-PykxwXonFSs-bi6e57qe_64-E2vZ23J4")
+    # A link labelled only with its date is what the post's title says it is: "06-17-2026 Minutes".
+    assert by_date["2026-06-17"]["minutes_url"] == doc.format("16ud8n5FTaPhXcs3_N_ycZSn-76lN7eE9Ldj2tInrPyw")
+    # The packet folders are kept as links; the posts' own pages, categories and tags aren't.
+    assert by_date["2026-12-16"]["links"] == [
+        {"url": "https://drive.google.com/drive/folders/1h0pKP5YXSQAnH3UtxUQZTZhc10wV2MFP?usp=sharing",
+         "text": "Meeting Docs"}]
+    assert not any("mrpsvt.org" in link["url"] for m in found for link in m["links"])
+
+
+def test_squarespace_blog_post_names_leave_out_document_words():
+    # "Agenda and Meeting Docs", "Agenda & Meeting Documents", "Minutes (draft)": words for the post's
+    # documents, so a day's agenda and minutes posts name one meeting, with one_meeting_a_day or without.
+    entries = linkpage.entries((FIXTURES / "linkpage_squarespace_agendas.html").read_text(encoding="utf-8"),
+                               SQUARESPACE_AGENDAS)
+    assert [(e["date"], e["name"]) for e in entries] == [("2026-12-16", ""), ("2026-12-02", ""), ("2026-06-17", "")]
+    settings = {"page_url": SQUARESPACE_AGENDAS, "source_name": "Montpelier Roxbury Public Schools",
+                "since": "2026-01-01", "body": "School Board"}
+    minutes = (FIXTURES / "linkpage_squarespace_minutes.html").read_text(encoding="utf-8")
+    found, _ = linkpage.meetings((FIXTURES / "linkpage_squarespace_agendas.html").read_text(encoding="utf-8"),
+                                 SQUARESPACE_AGENDAS, settings, more=[(minutes, SQUARESPACE_MINUTES)])
+    assert [(m["date"], "agenda_url" in m, "minutes_url" in m) for m in found] == [
+        ("2026-12-16", True, False), ("2026-12-02", True, True), ("2026-06-17", True, True)]
+
+
+def post(title: str, body: str, meta: str = '<div class="Blog-meta BlogList-item-meta"><time>December 11, 2026</time>'
+         '<a href="/blog/tag/x">12-16-2026</a></div>') -> str:
+    return f'<article class="BlogList-item hentry">{title}<div class="BlogList-item-body">{body}</div>{meta}</article>'
+
+
+DOC = '<a href="https://docs.google.com/document/d/{}/edit">{}</a>'
+
+
+def test_squarespace_blog_post_reads_a_short_dated_link_and_a_heading_title():
+    page = (post('<h1 class="BlogList-item-title"><a href="/blog/m">12-2-26 Minutes</a></h1>', DOC.format("m1" * 11, "12-2-26"))
+            + post('<a class="BlogList-item-title" href="/blog/a">12-2-26 Agenda</a>', DOC.format("a1" * 11, "Agenda")))
+    found, _ = linkpage.meetings(page, "https://example.org/blog", {"page_url": "https://example.org/blog",
+                                 "source_name": "District", "since": "2026-01-01", "body": "School Board"})
+    assert [(m["date"], m.get("minutes_url"), m.get("agenda_url")) for m in found] == [
+        ("2026-12-02", "https://docs.google.com/document/d/m1m1m1m1m1m1m1m1m1m1m1/edit", "https://docs.google.com/document/d/a1a1a1a1a1a1a1a1a1a1a1/edit")]
+
+
+def test_squarespace_blog_post_without_a_dated_title_is_read_as_any_links():
+    # A post whose title has no date leaves its links to the page's other rules: here, a link dated by its label.
+    page = post('<a class="BlogList-item-title" href="/blog/n">News</a>', DOC.format("n1" * 11, "October 5, 2026 Agenda"))
+    assert ("2026-10-05", "https://docs.google.com/document/d/n1n1n1n1n1n1n1n1n1n1n1/edit") in [
+        (e["date"], e["links"][0]["url"]) for e in linkpage.entries(page, "https://example.org/blog")]
+
+
+def test_squarespace_blog_post_runs_to_its_meta_past_an_inner_article():
+    page = post('<a class="BlogList-item-title" href="/blog/a">12-16-2026 Agenda</a>',
+                '<article class="embed"><a href="/y">Read more</a></article>' + DOC.format("a2" * 11, "Agenda"))
+    [entry] = linkpage.entries(page, "https://example.org/blog")
+    assert [link["text"] for link in entry["links"]] == ["Read more", "Agenda"]
+
+
+def test_squarespace_blog_posts_leave_the_lines_around_them_apart():
+    # A dated line before the blog heads the undated document after it, without the blog's text in between.
+    page = ("<div>October 5, 2026 Board" + post('<a class="BlogList-item-title" href="/blog/a">12-16-2026 Agenda</a>',
+                                                 DOC.format("a3" * 11, "Agenda"))
+            + ' Special notes<p><a href="https://example.org/packet.pdf">Packet</a></p></div>')
+    names = {e["date"]: e["name"] for e in linkpage.entries(page, "https://example.org/blog")}
+    assert names["2026-10-05"] == "Board"
+
+
+def test_squarespace_blog_post_names_keep_their_own_ands():
+    # Only the words for the post's documents go: "Finance & Facilities Committee" keeps its "&", and is the
+    # committee [page_meetings.bodies] names.
+    page = post('<a class="BlogList-item-title" href="/blog/f">12-16-2026 Finance & Facilities Committee Agenda</a>',
+                DOC.format("f1" * 11, "Agenda"))
+    settings = {"page_url": "https://example.org/blog", "source_name": "District", "since": "2026-01-01",
+                "body": "School Board", "bodies": {"Finance & Facilities Committee": "School Board Finance Committee"}}
+    found, unrecognized = linkpage.meetings(page, "https://example.org/blog", settings)
+    assert [(m["body"], m["name"]) for m in found] == [("School Board Finance Committee", "Finance & Facilities Committee")]
+    assert unrecognized == []
+
+
+def test_squarespace_blog_posts_of_a_special_meeting_name_one_meeting():
+    page = (post('<a class="BlogList-item-title" href="/blog/a">12-16-2026 Special Meeting Docs</a>',
+                 DOC.format("a4" * 11, "Agenda"))
+            + post('<a class="BlogList-item-title" href="/blog/m">12-16-2026 Special Meeting Minutes</a>',
+                   DOC.format("m4" * 11, "Minutes")))
+    found, _ = linkpage.meetings(page, "https://example.org/blog", {"page_url": "https://example.org/blog",
+                                 "source_name": "District", "since": "2026-01-01", "body": "School Board"})
+    assert [(m["name"], m["special"], "agenda_url" in m, "minutes_url" in m) for m in found] == [
+        ("Special Meeting", True, True, True)]
+
+
+def test_squarespace_last_blog_post_without_meta_runs_past_an_inner_article():
+    page = ("<section>" + post('<a class="BlogList-item-title" href="/blog/a">12-16-2026 Agenda</a>',
+                               '<article class="embed"><a href="/y">R</a></article>' + DOC.format("a5" * 11, "Agenda"),
+                               meta="")
+            + '</section><footer><a href="https://example.org/blog/a">Read More</a></footer>')
+    [entry] = linkpage.entries(page, "https://example.org/blog")
+    assert [link["text"] for link in entry["links"]] == ["R", "Agenda"]
+
+
+def test_squarespace_blog_post_leaves_out_its_read_more_link():
+    page = post('<a class="BlogList-item-title" href="/blog/a">12-16-2026 Agenda</a>',
+                DOC.format("a6" * 11, "Agenda") + '<a class="BlogList-item-readmore" href="/blog/a">Read More</a>')
+    [entry] = linkpage.entries(page, "https://example.org/blog")
+    assert [link["text"] for link in entry["links"]] == ["Agenda"]
