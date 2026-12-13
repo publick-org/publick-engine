@@ -1142,6 +1142,9 @@ def library_names(data: Path, previous: dict, engine: str | None = None, at: dat
                        "no_library": status.get("no_library") or [],
                        "failing": {page: {"name": f.get("name", page), "since": f.get("since")}
                                    for page, f in (status.get("failing") or {}).items()},
+                       "no_years": {page: {"name": f.get("name", page), "since": f.get("since")}
+                                    for page, f in (status.get("no_years") or {}).items()},
+                       "pages_without_library": [] if again else status.get("new_pages_without_library") or [],
                        "vanished": [] if again else status.get("new_vanished") or [],
                        "cut_short": status.get("cut_short"),
                        "accepted": None if again else status.get("short_list_accepted"),
@@ -1180,6 +1183,13 @@ def library_problems(record: dict) -> list[str]:
             since = parse_time(failing.get("since"))
             if at and since and at - since >= timedelta(days=LIBRARY_FAILING_DAYS):
                 problems.append(f"document libraries: {failing['name']}'s library not read since {since.date()}")
+        for lost in (counts.get("no_years") or {}).values():
+            since = parse_time(lost.get("since"))
+            problems.append(f"document libraries: {lost['name']}'s library has no folders of years since "
+                            f"{since.date() if since else 'its last read'}")
+        if counts.get("pages_without_library"):
+            problems.append(f"document libraries: pages on the list with no library, not read as boards: "
+                            f"{listed(counts['pages_without_library'])}")
         if counts.get("minutes_not_replaced"):
             problems.append(f"document libraries: other minutes for a meeting with minutes saved, not taken: "
                             f"{listed(counts['minutes_not_replaced'])}")

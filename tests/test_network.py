@@ -1826,3 +1826,19 @@ def test_a_document_librarys_status_not_written_again_isnt_named_again(tmp_path)
     # The reader failed the next day, so its status is the same file: nothing named anew.
     again = {"library_names": network.library_names(data, first, at=at)}
     assert network.library_problems(again) == []
+
+
+def test_a_library_with_no_years_is_named_daily_and_a_page_with_none_once(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, no_years={"school_committee_all": {"name": "School Committee",
+                                                                     "since": "2026-11-06T08:00:00-05:00"}},
+                         new_pages_without_library=["Emergency Management"])
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == [
+        "document libraries: School Committee's library has no folders of years since 2026-11-06",
+        "document libraries: pages on the list with no library, not read as boards: Emergency Management"]
+    again = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(again) == [
+        "document libraries: School Committee's library has no folders of years since 2026-11-06"]

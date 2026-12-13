@@ -4,6 +4,7 @@ content service for their libraries' top folders and their folders of 2026 (test
 
 import copy
 import json
+import re
 from datetime import datetime
 
 import pytest
@@ -85,6 +86,9 @@ class FakeSite:
             return Response(ASSESSORS.encode(), url)
         if slug in BOARDS:
             return Response(page(slug).encode(), COUNCIL if slug == "city_council" else url)
+        if url.startswith(INDEX + "/"):
+            # Another page on the list: one with no library on it.
+            return Response(b"<html><p>Call the department.</p></html>", url)
         raise AssertionError(f"unexpected URL {url}")
 
     def post_json(self, url, body):
@@ -718,16 +722,25 @@ def test_a_folder_moved_to_a_new_id_keeps_its_meetings_every_day(config, tmp_pat
         assert len(zoning) == 19 and all(m["listed"] for m in zoning), day
 
 
-def test_a_library_showing_no_years_where_it_had_some_is_the_boards_error(config, tmp_path):
+def test_a_library_showing_no_years_where_it_had_some_is_the_boards_error_once(config, tmp_path):
     fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    # The library is restructured: "Agendas" and "Minutes" folders at its top, no folder of a year.
     site = FakeSite()
-    site.answers[contentitems.library(page("school_committee_all"))[0]] = {"d": {"DataObject": []}}
+    site.answers[contentitems.library(page("school_committee_all"))[0]] = {"d": {"DataObject": [
+        {"Name": "Agendas", "Type": "content_folder", "ItemId": 880001},
+        {"Name": "Minutes", "Type": "content_folder", "ItemId": 880002}]}}
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
     assert "school_committee_all" in status["failing"] and "shows no folders of years now" in status["errors"][0]
-    assert status["libraries"][f"{INDEX}/school_committee_all"]["years"]
-    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "School Committee")
+    assert status["libraries"][f"{INDEX}/school_committee_all"]["years"] == []
     # What the status said of the board is kept, so its folders aren't taken for new ones.
     assert status["boards"]["school_committee_all"]["files"] == 22
+    for day in (14, 15):
+        status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
+        # Not an error again: a library with no folders of years, named every day, since the day it was found.
+        assert status["errors"] == [] and status["failing"] == {}
+        assert status["no_years"] == {"school_committee_all": {"name": "School Committee",
+                                                                "since": status["no_years"]["school_committee_all"]["since"]}}
+    assert all(m["listed"] for m in load(tmp_path).values() if m["body"] == "School Committee")
 
 
 def test_a_small_towns_boards_gone_are_reported_and_taken_off(config, tmp_path):
@@ -886,3 +899,101 @@ def test_files_read_as_another_boards_are_warned_about_once(config, tmp_path):
     again = fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
     assert first["new_misfiled"] == first["misfiled"] and again["new_misfiled"] == [] and again["misfiled"]
     assert fetch_civiclive_meetings.warnings(again) == []
+
+
+
+def test_a_folder_read_as_a_years_stays_one_when_its_board_is_renamed(config, tmp_path):
+    answers = folder_answers()
+    top = answers[contentitems.library(page("zoning_board_of_appeals"))[0]]
+    next(i for i in contentitems.items(top) if i["Name"] == "2026")["Name"] = "Zoning Board of Appeals 2026"
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=1))
+    renamed = lynn(config, pages={"Zoning Board of Appeals": "ZBA"})
+    for day in range(2, 16):
+        status = fetch_civiclive_meetings.run(renamed, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        assert status["errors"] == [], day
+    zoning = [m for m in load(tmp_path).values() if m["source_url"].endswith("zoning_board_of_appeals")
+              and m["body"] == "ZBA"]
+    assert len(zoning) == 19 and all(m["listed"] for m in zoning)
+
+
+def test_a_folder_named_with_the_towns_name_and_the_boards_is_a_years():
+    folder = {"Type": "content_folder", "Name": "Lynn Planning Board 2026"}
+    assert civiclive.year_of(folder, "Planning Board", "Lynn") == 2026
+    assert civiclive.year_of(folder, "Planning Board") is None
+
+
+@pytest.mark.parametrize("name, board, status", [
+    ("No Place for Hate Committee Meeting December 11, 2026", "No Place for Hate Committee", "scheduled"),
+    ("No Meeting December 11, 2026", "No Place for Hate Committee", "cancelled"),
+    ("NO LYNN CITY COUNCIL MEETING December 11, 2026", "City Council", "cancelled"),
+    ("NO CITY COUNCIL MEETINGS 12.11.2026", "City Council", "cancelled"),
+    ("No Planning Board Meeting December 11, 2026", "City Council", "cancelled"),
+    ("No Quorum Committee Meeting December 11, 2026", "City Council", "scheduled"),
+])
+def test_no_meeting_cancels_only_as_no_meeting_or_no_and_a_known_board(name, board, status):
+    found, why = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Planning Board", "City Council"], None,
+                                      "Lynn")
+    assert found["status"] == status, why
+
+
+@pytest.mark.parametrize("name, board, body", [
+    ("City Council Meeting - Assessors Tax Classification Hearing December 11, 2026", "City Council", "City Council"),
+    ("City Council Joint Meeting with School Committee December 11, 2026", "City Council", "City Council"),
+    ("Board of Assessors - Meeting Agenda December 11, 2026", "Zoning Board of Appeals", "Assessors"),
+    ("Lynn Board of Assessors Agenda December 11, 2026", "Zoning Board of Appeals", "Assessors"),
+])
+def test_another_boards_name_moves_a_file_only_at_the_titles_start(name, board, body):
+    found, _ = civiclive.parse_name(name, "2026-12-08T09:00", {}, board, ["Assessors", "School Committee", "City Council"],
+                                    None, "Lynn")
+    assert found["body"] == body
+
+
+def test_a_folder_empty_last_time_too_doesnt_make_the_library_read_anew(config, tmp_path):
+    answers = folder_answers()
+    for slug, folder_id in (("school_committee_all", 990001), ("health_department", 990002)):
+        top = answers[contentitems.library(page(slug))[0]]
+        top["d"]["DataObject"].append({"Name": "2027", "Type": "content_folder", "ItemId": folder_id})
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=1))
+    for day in (2, 3):
+        site = FakeSite(copy.deepcopy(answers))
+        status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
+        # The list, and the folders of 2026 and 2027: no page read again.
+        assert status["requests"] == site.request_count == 1 + 3 + (1 + 1) + (3 + 1) + 1
+        assert not [u for u in site.urls if u.startswith(INDEX + "/")]
+
+
+def test_files_gone_from_every_library_at_once_take_nothing_off_until_it_holds_a_week(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
+    answers = folder_answers()
+    for slug in BOARDS:
+        for item in contentitems.items(answers[contentitems.library(page(slug))[0]]):
+            if item["Name"] in ("2026", "2026 Meetings"):
+                answers[str(item["ItemId"])] = {"d": {"DataObject": []}}
+
+    def listed():
+        return sum(1 for m in load(tmp_path).values() if m.get("listed", True))
+
+    before = listed()
+    # Gone once a library is read anew twice without its files: on day 2 (its folders answer with nothing), and when
+    # its kept library is read again, five to seven days on. Then nearly every meeting would go at once.
+    for day in range(2, 14):
+        status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path,
+                                              now=NOW.replace(day=day))
+        assert listed() == before, day
+    assert re.match(rf"\d+ of the {before} meetings listed would be taken off at once", status["cut_short"])
+    assert status["cut_short"] in status["errors"]
+    # A week after it was first found, it's taken as it is.
+    status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=14))
+    assert status["short_list_accepted"].startswith(f"{before} of the {before} meetings listed have had their files")
+    assert status["cut_short"] is None and listed() == 0
+
+
+def test_a_page_on_the_list_that_never_had_a_library_isnt_a_board(config, tmp_path):
+    with_emergency = lynn(config, exclude=["Lynn PAC"])
+    status = fetch_civiclive_meetings.run(with_emergency, FakeSite(), tmp_path, now=NOW)
+    assert status["errors"] == [] and status["failing"] == {}
+    assert status["new_pages_without_library"] == ["Emergency Management"]
+    site = FakeSite()
+    status = fetch_civiclive_meetings.run(with_emergency, site, tmp_path, now=NOW.replace(day=14))
+    assert status["new_pages_without_library"] == [] and status["pages_without_library"] == ["Emergency Management"]
+    assert f"{INDEX}/emergency_management_department" not in site.urls
