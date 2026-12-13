@@ -926,6 +926,12 @@ def test_run_record_keeps_the_last_full_fetch_through_a_partial_one(tmp_path, st
     meetings = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None, sources="meetings")
     assert meetings["finished_at"] > full["finished_at"] and meetings["full_fetch_at"] == full["finished_at"]
     assert network.last_fetched(root, "gloucester-ma") == full["finished_at"]
+    # So does a run of a step put off because its vendor was busy, which update is asked for by name.
+    again = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None,
+                             only_steps=("Fetch Open Meetings portal meetings",))
+    assert again["full_fetch_at"] == full["finished_at"]
+    fetched = [c["cmd"] for c in steps[0] if c["name"] == "Fetch new data"][-1]
+    assert fetched[-2:] == ["--step", "Fetch Open Meetings portal meetings"]
     # A run that only rebuilds and publishes leaves it as it was.
     network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
     assert network.last_fetched(root, "gloucester-ma") == full["finished_at"]
