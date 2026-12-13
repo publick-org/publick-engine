@@ -244,7 +244,11 @@ against DNS rebinding, which it turns on for a server on localhost, is off: the 
 addresses, and reached only through the distribution.
 
 Each request is logged as one JSON line: the scope, the status, the JSON-RPC method, the tool's name for a
-tool call, and the time taken. A tool's arguments, and so the question, are never logged. A failure the
+tool call, the time taken, and the name of the app that sent it: `agent`, the product name its
+`User-Agent` starts with (`Claude-User` from `Claude-User/1.0 (...)`), and on an `initialize`,
+`client`, the name it gives itself in `clientInfo`. Both are printable ASCII, at most 64 characters; a
+version, or anything else the client sends, isn't kept. A tool's arguments, and so the question, are
+never logged. A failure the
 function caught is logged on a line that starts `FAILED`, and answered with a 500.
 
 ### The package

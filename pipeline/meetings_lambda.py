@@ -23,8 +23,10 @@ CloudFront. Environment:
   NETWORK         the network's address (https://publick.org)
   ORIGIN_SECRET   the secret CloudFront's origin adds in x-publick-origin-secret
 
-Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time. The
-tool's arguments, and so the question, are never logged.
+Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time, and the
+name of the app that sent it: the product name its User-Agent starts with on every request, and on an
+initialize the name it gives itself in clientInfo. The tool's arguments, and so the question, are never
+logged.
 """
 
 from __future__ import annotations
@@ -160,6 +162,9 @@ class Handler:
         if len(body) > MAX_BODY:
             return _plain(413, "The request is too large.")
         log.update(_rpc(body))
+        agent = _name(headers.get("user-agent", "").split(" ", 1)[0].split("/", 1)[0])
+        if agent:
+            log["agent"] = agent
         host = headers.get(HOST_HEADER, "")
         try:
             scope = self.scope(host, path)
@@ -244,8 +249,17 @@ async def _serve(server: MCPServer, method: str, query: str, headers: list[tuple
     return status, response_headers, b"".join(chunks)
 
 
+def _name(value: Any) -> str | None:
+    """A name a client sent, for the log: printable ASCII only, at most 64 characters, or None."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(c for c in value if " " <= c <= "~").strip()[:64]
+    return text or None
+
+
 def _rpc(body: bytes) -> dict:
-    """The JSON-RPC method and, for a tool call, the tool's name: never its arguments."""
+    """The JSON-RPC method; for a tool call, the tool's name, never its arguments; and for an initialize, the
+    name the client gives itself in clientInfo (not its version or anything else it sends)."""
     try:
         message = json.loads(body) if body else None
     except (ValueError, UnicodeDecodeError):
@@ -258,6 +272,10 @@ def _rpc(body: bytes) -> dict:
     params = message.get("params")
     if out.get("rpc") == "tools/call" and isinstance(params, dict) and isinstance(params.get("name"), str):
         out["tool"] = params["name"][:64]
+    if out.get("rpc") == "initialize" and isinstance(params, dict) and isinstance(params.get("clientInfo"), dict):
+        client = _name(params["clientInfo"].get("name"))
+        if client:
+            out["client"] = client
     return out
 
 

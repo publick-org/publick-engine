@@ -87,6 +87,30 @@ def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
     assert "PFAS" not in json.dumps(line)
 
 
+def test_the_log_names_the_app_but_nothing_else_it_sent(handler, capsys):
+    initialize = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "claude-ai\u0007", "version": "0.1.0", "title": "x"}})
+    answer(handler, body=initialize, headers={"user-agent": "Claude-User/1.0 (+https://example.com/bot)"})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["rpc"] == "initialize" and line["client"] == "claude-ai" and line["agent"] == "Claude-User"
+    assert "0.1.0" not in json.dumps(line) and "example.com" not in json.dumps(line)
+
+    answer(handler, body=rpc("tools/call", {"name": "list_towns", "arguments": {}}),
+           headers={"user-agent": "python-httpx/0.28.1"})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["agent"] == "python-httpx" and "client" not in line
+
+    long_name = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                   "clientInfo": {"name": "n" * 500, "version": "1"}})
+    answer(handler, body=long_name, headers={"user-agent": "  "})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["client"] == "n" * 64 and "agent" not in line
+
+    answer(handler, body=rpc("initialize", {"clientInfo": {"name": 7}}))
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert "client" not in line
+
+
 @pytest.mark.parametrize("host,path", [
     ("publick.org", "/mcp/ny"),             # a state with no towns
     ("publick.org", "/mcp/mass"),           # not a state's code
