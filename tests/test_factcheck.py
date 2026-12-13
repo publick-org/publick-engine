@@ -320,6 +320,74 @@ def test_a_motion_held_to_the_next_meeting_is_continued():
     assert [p["kind"] for p in decisions(("Held the appointment.", "continued", quote), doc=held)["problems"]] == ["outcome"]
 
 
+def test_an_item_held_under_privilege_is_continued():
+    # Worcester's City Council, 2026-11-24: a councilor's hold puts an item over to the next regular meeting.
+    doc = ("Mayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll call vote of \n"
+           "11 Yeas and 0 Nays.\nHeld Under Privilege as Amended – King\n"
+           "November 24, 2026 Journal of the City Council Page 16 of 39\n"
+           "10c. FROM THE COMMITTEE ON MUNICIPAL AND LEGISLATIVE OPERATIONS - That the Rules of City Council be amended.\n"
+           "Mayor Petty read the item.\nHeld Under Privilege – Rosen\n")
+    for decision, quote in (("Held under privilege, as amended, the change to Rule 4's meeting time.",
+                             "Held Under Privilege as Amended – King"),
+                            ("Held the Rule 39 change under privilege.", "Held Under Privilege – Rosen")):
+        assert anchor_problems_in(doc, (decision, "continued", quote)) == [], quote
+        assert anchor_problems_in(doc, (decision, "tabled", quote)) == [], quote
+    # A decision's words may abbreviate a street ("St.") before saying so.
+    for decision in ("Held the signage request at Salisbury St. and Monadnock Rd. under privilege.",
+                     "Held the request on Dr. Martin Luther King Jr. Blvd. under privilege."):
+        assert anchor_problems_in(doc, (decision, "continued", "Held Under Privilege – Rosen")) == [], decision
+    # A motion to hold, which can fail, isn't a hold: "Motion failed on a roll call vote of 3 Yeas and 8 Nays".
+    moved = ("Councilor King then moved to Hold Item #10c CC Under Privilege.\nMayor Petty moved for a roll call vote "
+             "on Councilor King's motion to Hold Item #10c CC Under Privilege. Motion failed on a roll call vote of "
+             "3 Yeas and 8 Nays.\nMayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll "
+             "call vote of 11 Yeas and 0 Nays.\n")
+    assert "outcome" in [p["kind"] for p in decisions(("Councilor King moved to hold item 10c under privilege.", "continued",
+                                                       "Councilor King then moved to Hold Item #10c CC Under Privilege."),
+                                                      doc=moved)["problems"]]
+    # Nor is the heading of the items held at the last meeting, taken up at this one.
+    heading = "21. HELD UNDER PRIVILEGE\n21a. PETITION of Donald J. O'Neil on behalf of 416 Belmont St.\n"
+    assert "outcome" in [p["kind"] for p in decisions(("Held the 416 Belmont St. petition under privilege.", "continued",
+                                                       "21. HELD UNDER PRIVILEGE\n21a."), doc=heading)["problems"]]
+    # Nor a hold noted in brackets, its date cut off, or with its date abbreviated or in figures.
+    for note in ("(Held Under Privilege - Petty", "Held Under Privilege - King Oct. 6, 2026",
+                 "Held Under Privilege - King 10/6/2026"):
+        assert "outcome" in [p["kind"] for p in decisions(("Held the request under privilege.", "continued", note),
+                                                          doc=COUNCIL + note + "\n")["problems"]], note
+    # A quote that runs on into the page's header is still the hold.
+    assert anchor_problems_in(doc, ("Held the Rule 4 change under privilege.", "continued",
+                                    "Held Under Privilege as Amended – King\nNovember 24, 2026 Journal of the City Council")) == []
+    # The heading quoted on one line, and an earlier hold quoted without its bracket or date, aren't this meeting's.
+    held_before = (COUNCIL + "21. HELD UNDER PRIVILEGE\n21a. PETITION of Donald J. O'Neil on behalf of 416 Belmont St. "
+                   "(Held Under Privilege - Bilotta November 10, 2026)\nReferred to Planning Board on a roll call vote "
+                   "of 10 Yeas and 0 Nays\n8b. Tax classification regulations (Original submitted \nto City Council on "
+                   "November 10, 2026 and Held Under Privilege - Petty\nNovember 17, 2026)\nPlaced on file.\n")
+    for quote in ("21. HELD UNDER PRIVILEGE 21a. PETITION of Donald J. O'Neil", "Held Under Privilege - Bilotta",
+                  "November 10, 2026 and Held Under Privilege - Petty"):
+        assert "outcome" in [p["kind"] for p in decisions(("Held the item under privilege.", "continued", quote),
+                                                          doc=held_before)["problems"]], quote
+    # Nor another item's hold that the quote runs on into, nor an earlier hold whose date runs onto the next line.
+    assert "outcome" in [p["kind"] for p in decisions(("Held the Rule 39 change under privilege.", "continued",
+                                                       "Order adopted on a roll call vote of \n11 Yeas and 0 Nays.\n"
+                                                       "Held Under Privilege as Amended – King"), doc=doc)["problems"]]
+    wrapped = COUNCIL + ("(Original submitted to City Council on November 10, 2026,\nHeld Under Privilege - Petty November\n"
+                         "17, 2026)\nOrder adopted on a roll call vote of 11 Yeas and 0 Nays\n")
+    assert "outcome" in [p["kind"] for p in decisions(("Held the tax rate hearing under privilege.", "continued",
+                                                       "Held Under Privilege - Petty November"), doc=wrapped)["problems"]]
+    for line in ("Held Under Privilege - Petty And", "Held Under Privilege - Petty and", "Held Under Privilege - petty"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
+    for line in ("Held Under Privilege – Mero-Carlson", "Held Under Privilege – Martinez", "Held Under Privilege - Mayor Petty",
+                 "Held Under Privilege - Novak", "Held Under Privilege - Augustine"):
+        assert factcheck.HELD_LINE.fullmatch(line), line
+    for line in ("Held Under Privilege - Petty Nov.", "Held Under Privilege - Petty Sept", "Held Under Privilege - May"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
+    # A hold noted with its date is an earlier meeting's, not this one's.
+    earlier = ("Request City Manager conduct an equity audit of all city departments every five (5) years. "
+               "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024 and Tabled - Nguyen January 7, 2025)\n")
+    assert [p["kind"] for p in decisions(("Held the equity audit request under privilege.", "continued",
+                                          "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024"), doc=earlier)["problems"]
+            if p["kind"] == "outcome"] == ["outcome"]
+
+
 def test_an_item_sent_on_to_the_full_board_is_referred():
     # Wallingford's Board of Education committees.
     doc = ("5.1. Proposed Addition of Second Read (New): Bylaw 9222 - Removal of Board Officers. The committee "
