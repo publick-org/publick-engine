@@ -10,6 +10,10 @@
 {# Translators: %(network)s is the name of the network of sites, such as "Publick". #}
 <h2 id="network">{% trans network=site.network %}Part of {{ network }}{% endtrans %}</h2>
 <p>{% trans site=site.name, network=site.network %}{{ site }} is one of the {{ network }} sites, which publish the public record of towns and cities every day. The name comes from <cite>Publick Occurrences Both Forreign and Domestick</cite>, the first newspaper in the American colonies. It was printed in Boston in 1690 and shut down after one issue for printing without permission.{% endtrans %}</p>
+{# The network's support link ([site] support_url), as in the footer. #}
+{% if site.get("support_url") %}
+<p>{% trans network=site.network, url=site.support_url %}<a href="{{ url }}">Support {{ network }}</a>.{% endtrans %}</p>
+{% endif %}
 {% endif %}
 
 <h2 id="how">{{ _("How it works") }}</h2>

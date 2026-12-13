@@ -19,6 +19,11 @@
   {% endif %}
   <li><a href="/about/accessibility/">{{ _("Accessibility") }}</a></li>
   <li><a href="{{ site.repo_url }}">{{ _("Source code and data") }}</a></li>
+  {# The network's support link ([site] support_url, set only in its defaults/network.toml); none when it's empty. #}
+  {% if site.get("support_url") and site.get("network") %}
+  {# Translators: %(network)s is the network's name, such as "Publick". #}
+  <li><a href="{{ site.support_url }}">{% trans network=site.network %}Support {{ network }}{% endtrans %}</a></li>
+  {% endif %}
   {# The town's government's own website ([town] official_site). #}
   <li><a href="{{ town.official_site }}">{{ _("City website") }}</a></li>
 </ul>

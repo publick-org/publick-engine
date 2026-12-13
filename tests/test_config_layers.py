@@ -194,6 +194,20 @@ def test_a_layer_may_set_only_the_keys_it_carries(tmp_path, layer, message):
         read_config(path, root)
 
 
+def test_the_support_link_is_the_networks_alone(tmp_path):
+    """[site] support_url reaches every town from the network's layer; a state's layer or a town's file can't set it."""
+    url = "https://example.org/support"
+    layer = NETWORK.replace('network = "Publick"\n', f'network = "Publick"\nsupport_url = "{url}"\n')
+    root, path = make_network(tmp_path / "network", network_layer=layer)
+    assert read_config(path, root)["site"]["support_url"] == url
+    root, path = make_network(tmp_path / "state", state_layer=STATE + f'\n[site]\nsupport_url = "{url}"\n')
+    with pytest.raises(SystemExit, match=r"defaults/states/ma.toml: \[site\] support_url holds for every town"):
+        read_config(path, root)
+    root, path = make_network(tmp_path / "town", town=TOWN.replace("[site]\n", f'[site]\nsupport_url = "{url}"\n', 1))
+    with pytest.raises(SystemExit, match=r"\[site\] support_url holds for every town of the network at once"):
+        read_config(path, root)
+
+
 def test_the_network_sets_the_summaries_effort_and_long_prompt_prices(tmp_path):
     layer = NETWORK.replace('model = "claude-sonnet-5"\ninput_price = 2.0\noutput_price = 10.0\n', '''model = "claude-haiku-5-5"
 effort = "high"

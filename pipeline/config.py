@@ -97,11 +97,12 @@ TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str}
 # Settings that hold for the whole network at once: in a network, only its defaults/network.toml may set them,
 # not a town's file or a state's (pipeline/youtube.py: the requests every town's runs may send Gemini in a day,
 # and the prices its requests are logged at).
-NETWORK_ONLY = (("recordings", "gemini_daily_requests"), ("recordings", "gemini_prices"))
+# And the link to support the network, in every town's footer and About page ([site] support_url).
+NETWORK_ONLY = (("recordings", "gemini_daily_requests"), ("recordings", "gemini_prices"), ("site", "support_url"))
 # What a layer may set, and each value's type. A table nests; ANY stands for any key (a term, a language).
 LAYER_KEYS = {
     "site": {"network": str, "network_url": str, "repo_url": str, "name_suffix": str, "timezone": str,
-             "languages": [str]},
+             "languages": [str], "support_url": str},
     "town": {"state": str},
     "analytics": {"goatcounter": str, "public_stats": str},
     "storage": {"endpoint": str, "region": str, "bucket": str, "public_url": str},
