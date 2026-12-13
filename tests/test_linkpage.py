@@ -14,7 +14,7 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
-from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, linkpage, pdftext
+from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage, pdftext
 from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 10, 12, 7, 0, tzinfo=TZ)
@@ -1092,7 +1092,17 @@ def test_a_web_page_named_by_page_documents_is_a_document():
     assert "agenda_url" not in found[0] and "Agenda" in [link["text"] for link in found[0]["links"]]
 
 
-def test_a_web_page_document_is_saved_as_a_pdf_of_its_text(config, tmp_path):
+def test_a_web_page_document_under_a_dated_line_is_its_meetings():
+    # Lines of dates with each meeting's links under them, outside a table.
+    page = """<p>October 20, 2026 Regular Meeting</p><p><a href="view_agenda.php?meetingID=592">Agenda</a></p>
+<p><a href="admin/minutes/627_2026-10-20.pdf">Minutes</a></p>"""
+    found, unrecognized = linkpage.meetings(page, CAMBRIDGE, cambridge(name_columns=None))
+    assert not unrecognized and len(found) == 1
+    assert (found[0]["date"], found[0]["agenda_url"]) == ("2026-10-20", CAMBRIDGE_AGENDA)
+    assert found[0]["minutes_url"] == CAMBRIDGE + "admin/minutes/627_2026-10-20.pdf"
+
+
+def test_a_web_page_document_is_saved_as_a_pdf_of_its_text(config, tmp_path, monkeypatch):
     town = copy.deepcopy(config)
     town["page_meetings"] = cambridge()
     linkpage.check(town)
@@ -1106,8 +1116,16 @@ def test_a_web_page_document_is_saved_as_a_pdf_of_its_text(config, tmp_path):
     assert "Public Comment (3 Minutes)" in text and "var x" not in text
     # While the meeting is upcoming its page is read again, and saved again only if its text changed.
     status, store, client = run(town, tmp_path, FakeLinkPage(replaced=pages))
-    assert CAMBRIDGE_AGENDA in client.urls and status["documents_added"] == 0
+    assert CAMBRIDGE_AGENDA in client.urls and status["documents_rechecked"] == 1 and status["documents_added"] == 0
     assert len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 1
+    # A page whose markup changed but not its text, made as other bytes (as another fpdf2 might write it), is unchanged.
+    real = htmlfile.to_pdf
+    monkeypatch.setattr(htmlfile, "to_pdf", lambda page: real(page) + b"\n% another writer\n")
+    reworded = {**pages, CAMBRIDGE_AGENDA: CAMBRIDGE_AGENDA_PAGE.replace("<p>", '<p class="item">')}
+    status, store, _ = run(town, tmp_path, FakeLinkPage(replaced=reworded))
+    assert status["documents_rechecked"] == 1 and status["documents_changed"] == 0
+    assert len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 1
+    monkeypatch.setattr(htmlfile, "to_pdf", real)
     changed = {**pages, CAMBRIDGE_AGENDA: CAMBRIDGE_AGENDA_PAGE.replace("3 Minutes", "2 Minutes")}
     status, store, _ = run(town, tmp_path, FakeLinkPage(replaced=changed))
     assert status["documents_changed"] == 1 and len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 2

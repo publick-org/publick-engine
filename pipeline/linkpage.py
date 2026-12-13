@@ -257,7 +257,7 @@ def as_links(page: str, settings: dict) -> str:
 
 
 
-def entries(page: str, page_url: str, name_columns: list[str] | None = None) -> list[dict]:
+def entries(page: str, page_url: str, name_columns: list[str] | None = None, settings: dict | None = None) -> list[dict]:
     """Each table row with a link, and each link outside a table row: its date (or None), the
     meeting's name, any time it gives, and its links, in the page's order."""
     page = readable(page)
@@ -310,7 +310,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None) -> 
                 rest = without(label, dated)
                 found.append({"start": token.start(), "date": dated.day.isoformat(), "name": tidy(DOCUMENT_WORDS.sub(" ", rest)),
                               "time": time_of(rest), "links": [target], "raw": label})
-            elif heading and (finalsite.is_document(target["url"]) or finalsite.recording(target["url"])):
+            elif heading and (is_document(target["url"], settings or {}) or finalsite.recording(target["url"])):
                 heading["links"].append(target)
     flush(len(outside))
     found = [e for e in found if e["links"]]
@@ -423,9 +423,9 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
     one_a_day = settings.get("one_meeting_a_day", False)
     bodies, default = ({}, board) if board else (settings.get("bodies", {}), settings.get("body"))
     grouped, unrecognized = {}, []
-    listed = entries(as_links(page, settings), page_url, settings.get("name_columns"))
+    listed = entries(as_links(page, settings), page_url, settings.get("name_columns"), settings)
     for other, url in more:
-        listed += entries(as_links(other, settings), url, settings.get("name_columns"))
+        listed += entries(as_links(other, settings), url, settings.get("name_columns"), settings)
     for entry in listed:
         links = [link for link in entry["links"] if not (exclude and re.search(exclude, link["text"], re.I))]
         if resolve and entry["date"] and entry["date"] >= str(settings.get("since", "")):
