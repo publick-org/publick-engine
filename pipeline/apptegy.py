@@ -44,9 +44,12 @@ def structure(page: str) -> dict | None:
     for found in STATE.finditer(page):
         try:
             state = json.loads(json.loads(f'"{found.group(1)}"'))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        tree = ((state.get("page") or {}).get("content") or {}).get("structure") if isinstance(state, dict) else None
+        # Another script's JSON, laid out otherwise ({"page": "home"}), is passed over for the next one.
+        page_state = state.get("page") if isinstance(state, dict) else None
+        content = page_state.get("content") if isinstance(page_state, dict) else None
+        tree = content.get("structure") if isinstance(content, dict) else None
         if isinstance(tree, dict):
             return tree
     return None
