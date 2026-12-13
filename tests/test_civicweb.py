@@ -12,6 +12,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeCivicWeb, FakeDiligent
 
 from pipeline import civicweb, diligent, fetch_civicweb_meetings, fetch_diligent_meetings, meeting_sources
+from pipeline.http import FetchError
 from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 11, 20, 7, 0, tzinfo=TZ)
@@ -129,29 +130,120 @@ def test_run_records_the_citys_meetings(city, tmp_path):
     assert not (tmp_path / "meetings" / "diligent_status.json").exists()
 
 
-def test_unmarked_documents_read_again_only_while_upcoming(city, tmp_path):
+def documents_got(client, meeting_id: int) -> list[str]:
+    """The documents of a meeting a client downloaded (GET), as their addresses."""
+    return [url for url in client.urls if url.startswith(f"{BASE}/document/{meeting_id}")]
+
+
+def test_unmarked_documents_read_again_when_their_last_modified_changes(city, tmp_path):
     run(city, tmp_path)
-    revised = FakeCivicWeb(content={1861501: (FIXTURES / "malden_minutes.pdf").read_bytes()})
+    # Unchanged: each recent or upcoming meeting's documents are asked for their Last-Modified, none downloaded.
+    status, store, client = run(city, tmp_path)
+    assert f"{BASE}/document/1859509/?printPdf=true" in client.heads
+    assert documents_got(client, 18595) == [] and documents_got(client, 18615) == []
+    assert status["documents_unchanged"] >= 3 and status["documents_added"] == status["documents_changed"] == 0
+    # The council's minutes edited after the meeting, under the same address: downloaded and saved again.
+    def edited():
+        return FakeCivicWeb(marks={1859509: "Tue, 08 Dec 2026 20:29:28"},
+                            content={1859509: (FIXTURES / "malden_minutes.pdf").read_bytes()})
+    status, store, client = run(city, tmp_path, edited())
+    assert documents_got(client, 18595) == [f"{BASE}/document/1859509/?printPdf=true"]
+    assert len(store["civicweb-18595"]["minutes"]) == 2 and status["documents_changed"] == 1
+    assert store["civicweb-18595"]["minutes"][-1]["last_modified"] == "Tue, 08 Dec 2026 20:29:28"
+    _, store, client = run(city, tmp_path, edited())
+    assert documents_got(client, 18595) == [] and len(store["civicweb-18595"]["minutes"]) == 2
+
+
+def test_older_meetings_not_asked_again(city, tmp_path):
+    run(city, tmp_path)
+    _, _, client = run(city, tmp_path, now=NOW.replace(month=12, day=31))
+    # The Civilian Police Review Board of October 28, past recheck_days (60) by December 31: nothing asked.
+    assert not any("/document/18598" in url for url in client.heads + client.urls)
+
+
+def test_unmarked_documents_without_a_last_modified(city, tmp_path):
+    """An address that gives no Last-Modified: downloaded again only while its meeting is upcoming."""
+    run(city, tmp_path)
+    none = {1861501: None, 1859501: None, 1859509: None}
+    revised = FakeCivicWeb(marks=none, content={1861501: (FIXTURES / "malden_minutes.pdf").read_bytes()})
     _, store, client = run(city, tmp_path, revised)
-    # The upcoming council meeting's agenda is downloaded again, and saved again as it changed.
-    assert f"{BASE}/document/1861501/?printPdf=true" in client.urls
+    assert documents_got(client, 18615) == [f"{BASE}/document/1861501/?printPdf=true"]
     assert len(store["civicweb-18615"]["agendas"]) == 2
-    # A past meeting's, unmarked and unchanged in address, isn't.
-    assert not any(url.startswith(f"{BASE}/document/18595") for url in client.urls)
-    assert len(store["civicweb-18595"]["agendas"]) == 1
-    # Downloaded again and the same: not saved again.
-    _, store, client = run(city, tmp_path, revised)
-    assert f"{BASE}/document/1861501/?printPdf=true" in client.urls
-    assert len(store["civicweb-18615"]["agendas"]) == 2
+    assert documents_got(client, 18595) == []
 
 
 def test_unmarked_documents_printed_again_with_the_same_words(city, tmp_path):
-    """A print of the same document as other bytes (its own print date, say) isn't a new version."""
+    """A print of the same document as other bytes (its own print date, say) isn't a new version, and isn't
+    downloaded again while its Last-Modified stays."""
     run(city, tmp_path)
-    reprinted = FakeCivicWeb(content={1861501: FakeDiligent().pdf + b"\n% printed again\n"})
-    status, store, client = run(city, tmp_path, reprinted)
-    assert f"{BASE}/document/1861501/?printPdf=true" in client.urls
+    def reprinted():
+        return FakeCivicWeb(marks={1861501: "Mon, 14 Dec 2026 09:00:00"},
+                            content={1861501: FakeDiligent().pdf + b"\n% printed again\n"})
+    status, store, client = run(city, tmp_path, reprinted())
+    assert documents_got(client, 18615) == [f"{BASE}/document/1861501/?printPdf=true"]
     assert len(store["civicweb-18615"]["agendas"]) == 1 and status["documents_changed"] == 0
+    _, _, client = run(city, tmp_path, reprinted())
+    assert documents_got(client, 18615) == []
+
+
+def test_minutes_pdf_posted_after_the_printed_draft(city, tmp_path):
+    """The minutes' Word document (type 9), then their PDF (type 10) at another address, as Hartford's Planning &
+    Zoning Commission posted its of November 24, 2026. The same words are one version; other words, a new one."""
+    printed = [{"DocumentType": 1, "Id": 1859801, "Type": 1}, {"DocumentType": 9, "Id": 1859809, "Type": 2}]
+    run(city, tmp_path, FakeCivicWeb(documents={18598: printed}))
+    both = [*printed, {"DocumentType": 10, "Id": 1859810, "Type": 2}]
+    later = NOW.replace(day=27)
+    status, store, client = run(city, tmp_path, FakeCivicWeb(documents={18598: both}), now=later)
+    assert documents_got(client, 18598) == [f"{BASE}/document/1859810"]
+    assert len(store["civicweb-18598"]["minutes"]) == 1 and status["documents_unchanged"] >= 1
+    # Not downloaded again while its Last-Modified stays.
+    _, _, client = run(city, tmp_path, FakeCivicWeb(documents={18598: both}), now=later)
+    assert documents_got(client, 18598) == []
+    adopted = FakeCivicWeb(documents={18598: both}, marks={1859810: "Tue, 08 Dec 2026 20:29:28"},
+                           content={1859810: (FIXTURES / "malden_minutes.pdf").read_bytes()})
+    _, store, _ = run(city, tmp_path, adopted, now=later)
+    assert len(store["civicweb-18598"]["minutes"]) == 2
+    assert store["civicweb-18598"]["minutes"][-1]["source_url"] == f"{BASE}/document/1859810"
+
+
+def test_a_pdf_without_a_last_modified_at_another_address(city, tmp_path):
+    """The PDF of a printed draft, at an address that gives no Last-Modified: read once, not every run."""
+    printed = [{"DocumentType": 1, "Id": 1859801, "Type": 1}, {"DocumentType": 9, "Id": 1859809, "Type": 2}]
+    run(city, tmp_path, FakeCivicWeb(documents={18598: printed}))
+    both = [*printed, {"DocumentType": 10, "Id": 1859810, "Type": 2}]
+    later = NOW.replace(day=27)
+    _, store, client = run(city, tmp_path, FakeCivicWeb(documents={18598: both}, marks={1859810: None}), now=later)
+    assert documents_got(client, 18598) == [f"{BASE}/document/1859810"]
+    _, store, client = run(city, tmp_path, FakeCivicWeb(documents={18598: both}, marks={1859810: None}), now=later)
+    assert documents_got(client, 18598) == [] and len(store["civicweb-18598"]["minutes"]) == 1
+
+
+def test_a_failed_save_is_tried_again(city, tmp_path, monkeypatch):
+    """A changed document whose save fails isn't taken as checked: the next run downloads and saves it."""
+    run(city, tmp_path)
+    def edited():
+        return FakeCivicWeb(marks={1859509: "Tue, 08 Dec 2026 20:29:28"},
+                            content={1859509: (FIXTURES / "malden_minutes.pdf").read_bytes()})
+    real = fetch_civicweb_meetings.fetch_diligent_meetings.save_document
+
+    def failing(*args, **kwargs):
+        raise FetchError("the documents bucket refused the upload")
+    monkeypatch.setattr(fetch_civicweb_meetings.fetch_diligent_meetings, "save_document", failing)
+    status, store, _ = run(city, tmp_path, edited())
+    assert status["errors"] and len(store["civicweb-18595"]["minutes"]) == 1
+    monkeypatch.setattr(fetch_civicweb_meetings.fetch_diligent_meetings, "save_document", real)
+    _, store, client = run(city, tmp_path, edited())
+    assert documents_got(client, 18595) == [f"{BASE}/document/1859509/?printPdf=true"]
+    assert len(store["civicweb-18595"]["minutes"]) == 2
+
+
+def test_a_host_that_refuses_head(city, tmp_path):
+    """HEAD refused (a 405): the documents are read as ones with no mark, not left unread."""
+    class NoHead(FakeCivicWeb):
+        def head(self, url):
+            raise FetchError(f"{url}: 405 Method Not Allowed", 405)
+    status, store, _ = run(city, tmp_path, NoHead())
+    assert store["civicweb-18595"]["agendas"] and store["civicweb-18595"]["minutes"] and status["errors"] == []
 
 
 def test_beside_a_school_districts_portal(city, tmp_path):
@@ -224,3 +316,6 @@ def test_site_shows_the_citys_meetings(config, data_dir, tmp_path, monkeypatch):
     assert f'href="{BASE}/Portal/MeetingInformation.aspx?Id=18598"' in after and "city's meeting portal" in after
     page = (out / "meetings" / "boards" / "civilian-police-review-board" / "index.html").read_text()
     assert f'Earlier meetings are on the <a href="{BASE}/Portal/"' in page
+    about_page = (out / "about" / "index.html").read_text()
+    assert ("<strong>Meetings, agendas, and minutes:</strong> City of Hartford, from its "
+            f'<a href="{BASE}/Portal/"') in about_page and ">CivicWeb meeting portal<" in about_page

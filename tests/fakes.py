@@ -675,14 +675,29 @@ class FakeCivicWeb(FakeDiligent):
     November 9, 2026 (civicweb_documents.json, their HTML left out), which it gives as the
     list itself, with no Format or LastModified: the agenda (type 1), the agenda package (4),
     and the minutes as a Word document shown as HTML (9). Each meeting is given them with ids
-    of its own; `documents` replaces a meeting's by its id."""
+    of its own; `documents` replaces a meeting's by its id. A HEAD of a document answers with
+    the Last-Modified `marks` gives by its id, else one date for all."""
     BASE = "https://hartford.civicweb.net"
 
-    def __init__(self, entries: list | None = None, documents: dict | None = None, content: dict | None = None):
+    def __init__(self, entries: list | None = None, documents: dict | None = None, content: dict | None = None,
+                 marks: dict | None = None):
         import json
         super().__init__(entries if entries is not None else json.loads((FIXTURES / "civicweb_hartford.json").read_text()),
                          documents, content)
         self.template = json.loads((FIXTURES / "civicweb_documents.json").read_text())
+        # The Last-Modified a document's address answers a HEAD with, by its id (None: no header).
+        self.marks = marks or {}
+        self.heads = []
+
+    def head(self, url):
+        import re
+        self.heads.append(url)
+        self.request_count += 1
+        found = re.fullmatch(rf"{re.escape(self.BASE)}/document/(\d+)/?(\?printPdf=true)?", url)
+        if not found:
+            raise AssertionError(f"unexpected HEAD {url}")
+        mark = self.marks.get(int(found.group(1)), "Sun, 08 Nov 2026 18:17:25")
+        return FakeResponse(b"", {"Last-Modified": mark} if mark else {})
 
     def documents_for(self, meeting_id: int) -> list:
         if meeting_id in self.documents:

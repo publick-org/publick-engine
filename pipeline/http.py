@@ -889,6 +889,11 @@ class PoliteClient:
         is answered as it is (its Location read by the caller), not followed."""
         return self._request(url, params=params, headers=headers, timeout=timeout, retries=retries, follow=follow)
 
+    def head(self, url: str) -> requests.Response:
+        """A HEAD, spaced and retried as a GET is, its redirect not followed: what a file's headers say of it
+        (its Last-Modified) without downloading it."""
+        return self._request(url, method="HEAD")
+
     def location(self, url: str) -> str | None:
         """Where a link that redirects leads (a short link's file): the Location it answers with, read with a
         HEAD request (a GET without following it where the host refuses HEAD), spaced and retried as a GET is.
