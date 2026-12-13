@@ -1544,7 +1544,9 @@ def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_
     assert network.run_record(root, "lynn-ma") == {}  # none yet
     assert network.last_fetched(root, "salem-ma") == "2026-10-02T10:00:00+00:00"
     # Read once a process, both at once, with a publish only for a town with a record (salem's is past).
-    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "salem-ma/data/published.json", "salem-ma/data/run.json"]
+    # Lynn has no record: its daily manifest is asked for too (none: its first fetches haven't run).
+    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "lynn-ma/manifests/daily.json", "salem-ma/data/published.json",
+                               "salem-ma/data/run.json"]
     network._STORED_RECORDS.clear()
     s3.objects["salem-ma/data/published.json"] = json.dumps(
         {"fetched_at": "2026-10-02T10:00:00+00:00", "published_at": "2026-10-02T12:00:00+00:00"}).encode()
@@ -1852,11 +1854,54 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
-    monkeypatch.setattr(town_data.Store, "__init__", lambda self, config, client=None, bucket=None: (
-        setattr(self, "client", s3), setattr(self, "bucket", "town-data"),
-        setattr(self, "prefix", config["storage"]["prefix"]), setattr(self, "town", ""))[0])
     rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
     assert rows["gloucester-ma"][0] == "not launched: its listings have no meetings yet"
     assert rows["lynn-ma"] == ["not launched", "first fetches stopped: run 2 couldn't fetch meetings from: x"]
     assert rows["salem-ma"][1].startswith("first fetches stuck: going, last run ended 2026-12-12T09:00:00+00:00")
     assert rows["brockton-ma"] == ["not launched"]
+
+
+@pytest.mark.launch_gate
+def test_a_town_published_is_launched_even_if_visitors_check_failed(tmp_path, steps, monkeypatch):
+    _, failing = steps
+    root = make_root(tmp_path, towns=("brockton-ma",))
+    meetings_of(root, "brockton-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
+    monkeypatch.setattr(network, "agenda_coverage", lambda root, name: {"checked": True, "ok": True, "problems": []})
+    failing.add("Check live site")
+    result = network.run_town(root, "brockton-ma", fetch=True, deploy=True, reports=None)
+    assert not result["deployed"] and result["launched_at"] == result["finished_at"]
+    assert network.launched(json.loads((root / "towns" / "brockton-ma" / "data" / "run.json").read_text()))
+
+
+@pytest.mark.launch_gate
+def test_a_town_that_collects_no_documents_is_published_once_it_has_meetings(tmp_path, steps):
+    calls, _ = steps
+    root = make_root(tmp_path, towns=("brockton-ma",))
+    (root / "towns" / "brockton-ma" / "config" / "brockton.toml").write_text("[meetings]\ndocuments = false\n")
+    assert network.launch_held(root, "brockton-ma") == "its listings have no meetings yet"
+    meetings_of(root, "brockton-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
+    assert network.launch_held(root, "brockton-ma") is None
+    # An older listing's shape, empty, has none.
+    meetings_of(root, "brockton-ma", {"meetings": []})
+    assert network.launch_held(root, "brockton-ma") == "its listings have no meetings yet"
+
+
+def test_a_bucket_town_whose_record_was_lost_is_unread_not_unstarted(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from pipeline import town_data
+    root = make_root(tmp_path, towns=("salem-ma", "lynn-ma"))
+    for name in ("salem-ma", "lynn-ma"):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    # Salem has data (its daily manifest) but its record is gone; Lynn has neither: its first fetches haven't run.
+    s3 = RecordsS3({"salem-ma/manifests/daily.json": b'{"files": {}}'})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    assert network.unread_records(root) == {"salem-ma"}
+    assert network.due(root, ["salem-ma", "lynn-ma"], 20, datetime(2026, 12, 14, tzinfo=timezone.utc)) == []
+    err = capsys.readouterr().err
+    assert "aren't run: their run records couldn't be read" in err and "salem-ma" in err
+    assert "haven't had their first fetches" in err and "lynn-ma" in err

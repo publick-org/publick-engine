@@ -372,6 +372,10 @@ def stored_records(root: Path) -> dict[str, dict]:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
             if not body:
+                # No record: a town whose first fetch hasn't saved one (no daily manifest either), or a record lost
+                # from a town that has data, which isn't one to start over or leave out: read as unread.
+                if store.get(store.key("manifests", "daily.json")):
+                    return name, None
                 return name, {}
             record = json.loads(body)
             if not isinstance(record, dict):
@@ -878,8 +882,10 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
     result["finished_at"] = now()
     # When the town was first put up: kept from its record (a record from before launched_at: its run's time), or now,
     # once published.
+    # (Published: the site is up from then, whether or not visitors' check of it passed.)
+    published = any(s["name"] == "Publish site" and s["ok"] for s in steps)
     result["launched_at"] = ((before.get("launched_at") or before.get("finished_at") or result["finished_at"])
-                             if launched(before) else result["finished_at"] if result["deployed"] else None)
+                             if launched(before) else result["finished_at"] if published else None)
     # The run's seconds from start to end: its steps' and the time between them.
     result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
@@ -1326,15 +1332,18 @@ def launch_held(root: Path, name: str) -> str | None:
         meetings = json.loads((data / "meetings" / "meetings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         meetings = {}
-    if not meetings:
+    if isinstance(meetings, dict) and isinstance(meetings.get("meetings"), list):
+        meetings = meetings["meetings"]  # an older listing's shape
+    if not isinstance(meetings, (dict, list)) or not meetings:
         return "its listings have no meetings yet"
+    if (town_config(root, name).get("meetings") or {}).get("documents", True) is False:
+        return None  # a town that collects no documents: its meetings are what it posts
     check = agenda_coverage(root, name)
     if check.get("error"):
         return f"its agendas couldn't be counted: {check['error']}"
     if check.get("checked"):
-        return None if check.get("ok") else "its launch check failed: " + "; ".join(check.get("problems") or [])
-    if check.get("ok") and not check.get("held") and "why" in check and "documents" in check["why"]:
-        return None  # a town that collects no documents: its meetings are what it posts
+        problems = [p for p in check.get("problems") or [] if not p.startswith((" ", "Boards"))]
+        return None if check.get("ok") else "its launch check failed: " + "; ".join(problems or ["see its run record"])
     if check.get("with_agenda", 0) >= 1:
         return None
     return f"no meeting held has an agenda yet ({check.get('why') or 'too few to tell'})"
@@ -1389,6 +1398,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     at = at or datetime.now(timezone.utc)
     rows = []
     unread = unread_records(root)
+    store, client = store_towns(root), {}
     for name in town_dirs(root):
         record = run_record(root, name)
         if name in unread:
@@ -1400,7 +1410,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
         # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
-        unlaunched = not_launched_problems(root, name, record, at) if not launched(record) else []
+        unlaunched = not_launched_problems(name, record, at, store.get(name), client) if not launched(record) else []
         if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
                 and not empty and not record.get("corrections") and not watched and not governing):
             continue
@@ -1428,18 +1438,20 @@ FIRST_FETCHES_STUCK_HOURS = 24
 FIRST_FETCHES_STATUS = "first-fetches.json"
 
 
-def not_launched_problems(root: Path, name: str, record: dict, at: datetime) -> list[str]:
+def not_launched_problems(name: str, record: dict, at: datetime, config: dict | None, client: dict) -> list[str]:
     """For a town not yet launched: why its last run didn't publish it (held_back), and, for a town kept in the town
     data bucket alone, its first fetches if they stopped, or are still going FIRST_FETCHES_STUCK_HOURS after their
     last run ended. One read a town not launched, so the report's reads follow the towns being added, not the
-    network."""
+    network. config: the town's, if it's kept in the bucket alone; client: one bucket client for every town, made at
+    the first."""
     problems = [record["held_back"].replace("|", "\\|")] if record.get("held_back") else ["not launched"]
-    config = store_towns(root).get(name)
     if config is None or not os.environ.get("TOWN_DATA_BUCKET"):
         return problems
     try:
         from pipeline import town_data
-        store = town_data.Store(config)
+        if "s3" not in client:
+            client["s3"] = town_data.make_client()
+        store = town_data.Store(config, client=client["s3"])
         body = store.get(f"{store.prefix}/{FIRST_FETCHES_STATUS}")
         status = json.loads(body) if body else None
     except Exception as e:  # its own town's problem, never the report's
