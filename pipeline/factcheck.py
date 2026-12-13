@@ -165,8 +165,10 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
 # opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
-# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued.
-VERSION = 13
+# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued. 14: an amount's cents with a
+# space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued; a veto overridden
+# ("approved notwithstanding the disapproval of the Mayor") not as a no.
+VERSION = 14
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -807,8 +809,15 @@ def decision_page(located: Located, quote: str | None, at) -> int | None:
 # A word broken at a line's end with a hyphen ("Go-\nNorth"), a soft one or a hyphen's own character, read whole too.
 LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad\u2010][^\S\n]*\n\s*(?=[^\W\d_])")
 # An amount with a space after each thousands comma ("$12, 931, 640", "$28, 949.06"): after a dollar sign, or with two
-# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one.
-SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+(?!\d)|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
+# groups or more, so a list's numbers ("items 3, 456", "March 3, 100 residents") aren't read as one. And an amount's
+# cents with a space after the point ("$ 575, 578. 50", "$ 6,032. 50"), two figures and no more, where the amount itself
+# is spaced as these PDFs space it (after its dollar sign or its commas): a point and a space after an amount written
+# plainly ("$6,032. 50 residents attended") or with no dollar sign are as likely a sentence's end and the next one's
+# number. A spaced amount at a sentence's end before a number of two figures is still read with them as its cents.
+SPACED_CENTS = r"(?:\.[^\S\n]*\d{2})?(?!\d)"
+SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+" + SPACED_CENTS +
+                              r"|\$[^\S\n]+\d{1,3}(?:,\d{3})+\.[^\S\n]+\d{2}(?!\d)"
+                              r"|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
 def facts(doc: str) -> tuple:
@@ -859,9 +868,36 @@ SAYS_NO = re.compile(FAILED.pattern + r"|\bden(?:y|ied|ies|ying)\b|\bdisapprov\w
 CONDITION = re.compile(r"\b(?:if|unless|should|in\s+case)\b[^.;:,]*$", re.I)
 
 
+# A veto overridden: what passed over a mayor's disapproval. Waltham's council "approved notwithstanding the disapproval
+# of the Mayor"; "over the Mayor's disapproval", "overrode the Mayor's disapproval", "despite the Mayor's objection",
+# "the disapproval was overridden". The disapproval isn't the decision's no: it's left out of what's read for one
+# (unvetoed()), but only where the text says the override carried: in its own words ("overrode", "overridden"), or with
+# a yes beside it ("approved notwithstanding ..."). An override that didn't ("failed to override", "lacked the votes to
+# override", "Voted 7-6 to override ..., short of two-thirds") keeps its no.
+VETO = r"(?:(?:the|a|an|his|her|its|their)\s+)?(?:[\w.-]+(?:'s|’s|s’)\s+|mayoral\s+)?(?:disapproval|vetoe?s?|objections?)\b"
+OVERRIDDEN = re.compile(rf"\b(?:notwithstanding|despite|over|over-?rid(?:e|es|ing)|over-?rode)\s+{VETO}"
+                        rf"(?:\s+of\s+(?:the\s+)?[\w.'’-]+)?|\b{VETO}\s+(?:was|were|has\s+been|had\s+been|being)\s+over-?ridden\b",
+                        re.I)
+NOT_OVERRIDDEN = re.compile(r"\b(?:fail\w*|not|never|n't|refus\w*|declin\w*|unable|insufficient)\s+(?:\w+\s+)?(?:to\s+)?$", re.I)
+
+
+def unvetoed(text: str) -> str:
+    """A decision's or headline's text without a veto it says it overrode (OVERRIDDEN)."""
+    found = [m for m in OVERRIDDEN.finditer(text) if not NOT_OVERRIDDEN.search(text[max(0, m.start() - 40):m.start()])]
+    if not found:
+        return text
+    yes = bool(SAYS_YES.search(PROPOSED.sub(" ", OVERRIDDEN.sub(" ", text))))
+    for m in reversed(found):
+        if yes or re.search(r"\bover-?(?:rode|ridden)\b", m.group(0), re.I):
+            text = text[:m.start()] + " " + text[m.end():]
+    return text
+
+
 def says_no(text: str) -> bool:
     """Whether a decision or quote says no (SAYS_NO), outside a condition: Nashua's "a three-part motion: accept
-    a one-time payment if it satisfies 100% of the principal; ... if that is not accepted, proceed" was approved."""
+    a one-time payment if it satisfies 100% of the principal; ... if that is not accepted, proceed" was approved. A
+    veto it overrode isn't its no (unvetoed())."""
+    text = unvetoed(text)
     return any(not CONDITION.search(text[:m.start()]) for m in SAYS_NO.finditer(text))
 
 
@@ -924,6 +960,34 @@ def held_under_privilege(text: str, doc: str, places: list[tuple[int, int]]) -> 
         if HELD_LINE.fullmatch(line) and not re.search(r"(?:\(|\band)$", doc[:start].rstrip(), re.I):
             return True
     return False
+
+
+# Methuen's School Committee policy subcommittee marks a policy it keeps for a later meeting "HOLD", after the policy's
+# code or alone, with what it waits for or not ("JL: HOLD", "IKB- HOLD", "- HOLD", "JFABC: HOLD contingent on title",
+# "JI: HOLD for questions about rights listed"), or "Hold for review by our nurses". Only a quote that's that mark and
+# nothing more (HOLD_MARK): "HOLD" in capitals, alone or with what it waits for ("for", "pending", "until",
+# "contingent"), as the minutes mark a policy PASSED or REMOVED; or "Hold for ... review". Not a "hold" in a sentence
+# ("hold a hearing", "household", "TO HAVE AND TO HOLD", "HOLD-HARMLESS AGREEMENT", "HOLD PUBLIC HEARING"). A mark with
+# a policy's code is that policy's: the decision names the code; a mark without one isn't a decision's that names a code.
+HOLD_MARK = re.compile(r"(?:-\s*)?(?:(?P<code>[A-Z][\w.-]{0,19}?)\s*[:-]\s*)?"
+                       r"(?:HOLD(?:\s+(?:for|pending|until|contingent)\b[^.;\n]*)?|[Hh]old\s+for\s+[^.;\n]*?\breview\b[^.;\n]*)\.?")
+# A policy's code, as the subcommittee writes it: "JL", "JLCDC", "JJF-R", "J-1.2".
+POLICY_CODE = re.compile(r"(?<![\w-])(?:[A-Z]{2,6}(?:-[A-Z\d]+(?:\.\d+)*)?|[A-Z]-\d+(?:\.\d+)*)(?![\w-])")
+# The decision's words for it: "Held policy JL for further review", "held ... pending legal review" (HELD_FOR), or the
+# words for continued (SAYS). Not just "held ... for": "Held a vote for policy JL".
+HELD_FOR = re.compile(r"\bheld\b[^.;]{0,150}?\b(?:for\s+(?:\S+\s+){0,4}?(?:review|input|advisement|questions?|edits|"
+                      r"language|consultation)\b|for\s+now\b|pending\b|until\b|contingent\b)", re.I)
+
+
+def held_for_review(text: str, quote: str) -> bool:
+    """Whether a decision is a policy held for a later meeting: its quote is the minutes' mark for it (HOLD_MARK), with
+    the policy's code the decision names or none, and its words say it was held for review (HELD_FOR) or continued."""
+    mark = HOLD_MARK.fullmatch(quote.strip())
+    if not mark or not (HELD_FOR.search(text) or SAYS["continued"].search(text)):
+        return False
+    code = mark.group("code")
+    named = {c.lower() for c in POLICY_CODE.findall(text)}
+    return code.lower() in named if code else not named
 
 
 # A vote's count in the minutes' words: "5-0", "3 in favor, 2 opposed", "Yea: 10 ... Nay: 1",
@@ -1258,7 +1322,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
         if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
-                outcome == "continued" and held_under_privilege(text, doc, places)):
+                outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)
@@ -1312,7 +1376,7 @@ def labeled(text: str, outcome: str | None) -> str | None:
     words say otherwise ("Voted that the Commission does not object", approved; "Approved the joint
     stipulation of denial", denied): the decision's own check says so, and the clause can't be held to
     either."""
-    if outcome == "approved" and (DECISION_NO.search(text) or re.search(r"\bnot\b|n't\b", text, re.I)):
+    if outcome == "approved" and (DECISION_NO.search(unvetoed(text)) or re.search(r"\bnot\b|n't\b", text, re.I)):
         return None
     if outcome == "denied" and not DECISION_NO.search(text) and SAYS_YES.search(text):
         return None
@@ -1344,7 +1408,8 @@ def says_outcome(record: dict, text: str, outcomes: list[str | None]) -> list[di
     clause that says both, or neither, isn't checked."""
     scored_decisions = [(subject_words(decision), outcome) for decision, outcome in zip(record.get("decisions") or [], outcomes)]
     problems = []
-    for clause in clauses_of(text):
+    # A veto overridden isn't a no (unvetoed()), read in the whole sentence: its yes may be in another clause.
+    for clause in clauses_of(unvetoed(text)):
         says_no, says_yes = bool(DECISION_NO.search(clause)), bool(SAYS_YES.search(PROPOSED.sub(" ", clause)))
         if says_no == says_yes:
             continue
@@ -1385,7 +1450,7 @@ def against_minutes(recording: dict, minutes: dict) -> list[dict]:
             [("discussion", i + 1, d) for i, d in enumerate(recording.get("discussion") or [])]
     problems = []
     for field, entry, text in texts:
-        for clause in clauses_of(text):
+        for clause in clauses_of(unvetoed(text)):
             says_no, says_yes = bool(DECISION_NO.search(clause)), bool(SAYS_YES.search(PROPOSED.sub(" ", clause)))
             if says_no == says_yes or (says_no and PROPOSED.search(clause)):
                 continue
