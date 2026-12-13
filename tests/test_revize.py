@@ -430,3 +430,50 @@ def test_each_source_is_a_city_website_on_revize():
         found = meeting_sources.BY_SOURCE[source]
         assert found.platform == "Revize" and not found.school and found.checker == "pipeline.revize"
     assert meeting_sources.operator("Revize") == "Revize"
+
+
+# ---- A refusal at the file server, through the client --------------------------------------
+
+CHALLENGE = (b"<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>"
+             b"Checking your browser before accessing</body></html>")
+BLOCKED = (b"<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>"
+           b"Sorry, you have been blocked</body></html>")
+
+
+@pytest.mark.parametrize("status, headers, body, error", [
+    (403, {"cf-mitigated": "challenge", "Server": "cloudflare"}, CHALLENGE, BrowserCheck),
+    (403, {"Server": "cloudflare"}, BLOCKED, FetchError)])
+def test_a_refusal_at_the_file_servers_hop_stops_the_run(config, tmp_path, monkeypatch, status, headers, body, error):
+    """Through a real client: a site's file redirects to Revize's file server (cms2.revize.com), which answers with a
+    challenge or a block. The run stops with the refusal, never skipping the file for the next."""
+    import requests
+
+    from pipeline import http
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(request.url)
+        r = requests.Response()
+        r.url, r.request, r._content_consumed = request.url, request, True
+        if request.url.startswith(f"{FALL_RIVER}/government/"):
+            r.status_code, r._content = 200, page("fall_river_city_council.html").encode()
+        elif request.url.startswith(f"{FALL_RIVER}/agenda_detail"):
+            r.status_code, r._content = 200, page("fall_river_detail_705.html").encode()
+        elif request.url.startswith(FALL_RIVER):
+            r.status_code, r._content = 302, b""
+            r.headers["Location"] = "https://cms2.revize.com/revize/fallriver" + urlsplit(request.url).path
+        else:
+            r.status_code, r._content = status, body
+            r.headers.update(headers)
+        return r
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    client = http.PoliteClient("test", delay=0, retries=0)
+    with pytest.raises(error) as stopped:
+        pages_fetch.run(config, client, tmp_path, now=NOW)
+    assert stopped.value.status == 403 and "cms2.revize.com" in str(stopped.value) or isinstance(stopped.value, BrowserCheck)
+    # The first file's hop to the file server was the last request: no other file was asked for after it.
+    assert sent[-1].startswith("https://cms2.revize.com/") and sum("cms2.revize.com" in u for u in sent) == 1
+    # The meetings read before it are kept; the run's status isn't written.
+    assert load(tmp_path)["revize-704"]["body"] == "City Council"
+    assert not (tmp_path / "meetings" / meeting_sources.status_file("revize")).exists()

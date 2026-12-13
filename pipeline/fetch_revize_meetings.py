@@ -12,7 +12,7 @@ Each run:
   run) is marked as no longer listed;
 - reads the detail page ("More...") of each row that has one, when the row is new or its links have changed
   since its page was last read, and every run from then until two weeks after the meeting (a clerk attaches
-  a file there without changing the row), newest meeting first, up to max_detail_pages_per_run (default 40) a run; the
+  a file there without changing the row), newest meeting first, up to max_details_per_run (default 40) a run; the
   rest wait for the next. Its "Additional Documents" add the minutes or a revised agenda the row lacks; its
   other files are kept as the meeting's links;
 - saves each meeting's agenda (the most revised: an amended agenda over the first, the agenda itself over
@@ -136,7 +136,7 @@ def read(job: Run) -> dict:
     # The detail pages of rows that are new or changed, newest first, up to the run's limit.
     details_read = dict(previous.get("details_read", {}))
     details = dict(previous.get("details", {}))
-    limit = settings.get("max_detail_pages_per_run", 40)
+    limit = settings.get("max_details_per_run", 40)
     recent = (now.date() - timedelta(days=DETAIL_RECHECK_DAYS)).isoformat()
 
     def stale(row: dict) -> bool:
@@ -180,15 +180,20 @@ def read(job: Run) -> dict:
             merge(meeting, {"listed": False}, stamp, track=True)
 
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60))
-    for meeting, row in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
-        wanted_docs = []
-        if meeting["status"] != "cancelled":
-            wanted_docs.append(("agendas", revize.chosen_agenda(row["agendas"])))
-        if settings.get("minutes", True) and row["minutes"]:
-            wanted_docs.append(("minutes", row["minutes"][-1:]))
-        for field, copies in wanted_docs:
-            if copies and saver.save(meeting, field, copies, row["record"], errors) == "waiting":
-                waiting.add(meeting["date"])
+    try:
+        for meeting, row in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
+            wanted_docs = []
+            if meeting["status"] != "cancelled":
+                wanted_docs.append(("agendas", revize.chosen_agenda(row["agendas"])))
+            if settings.get("minutes", True) and row["minutes"]:
+                wanted_docs.append(("minutes", row["minutes"][-1:]))
+            for field, copies in wanted_docs:
+                if copies and saver.save(meeting, field, copies, row["record"], errors) == "waiting":
+                    waiting.add(meeting["date"])
+    except FetchError:
+        # A refusal or a browser check (the only errors saving re-raises): the meetings read are kept; the run stops.
+        job.save_store()
+        raise
 
     # What's kept of the detail pages: only those of rows still listed.
     on_pages = {r["record"] for _, _, r in rows}

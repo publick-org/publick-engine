@@ -149,15 +149,20 @@ def read(job: Run) -> dict:
 
     errors, waiting = [], Waiting()
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60))
-    for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
-        wanted = []
-        if meeting["status"] != "cancelled":
-            wanted.append(("agendas", revize.chosen_agenda(event["agendas"])))
-        if settings.get("minutes", True) and event["minutes"]:
-            wanted.append(("minutes", event["minutes"][-1:]))
-        for field, copies in wanted:
-            if copies and saver.save(meeting, field, copies, event["id"], errors) == "waiting":
-                waiting.add(meeting["date"])
+    try:
+        for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
+            wanted = []
+            if meeting["status"] != "cancelled":
+                wanted.append(("agendas", revize.chosen_agenda(event["agendas"])))
+            if settings.get("minutes", True) and event["minutes"]:
+                wanted.append(("minutes", event["minutes"][-1:]))
+            for field, copies in wanted:
+                if copies and saver.save(meeting, field, copies, event["id"], errors) == "waiting":
+                    waiting.add(meeting["date"])
+    except FetchError:
+        # A refusal or a browser check (the only errors saving re-raises): the meetings read are kept; the run stops.
+        job.save_store()
+        raise
 
     return {
         "updated_at": stamp,

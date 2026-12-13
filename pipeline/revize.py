@@ -438,7 +438,7 @@ def _check_common(settings: dict, where: str, needs: tuple[str, ...], what: str)
         raise SystemExit(f'{where}: site_url must be the website\'s address, like "https://www.quincyma.gov".')
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
         raise SystemExit(f'{where}: since must be a date, like "2026-07-01".')
-    for key in ("max_documents_per_run", "max_detail_pages_per_run", "days_ahead"):
+    for key in ("max_documents_per_run", "max_details_per_run", "days_ahead"):
         if key in settings and not (isinstance(settings[key], int) and not isinstance(settings[key], bool)
                                     and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
