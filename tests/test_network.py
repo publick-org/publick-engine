@@ -932,6 +932,7 @@ def test_run_record_keeps_the_last_full_fetch_through_a_partial_one(tmp_path, st
     assert again["full_fetch_at"] == full["finished_at"]
     fetched = [c["cmd"] for c in steps[0] if c["name"] == "Fetch new data"][-1]
     assert fetched[-2:] == ["--step", "Fetch Open Meetings portal meetings"]
+
     # A run that only rebuilds and publishes leaves it as it was.
     network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
     assert network.last_fetched(root, "gloucester-ma") == full["finished_at"]
@@ -2217,3 +2218,25 @@ def test_a_fetching_run_keeps_the_last_address_alerts_send_in_its_record(tmp_pat
     (data / network.RUN_RECORD).write_text(json.dumps({**record, network.ALERTS_SEND: send}))
     network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     assert json.loads((data / network.RUN_RECORD).read_text())[network.ALERTS_SEND] == send
+
+
+def test_a_run_of_named_steps_keeps_the_days_other_steps(tmp_path, monkeypatch):
+    """The record of a run of a step put off from the day's run keeps the day's other steps' results."""
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    day = [{"name": "Fetch meetings", "ok": False, "error_kind": "timeout"},
+           {"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}]
+    (data / network.RUN_RECORD).write_text(json.dumps({"update": {"steps": day}}))
+
+    def fake(name, cmd, env, cwd, timeout):
+        if name == "Fetch new data":
+            report = Path(cmd[cmd.index("--report") + 1])
+            report.write_text(json.dumps({"sources": "steps", "steps": [
+                {"name": "Fetch Open Meetings portal meetings", "ok": True}]}))
+        return {"name": name, "ok": True, "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
+                              only_steps=("Fetch Open Meetings portal meetings",))
+    assert result["update"]["steps"] == [day[0], {"name": "Fetch Open Meetings portal meetings", "ok": True}]

@@ -876,6 +876,12 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
+            if only_steps:
+                # A run of a few steps put off from the day's run: the day's other steps, as that run left them, stay
+                # in the record, so its failures still reach the daily alert.
+                earlier = (folder_record(town_dir / "data").get("update") or {}).get("steps") or []
+                ran = {s["name"]: s for s in result["update"]["steps"]}
+                result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
