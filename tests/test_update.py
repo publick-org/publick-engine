@@ -201,6 +201,8 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's WordPress meetings": "no [wordpress_meetings] in the config",
                        "Fetch the city's meeting documents": "no [meetingdocs_meetings] in the config",
                        "Fetch the town's Laserfiche documents": "no [laserfiche_meetings] in the config",
+                       "Fetch the city website's agendas and minutes pages": "no [revize_meetings] in the config",
+                       "Fetch the city website's calendar": "no [revize_calendar_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",
@@ -251,6 +253,7 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
         "Fetch school board documents", "Fetch Diligent Community meetings", "Fetch BoardBook meetings",
         "Fetch Open Meetings portal meetings", "Fetch the city's meeting documents",
         "Fetch the city website's meetings", "Fetch the city's WordPress meetings", "Fetch the town's Laserfiche documents",
+        "Fetch the city website's agendas and minutes pages", "Fetch the city website's calendar",
             "Fetch the school district's minutes library", "Summarize agendas", "Move saved documents to storage", "Fetch 311 requests",
         "Fetch 311 requests from an open data portal", "Compute 311 scorecard"}
     assert given["Summarize agendas"] == sorted(["ANTHROPIC_API_KEY", *storage])
