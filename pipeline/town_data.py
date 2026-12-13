@@ -416,12 +416,22 @@ def read_mark(data_dir: Path) -> dict | None:
         return None
 
 
-def write_mark(data_dir: Path, etags: dict) -> None:
+def write_mark(data_dir: Path, etags: dict, unfinished_by: list[str] | None = None) -> None:
+    """The pull's mark: each writer's manifest's ETag (none: no manifest), and the writers whose manifest is a first
+    push's, stopped before its own (unfinished())."""
     # Its own .gitignore keeps the mark out of a commit of the folder, as data/costs/ is kept out.
     ignore = data_dir / MARK_DIR / ".gitignore"
     if not ignore.exists():
         write_atomic(ignore, "*\n")
-    write_atomic(data_dir / MARK, json.dumps({"manifests": etags}, indent=1, sort_keys=True) + "\n")
+    write_atomic(data_dir / MARK, json.dumps({"manifests": etags, "unfinished": sorted(unfinished_by or [])},
+                                              indent=1, sort_keys=True) + "\n")
+
+
+def has_saved(data_dir: Path, writer: str) -> bool:
+    """Whether the pull the folder's mark records found a finished manifest of the writer's: its data was saved
+    before (for the daily writer, by a run that also saved its run record)."""
+    mark = read_mark(data_dir) or {}
+    return bool((mark.get("manifests") or {}).get(writer)) and writer not in (mark.get("unfinished") or [])
 
 
 # ---- Pull --------------------------------------------------------------------------------------------
@@ -530,7 +540,8 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     if compare:
         out.update(changed=[n for n in differ if n in here], only_here=sorted(set(here) - set(files)),
                    only_in_store=[n for n in differ if n not in here], missing=missing)
-    write_mark(data_dir, {w: etag for w, (_, etag) in manifests.items()})
+    write_mark(data_dir, {w: etag for w, (_, etag) in manifests.items()},
+               [w for w, (m, _) in manifests.items() if unfinished(m)])
     return out
 
 
@@ -687,7 +698,8 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
             raise TownDataError(f"town data: {store.prefix}'s {writer} manifest was saved by another run since this "
                                 f"one pulled; nothing is saved over it") from e
         answer = {"ETag": new_etag}
-    write_mark(data_dir, {**mark["manifests"], writer: answer.get("ETag", "")})
+    write_mark(data_dir, {**mark["manifests"], writer: answer.get("ETag", "")},
+               [w for w in mark.get("unfinished") or [] if w != writer])
     if failed:
         first = sorted(failed)[0]
         raise TownDataError(f"town data: {len(failed)} of {store.prefix}'s files weren't saved (data/{first}: "

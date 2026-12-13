@@ -545,10 +545,15 @@ def test_a_first_push_stopped_before_its_manifest_is_taken_up_by_the_next_run(st
     # The next run, in a new folder, isn't refused and takes the files that push saved; its push lists them.
     again = tmp_path / "again"
     town_data.pull(store, again, "recordings", store_only=True)
+    # Its mark says the recordings manifest is a first push's, unfinished: nothing saved by it yet counts.
+    assert town_data.read_mark(again)["unfinished"] == ["recordings"]
+    assert not town_data.has_saved(again, "recordings") and town_data.has_saved(again, "daily")
     assert {n: (again / n).read_text() for n in RECORDINGS} == RECORDINGS
     assert town_data.push(store, again, "recordings", "r", at=AT)["files"] == 2
     manifest = json.loads(s3.objects["nashua-nh/manifests/recordings.json"])
     assert sorted(manifest["files"]) == sorted(RECORDINGS) and "first" not in manifest
+    # Its push finished it: the mark says so.
+    assert town_data.has_saved(again, "recordings")
     # The daily writer's files are untouched by it.
     assert town_data.pull(store, tmp_path / "b", "daily", store_only=True)["files"] == len(DAILY) + len(RECORDINGS)
 

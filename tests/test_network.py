@@ -737,15 +737,15 @@ def test_the_alert_comments_only_on_causes_new_to_it_or_reaching_more_towns(tmp_
     rows = network.behind(root)
     found = network.alert_causes(root, rows)
     before = alerts.what_broke_text(found) + "\n" + network.behind_text(rows, 30)
-    assert alerts.listed_causes(before) == {"step:Check site|site_failed": 1, "no_run|no_run": 2}
+    assert alerts.listed_causes(before) == {"step:Check site|site_failed": 1, "not_launched|not_launched": 2}
     assert alerts.new_causes_text(found, before) == ""
     # The same text without the town that has no run: that cause is new.
-    without = alerts.what_broke_text([c for c in found if c["key"] != "no_run|no_run"])
+    without = alerts.what_broke_text([c for c in found if c["key"] != "not_launched|not_launched"])
     # A town more for a cause it lists: worse.
-    fewer = alerts.what_broke_text([{**c, "town_count": 1} if c["key"] == "no_run|no_run" else c for c in found])
+    fewer = alerts.what_broke_text([{**c, "town_count": 1} if c["key"] == "not_launched|not_launched" else c for c in found])
     assert "worse: 2 towns, up from 1" in alerts.new_causes_text(found, fewer)
     comment = alerts.new_causes_text(found, without)
-    assert comment.startswith("Newly needing attention:") and "**No run yet**" in comment and "Check site" not in comment
+    assert comment.startswith("Newly needing attention:") and "**Not launched**" in comment and "Check site" not in comment
     # The command the workflow runs, with the issue's text saved to a file.
     saved = tmp_path / "issue.md"
     saved.write_text(without)
@@ -767,8 +767,8 @@ def test_the_alerts_command_prints_every_cause_as_json(tmp_path):
                                     capture_output=True, text=True, check=True).stdout)
     assert out["towns"] == 3
     keys = {c["key"]: c for c in out["causes"]}
-    assert set(keys) == {"step:Check site|site_failed", "no_run|no_run"}
-    assert keys["no_run|no_run"]["towns"] == ["gloucester-ma", "salem-ma"]
+    assert set(keys) == {"step:Check site|site_failed", "not_launched|not_launched"}
+    assert keys["not_launched|not_launched"]["towns"] == ["gloucester-ma", "salem-ma"]
     assert all(isinstance(c["new"], bool) and isinstance(c["worse"], bool) for c in out["causes"])
 
 
@@ -1864,9 +1864,19 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
     assert rows["gloucester-ma"][0] == "not launched: its listings have no meetings yet"
-    assert rows["lynn-ma"] == ["not launched", "first fetches stopped: run 2 couldn't fetch meetings from: x"]
-    assert rows["salem-ma"][1].startswith("first fetches stuck: going, last run ended 2026-12-12T09:00:00+00:00")
-    assert rows["brockton-ma"] == ["not launched"]
+    assert rows["lynn-ma"] == ["first fetches stopped: run 2 couldn't fetch meetings from: x"]
+    assert rows["salem-ma"][0].startswith("first fetches stuck: going, last run ended 2026-12-12T09:00:00+00:00")
+    # Brockton's first fetches are going: nothing to do yet, so it isn't listed.
+    assert "brockton-ma" not in rows
+    # Each its own cause.
+    keys = {c["key"] for c in network.alert_causes(root, network.behind(root, 20, at), at)}
+    assert {"not_launched|not_launched", "first_fetches_stopped|first_fetches_stopped",
+            "first_fetches_stuck|first_fetches_stuck"} <= keys
+    # A time with no zone (as a worker might write it) is UTC, not the alert's end.
+    s3.objects["salem-ma/first-fetches.json"] = json.dumps({"state": "going", "at": "2026-12-12T09:00:00",
+                                                            "why": "run 1 done"}).encode()
+    rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
+    assert rows["salem-ma"][0].startswith("first fetches stuck")
 
 
 @pytest.mark.launch_gate
@@ -2019,3 +2029,26 @@ def test_a_library_with_no_years_is_named_daily_and_a_page_with_none_once(tmp_pa
     again = {"library_names": network.library_names(data, first, at=at)}
     assert network.library_problems(again) == [
         "document libraries: School Committee's library has no folders of years since 2026-11-06"]
+
+
+@pytest.mark.launch_gate
+def test_a_bucket_town_that_lost_its_record_isn_t_run_rather_than_held_or_marked_not_launched(tmp_path, steps):
+    from pipeline import town_data
+    calls, _ = steps
+    root = make_root(tmp_path, towns=("salem-ma",))
+    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text(
+        '[storage]\nprefix = "salem-ma"\n[town_data]\nmode = "store"\n')
+    data = root / "towns" / "salem-ma" / "data"
+    data.mkdir(parents=True)
+    meetings_of(root, "salem-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
+    # Its pull found a finished daily manifest, but no run.json: a record lost. Not run, and nothing written.
+    town_data.write_mark(data, {"daily": '"e"', "recordings": None, "publish": None})
+    result = network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=None)
+    assert not calls and not result["ok"] and result["steps"][0]["name"] == "Read run record"
+    assert not (data / "run.json").exists()
+    # A first push stopped before its manifest (unfinished) isn't a lost record: its next first run goes on.
+    town_data.write_mark(data, {"daily": '"e"', "recordings": None, "publish": None}, ["daily"])
+    assert network.lost_record(root, "salem-ma") is None
+    # Nor is a town with no daily manifest at all (its first fetches haven't saved).
+    town_data.write_mark(data, {"daily": None, "recordings": None, "publish": None})
+    assert network.lost_record(root, "salem-ma") is None
