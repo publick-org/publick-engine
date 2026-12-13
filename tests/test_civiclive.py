@@ -1055,3 +1055,76 @@ def test_a_library_that_loses_its_years_keeps_its_meetings(config, tmp_path):
         school = [m for m in load(tmp_path).values() if m["body"] == "School Committee"]
         assert len(school) == 19 and all(m["listed"] for m in school), day
     assert "school_committee_all" in status["no_years"] and status["absent"] == {}
+
+
+def test_a_pages_number_on_the_site_is_read_from_its_librarys_settings():
+    council = contentitems.library(page("city_council"))
+    assert civiclive.site_page({"folder": council[0], "settings": council[1]}) == "page 135503"
+    # Settings with no PageId: the address they were read from, else the library's folder.
+    assert civiclive.site_page({"folder": "1", "settings": '{"ThisRequest": "https://x.gov/cms/One.aspx?portalId=1'
+                                                           '\\u0026pageId=136242"}'}) == "page 136242"
+    assert civiclive.site_page({"folder": "139685", "settings": '{"InstanceId": "17814"}'}) == "folder 139685"
+
+
+def renamed_address(site: FakeSite, slug: str, new: str) -> FakeSite:
+    """The site, the link to a board's page and the page's address renamed."""
+    original = site.get
+    index = (FIXTURES / "civiclive_index.html").read_text().replace(f"/{slug}\"", f"/{new}\"")
+    assert index != (FIXTURES / "civiclive_index.html").read_text()
+
+    def get(url):
+        if url == INDEX:
+            return Response(index.encode(), url)
+        if url == f"{INDEX}/{new}":
+            return Response(page(slug).encode(), url)
+        assert url != f"{INDEX}/{slug}"
+        return original(url)
+    site.get = get
+    return site
+
+
+def test_a_boards_page_whose_address_is_renamed_keeps_its_meetings(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    before = load(tmp_path)
+    zoning = {i: m["slug"] for i, m in before.items() if m["body"] == "Zoning Board of Appeals"}
+    assert zoning and all(i.endswith("-zoning-board-of-appeals") for i in zoning)
+    for day in (14, 15, 16):
+        site = renamed_address(FakeSite(), "zoning_board_of_appeals", "zba")
+        status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
+        after = load(tmp_path)
+        # The same meetings, ids and public links; nothing downloaded again, and the board isn't gone.
+        assert status["meetings_created"] == 0 and site.downloads() == [], day
+        assert {i: after[i]["slug"] for i in zoning} == zoning and all(after[i]["listed"] for i in zoning)
+        assert status["vanished"] == [] and status["absent"] == {} and status["errors"] == []
+        assert "zoning_board_of_appeals" in status["boards"] and "zba" not in status["boards"]
+    assert set(after) == set(before)
+
+
+def test_ids_made_before_page_ids_was_kept_stay_the_same_when_an_address_is_renamed(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    before = load(tmp_path)
+    # A status saved before the pages' numbers were kept.
+    path = tmp_path / "meetings" / "civiclive_status.json"
+    old = json.loads(path.read_text())
+    del old["page_ids"]
+    path.write_text(json.dumps(old))
+    site = renamed_address(FakeSite(), "zoning_board_of_appeals", "zba")
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=14))
+    assert status["meetings_created"] == 0 and site.downloads() == [] and set(load(tmp_path)) == set(before)
+    assert status["page_ids"]["page 136282"] == "zoning_board_of_appeals"
+
+
+def test_a_board_read_with_no_meeting_is_reported_from_the_first_run(config, tmp_path):
+    status = fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    # The Assessors' library has nothing in it yet.
+    assert status["boards_without_meetings"] == status["new_boards_without_meetings"] == ["Assessors"]
+    assert status["boards"]["assessors"]["no_meetings"] == "its library has no folders of years"
+    assert "A board with no meeting read from its library: Assessors (its library has no folders of years)" in (
+        fetch_civiclive_meetings.warnings(status))
+    status = fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=14))
+    assert status["boards_without_meetings"] == ["Assessors"] and status["new_boards_without_meetings"] == []
+    # A board whose folders of years have no files.
+    answers = folder_answers()
+    answers["139685"] = {"d": {"DataObject": [{"Name": "2026", "Type": "content_folder", "ItemId": 990001}]}}
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
+    assert status["boards"]["assessors"]["no_meetings"] == "no files in its folders of years read this run"

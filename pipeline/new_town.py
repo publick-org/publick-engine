@@ -22,7 +22,11 @@ leaves the rest marked for a person:
    [laserfiche_meetings] table whose bodies are the boards its newest
    agendas and minutes name, for a person to map, with download = false
    where the portal answers a file's download with a browser check (one
-   file is asked for, to see). A site that answers
+   file is asked for, to see). A CivicLive site (its files on CivicLive's
+   hosts) has its page of boards found from the homepage's links ("Municipal
+   Meetings" first) and each board's page read: a [civiclive_meetings] table
+   of that page, with the pages that have no document library excluded. A
+   site that answers
    with a browser check ("Just a moment...") stops here: Publick never works
    around one, and asks the town to allow its crawler. So does a meeting
    platform the engine doesn't read, since that reader is its own piece of
@@ -97,7 +101,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -380,7 +384,10 @@ def find_platform(town: NewTown, client) -> None:
             town.note(1, f"{base} has The Events Calendar, but none of its {len(found['categories'])} categories names a "
                       "kind of body, so it isn't taken for the city's meetings.")
     find_laserfiche(town, client, page, home.url or town.url)
-    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche")) and not any(c["chosen"] for c in site.get("calendars", [])):
+    if re.search(civiclive.MARK, page, re.I):
+        site["platforms"].append("CivicLive")
+        find_civiclive(town, client, page, home.url or town.url)
+    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche", "civiclive")) and not any(c["chosen"] for c in site.get("calendars", [])):
         by_hand = [n for n, mark in BY_HAND.items() if re.search(mark, page, re.I)]
         if by_hand:
             raise Stop(f"{town.url} has {', '.join(by_hand)}. The engine reads it, but the helper doesn't set it up: "
@@ -390,6 +397,44 @@ def find_platform(town: NewTown, client) -> None:
                 else "no Agenda Center, city calendar of meetings, CivicClerk or PrimeGov portal, or Legistar system")
         raise Stop(f"{town.url} has {what}. The engine needs a reader for it first: that's its own piece of work "
                    "(ADDING-A-TOWN.md, step 1).")
+
+
+# A CivicLive homepage's link to the page that lists the boards, by its label: "Municipal Meetings" before "Agendas &
+# Minutes" before "Boards & Commissions". At most CIVICLIVE_PAGES of them are read, and the first that links at least
+# CIVICLIVE_BOARDS pages below it is taken.
+CIVICLIVE_LINKS = (r"\bmeetings?\b", r"\b(?:agendas?|minutes)\b", r"\bboards?\b")
+CIVICLIVE_PAGES = 3
+CIVICLIVE_BOARDS = 2
+
+
+def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
+    """A CivicLive website's page that lists the boards ([civiclive_meetings] index_url), from the homepage's links,
+    and each board's page read for its document library: those with none go in `exclude`."""
+    host = urlsplit(page_url).hostname
+    links = [link for link in links_in(page, page_url) if urlsplit(link["url"]).hostname == host and link["text"]]
+    tried = []
+    for pattern in CIVICLIVE_LINKS:
+        for link in links:
+            url = link["url"].split("#")[0].rstrip("/")
+            if url in tried or len(tried) >= CIVICLIVE_PAGES or not re.search(pattern, link["text"], re.I):
+                continue
+            tried.append(url)
+            listing = try_get(client, url)
+            boards = civiclive.boards(listing.text, url) if listing is not None else []
+            if len(boards) < CIVICLIVE_BOARDS:
+                continue
+            without = []
+            for board in boards:
+                found = try_get(client, board["url"])
+                if found is not None and not contentitems.library(found.text):
+                    without.append(board["name"])
+            town.site["civiclive"] = {"index_url": url, "boards": [b["name"] for b in boards], "exclude": without}
+            town.found(1, "CivicLive boards' pages", f"{len(boards)} pages listed, {len(boards) - len(without)} with a "
+                       "document library", url)
+            return
+    town.note(1, f"{page_url} is a CivicLive site, but none of the pages its homepage links as meetings' lists other "
+              "pages below it" + (f" ({', '.join(tried)})" if tried else "") + ": [civiclive_meetings] needs its "
+              "index_url by hand.")
 
 
 def read_calendars(client, base: str, names: dict[str, str], today: date) -> list[dict]:
@@ -1048,7 +1093,7 @@ def readers(config: dict) -> set[str]:
     meetings = config.get("meetings", {})
     return ({k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings}
             | ({"civicplus"} if "calendar_feed" in meetings else set())
-            | {s for s in ("proudcity", "wordpress", "laserfiche") if meeting_sources.table_of(s) in config})
+            | {s for s in ("proudcity", "wordpress", "laserfiche", "civiclive") if meeting_sources.table_of(s) in config})
 
 
 def closest_town(town: NewTown, network: Path) -> None:
@@ -1076,7 +1121,7 @@ def town_readers(town: NewTown) -> set[str]:
         {"civicplus"} if any(c["chosen"] for c in site.get("calendars", [])) else set()) | (
         {"civicclerk"} if "civicclerk" in site else set()) | ({"legistar"} if "legistar" in site else set()) | ({"primegov"} if "primegov" in site else set()) | (
         {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set()) | (
-        {"laserfiche"} if "laserfiche" in site else set())
+        {"laserfiche"} if "laserfiche" in site else set()) | ({"civiclive"} if "civiclive" in site else set())
 
 
 # Meeting systems with an address of their own (not the city website's), which a town on them alone links to.
@@ -1297,14 +1342,18 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     platform = next((n for k, n in (("agenda_center", "Agenda Center"), ("civicclerk", "CivicClerk"), ("legistar", "Legistar"),
                                               ("primegov", "PrimeGov"))
                      if k in meetings), "city calendar")
+    # A town whose boards are read only from their CivicLive pages has no [meetings] reader, and no status of one.
     sources = [{"label": f"Meetings ({platform})",
-                "file": "meetings/status.json", "max_days": 2}]
+                "file": "meetings/status.json", "max_days": 2}] if town_readers(town) != {"civiclive"} else []
     if "proudcity" in site:
         sources.append({"label": "Meetings (ProudCity)", "file": "meetings/" + meeting_sources.status_file("proudcity"), "max_days": 2})
     if "wordpress" in site:
         sources.append({"label": "Meetings (city website)", "file": "meetings/" + meeting_sources.status_file("wordpress"), "max_days": 2})
     if "laserfiche" in site:
         sources.append({"label": "Agendas and minutes (Laserfiche)", "file": "meetings/" + meeting_sources.status_file("laserfiche"),
+                        "max_days": 2})
+    if "civiclive" in site:
+        sources.append({"label": "Meetings (city website)", "file": "meetings/" + meeting_sources.status_file("civiclive"),
                         "max_days": 2})
     fr = shared(town, "freshness", "summary_grace_days")
     c.table("freshness", "How often each data source should update. Figures published monthly or yearly are judged by "
@@ -1337,22 +1386,28 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         archive_url, archive_name = proudcity.page_url(site["proudcity"]), f"{place}'s website"
     elif "wordpress" in site:
         archive_url, archive_name = tribe.page_url(site["wordpress"]), f"{place}'s calendar"
+    elif "civiclive" in site:
+        archive_url, archive_name = site["civiclive"]["index_url"], f"{place}'s website"
     else:
         archive_url, archive_name = f"{base}/Archive.aspx", f"{place}'s Archive Center"
     readers_found = [n for k, n in (("civicplus", f"the {place} calendar"), ("agenda_center", "its Agenda Center"),
                                     ("civicclerk", "its CivicClerk portal"), ("legistar", "its Legistar system"),
                                     ("primegov", "its PrimeGov portal"), ("proudcity", "its website (ProudCity)"),
-                                    ("wordpress", "its website's calendar"))
+                                    ("wordpress", "its website's calendar"),
+                                    ("civiclive", "its website's boards' pages ([civiclive_meetings] below)"))
                      if k in town_readers(town)]
     # A city website's meeting posts (ProudCity's) are read by a table of their own, not [meetings]: a town with
     # only them, or them and a portal, has no CivicPlus site for [meetings] base_url to name.
-    portal_only = town_readers(town) - {"proudcity", "wordpress"} <= PORTALS
+    portal_only = town_readers(town) - {"proudcity", "wordpress", "civiclive"} <= PORTALS
+    # Read only from its boards' CivicLive pages: [meetings] says only where they are, with nothing of a CivicPlus
+    # calendar's to set.
+    civiclive_only = town_readers(town) == {"civiclive"}
     c.table("meetings", f"Public meetings, from {' and '.join(readers_found)}.",
             base_url=base if not portal_only else None,
             calendar_url=archive_url if portal_only else None,
             archive_url=archive_url, archive_name=archive_name,
             governing_body=governing if governing != "City Council" else None)
-    if site.get("resets"):
+    if site.get("resets") and not civiclive_only:
         c.comment(f"The {place}'s site resets some connections ({site['resets']} of the helper's); a slower pace and "
                   "the client's retries help.")
         c.set(request_delay=5.0)
@@ -1360,9 +1415,10 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.comment("CivicPlus sites reset some connections (Beverly's, Lawrence's, Lowell's, Methuen's, Waltham's); a "
                   "slower pace and the client's retries help.")
         c.set(request_delay=5.0)
-    else:
+    elif not civiclive_only:
         c.set(request_delay=3.0)
-    c.set(max_event_pages=10 if short else 40)
+    if not civiclive_only:
+        c.set(max_event_pages=10 if short else 40)
     if portal_only and town_readers(town) & PORTALS:
         boards = sorted(b for b in categories(town) if b.lower() not in CATCH_ALL)
         c.fill_in(5, "check each of the portal's categories below is a public body, named as the city names it, and "
@@ -1408,8 +1464,11 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.fill_in(5, "check the calendars read, and any left out that list meetings.")
 
     c.table("meetings.aliases")
-    c.fill_in(5, "board names the engine doesn't fix itself: a calendar meeting next to an Agenda Center one of the "
-              "same day, not shown as one, needs an alias (python -m pipeline.listings, in the report).")
+    if civiclive_only:
+        c.comment("Names a file gives for a board other than its page's (python -m pipeline.listings).")
+    else:
+        c.fill_in(5, "board names the engine doesn't fix itself: a calendar meeting next to an Agenda Center one of "
+                  "the same day, not shown as one, needs an alias (python -m pipeline.listings, in the report).")
 
     if "agenda_center" in site:
         c.table("meetings.agenda_center", base_url=base)
@@ -1447,6 +1506,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_wordpress(c, town, since)
     if "laserfiche" in site:
         config_laserfiche(c, town, since)
+    if "civiclive" in site:
+        config_civiclive(c, town, since)
     if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
                                                          "wordpress", "laserfiche")):
         agendas = any(civicplus.collection_body(col["name"])[1] == "agendas" for col in site["archive"])
@@ -1485,6 +1546,23 @@ def config_proudcity(c: Config, town: NewTown, since: date) -> None:
               f"{town.kind} names it; leave out any that isn't a public body.")
     for name, n in proudcity_bodies(found["titles"], town.name):
         c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
+
+
+def config_civiclive(c: Config, town: NewTown, since: date) -> None:
+    """[civiclive_meetings]: the page that lists the boards, and the pages on it with no document library left out."""
+    found = town.site["civiclive"]
+    others = sorted(town_readers(town) - {"civiclive"})
+    c.table("civiclive_meetings", f"Every board's agendas and minutes, from the document libraries of the pages the "
+            f"{town.kind}'s page of boards links: {len(found['boards'])} pages, {len(found['exclude'])} of them with no "
+            "library, left out.",
+            index_url=found["index_url"], source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}",
+            since=since.isoformat())
+    c.set(exclude=found["exclude"])
+    if others:
+        c.fill_in(1, f"the boards' pages and {', '.join(others)} both list meetings: read each board from one of them, "
+                  "and leave the other's boards out.")
+    c.fill_in(5, "exclude any other page on the list that isn't one public body's own meetings (a department's page, "
+              "a shared page of notices).")
 
 
 def config_laserfiche(c: Config, town: NewTown, since: date) -> None:

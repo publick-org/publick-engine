@@ -66,6 +66,7 @@ This module has the parts that need no network or storage; the run is pipeline/f
 from __future__ import annotations
 
 import html
+import json
 import re
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -143,8 +144,28 @@ def label(text: str) -> str:
 
 def page_id(url: str) -> str:
     """A board's page's own name in its address, which its meetings' ids are made from, so a link labelled anew
-    doesn't change them: ".../municipal_meetings_page/planning_board" -> "planning_board"."""
+    doesn't change them: ".../municipal_meetings_page/planning_board" -> "planning_board". The name a page's
+    meetings' ids are first made from is kept by the page's number on the site (site_page), so an address renamed
+    later doesn't change them either."""
     return urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+SITE_PAGE = re.compile(r"[?&]pageId=(\d+)", re.I)
+
+
+def site_page(library: dict) -> str:
+    """A board's page as the site numbers it, whatever its address is named: its library's settings' PageId
+    ("page 136242"), else the pageId of the address the settings were read from, else the library's own folder
+    ("folder 142650"), which is the same page's while its library is."""
+    settings = library.get("settings") or ""
+    try:
+        found = str(json.loads(settings).get("PageId") or "")
+    except (ValueError, TypeError, AttributeError):
+        found = ""
+    if not found.isdigit():
+        match = SITE_PAGE.search(html.unescape(settings).replace("\\u0026", "&"))
+        found = match.group(1) if match else ""
+    return f"page {found}" if found.isdigit() else f"folder {library.get('folder')}"
 
 
 def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...] = (),
