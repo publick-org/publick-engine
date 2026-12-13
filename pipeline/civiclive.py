@@ -26,8 +26,8 @@ its notice is filed. So the meeting is read from the name, and the name is typed
 
 A file's kind is the folder's, where it's in one of minutes or agendas, else minutes if its name says so, else the
 meeting's agenda or notice. "Cancelled", "canceled", "cancellation", or "No" first ("NO CITY COUNCIL MEETINGS
-06.16.2026") cancels the meeting; "postponed" postpones it; "amended", "revised", "updated" or "corrected" says the
-file replaces an agenda filed before. Its date is the name's (dates.find_dates), checked against when it was filed:
+06.16.2026") cancels the meeting; "postponed" postpones it. A meeting's newest agenda filed replaces the one before,
+whether or not its name says "amended" or "revised" (kept as `revised`). Its date is the name's (dates.find_dates), checked against when it was filed:
 an agenda is filed up to AGENDA_RANGE days around its meeting, minutes within MINUTES_RANGE after theirs. Figures
 run together ("1132026", "152026") are read only where one reading falls in the kind's window from the day the file
 was filed (dates.undecided): an agenda is filed up to 30 days before its meeting, minutes up to a year after. A name
@@ -78,9 +78,12 @@ REVISED = re.compile(r"\b(?:amended|revised|updated|corrected)\b", re.I)
 SPECIAL = re.compile(r"\bspecial\b", re.I)
 COMMITTEE = re.compile(r"\b(?:sub\s*-?\s*)?committee\b", re.I)
 SUBCOMMITTEE = re.compile(r"\bsub\s*-?\s*committee\b", re.I)
-# A folder of a year is the year and at most this many other words ("2026", "2026 Meetings", "MINUTES 2026"), not
-# a folder of something else that has a year ("City Council Meeting Schedule 2026").
-YEAR_FOLDER_WORDS = 2
+# A folder of a year is named for the year (or a school or fiscal year: "2025-2026", "FY2026") and, beside it, at
+# most words that say what a folder of meetings holds ("2026", "2026 Meetings", "MINUTES 2026", "2026 Agendas &
+# Minutes"), not a folder of something else that has a year ("City Council Meeting Schedule 2026").
+YEAR_FOLDER_WORDS = frozenset("meeting meetings agenda agendas minutes notice notices posting postings document "
+                              "documents and of the school fiscal year fy archive archives".split())
+FISCAL_YEAR = re.compile(r"\bFY\s?-?(20\d{2})\b", re.I)
 
 
 # ---- The list of boards -------------------------------------------------------------------
@@ -121,13 +124,22 @@ def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...]
 # ---- A board's library --------------------------------------------------------------------
 
 def year_of(item: dict) -> int | None:
-    """The year a folder of a year is for ("2026 Meetings" -> 2026), or None for another folder or a file."""
+    """The year a folder of a year is for ("2026 Meetings" -> 2026; a school year's, "2025-2026", its later year), or
+    None for another folder or a file."""
     if not contentitems.is_folder(item):
         return None
-    name = str(item.get("Name") or "")
-    years = contentitems.folder_years(item)
-    rest = words(contentitems.YEAR.sub(" ", name)).split()
-    return years[0] if len(set(years)) == 1 and len(rest) <= YEAR_FOLDER_WORDS else None
+    name = FISCAL_YEAR.sub(r" \1 ", str(item.get("Name") or ""))
+    years = sorted({int(y) for y in contentitems.YEAR.findall(name)})
+    rest = set(words(contentitems.YEAR.sub(" ", name)).split())
+    if not years or len(years) > 2 or (len(years) == 2 and years[1] - years[0] != 1) or not rest <= YEAR_FOLDER_WORDS:
+        return None
+    return years[-1]
+
+
+def other_folders(top: list[dict]) -> list[str]:
+    """The names of a library's top folder's folders that aren't a year's: not read, but reported, so a library
+    whose folders are named some other way is seen."""
+    return [str(f.get("Name") or "") for f in top if contentitems.is_folder(f) and year_of(f) is None]
 
 
 def year_folders(top: list[dict], years: Callable[[int], bool]) -> list[dict]:
@@ -226,7 +238,7 @@ def parse_name(name: str, created: str, settings: dict, board: str = "", others:
     exclude = settings.get("exclude_pattern")
     if exclude and re.search(exclude, text, re.I):
         return None, None
-    kind = "minutes" if MINUTES.search(text) else kind or "agenda"
+    kind = kind or ("minutes" if MINUTES.search(text) else "agenda")
     day, why = meeting_date(text, kind, date.fromisoformat(created[:10]) if created else None)
     if why:
         return None, why

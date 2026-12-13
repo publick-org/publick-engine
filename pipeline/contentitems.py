@@ -49,8 +49,9 @@ def request_body(folder: str, settings: str) -> dict:
 
 def items(answer: dict) -> list[dict]:
     """A folder's items from the service's answer: {"d": {"DataObject": [...]}}."""
-    found = (answer.get("d") or {}).get("DataObject") or []
-    return found if isinstance(found, list) else []
+    inner = answer.get("d") if isinstance(answer, dict) else None
+    found = inner.get("DataObject") if isinstance(inner, dict) else None
+    return [i for i in found if isinstance(i, dict)] if isinstance(found, list) else []
 
 
 def is_folder(item: dict) -> bool:

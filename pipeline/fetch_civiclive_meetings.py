@@ -7,20 +7,24 @@ day, so a meeting also on another of the town's listings is shown once (pipeline
 documents.
 
 Each run reads the list of boards (one request), leaving out the pages in `exclude`, which aren't a board's. For
-each board, it needs the library's folder and settings, which its page's script gives, and the library's folders
-of years, which the service gives for its top folder: these are kept in the status file (libraries) and read
-again after CACHE_DAYS (a page and a request), or sooner once a request with them fails. Then it asks the service
-for the folders of this year's and, until RECENT_YEAR_DAYS into a year, last year's files, and for each folder
-in them one level down; once the libraries are read again, for every year from `since` on. Lynn's 32 boards take
-about 40 requests a run, and about 110 once a week. Requests to the site are spaced request_delay apart (default
-1.2 seconds).
+each board, it needs the library's folder and settings, which its page's script gives, and the library's folders,
+which the service gives for its top folder: these are kept in the status file (libraries) and read again after
+CACHE_DAYS (a page and a request), or sooner once a request with them fails; in the first NEW_YEAR_DAYS of a year,
+a library with no folder for it yet has its top folder read each run. Then it asks the service for the folders of
+this year and, until RECENT_YEAR_DAYS into a year, last year, and for each folder in them one level down. An older
+year's folder from `since` on is read once, in full, and not again: what it gave that wasn't read stays reported.
+A library's folders that aren't a year's (civiclive.year_of) aren't read, and are named in the status (boards,
+other_folders). Lynn's 32 boards take about 30 requests a run, and about 95 once a week. Requests to the site are
+spaced request_delay apart (default 1.2 seconds).
 
 A file's meeting is read from its name (pipeline/civiclive.py parse_name): its kind, date, board, start time, and
 whether the meeting is cancelled or postponed. A meeting's agenda is its newest agenda or notice filed that isn't
 a cancellation, its minutes its newest minutes, and its status its newest notice's: an amended agenda filed after
 the first replaces it, saved as a new version with the change in the meeting's history, and a copy filed twice
-("(1)") is the same file again. A file renamed so that it's another meeting's is moved off the one it was; a file
-gone from a folder read is taken off its meeting, and a meeting left with no files is no longer listed. Names
+("(1)") is the same file again. A file renamed so that it's another meeting's is moved off the one it was. A file
+gone from a folder read is taken off its meeting, and so are a board's files once the board is no longer listed (or
+is excluded), its page has no library, or its library no longer has their folder; a meeting left with no files is no
+longer listed. A board whose library can't be read this run is the run's error, and keeps its meetings. Names
 that can't be read (no date, a date that can't be decided or contradicts when the file was filed, a committee that
 isn't its page's board) are listed in the status file (unread), as "<board>: <name> (<why>)", and warned about once.
 
@@ -52,12 +56,12 @@ from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import add_document, merge, save_document, slugify, unique_slug
 from pipeline.waiting import Waiting
 
-# How long a board's library (its folder, settings and folders of years) is kept before its page is read again.
+# How long a board's library (its folder, settings and folders) is kept before its page is read again.
 CACHE_DAYS = 7
 # How far into a year last year's folder is still read each run: minutes are filed weeks after their meeting.
 RECENT_YEAR_DAYS = 60
-# How far into a year a board whose library has no folder for it yet has its top folder read each run, for the new
-# year's folder; after that, a folder added is found when the library is read again (CACHE_DAYS).
+# How far into a year a board whose library has no folder for it yet has its top folder read each run (a request), for
+# the new year's folder; after that, a folder added is found when the library is read again (CACHE_DAYS).
 NEW_YEAR_DAYS = 31
 # Agendas of meetings from this many days ago on are saved, by default (agenda_days).
 AGENDA_DAYS = 30
@@ -68,18 +72,26 @@ KINDS = ("agenda", "minutes")
 
 # ---- Reading the libraries ----------------------------------------------------------------
 
-def read_library(client, board: dict, stamp: str) -> dict | None:
+def read_library(client, board: dict, stamp: str, kept: dict | None = None) -> dict | None:
     """A board's library as kept: its page's address (after redirects), the top folder's id, the settings the
-    service is posted, and the top folder's folders of years; None for a page with no library."""
+    service is posted, its folders of years, the names of its other folders (not read), and the years read in full
+    before (from what was kept); None for a page with no library."""
     response = client.get(board["url"])
     found = contentitems.library(response.text)
     if not found:
         return None
     page_url = getattr(response, "url", None) or board["url"]
-    library = {"page_url": page_url, "folder": found[0], "settings": found[1], "read_at": stamp}
-    top = folder_items(client, library, found[0])
-    library["years"] = civiclive.year_folders(top, lambda year: True)
+    library = {"page_url": page_url, "folder": found[0], "settings": found[1], "read_at": stamp,
+               "read_years": (kept or {}).get("read_years", [])}
+    read_top(client, library)
     return library
+
+
+def read_top(client, library: dict) -> None:
+    """The library's folders of years, and its other folders' names, from its top folder."""
+    top = folder_items(client, library, library["folder"])
+    library["years"] = civiclive.year_folders(top, lambda year: True)
+    library["other_folders"] = civiclive.other_folders(top)
 
 
 def folder_items(client, library: dict, folder: str) -> list[dict]:
@@ -91,36 +103,38 @@ def folder_items(client, library: dict, folder: str) -> list[dict]:
 
 
 def fresh(library: dict | None, now: datetime) -> bool:
-    if not library or not library.get("read_at"):
+    if not library or not library.get("read_at") or "years" not in library:
         return False
     try:
         read = datetime.fromisoformat(library["read_at"])
     except ValueError:
         return False
-    return now - read < timedelta(days=CACHE_DAYS) and not (
-        now.timetuple().tm_yday <= NEW_YEAR_DAYS and not any(y["year"] == now.year for y in library.get("years", [])))
+    return now - read < timedelta(days=CACHE_DAYS)
 
 
 def board_files(client, board: dict, kept: dict | None, job: Run, since_year: int) -> tuple[dict | None, list, list]:
     """A board's library (as kept: read again when it's old, or once when a folder can't be read with it), its files
-    in the folders of years read this run, as (item, folder, kind), and the folders read ("2026")."""
+    in the folders of years read this run, as (item, folder, kind), and the folders read ("2026"). The folders read
+    are this year's and, early in the year, last year's, and each year's from `since` on not yet read in full: an
+    older year's folder is read once, not every run."""
     now = job.now
     library = kept if fresh(kept, now) else None
+    if library and now.timetuple().tm_yday <= NEW_YEAR_DAYS and not any(
+            y["year"] == now.year for y in library["years"]):
+        # The new year's folder, once the clerk adds it: the top folder only.
+        library = {**library}
+        read_top(client, library)
     cold = library is None
+    recent = (now - timedelta(days=RECENT_YEAR_DAYS)).year
     for attempt in (0, 1):
         if library is None:
-            library = read_library(client, board, job.stamp)
+            library = read_library(client, board, job.stamp, kept)
             if library is None:
                 return None, [], []
-        if cold:
-            years = lambda y: y >= since_year  # noqa: E731
-        else:
-            recent = (now - timedelta(days=RECENT_YEAR_DAYS)).year
-            years = lambda y: y >= max(since_year, recent)  # noqa: E731
-        folders = [f for f in library["years"] if years(f["year"])]
+        done = set(library.get("read_years", []))
+        folders = [f for f in library["years"] if f["year"] >= since_year and (f["year"] >= recent or f["year"] not in done)]
         try:
             files = list(civiclive.walk(folders, lambda folder: folder_items(client, library, folder)))
-            return library, files, [f["name"] for f in folders]
         except BrowserCheck:
             raise
         except FetchError:
@@ -128,6 +142,9 @@ def board_files(client, board: dict, kept: dict | None, job: Run, since_year: in
                 raise
             # The kept settings or folders may be out of date: read the page again, once.
             library, cold = None, True
+            continue
+        library["read_years"] = sorted(done | {f["year"] for f in folders if f["year"] < recent})
+        return library, files, [f["name"] for f in folders]
     raise AssertionError("unreachable")
 
 
@@ -177,8 +194,8 @@ def refresh(meeting: dict, stamp: str) -> None:
     named = notice or minutes
     fields = {"special": special, "title": title_for(meeting["body"], special), "posted_title": entries[named]["name"],
               "listed": True}
-    if notice:
-        fields["status"] = entries[notice]["status"]
+    # The newest notice's, or, with none left (only minutes), held as scheduled.
+    fields["status"] = entries[notice]["status"] if notice else "scheduled"
     if agenda:
         fields.update(agenda_url=entries[agenda]["url"], documents_url=entries[agenda]["url"])
         if entries[agenda]["start_time"]:
@@ -324,8 +341,11 @@ def read(job: Run) -> dict:
         raise FetchError(f"{index_url}: no boards' pages linked")
     names = [b["name"] for b in listed_boards]
     kept = job.previous.get("libraries", {})
-    libraries, read_folders, no_library = {}, set(), []
-    listed, unread, misfiled, per_board = {}, set(), set(), {}
+    libraries, read_folders, no_library, failed = {}, set(), [], set()
+    listed, per_board = {}, {}
+    # What each folder of a year gave that wasn't read, or was another board's, by "<board's page> <folder>": kept for
+    # the folders not read this run, so a name is reported every run and warned about once.
+    reports = {}
     errors: list[str] = []
     for board in listed_boards:
         try:
@@ -335,6 +355,7 @@ def read(job: Run) -> dict:
         except FetchError as e:
             # One board's library that can't be read is the run's error; its meetings stay as they were.
             errors.append(f"{board['name']}: {e}")
+            failed.add(board["url"])
             if board["url"] in kept:
                 libraries[board["url"]] = kept[board["url"]]
             continue
@@ -345,20 +366,24 @@ def read(job: Run) -> dict:
         read_folders |= {(board["url"], f) for f in folders}
         board = {**board, "page_url": library["page_url"]}
         per_board[board["name"]] = {"files": len(files)}
+        if library.get("other_folders"):
+            per_board[board["name"]]["other_folders"] = library["other_folders"]
         for item, folder, kind in files:
-            if not item.get("DownloadLink"):
+            key = f"{board['url']} {folder.split('/')[0]}"
+            report = reports.setdefault(key, {"unread": [], "misfiled": []})
+            if not item.get("DownloadLink") or item.get("ItemId") is None:
                 continue
             name = str(item.get("Name") or "").strip()
             created = contentitems.created(item, timezone_name)
             found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town)
             if found is None:
                 if why:
-                    unread.add(f"{board['name']}: {civiclive.clean(name)} ({why})")
+                    report["unread"].append(f"{board['name']}: {civiclive.clean(name)} ({why})")
                 continue
             if not since <= found["date"] <= latest_day:
                 continue
             if found["misfiled"]:
-                misfiled.add(f"{board['name']}: {civiclive.clean(name)} (read as {found['body']})")
+                report["misfiled"].append(f"{board['name']}: {civiclive.clean(name)} (read as {found['body']})")
             entry = {"id": str(item.get("ItemId")), "name": civiclive.clean(name), "created": created,
                      "modified": contentitems.changed(item, timezone_name),
                      "extension": str(item.get("Extension") or "").lower(),
@@ -366,11 +391,26 @@ def read(job: Run) -> dict:
                      "board_url": board["url"], "folder": folder}
             listed[entry["id"]] = (found, entry, board)
 
+    # The reports of folders not read this run, kept while their board's library still has them.
+    for key, report in job.previous.get("reports", {}).items():
+        board_url, _, folder = key.partition(" ")
+        library = libraries.get(board_url)
+        if key not in reports and library and any(f["name"] == folder for f in library.get("years", [])):
+            reports[key] = report
+    unread = {name for r in reports.values() for name in r["unread"]}
+    misfiled = {name for r in reports.values() for name in r["misfiled"]}
+
     held = holders(store)
-    # Entries in a folder read this run that aren't listed now, or no longer read as a meeting's: off their meetings.
+    # Off their meetings: entries in a folder read this run that aren't listed now (gone, or no longer read as a
+    # meeting's), and those of a board no longer listed (or excluded), whose page has no library, or whose library
+    # no longer has their folder. A board whose library couldn't be read this run keeps its meetings as they were.
     for entry_id, meeting in list(held.items()):
         entry = meeting["entries"][entry_id]
-        if entry_id not in listed and (entry.get("board_url"), str(entry.get("folder", "")).split("/")[0]) in read_folders:
+        board_url, folder = entry.get("board_url"), str(entry.get("folder", "")).split("/")[0]
+        if board_url in failed or entry_id in listed:
+            continue
+        library = libraries.get(board_url)
+        if (board_url, folder) in read_folders or not library or not any(f["name"] == folder for f in library["years"]):
             forget(held, entry_id, stamp)
     # Agendas first, oldest filed first: a meeting's time and status are its first notice's as first read, and its
     # newest is linked.
@@ -411,14 +451,16 @@ def read(job: Run) -> dict:
         # Files of a kind that isn't read (an old Word .doc), by address and when changed: not downloaded again.
         "unreadable": unreadable,
         "errors": errors,
-        # Each board's library: its page, folder, settings and folders of years, read again after CACHE_DAYS.
+        # Each board's library: its page, folder, settings and folders, read again after CACHE_DAYS.
         "libraries": libraries,
+        # What each folder read gave that's reported above (unread, misfiled), kept for the folders not read each run.
+        "reports": reports,
     }
     return status
 
 
 READER = Reader("civiclive_meetings", "civiclive", "The city's CivicLive website", delay=1.2,
-                hidden=("libraries",), unplaced=("new_unread", "A file whose name isn't read: {name!r}"))
+                hidden=("libraries", "reports"), unplaced=("new_unread", "A file whose name isn't read: {name!r}"))
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
