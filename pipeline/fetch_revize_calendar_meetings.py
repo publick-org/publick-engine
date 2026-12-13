@@ -1,0 +1,195 @@
+"""Collect a city's meetings, and the agendas and minutes their events link, from its Revize website's calendar.
+
+The calendar is one JSON request, every event the site's calendars have ever had (pipeline/revize.py): it
+takes no date range, so each run reads it whole, 2 to 4 MB, and keeps only the events it records.
+[revize_calendar_meetings] names the site (site_url), its webspace and server (as its pages name them), and
+the calendars of meetings: a list (["Official Meetings"]), or a table of each calendar's board (Quincy's
+"Planning" = "Planning Board"). An event's board is the longest of `bodies` its title names (the title
+before its time, "Licensing Board @6:00p.m."), else its calendar's board where `calendars` gives one; an
+event with neither isn't recorded, and the names such titles share are reported (unrecognized), so a person
+can add them to `bodies` or leave them out with exclude_pattern (a region's planning group, a school's).
+
+Each run:
+- reads the calendar, and records each meeting from `since` to days_ahead (default 90) ahead, or updates it
+  with what changed: its date, time, place, status ("Cancelled" in its title cancels it, "Special" makes it a
+  special meeting), its Zoom link and other links. The time is the event's start, unless it's an all-day
+  event; its end is the calendar's default length, not the meeting's, and isn't kept. An event that repeats
+  isn't read. An upcoming meeting the calendar no longer lists is marked as no longer listed;
+- saves each meeting's agenda and minutes that its event links, newest meeting first, until the run has
+  saved max_documents_per_run (default 60); the rest wait for the next run, which lists them again. The
+  agenda is the most revised its event links ("SECOND REVISED AGENDA" over "REVISED AGENDA" over
+  "AGENDA"), and of two copies of it, the one with a text layer: the accessible copy ("ADA AGENDA") is tried
+  first, and the other only where it has none. A document is known by its address, and saved as a new version
+  only when its content changed. A cancelled meeting's agenda isn't saved. `minutes = false` leaves minutes
+  out.
+
+The run keeps one copy of the calendar while it reads it: the response's bytes, then the events it records;
+the rest are dropped as they're read.
+
+Requests are spaced request_delay (default 2) seconds apart, across every process on the machine that reads
+the same host (pipeline/http.py HostLimiter); a file's redirect to Revize's file server waits its turn there
+too. A refusal (HTTP 401, 403, or 429 after the client's retries) or a browser check stops the run with an
+error: Publick never works around one.
+
+Usage:
+    python -m pipeline.fetch_revize_calendar_meetings [--town fall-river]
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from pipeline import dates, meeting_reader, revize
+from pipeline.filelist import title_for
+from pipeline.http import FetchError
+from pipeline.meeting_names import parse_name
+from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_store import merge, slugify, unique_slug
+from pipeline.waiting import Waiting
+
+SOURCE = revize.CALENDAR
+# The calendar's answer is every event it has: more than this is an error, not read.
+MAX_BYTES = 64 * 1024 * 1024
+
+
+def meeting_id(event_id: str) -> str:
+    return f"{SOURCE}-{event_id}"
+
+
+def calendar_names(settings: dict) -> set[str]:
+    return {c.strip().lower() for c in settings["calendars"]}
+
+
+def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict], int, Counter]:
+    """The events of the calendars of meetings from start to end, the number the calendar has, and the names of
+    those whose board isn't known (by their title without dates and times)."""
+    url = revize.calendar_url(settings)
+    response = client.get(url)
+    content = response.content
+    if len(content) > MAX_BYTES:
+        raise FetchError(f"{url}: {len(content):,} bytes, more than the {MAX_BYTES:,} a calendar is read up to")
+    try:
+        items = json.loads(content)
+    except ValueError as e:
+        raise FetchError(f"{url}: not the calendar's JSON ({e})") from None
+    del content, response
+    if not isinstance(items, list):
+        raise FetchError(f"{url}: not a list of events")
+    wanted, total, unknown = calendar_names(settings), len(items), Counter()
+    events = []
+    # Each item is read and dropped in turn: what's kept is the events recorded.
+    while items:
+        item = items.pop()
+        if not isinstance(item, dict) or str(item.get("primary_calendar_name") or "").strip().lower() not in wanted:
+            continue
+        day = str(item.get("start") or "")[:10]
+        if not (start <= day <= end):
+            continue
+        event = revize.parse_event(item, settings["site_url"])
+        if event is None:
+            continue
+        name = revize.event_name(event["title"])
+        if revize.excluded(name, settings):
+            continue
+        calendar = next((c for c in settings["calendars"] if c.strip().lower() == event["calendar"].strip().lower()), None)
+        event["body"] = revize.board_for(name, settings, calendar)
+        if event["body"] is None:
+            unknown[" ".join(dates.without_dates(parse_name(name)["title"]).split())] += 1
+            continue
+        events.append(event)
+    events.sort(key=lambda e: (e["date"], e["id"]))
+    return events, total, unknown
+
+
+def record_event(store: dict, event: dict, settings: dict, stamp: str) -> tuple[dict, bool]:
+    name = revize.event_name(event["title"])
+    found = parse_name(name, [event["body"]], {})
+    status = found["status"]
+    meeting = store.get(meeting_id(event["id"]))
+    created = meeting is None
+    if created:
+        meeting = {"id": meeting_id(event["id"]), "source": SOURCE, "source_url": revize.page_url(settings),
+                   "source_name": settings["source_name"], "event_id": event["id"], "first_seen": stamp,
+                   "slug": unique_slug(f"{event['date']}-{slugify(event['body'])}", store), "date": event["date"],
+                   "body": event["body"], "start_time": event["start_time"], "status": status}
+        store[meeting["id"]] = meeting
+    fields = {"date": event["date"], "body": event["body"], "status": status, "special": found["special"],
+              "title": title_for(event["body"], found["special"]), "posted_title": event["title"],
+              "start_time": event["start_time"], "location": event["place"], "remote_url": event["remote_url"],
+              "links": event["links"], "listed": True}
+    fields.update(event["video"] or {})
+    merge(meeting, fields, stamp, track=True)
+    meeting["last_seen"] = stamp
+    return meeting, created
+
+
+def read(job: Run) -> dict:
+    client, now, stamp, store, previous = job.client, job.now, job.stamp, job.store, job.previous
+    settings = job.settings
+    since = str(settings["since"])
+    today = now.date().isoformat()
+    until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
+    events, total, unknown = read_events(client, settings, since, until)
+
+    listed, created = set(), 0
+    plans = []
+    for event in events:
+        meeting, new = record_event(store, event, settings, stamp)
+        created += new
+        listed.add(meeting["id"])
+        plans.append((meeting, event))
+    for meeting in store.values():
+        if (meeting.get("source") == SOURCE and today <= meeting["date"] <= until and meeting["id"] not in listed
+                and meeting.get("listed", True)):
+            merge(meeting, {"listed": False}, stamp, track=True)
+
+    errors, waiting = [], Waiting()
+    saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60))
+    for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
+        wanted = []
+        if meeting["status"] != "cancelled":
+            wanted.append(("agendas", revize.chosen_agenda(event["agendas"])))
+        if settings.get("minutes", True) and event["minutes"]:
+            wanted.append(("minutes", event["minutes"][-1:]))
+        for field, copies in wanted:
+            if copies and saver.save(meeting, field, copies, event["id"], errors) == "waiting":
+                waiting.add(meeting["date"])
+
+    return {
+        "updated_at": stamp,
+        "events_in_calendar": total,
+        "meetings_listed": len(listed),
+        "meetings_created": created,
+        "documents_added": saver.added,
+        "documents_changed": saver.changed,
+        "downloads": saver.downloads,
+        **waiting.status("documents"),
+        "requests": getattr(client, "request_count", None),
+        **new_names("unrecognized", unknown, previous),
+        "errors": errors,
+    }
+
+
+def failure(e: FetchError) -> str:
+    return (f"The city website's calendar could not be read: {e}"
+            + (". The site refused or checked the browser; Publick doesn't work around that." if revize.refused(e) else ""))
+
+
+READER = Reader("revize_calendar_meetings", "revize", "The city website's calendar", delay=2.0, timeout=90.0,
+                shared_pace=True, unplaced=("new_unrecognized", "No listed board for {name!r}"), failure=failure)
+
+
+def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+    return meeting_reader.run(READER, read, config, client, data_dir, now)
+
+
+def main() -> int:
+    return meeting_reader.main(READER, run, __doc__)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

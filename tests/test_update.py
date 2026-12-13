@@ -181,6 +181,8 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's WordPress meetings": "no [wordpress_meetings] in the config",
                        "Fetch the city's meeting documents": "no [meetingdocs_meetings] in the config",
                        "Fetch the town's Laserfiche documents": "no [laserfiche_meetings] in the config",
+                       "Fetch the city website's agendas and minutes pages": "no [revize_meetings] in the config",
+                       "Fetch the city website's calendar": "no [revize_calendar_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",

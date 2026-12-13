@@ -97,8 +97,8 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, tribe,
-    wordpress, wpdocs,
+    agendacenter, civicclerk, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
@@ -133,6 +133,8 @@ OTHER_PLATFORMS = {"Govstack": r"govstack", "Legistar, without its public API": 
 WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 # Platforms the engine reads that the helper doesn't set up: a config by hand, from the town named.
 BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
+           "a Revize website ([revize_meetings] for its boards' Agendas & Minutes pages, as Quincy's, and "
+           "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
                r"community\.highbond\.com|diligent\.community|diligentoneplatform"}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
@@ -306,6 +308,12 @@ def find_platform(town: NewTown, client) -> None:
     base = f"{parts.scheme}://{parts.netloc}"
     site = town.site
     site.update(base_url=base, home=page, platforms=[])
+    on_revize = revize.site_of(page)
+    if on_revize:
+        site["platforms"].append("Revize")
+        town.found(1, "Website", f"Revize (the homepage names its webspace, {on_revize['webspace']}, on "
+                   f"{on_revize['server'] or 'a server it does not name'}): webspace and server for "
+                   "[revize_calendar_meetings]", town.url)
     if re.search(r"civicplus", page, re.I):
         site["platforms"].append("CivicPlus")
         town.found(1, "Website", "CivicPlus (the homepage names it)", town.url)

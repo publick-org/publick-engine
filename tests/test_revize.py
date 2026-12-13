@@ -1,0 +1,432 @@
+"""A city's meetings from its Revize website (pipeline/revize.py): its boards' "Agendas & Minutes" pages, read by
+pipeline/fetch_revize_meetings.py, and its calendar, read by pipeline/fetch_revize_calendar_meetings.py. Run
+offline against pages as the sites answered in December 2026, trimmed to a few rows each (tests/fixtures/revize/):
+Fall River's City Council page (cells labelled by their link) and one of its detail pages, Quincy's Planning Board
+and City Council pages (columns of agenda-col divs), and Stratham's (cells classed by what they hold); and a
+sample of Fall River's and Quincy's calendar events, as the calendar's one JSON request gives them."""
+
+import copy
+import json
+import re
+from datetime import datetime
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from conftest import TZ
+from fakes import FIXTURES, FakeResponse
+from test_wordfile import docx, p
+
+from pipeline import fetch_revize_calendar_meetings as calendar_fetch
+from pipeline import fetch_revize_meetings as pages_fetch
+from pipeline import meeting_sources, revize
+from pipeline.config import load_config
+from pipeline.http import BrowserCheck, FetchError
+
+SAVED = FIXTURES / "revize"
+FALL_RIVER = "https://www.fallriverma.gov"
+QUINCY = "https://www.quincyma.gov"
+COUNCIL_PAGE = "government/city_council/city_council_agendas.php"
+PLANNING_PAGE = "government/agendas___minutes/planning_board.php"
+NOW = datetime(2026, 12, 13, 9, 0, tzinfo=TZ)
+TEXT_PDF = (FIXTURES / "legistar_minutes.pdf").read_bytes()
+SCANNED_PDF = (FIXTURES / "civicplus_agenda_scanned.pdf").read_bytes()
+
+
+def page(name: str) -> str:
+    return (SAVED / name).read_text()
+
+
+def rows_of(name: str, url: str) -> list[dict]:
+    return revize.parse_rows(page(name), url)["rows"]
+
+
+# ---- The boards' pages -----------------------------------------------------------------
+
+def test_a_row_of_labelled_cells():
+    rows = rows_of("fall_river_city_council.html", f"{FALL_RIVER}/{COUNCIL_PAGE}")
+    assert [(r["record"], r["date"], r["note"]) for r in rows][:3] == [
+        ("704", "2026-12-08", "Joint Meeting"), ("706", "2026-12-08", "Regular Meeting"), ("705", "2026-11-24", "")]
+    row = next(r for r in rows if r["record"] == "705")
+    assert row["agendas"] == [{"url": f"{FALL_RIVER}/City Council Agendas/2026/11-24-26/Agenda Packet - November 24, "
+                                      "2026.pdf?t=202611201229560", "text": "Agenda Packet", "packet": False,
+                               "revision": 0}]
+    assert row["video"] == {"video_id": "itCcbhSWbSc"}
+    assert row["detail"] == f"{FALL_RIVER}/agenda_detail_T7_R705.php"
+    revised = next(r for r in rows if r["record"] == "690")
+    assert [(a["text"], a["revision"]) for a in revised["agendas"]] == [("Agenda Packet", 0), ("Revised Agenda", 1)]
+    assert [m["text"] for m in revised["minutes"]] == ["Minutes"]
+    assert revize.chosen_agenda(revised["agendas"])[0]["text"] == "Revised Agenda"
+
+
+def test_a_row_of_columns_takes_its_links_from_the_pages_base_not_its_posted_time():
+    rows = rows_of("quincy_planning_board.html", f"{QUINCY}/{PLANNING_PAGE}")
+    first = rows[0]
+    # The page's <base href> is the site's root: its links aren't relative to the board's page.
+    assert first["agendas"][0]["url"] == (f"{QUINCY}/Agendas and Minutes/Planning/Agendas/Planning PBA_2026_12_09.pdf"
+                                          "?t=202611241440510")
+    # "Posted on 11/24/26 at 2:40 PM" is when the file went up: the row has no time, and no note.
+    assert (first["date"], first["note"]) == ("2026-12-09", "")
+    amended = rows[1]
+    assert [(a["text"], a["revision"]) for a in amended["agendas"]] == [("Agenda", 0), ("Amended", 1)]
+    assert rows[3]["minutes"][0]["url"].endswith("Planning_PBM_2026_09_09.pdf?t=202611051605390")
+
+
+def test_a_row_of_classed_cells():
+    rows = rows_of("stratham_hdac.html", "https://www.strathamnh.gov/boards/x/agendas_minutes.php")
+    # Each row's record is the anchor in it, not the table's id (which repeats the row before's).
+    assert [(r["record"], r["date"], r["note"]) for r in rows] == [
+        ("672", "2026-08-12", ""), ("601", "2026-05-12", "Joint Meeting with Heritage Commission"),
+        ("564", "2026-04-08", "Regular Meeting"), ("532", "2026-02-11", "Regular Meeting")]
+    assert [m["text"] for m in rows[2]["minutes"]] == ["Minutes"]
+    # The first cell's link to the row itself isn't one of its documents.
+    assert not any(r["links"] for r in rows)
+
+
+def test_a_link_to_a_page_is_kept_as_a_link():
+    rows = rows_of("quincy_city_council.html", f"{QUINCY}/x/city_council.php")
+    assert [link["text"] for link in rows[0]["links"]] == ["Calendar"]
+    assert not rows[0]["agendas"]
+
+
+@pytest.mark.parametrize("label, url, cell, kind", [
+    ("Agenda", "a/b.pdf", None, "agenda"), ("Agenda Packet", "a/b.pdf", None, "agenda"),
+    ("Amended", "a/b.pdf", None, "agenda"), ("Minutes", "a/b.docx", None, "minutes"),
+    ("Video", "https://www.youtube.com/watch?v=abcdefgh", None, "video"), ("More...", "agenda_detail_T7_R1.php", None, "detail"),
+    ("Calendar", "calendar.php", None, "link"), ("Report", "a/b.pdf", None, "link"), ("", "a/b.pdf", "minutes", "minutes"),
+    ("", "a/b.pdf", "packet", "agenda")])
+def test_what_a_rows_link_is(label, url, cell, kind):
+    assert revize.link_kind(label, url if url.startswith("https://") else f"{QUINCY}/{url}", cell) == kind
+
+
+@pytest.mark.parametrize("label, revision", [("AGENDA", 0), ("REVISED AGENDA", 1), ("Amended", 1),
+                                             ("SECOND REVISED AGENDA- School Committee", 2), ("Third Revised Agenda", 3)])
+def test_how_often_an_agenda_was_revised(label, revision):
+    assert revize.revision(label) == revision
+
+
+def test_a_detail_pages_additional_documents():
+    found = revize.parse_detail(page("fall_river_detail_705.html"), f"{FALL_RIVER}/agenda_detail_T7_R705.php")
+    # The row's own documents aren't read again from it; a budget report is kept as a link.
+    assert found["agendas"] == found["minutes"] == []
+    assert found["links"] == [{"url": f"{FALL_RIVER}/City Council Agendas/2026/11-10-26/FY2027 Quarter 1 Budget Report.pdf"
+                                      "?t=202611201230280",
+                               "text": "Fiscal Year 2027 Quarter 1 Budget Report (Finance Item #5)"}]
+
+
+# ---- The calendar ------------------------------------------------------------------------
+
+def events(name: str, site: str = FALL_RIVER) -> list[dict]:
+    return [e for e in (revize.parse_event(i, site) for i in json.loads((SAVED / name).read_text())) if e]
+
+
+def test_an_event_as_the_calendar_gives_it():
+    zba = events("fall_river_calendar.json")[0]
+    assert {k: zba[k] for k in ("date", "start_time", "place", "remote_url")} == {
+        "date": "2026-10-15", "start_time": "17:30", "remote_url": None,
+        "place": "City Council Hearing Room, First Floor, One Government Center, Fall River, MA 02722"}
+    assert revize.event_name(zba["title"]) == "Fall River Zoning Board of Appeals"
+    assert zba["agendas"][0]["url"] == f"{FALL_RIVER}/AGENDA-Fall River Zoning Board of Appeals 10-15-2026.pdf"
+
+
+def test_an_events_place_is_none_where_its_description_names_no_town():
+    found = {e["title"]: e["place"] for e in events("quincy_calendar.json", QUINCY)}
+    assert found["Bicycle Commission Meeting"] is None
+    assert found["Planning Board Meeting"] == "1305 Hancock St, Quincy MA 02169"
+
+
+def test_an_event_that_repeats_isnt_read():
+    items = json.loads((SAVED / "fall_river_calendar.json").read_text())
+    assert revize.parse_event(next(i for i in items if i.get("rrule")), FALL_RIVER) is None
+
+
+def test_an_all_day_event_has_no_time():
+    item = {"id": "9", "title": "Town Meeting", "start": "2026-11-02", "allDay": True, "desc": ""}
+    assert revize.parse_event(item, FALL_RIVER)["start_time"] is None
+
+
+def test_the_most_revised_agenda_and_its_accessible_copy_first():
+    by_title = {revize.event_name(e["title"]): e for e in events("fall_river_calendar.json")}
+    school = by_title["Fall River Public Schools Regular Meeting of the Fall River School Committee"]
+    assert [a["text"][:22] for a in revize.chosen_agenda(school["agendas"])] == ["SECOND REVISED AGENDA-"]
+    ordinances = by_title["City Council Committee on Ordinances and Legislation"]
+    assert [a["text"][:10] for a in revize.chosen_agenda(ordinances["agendas"])] == ["ADA AGENDA", "AGENDA - C"]
+
+
+def test_the_calendars_one_request():
+    assert revize.calendar_url({"site_url": FALL_RIVER, "webspace": "fallriver", "server": "cms2.revize.com"}) == (
+        f"{FALL_RIVER}/_assets_/plugins/revizeCalendar/calendar_data_handler.php?webspace=fallriver"
+        "&relative_revize_url=//cms2.revize.com&protocol=https:")
+
+
+# ---- The readers' runs -------------------------------------------------------------------
+
+class FakeSite:
+    """A Revize site: its boards' pages and detail page, its calendar, and its files. An agenda whose name doesn't say
+    ADA is a scan (no text layer) on the Ordinances committee's event; a .docx is a Word file. `refuse` answers an
+    address containing one of its strings with an HTTP 403, `missing` with a 404."""
+
+    def __init__(self, pages: dict | None = None, calendar: list | None = None, refuse: tuple = (), missing: tuple = (),
+                 check: tuple = ()):
+        self.pages = pages or {}
+        self.calendar = calendar
+        self.refuse, self.missing, self.check = refuse, missing, check
+        self.urls, self.request_count = [], 0
+
+    def get(self, url):
+        self.urls.append(url)
+        self.request_count += 1
+        if any(r in url for r in self.check):
+            raise BrowserCheck(f"{url}: answered with a browser check", 403)
+        if any(r in url for r in self.refuse):
+            raise FetchError(f"{url}: HTTP 403", 403)
+        if any(r in url for r in self.missing):
+            raise FetchError(f"{url}: HTTP 404", 404)
+        parts = urlsplit(url)
+        if parts.path.endswith("calendar_data_handler.php"):
+            assert parse_qs(parts.query)["relative_revize_url"] == ["//cms2.revize.com"]
+            return FakeResponse(json.dumps(self.calendar).encode())
+        for path, name in self.pages.items():
+            if url.endswith(path):
+                return FakeResponse(page(name).encode())
+        if ".docx" in url:
+            return FakeResponse(docx(p("Community Preservation Committee") + p("Minutes of September 21, 2026")))
+        if "Ordinances" in url and "ADA" not in url or "/O&L 10-6-26 Agenda.pdf" in url:
+            return FakeResponse(SCANNED_PDF)
+        if ".pdf" in url:
+            return FakeResponse(TEXT_PDF + f"\n% {url}\n".encode())
+        raise FetchError(f"{url}: HTTP 404", 404)
+
+
+@pytest.fixture
+def config():
+    town = copy.deepcopy(load_config("gloucester"))
+    for table in ("archive", "drive_meetings", "summaries", "participation", "glossary"):
+        town.pop(table, None)
+    town["revize_meetings"] = {"site_url": FALL_RIVER, "source_name": "City of Fall River", "since": "2026-07-01",
+                               "boards": {"City Council": COUNCIL_PAGE}}
+    town["revize_calendar_meetings"] = {
+        "site_url": FALL_RIVER, "source_name": "City of Fall River", "since": "2026-07-01", "webspace": "fallriver",
+        "server": "cms2.revize.com", "calendars": ["Official Meetings"], "exclude_pattern": "Vocational",
+        "bodies": {"Zoning Board of Appeals": "Zoning Board of Appeals", "Licensing Board": "Licensing Board",
+                   "Watuppa Water Board": "Watuppa Water Board",
+                   "Committee on Ordinances and Legislation": "City Council Committee on Ordinances and Legislation"}}
+    return town
+
+
+def load(data_dir):
+    return json.loads((data_dir / "meetings" / "meetings.json").read_text())
+
+
+def fall_river_site(**options):
+    return FakeSite(pages={COUNCIL_PAGE: "fall_river_city_council.html",
+                           "agenda_detail_T7_R705.php": "fall_river_detail_705.html",
+                           "agenda_detail_T7_R703.php": "fall_river_detail_705.html"},
+                    calendar=json.loads((SAVED / "fall_river_calendar.json").read_text()), **options)
+
+
+def test_the_pages_first_run_records_each_rows_meeting_and_its_documents(config, tmp_path):
+    site = fall_river_site()
+    status = pages_fetch.run(config, site, tmp_path, now=NOW)
+    store = load(tmp_path)
+    # The rows from `since`: not June's, or December 2025's.
+    assert sorted(m["date"] for m in store.values()) == [
+        "2026-07-14", "2026-07-28", "2026-11-10", "2026-11-24", "2026-12-08", "2026-12-08"]
+    joint = store["revize-704"]
+    assert {k: joint[k] for k in ("source", "date", "start_time", "body", "title", "posted_title", "status",
+                                  "documents_url", "source_name")} == {
+        "source": "revize", "date": "2026-12-08", "start_time": None, "body": "City Council",
+        "title": "City Council Meeting", "posted_title": "Joint Meeting", "status": "scheduled",
+        "documents_url": f"{FALL_RIVER}/{COUNCIL_PAGE}", "source_name": "City of Fall River"}
+    assert store["revize-691"]["special"] is True
+    # The revised agenda is saved, not the first.
+    assert store["revize-690"]["agendas"][-1]["title"] == "Revised Agenda"
+    assert len(store["revize-690"]["agendas"]) == 1 and store["revize-690"]["minutes"]
+    # The detail page's budget report is a link; its row's documents_url is the detail page.
+    assert store["revize-705"]["links"][0]["text"].startswith("Fiscal Year 2027")
+    assert store["revize-705"]["documents_url"] == f"{FALL_RIVER}/agenda_detail_T7_R705.php"
+    assert store["revize-705"]["video_id"] == "itCcbhSWbSc"
+    assert status["meetings_created"] == 6 and status["detail_pages_read"] == 2
+    # An agenda for each, and minutes for three.
+    assert status["documents_added"] == 9 and status["errors"] == []
+
+
+def test_the_pages_next_run_downloads_nothing_new(config, tmp_path):
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    status = pages_fetch.run(config, site, tmp_path, now=NOW.replace(day=14))
+    assert status["documents_added"] == status["documents_changed"] == 0
+    # The board's page only: its rows' detail pages are unchanged, and their meetings more than two weeks past.
+    assert site.urls == [f"{FALL_RIVER}/{COUNCIL_PAGE}"]
+    # A meeting within two weeks has its detail page read again, for files attached there.
+    site = fall_river_site()
+    pages_fetch.run(config, site, tmp_path, now=NOW.replace(day=1))
+    assert site.urls == [f"{FALL_RIVER}/{COUNCIL_PAGE}", f"{FALL_RIVER}/agenda_detail_T7_R705.php"]
+
+
+def test_documents_past_the_runs_limit_wait_for_the_next(config, tmp_path):
+    config["revize_meetings"]["max_documents_per_run"] = 3
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    assert status["documents_added"] == 3 and status["documents_waiting"] == 6
+    # Newest meeting first.
+    store = load(tmp_path)
+    assert sorted((m["date"] for m in store.values() if m.get("agendas")), reverse=True) == [
+        "2026-12-08", "2026-12-08", "2026-11-24"]
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    assert status["documents_added"] == 3 and status["documents_waiting"] == 3
+
+
+def test_a_page_that_cant_be_read_leaves_its_boards_meetings(config, tmp_path):
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    status = pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), tmp_path, now=NOW)
+    assert status["errors"] and load(tmp_path)["revize-704"]["listed"] is True
+
+
+def test_an_upcoming_row_gone_from_its_page_is_no_longer_listed(config, tmp_path):
+    before = NOW.replace(day=1)
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=before)
+    # The Joint Meeting's row taken off the page.
+    without = re.sub(r"<table\b(?:(?!</table>).)*agendas_minutes_rz704.*?</table>", "",
+                     page("fall_river_city_council.html"), count=1, flags=re.S)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(without.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    pages_fetch.run(config, site, tmp_path, now=before)
+    store = load(tmp_path)
+    assert store["revize-704"]["listed"] is False and store["revize-706"]["listed"] is True
+
+
+@pytest.mark.parametrize("options", [{"refuse": (COUNCIL_PAGE,)}, {"refuse": ("Agenda Packet",)},
+                                     {"check": ("agenda_detail",)}])
+def test_a_refusal_or_browser_check_stops_the_pages_run(config, tmp_path, options):
+    with pytest.raises(FetchError):
+        pages_fetch.run(config, fall_river_site(**options), tmp_path, now=NOW)
+    assert not (tmp_path / "meetings" / meeting_sources.status_file("revize")).exists()
+
+
+def test_a_word_file_is_saved_as_a_pdf_of_its_text(config, tmp_path):
+    cpc = page("fall_river_city_council.html").replace(
+        "Agenda Packet - December 8, 2026.pdf?t=202612041324480", "CPA Agenda December 8 2026.docx?t=1")
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(cpc.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    pages_fetch.run(config, site, tmp_path, now=NOW)
+    agenda = load(tmp_path)["revize-706"]["agendas"][-1]
+    assert agenda["converted_from"] == "docx" and agenda["original_filename"] == "CPA Agenda December 8 2026.docx"
+
+
+def test_the_calendar_run_records_the_listed_boards_meetings(config, tmp_path):
+    site = fall_river_site()
+    status = calendar_fetch.run(config, site, tmp_path, now=NOW)
+    store = load(tmp_path)
+    # One request for the calendar; its events from `since` to 90 days ahead, of the listed boards.
+    assert site.urls[0].endswith("protocol=https:") and sum("calendar_data_handler" in u for u in site.urls) == 1
+    assert sorted((m["date"], m["body"]) for m in store.values()) == [
+        ("2026-10-06", "City Council Committee on Ordinances and Legislation"), ("2026-10-06", "Watuppa Water Board"),
+        ("2026-10-07", "Licensing Board"), ("2026-10-15", "Zoning Board of Appeals"),
+        ("2026-12-17", "Zoning Board of Appeals")]
+    licensing = next(m for m in store.values() if m["body"] == "Licensing Board")
+    assert {k: licensing[k] for k in ("source", "start_time", "location", "title", "status")} == {
+        "source": "revize_calendar", "start_time": "18:00", "location": "First Floor Atrium, One Government Center, "
+        "Fall River, MA 02722", "title": "Licensing Board Meeting", "status": "scheduled"}
+    # The names no board in `bodies` takes are reported; exclude_pattern's aren't.
+    assert status["unrecognized"] == [
+        "Community Development Agency",
+        "Fall River Public Schools Regular Meeting of the Fall River School Committee"]
+    assert status["events_in_calendar"] == 11
+
+
+def test_of_two_copies_of_an_agenda_the_one_with_a_text_layer_is_kept(config, tmp_path):
+    site = fall_river_site()
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    ordinances = next(m for m in load(tmp_path).values() if "Ordinances" in m["body"])
+    agenda = ordinances["agendas"][-1]
+    assert agenda["has_text"] is True and "ADA" in agenda["source_url"]
+    # The accessible copy had a text layer: the scan wasn't asked for.
+    assert not any(u.endswith("O&L 10-6-26 Agenda.pdf") for u in site.urls)
+    watuppa = next(m for m in load(tmp_path).values() if m["body"] == "Watuppa Water Board")
+    assert watuppa["agendas"][-1]["title"].startswith("REVISED AGENDA")
+
+
+def test_where_the_accessible_copy_is_a_scan_the_other_is_tried(config, tmp_path):
+    calendar = json.loads((SAVED / "fall_river_calendar.json").read_text())
+    for item in calendar:
+        item["desc"] = item["desc"].replace("ADA%20AGENDA", "ADA%20COPY%20AGENDA")
+    site = fall_river_site()
+    site.calendar = calendar
+    site.get = (lambda original: lambda url: FakeResponse(SCANNED_PDF) if "ADA" in url
+                else FakeResponse(TEXT_PDF) if url.endswith("O&L 10-6-26 Agenda.pdf") else original(url))(site.get)
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    ordinances = next(m for m in load(tmp_path).values() if "Ordinances" in m["body"])
+    assert ordinances["agendas"][-1]["source_url"].endswith("O&L 10-6-26 Agenda.pdf")
+    assert ordinances["agendas"][-1]["has_text"] is True
+
+
+def test_the_calendars_next_run_downloads_nothing(config, tmp_path):
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    status = calendar_fetch.run(config, site, tmp_path, now=NOW)
+    assert len(site.urls) == 1 and status["documents_added"] == 0
+
+
+def test_a_calendar_board_from_its_calendar(config, tmp_path):
+    config["revize_calendar_meetings"].update(
+        site_url=QUINCY, webspace="quincyma2024", calendars={"Planning": "Planning Board", "License Board": "License Board"})
+    del config["revize_calendar_meetings"]["bodies"]
+    site = FakeSite(calendar=json.loads((SAVED / "quincy_calendar.json").read_text()))
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    store = load(tmp_path)
+    found = sorted((m["date"], m["body"], m["status"]) for m in store.values())
+    assert ("2026-11-10", "License Board", "cancelled") in found
+    assert ("2026-11-18", "Planning Board", "scheduled") in found
+    # A page that isn't a file is kept as a link, not downloaded.
+    assert all(not m.get("agendas") for m in store.values()) and len(site.urls) == 1
+
+
+def test_an_upcoming_meeting_the_calendar_no_longer_lists(config, tmp_path):
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    site.calendar = [e for e in site.calendar if not e["start"].startswith("2026-12-17")]
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    later = next(m for m in load(tmp_path).values() if m["date"] == "2026-12-17")
+    assert later["listed"] is False
+
+
+@pytest.mark.parametrize("options", [{"refuse": ("calendar_data_handler",)}, {"check": ("calendar_data_handler",)},
+                                     {"refuse": ("Licensing Board",)}])
+def test_a_refusal_or_browser_check_stops_the_calendars_run(config, tmp_path, options):
+    with pytest.raises(FetchError):
+        calendar_fetch.run(config, fall_river_site(**options), tmp_path, now=NOW)
+
+
+def test_a_calendar_that_isnt_json_is_an_error(config, tmp_path):
+    site = fall_river_site()
+    site.get = lambda url: FakeResponse(b"<html>Not here</html>")
+    with pytest.raises(FetchError, match="not the calendar's JSON"):
+        calendar_fetch.run(config, site, tmp_path, now=NOW)
+
+
+# ---- The tables' checks ------------------------------------------------------------------
+
+def test_both_tables_check_as_loaded(config):
+    revize.check(config)
+    for table, key, value, message in [
+            ("revize_meetings", "boards", {"Planning Board": ""}, "boards must map"),
+            ("revize_meetings", "site_url", "http://x.gov", "site_url must"),
+            ("revize_calendar_meetings", "server", "example.com", "server must"),
+            ("revize_calendar_meetings", "calendars", "Official Meetings", "calendars must"),
+            ("revize_calendar_meetings", "max_documents_per_run", 0, "at least 1")]:
+        broken = copy.deepcopy(config)
+        broken[table][key] = value
+        with pytest.raises(SystemExit, match=message):
+            revize.check(broken)
+    broken = copy.deepcopy(config)
+    del broken["revize_calendar_meetings"]["bodies"]
+    with pytest.raises(SystemExit, match="needs bodies"):
+        revize.check(broken)
+
+
+def test_each_source_is_a_city_website_on_revize():
+    for source in ("revize", "revize_calendar"):
+        found = meeting_sources.BY_SOURCE[source]
+        assert found.platform == "Revize" and not found.school and found.checker == "pipeline.revize"
+    assert meeting_sources.operator("Revize") == "Revize"

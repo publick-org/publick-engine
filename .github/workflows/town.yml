@@ -167,6 +167,26 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's meetings, agendas and minutes, from the boards' pages of the city's Revize website.
+      - name: Fetch the city website's agendas and minutes pages
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_revize_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
+      # Every board's meetings, and the agendas and minutes their events link, from the city's Revize calendar.
+      - name: Fetch the city website's calendar
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_revize_calendar_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # A board's minutes, from a library of them on the school district's SharpSchool website.
       - name: Fetch the school district's minutes library
         if: inputs.sources != '311'
