@@ -80,6 +80,61 @@ def test_terms_are_found_in_spanish_in_any_case_without_accents_in_the_plural(te
     assert glossary.found(entry, text, "es")
 
 
+# A term of more than one sense, the glossary's only where its sentence has the context too.
+ABATEMENT = {"en": {"definition": "A reduction of a property tax bill.", "also": ["abate"],
+                    "context": r"\btax(?:es|ed)?\b|assessor|excise|propert(?:y|ies)\b"},
+             "es": {"term": "reducción de impuestos (abatement)", "definition": "Una rebaja del impuesto.",
+                    "pattern": r"\b(?:reduc|rebaj)\w*", "context": r"impuest|tasación"}}
+
+
+def abatement():
+    return next(e for e in glossary.entries(config_with(terms={"abatement": ABATEMENT})))
+
+
+@pytest.mark.parametrize("text, where", [
+    ("Approved two tax abatements for 5 Main St.", "abatements"),
+    ("Denied abatements for properties at 37 Haskell St.", "abatements"),
+    # The first use in a sentence with the context, not the first use.
+    ("Funded lead abatement at the school. Voted to abate the FY26 taxes on 9 Elm St.", "abate"),
+    ("Approved $65,000 in opioid abatement funds.\nThe assessors met.", None),
+    ("Set the tax rate; approved asbestos abatement at the library.", None),
+    ("Approved extension of CIP 712424 Carpenter Library Interior Abatement & Painting.", None),
+    ("Approved lead abatement for the taxi depot.", None),
+    # A sentence broken across a document's lines, or with an abbreviation in it, is still one sentence.
+    ("The FY26 tax rate was set and\nabatements were granted.", "abatements"),
+    ("Denied the abatement at 12 Elm St. property owners were notified.", "abatement"),
+    ("Approved asbestos abatement.\n\nThe assessors met.", None),
+])
+def test_a_term_with_a_context_is_found_only_in_a_sentence_that_has_it(text, where):
+    m = glossary.found(abatement(), text)
+    assert (m.group(0) if m else None) == where
+
+
+@pytest.mark.parametrize("text, found", [
+    ("Aprobó dos reducciones de impuestos.", True),
+    ("Recibió la solicitud de reducir el alquiler del local.", False),
+    ("Aprobó fondos para reducir la crisis de opioides. Fijó la tasa de impuestos.", False),
+    # The context is written with its accents: it's matched without them, as the text.
+    ("Aprobó la reducción tras la tasación.", True),
+])
+def test_a_context_in_another_language_is_found_without_accents(text, found):
+    assert bool(glossary.found(abatement(), text, "es")) is found
+
+
+def test_a_sentence_is_looked_for_no_further_than_its_reach():
+    text = "x" * 5000 + " tax " + "y" * 5000 + " abatement " + "z" * 5000
+    begin, end = glossary.sentence(text, 10006, 10015)
+    assert (begin, end) == (10006 - glossary._SENTENCE_REACH, 10015 + glossary._SENTENCE_REACH)
+    assert glossary.found(abatement(), text) is None
+
+
+def test_a_spanish_page_links_a_term_only_in_its_sense():
+    link = glossary.Linker(glossary.shown(config_with(terms={"abatement": ABATEMENT}), "es"), "es")
+    assert 'class="term"' not in str(link("Pidió reducir el alquiler."))
+    assert str(link("Aprobó reducciones de impuestos.")) == (
+        'Aprobó <a class="term" href="/meetings/glossary/#abatement">reducciones</a> de impuestos.')
+
+
 def test_a_language_without_the_terms_wording_finds_nothing():
     entry = {"term": "COA", "slug": "coa", "definition": "d", "languages": {}}
     assert glossary.found(entry, "COA", "es") is None

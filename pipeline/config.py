@@ -93,7 +93,7 @@ EFFORT = ("low", "medium", "high", "xhigh", "max")
 # A glossary term ([terms]): its English definition, or a table with a column for each language (term_problem()).
 TERM = "term"
 # What a language's column of a term may have, and each value's type.
-TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str}
+TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str, "context": str}
 # Settings that hold for the whole network at once: in a network, only its defaults/network.toml may set them,
 # not a town's file or a state's (pipeline/youtube.py: the requests every town's runs may send Gemini in a day,
 # and the prices its requests are logged at).
@@ -192,7 +192,7 @@ def key_name(path: tuple) -> str:
 def term_problem(value) -> str | None:
     """What's wrong with a [terms] value, or None: a string (the English definition), or a table of
     languages, each an inline table of TERM_KEYS, English's with a definition and every other's with
-    its term and definition. A pattern must compile."""
+    its term and definition. A pattern and a context must compile."""
     if isinstance(value, str):
         return None
     if not isinstance(value, dict) or not value:
@@ -213,11 +213,12 @@ def term_problem(value) -> str | None:
         for key in needs:
             if not column.get(key):
                 return f"a table whose {lang} column has its {key}"
-        if column.get("pattern"):
-            try:
-                re.compile(column["pattern"])
-            except re.error as e:
-                return f"a table whose {lang}.pattern is a regular expression ({e})"
+        for key in ("pattern", "context"):
+            if column.get(key):
+                try:
+                    re.compile(column[key])
+                except re.error as e:
+                    return f"a table whose {lang}.{key} is a regular expression ({e})"
     return None
 
 
