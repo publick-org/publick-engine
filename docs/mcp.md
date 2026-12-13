@@ -234,8 +234,8 @@ function caught is logged on a line that starts `FAILED`, and answered with a 50
 
 ### The package
 
-`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK and requests, nothing else of the
-engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
+`requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK, requests, and defusedxml (for the
+network's sitemap index), nothing else of the engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
 arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
 `mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
 nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`, and
