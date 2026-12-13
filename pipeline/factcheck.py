@@ -912,39 +912,49 @@ DECISION_NO = re.compile(SAYS_NO.pattern + r"|\b(?:fail(?:s|ed)|reject(?:s|ed)|d
 # reconsider, table or amend a motion to deny that failed isn't one. Between the motion and its end, no other motion or
 # clause (a semicolon), and no more than a sentence's worth of words.
 MOTION_VERBS = {"denied": r"den(?:y|ial\s+of)|reject|disapprove|decline",
-                "approved": r"approv(?:e|al\s+of)|adopt|accept|grant|pass|authorize|award|issue|ratify|confirm|endorse"}
-MOTION_TO = r"\b(?:motion|vote)\s+to\s+(?:{verbs})\b"
+                "approved": r"approv(?:e|al\s+of)|adopt|accept|grant|pass(?!\s+over\b)|authorize|award|issue|ratify|confirm|endorse"}
+# "To formally deny the application"; not a motion to deny a motion ("to deny reconsideration").
+MOTION_TO = r"\b(?:motion|vote)\s+to\s+(?:\w+ly\s+)?(?:{verbs})\b(?!\s+(?:reconsideration|(?:the|a)\s+motion)\b)"
 # The motion's end: what follows its "failed" is the sentence's end, a count, or how it failed ("failed for lack of a
-# second", "failed to carry"), not what it's about ("the sign that failed inspection").
-MOTION_FAILED = (r"(?:fail(?:s|ed)|(?:was|were)\s+(?:defeated|rejected|voted\s+down)|did\s+not\s+(?:carry|pass|prevail)|"
-                 r"didn't\s+(?:carry|pass)|(?:was|were)\s+not\s+(?:carried|adopted|approved|passed))"
-                 r"(?=\s*(?:$|[.,;:(\d]|by\b|on\b|for\s+lack\b|to\s+(?:carry|pass|receive|get)\b|unanimous\w*|with\b|in\s+a\b))")
+# second", "failed to carry", "failed due to a tie vote"), not what it's about ("the sign that failed inspection").
+MOTION_FAILED = (r"(?:fail(?:s|ed)|(?:was|were)\s+(?:defeated|rejected|voted\s+down|unsuccessful)|"
+                 r"did\s+not\s+(?:carry|pass|prevail|succeed)|didn't\s+(?:carry|pass|succeed)|"
+                 r"(?:was|were)\s+not\s+(?:carried|adopted|approved|passed)|lost(?=\s*,?\s*\d))"
+                 r"(?=\s*(?:$|[.,;:(\d]|by\b|on\b|for\s+lack\b|to\s+(?:carry|pass|receive|get|win|gain)\b|unanimous\w*|"
+                 r"with\b|in\s+a\b|due\s+to\b|after\s+a\b))")
+# How it failed, after "failed", that's no yes of its own: "failed to pass", "failed to receive approval".
+FAILED_TAIL = re.compile(r"\s*to\s+(?:carry|pass|receive|get|win|gain)\b[^.,;:]*", re.I)
 MOTION_DEFEATED = r"\b(?:defeat(?:s|ed)|reject(?:s|ed)|voted\s+down|turned\s+down)\s+(?:a|the)\s+"
+# Between the motion's verb and its end, the words of what it's about: one more sentence ends there, a reason given
+# ("because the septic system failed") may be where its "failed" is, and an abbreviation's period ("Mr. Smith", "St.
+# Mary's") isn't a sentence's end.
+MOTION_GAP = (r"(?:(?!\bmotions?\b|\b(?:because|since|which|that|when|whereas|due\s+to|given)\b)[^.;!?]|"
+              r"(?:(?<=\b(?-i:[A-Z]))|(?<=\b(?-i:Mr|Ms|Dr|St|Mt|Ft|Jr|Sr|No|Rd))|(?<=\b(?-i:Mrs|Ave)))\.|\.(?=\s*[\da-z])){0,200}?")
+# What says the decision ended another way than the motion did: another motion, a vote taken again, its own ending.
+ANOTHER_ENDING = re.compile(r"\bmotions?\b|\bvot(?:e|es|ed|ing)\s+(?:again|then|instead)\b|\bthen\b|\blater\b|\binstead\b|"
+                            r"\bcarri(?:ed|es)\b|\bprevail\w*|\bsuccessful\b", re.I)
 
 
 def against_itself(text: str, outcome: str) -> str | None:
-    """A decision's sentence that says its own motion didn't carry, where its outcome is what that motion would have
-    done: "Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3", denied, tells a reader the
-    sign was approved; "Defeated a motion to approve the minutes", approved. The motion's words, or None. Only a
-    decision about the one motion is read: one with another motion, or with a yes or a no outside the motion's own
-    words ("A motion to deny failed 1-2; the board then denied it on a new motion, 3-0"), may be about how the
-    decision ended after it."""
+    """A decision that says its own motion didn't carry, where its outcome is what that motion would have done:
+    "Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3", denied, tells a reader the sign was
+    approved; "Defeated a motion to approve the minutes", approved. The motion's words, or None. Only a decision about
+    the one motion is read: one with another motion or ending (ANOTHER_ENDING), or that says its outcome outside the
+    motion's own words ("A motion to deny failed 1-2; the board denied it on a new motion, 3-0"), may be about how the
+    decision ended after it. A yes beside a denial (or a no beside an approval) only says the same as the motion's end:
+    "Motion to deny the sign failed 0-3, so the sign was approved"."""
     if outcome not in MOTION_VERBS:
         return None
     motion = MOTION_TO.format(verbs=MOTION_VERBS[outcome])
-    found = re.compile(rf"{motion}(?:(?!\bmotions?\b|;)[^.;!?]|\.(?=\s*[\da-z])){{0,200}}?\b{MOTION_FAILED}|"
-                       rf"{MOTION_DEFEATED}{motion}", re.I)
-    for sentence in sentences(text):
-        m = found.search(sentence)
-        if not m:
-            continue
-        # The rest of the decision, its other sentences too.
-        rest = text.replace(sentence, " " + sentence[:m.start()] + " " + sentence[m.end():] + " ", 1)
-        if re.search(r"\bmotions?\b|\bvot(?:e|es|ed|ing)\s+(?:again|then|instead)\b|\bthen\b|\blater\b|\binstead\b", rest, re.I) \
-                or DECISION_NO.search(rest) or SAYS_YES.search(rest):
-            continue
-        return " ".join(m.group(0).split())
-    return None
+    m = re.search(rf"{motion}{MOTION_GAP}\b{MOTION_FAILED}|{MOTION_DEFEATED}{motion}", text, re.I)
+    if not m:
+        return None
+    after = FAILED_TAIL.sub("", text[m.end():], count=1) if FAILED_TAIL.match(text[m.end():]) else text[m.end():]
+    rest = text[:m.start()] + " " + after
+    same = DECISION_NO if outcome == "denied" else SAYS_YES
+    if ANOTHER_ENDING.search(rest) or same.search(rest):
+        return None
+    return " ".join(m.group(0).split())
 
 
 # What the decision and the quote each say, for an outcome that has words of its own.

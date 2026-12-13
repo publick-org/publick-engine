@@ -1727,7 +1727,11 @@ def test_a_decision_that_says_its_own_motion_failed_fails():
     for text in ("Motion to deny the Wing Stop sign at 44 Broadway with conditions failed 0-3.",
                  "The motion to deny the Wing Stop sign at 44 Broadway was defeated, 0-3.",
                  "Defeated a motion to deny the Wing Stop sign at 44 Broadway, 0-3.",
-                 "Motion to deny the Wing Stop sign at 44 Broadway did not pass, 0-3."):
+                 "Motion to deny the Wing Stop sign at 44 Broadway did not pass, 0-3.",
+                 # A yes beside it says the same; how it failed isn't a yes; an abbreviation isn't a sentence's end.
+                 "Motion to deny the Wing Stop sign at 44 Broadway failed 0-3, so the sign was approved.",
+                 "Motion to deny the Wing Stop sign at 44 Broadway failed to receive approval, 0-3.",
+                 "Motion to formally deny the sign of Mr. Smith's Wing Stop at 44 Broadway failed due to a tie vote."):
         found = [(p["entry"], p["kind"], p["what"]) for p in decisions((text, "denied", WING_STOP), doc=SIGNS)["problems"]
                  if p["kind"] == "outcome"]
         assert [(e, k) for e, k, _ in found] == [(1, "outcome")], text
@@ -1756,6 +1760,11 @@ def test_a_decision_with_a_failed_motion_that_agrees_with_its_outcome_passes():
         ("Failed a motion to table the Wing Stop sign at 44 Broadway, 0-3.", "denied"),
         # "failed" about what the motion is about, not how it ended.
         ("Motion to deny the Wing Stop sign at 44 Broadway that failed inspection carried, 3-0.", "denied"),
+        ("Motion to deny the Wing Stop sign at 44 Broadway because the sign failed inspection, carried 3-0.", "denied"),
+        ("Voted 3-0 on a motion to deny the Wing Stop sign at 44 Broadway because it failed inspection.", "denied"),
+        # Not a motion to do what the outcome says: to pass over an article, to deny reconsideration.
+        ("Motion to pass over the article failed 30-100.", "approved"),
+        ("A vote to deny reconsideration of the Wing Stop sign failed.", "denied"),
     ):
         assert factcheck.against_itself(text, outcome) is None, text
     assert factcheck.against_itself("Motion to deny the Wing Stop sign failed, 0-3.", "other") is None
