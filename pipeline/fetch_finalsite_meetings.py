@@ -47,7 +47,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import dates, finalsite, meeting_reader
+from pipeline import dates, finalsite, htmlfile, linkpage, meeting_reader, wordfile
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -128,7 +128,17 @@ def adopt_scheduled(store: dict, post: dict, info: dict) -> dict | None:
 
 def download(client, url: str, settings: dict) -> tuple[bytes, str, str, dict]:
     """A document's PDF, its SHA-256, its id, and where it came from. Nothing is saved: the caller saves it if
-    it's new."""
+    it's new. A document posted as a web page ([page_meetings] page_documents) is a PDF of the page's text."""
+    if linkpage.is_page_document(url, settings):
+        page = client.get(url).text
+        if not htmlfile.paragraphs(page):
+            raise FetchError(f"{url}: a page with no text")
+        content = htmlfile.to_pdf(page)
+        sha = hashlib.sha256(content).hexdigest()
+        return content, sha, f"{hashlib.sha256(url.encode()).hexdigest()[:16]}-{sha[:8]}", {
+            "source_url": url, "posted_by": settings["source_name"],
+            "posted_on": finalsite.posted_on(url, settings["source_name"]),
+            "converted_from": "html"}
     response = client.get(finalsite.download_url(url))
     content = response.content
     if not content.startswith(b"%PDF"):
@@ -154,9 +164,10 @@ def update_documents(client, meeting: dict, storage, settings: dict, today: str,
             continue
         latest = docs[-1] if docs else None
         if latest and latest["source_url"] == url:
-            # The same document: only a Google Doc can change, while its meeting is upcoming
+            # The same document: only a Google Doc or a web page can change, while its meeting is upcoming
             # (an agenda) or recent (minutes).
-            if not finalsite.is_google_doc(url) or meeting["date"] < (today if kind == "agenda" else recent):
+            editable = finalsite.is_google_doc(url) or linkpage.is_page_document(url, settings)
+            if not editable or meeting["date"] < (today if kind == "agenda" else recent):
                 continue
             counts["checked"] += 1
         try:
@@ -164,7 +175,8 @@ def update_documents(client, meeting: dict, storage, settings: dict, today: str,
         except FetchError as e:
             errors.append(str(e))
             continue
-        if latest and latest["sha256"] == sha:
+        # The same bytes, or a page's same text (pipeline/wordfile.py).
+        if wordfile.unchanged(latest, content, fields.get("converted_from"), storage, field):
             continue
         doc = save_document(storage, field, doc_id, content, stamp, sha, **fields)
         add_document(meeting, field, kind, doc, stamp)

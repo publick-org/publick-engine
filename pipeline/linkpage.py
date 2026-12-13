@@ -331,6 +331,19 @@ def meeting_key(name: str, ignore: str | None = None) -> str:
     return words(re.sub(r"[^A-Za-z]+", " ", name))
 
 
+def is_page_document(url: str, settings: dict) -> bool:
+    """Whether a link is a document posted as a web page, by [page_meetings] page_documents, a pattern of
+    such pages' addresses (Cambridge Public Schools' agendas, "view_agenda.php?meetingID=592"): saved as a
+    PDF of the page's text (pipeline/htmlfile.py), where any other link that isn't a file is kept as a link."""
+    pattern = settings.get("page_documents")
+    return bool(pattern and re.search(pattern, url, re.I))
+
+
+def is_document(url: str, settings: dict) -> bool:
+    """A link that is one of a meeting's documents: a file (finalsite.is_document) or a page of page_documents."""
+    return finalsite.is_document(url) or is_page_document(url, settings)
+
+
 def kind_of(label: str, settings: dict) -> str | None:
     """"minutes", "agenda" or None, by the town's patterns for a link's label (minutes first,
     so "Special Meeting Minutes" is minutes where "Special Meeting" is an agenda)."""
@@ -350,7 +363,7 @@ def meeting_fields(links: list[dict], settings: dict) -> dict:
     fields, others = {}, []
     for link in links:
         video = finalsite.recording(link["url"])
-        kind = kind_of(link["text"], settings) if finalsite.is_document(link["url"]) else None
+        kind = kind_of(link["text"], settings) if is_document(link["url"], settings) else None
         if video and "video_id" not in fields:
             fields.update(video)
         elif kind and f"{kind}_url" not in fields:
@@ -418,7 +431,7 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
         if resolve and entry["date"] and entry["date"] >= str(settings.get("since", "")):
             links = [{**link, "url": resolve(link["url"]) or link["url"]} if apptegy.SHORT_LINK.match(link["url"]) else link
                      for link in links]
-        documents = [link for link in links if finalsite.is_document(link["url"]) or finalsite.recording(link["url"])]
+        documents = [link for link in links if is_document(link["url"], settings) or finalsite.recording(link["url"])]
         # A dated entry whose agenda or minutes is a Drive folder (Derry's of October 27, 2026: "agenda" and
         # "attachments" folders, and a video) is still a meeting: listed, its folders kept as links, never
         # downloaded.
@@ -512,7 +525,7 @@ def check(config: dict) -> None:
     if not isinstance(others, list) or not all(re.match(r"https?://", str(url)) for url in others):
         raise SystemExit(f'{where}: other_pages must list the addresses of more pages of the board\'s documents, like '
                          '["https://www.example.org/board/minutes/"].')
-    for key in ("agenda_pattern", "minutes_pattern", "exclude_pattern", "name_ignore_pattern"):
+    for key in ("agenda_pattern", "minutes_pattern", "exclude_pattern", "name_ignore_pattern", "page_documents"):
         if key in settings:
             try:
                 re.compile(settings[key])
