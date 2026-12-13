@@ -358,13 +358,19 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     for the "City Council Budget & Finance Committee". Where the whole title names no board listed that
     day, what it says after another listed body's name it starts with can (after_bodies()): "Springfield
     City Council | Public Safety Committee 11/17/26" for the "Public Safety Committee", listed by its own
-    name."""
+    name. A joint meeting's title, naming another body the town lists besides a board listed that day, is
+that board's only where its listing is the joint meeting, its title naming the other body too: "South
+Portland City Council and BoE - Inauguration" for the Board of Education's "City Council & School Board
+Inauguration", not for a Board of Education meeting of its own (joint())."""
     title_words, town_words = words(title), words(town)
     bodies = [words(b) for b in {n for m in meetings.values() for n in [m["body"], *m.get("body_names", [])]}]
     scored = scores(title_words, day, meetings, town_words, bodies)
     if not scored:
         scored = [s for rest in after_bodies(title, bodies, town_words, day, meetings)
                   for s in scores(rest, day, meetings, town_words, bodies)]
+    if not scored:
+        scored = [s for rest, other in joint(title_words, bodies)
+                  for s in scores(rest, day, meetings, town_words, bodies, naming=other)]
     if not scored:
         return None
     top = max(score for score, _ in scored)
@@ -373,13 +379,33 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     return first if all(same_board(first, b) for b in boards) else None
 
 
+def joint(title_words: list[str], bodies: list[list[str]]) -> list[tuple[list[str], list[str]]]:
+    """A title's words without each other body's name it gives whole, and that name: "city council and board
+    of education inauguration" -> ("and board of education inauguration", "city council"), and ("city
+    council and inauguration", "board of education")."""
+    out = []
+    for body in bodies:
+        at = contiguous(title_words, body)
+        if body and at is not None:
+            out.append((title_words[:at] + title_words[at + len(body):], body))
+    return out
+
+
+def contiguous(text: list[str], part: list[str]) -> int | None:
+    """Where the words of part come together in text, or None."""
+    return next((i for i in range(len(text) - len(part) + 1) if text[i:i + len(part)] == part), None)
+
+
 def scores(title_words: list[str], day: str, meetings: dict, town_words: list[str],
-           bodies: list[list[str]]) -> list[tuple[int, str]]:
+           bodies: list[list[str]], naming: list[str] | None = None) -> list[tuple[int, str]]:
     """Each board listed on day whose name the title's words give, with how many of its words they have
-    (name_score()): by its full name, or else without its kind (bare)."""
+    (name_score()): by its full name, or else without its kind (bare). naming: only a meeting whose own
+    title gives those words (a joint meeting's, joint())."""
     scored = []
     for m in meetings.values():
         if m["date"] != day or m.get("status") == "cancelled":
+            continue
+        if naming and not any(contiguous(words(m.get(k) or ""), naming) is not None for k in ("posted_title", "title")):
             continue
         names = [short for n in [m["body"], *m.get("body_names", [])] for short in short_names(n, bodies)]
         best = max((s for s in (name_score(n, title_words, town_words) for n in names) if s is not None),
