@@ -53,9 +53,8 @@
         {"title": "November 10, 2026 Portland Board of Public Education Business Meeting & Executive Session, PART 2", "url": "https://files.publick.org/portland-me/transcripts/youtube-70-0vS3Wcd0.txt", "sha256": "db3eacea2338890d6310c75aef0647a5779a1f7e9e9722934a399da58eaba063"}
       ],
       "members": ["Abusana \"Micky\" Bondo", "Abdul Ali", "Julianne Opperman", "Fatuma Noor", "Sarah Brydon", "Sarah Lentz", "Usira Ali", "Maya Lena", "Jayne Sawtelle"],
-      "note": "Recorded in two parts, each timed from its own start; both votes are in part 2.",
+      "note": "Recorded in two parts, each timed from its own start; the vote is in part 2. The board also votes 5-0 to enter executive session (part 2, 0:04:57: \"all those in favor of entering into executive session? 1 2 3 4 5, okay, so that is unanimous.\"); that vote is procedural, not a decision, so it isn't written down, and a summary that leaves it out doesn't miss it.",
       "decisions": [
-        {"match": "executive session", "unless": "adopt|ratif|contract|bargaining agreement", "outcome": "approved", "vote": "5-0", "time": "0:04:57", "part": 2, "transcript": "all those in favor of entering into executive session? 1 2 3 4 5, okay, so that is unanimous."},
         {"match": "contract|collective bargaining|agreement", "unless": "(?:enter\\w*|go\\w*) (?:into )?(?:an? )?executive session", "outcome": "approved", "vote": "7-0", "time": "0:20:53", "part": 2, "transcript": "Chair Lentz? Yes. So that motion passes unanimously"}
       ]
     },
