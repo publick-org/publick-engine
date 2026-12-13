@@ -6,6 +6,13 @@ Committee Meetings page lists "Monday, October 5, 2026", "Monday, November 9,
 posted elsewhere (Malden's Agenda Center) when it's ready. A date may be
 written "November 9, 2026", "11/9/26" or "11-9-2026", and followed by the board's name
 where the page lists more than one board.
+
+An Apptegy page (South Portland School Department's School Board Meeting Agenda page) holds its
+content in a script's JSON (pipeline/apptegy.py), which reading the page without its scripts leaves
+out. A page whose own text has no dates is read as that content instead: each content node's HTML,
+not the rest of the JSON, which has dates of its own (when the page was published and last edited).
+A page whose own text has dates is read as it is, so a page that shows its content in its HTML too
+isn't read twice.
 """
 
 from __future__ import annotations
@@ -13,25 +20,49 @@ from __future__ import annotations
 import html
 import re
 
-from pipeline import dates
+from pipeline import apptegy, dates
 from pipeline.meeting_names import find_board
 
 SOURCE = "schedule"
+
+
+def apptegy_content(page: str) -> str:
+    """An Apptegy page's content (apptegy.structure): each content node's HTML, in order, one line each;
+    '' for any other page."""
+    tree = apptegy.structure(page)
+    parts, stack = [], [tree] if tree is not None else []
+    while stack:
+        node = stack.pop()
+        content = node.get("content")
+        if isinstance(content, dict) and isinstance(content.get("html"), str):
+            parts.append(content["html"])
+        children = node.get("nodes")
+        if isinstance(children, list):
+            stack.extend(child for child in reversed(children) if isinstance(child, dict))
+    return "\n".join(parts)
+
+
 def page_text(page: str) -> str:
+    """The page's words, without its scripts and styles."""
     text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page, flags=re.S | re.I)
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
 
 
-def parse_dates(page: str) -> list[tuple[str, str]]:
-    """(date, the words after it up to the next date) for every date on the page (pipeline/dates.py).
+def text_dates(text: str) -> list[tuple[str, str]]:
+    """(date, the words after it up to the next date) for every date in the text (pipeline/dates.py).
     Not "11-11-26": on a page, figures with dashes and a two-digit year are as often something else."""
-    text = page_text(page)
     found = dates.find_dates(text, short_dashed_years=False)
     out = []
     for i, dated in enumerate(found):
         end = found[i + 1].start if i + 1 < len(found) else min(len(text), dated.end + 80)
         out.append((dated.day.isoformat(), text[dated.end:end].strip(" -–—,")))
     return out
+
+
+def parse_dates(page: str) -> list[tuple[str, str]]:
+    """(date, the words after it up to the next date) for every date on the page; a page whose own text
+    has none, its Apptegy content's (apptegy_content)."""
+    return text_dates(page_text(page)) or text_dates(page_text(apptegy_content(page)))
 
 
 def board_dates(page: str, settings: dict) -> list[tuple[str, str]]:

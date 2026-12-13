@@ -54,6 +54,72 @@ def test_names_after_the_dates_pick_the_board():
                                                        ("2026-10-26", "Board of Education")]
 
 
+APPTEGY = (FIXTURES / "schedule_apptegy.html").read_text(encoding="utf-8")
+
+
+def apptegy_page(state: dict, html: str = "") -> str:
+    """A page whose script holds `state` as Apptegy's does, JSON in a JSON string, after `html`."""
+    return f'{html}<script>window.clientWorkStateTemp = JSON.parse({json.dumps(json.dumps(state))});</script>'
+
+
+def content(*htmls: str) -> dict:
+    return {"page": {"content": {"structure": {"type": "BASE_COLUMN", "nodes": [
+        {"type": "CONTENT_NODE_TEXT", "content": {"html": h}} for h in htmls]}}}}
+
+
+def test_an_apptegy_page_is_read_with_its_content():
+    """South Portland School Department's School Board Meeting Agenda page (Apptegy, saved and trimmed:
+    tests/fixtures/schedule_apptegy.html): its meetings are only in its script's JSON, which also has the
+    dates the page was published and edited. The content's dates are read, not the rest of the JSON's."""
+    assert [day for day, _ in schedule.parse_dates(APPTEGY)] == ["2026-12-14", "2026-12-16"]
+    settings = {"url": "https://www.spsdme.org/page/school-board-agenda",
+                "source_name": "South Portland School Department", "body": "Board of Education"}
+    found = schedule.meetings(APPTEGY, settings, "2026-12-13", "2027-02-11")
+    assert [(m["date"], m["body"]) for m in found] == [("2026-12-14", "Board of Education"),
+                                                       ("2026-12-16", "Board of Education")]
+
+
+def test_content_nodes_are_read_apart():
+    """Nodes whose HTML is bare text don't run together ("2026" then "6 p.m." isn't "20266")."""
+    page = apptegy_page(content("Monday, December 14, 2026", "6 p.m. Workshop"))
+    assert schedule.parse_dates(page) == [("2026-12-14", "6 p.m. Workshop")]
+
+
+def test_another_script_s_json_before_the_content_is_passed_over():
+    """A script whose JSON has a "page" of another kind, before Apptegy's: the content is still read."""
+    page = ('<script>var a = JSON.parse("{\\"page\\": \\"home\\"}");</script>'
+            + apptegy_page(content("<p>Monday, December 14, 2026</p>")))
+    assert schedule.parse_dates(page) == [("2026-12-14", "")]
+
+
+def test_scripts_and_styles_in_the_content_are_left_out():
+    page = apptegy_page(content('<p>Monday, December 14, 2026</p><script>var x = "December 21, 2026";</script>'
+                                "<style>/* January 4, 2027 */</style>"))
+    assert schedule.parse_dates(page) == [("2026-12-14", "")]
+
+
+def test_a_page_whose_own_text_has_dates_is_read_as_before():
+    """Its content isn't read as well: a page that shows its content in its HTML too would give each date
+    twice, and the words after the page's last date would run on into the content."""
+    page = apptegy_page(content("<p>Monday, November 9, 2026 Finance</p>", "<p>January 6, 2027 Planning</p>"),
+                        "<p>Monday, November 9, 2026 Finance</p>")
+    assert schedule.parse_dates(page) == [("2026-11-09", "Finance")]
+
+
+@pytest.mark.parametrize("state", [
+    {"page": "home"}, {"page": 1}, {"page": {"content": []}}, {"page": {"content": {"structure": {}}}},
+    {"page": {"content": {"structure": {"nodes": 3}}}},
+    {"page": {"content": {"structure": {"nodes": [1, "x", {"content": "January 4, 2027"}]}}}},
+])
+def test_json_not_laid_out_as_apptegy_s_reads_no_dates(state):
+    """JSON in a script that isn't an Apptegy page's content gives no dates, and doesn't fail the page."""
+    assert schedule.parse_dates(apptegy_page(state)) == []
+
+
+def test_json_too_deep_to_read_reads_no_dates():
+    assert schedule.parse_dates('<script>JSON.parse("' + "[" * 100000 + '")</script>') == []
+
+
 class FakeSchedule:
     def get(self, url):
         assert url == URL
