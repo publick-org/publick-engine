@@ -4,6 +4,7 @@ the run record. The headings here are from towns' posted agendas, as their text 
 
 import json
 import shutil
+from datetime import date
 
 import pytest
 
@@ -193,8 +194,8 @@ def test_the_run_record_counts_the_upcoming_meetings_whose_agenda_differs():
 
 def test_the_meetings_server_gives_it_beside_the_start_time():
     m = {"id": "primegov-12985", "date": "2026-12-15", "start_time": "18:30", "agenda_start_time": "18:00"}
-    assert meetings_query._brief(m)["agenda_start_time"] == "18:00"
-    assert "agenda_start_time" not in meetings_query._brief({**m, "agenda_start_time": None})
+    assert meetings_query._brief(m, date(2026, 12, 13))["agenda_start_time"] == "18:00"
+    assert "agenda_start_time" not in meetings_query._brief({**m, "agenda_start_time": None}, date(2026, 12, 13))
 
 
 def test_a_built_meeting_page_feed_calendar_and_export_give_it(tmp_path):

@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import html
 import re
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
+
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as ET
 
 from pipeline import clerkbase
 
@@ -60,7 +62,7 @@ def parse_feed(text: str) -> list[dict]:
     An empty feed ("No Upcoming Meetings found.") has none."""
     try:
         root = ET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
-    except ET.ParseError as e:
+    except (ET.ParseError, DefusedXmlException) as e:
         raise ValueError(f"not a feed ({e})") from None
     if root.tag != "rss" or root.find("channel") is None:
         raise ValueError(f"not a feed (<{root.tag}>)")

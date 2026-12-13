@@ -54,7 +54,7 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_
 from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.http import (
     ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
-    PLATFORMS_ENV, REFUSED_AS, parse_note,
+    PLATFORMS_ENV, RATE_LIMITED_KIND, REFUSED_AS, parse_note,
 )
 from pipeline.network import STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
@@ -186,12 +186,15 @@ def noted_sources(path: Path) -> list[dict]:
 
 
 def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
-               blocked: list[str] = (), sources: list[dict] = ()) -> tuple[str, int | None]:
+               blocked: list[str] = (), sources: list[dict] = (),
+               rate_limited: list[str] = ()) -> tuple[str, int | None]:
     """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
-    status if any: a browser check it met, else a network block, else its timeout, else the last request that
+    status if any: a browser check it met, else a network block, else a host that asked for no requests for longer
+    than a reader waits (pipeline/http.py RATE_LIMITED_KIND), else its timeout, else the last request that
     failed, else the kind a source it couldn't read noted (sources: documents_missing), else reader_error (it
     stopped without a failed request: most often a page it couldn't parse)."""
-    for kind, met in ((browser_checks.FIELD, checked), (browser_checks.BLOCK_FIELD, blocked)):
+    for kind, met in ((browser_checks.FIELD, checked), (browser_checks.BLOCK_FIELD, blocked),
+                      (RATE_LIMITED_KIND, rate_limited)):
         found = [e for e in failed if e["kind"] == kind]
         if met or found:
             return kind, (found[-1]["status"] if found else None)
@@ -250,7 +253,10 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
         if held_note:
             found["held"].append(where)
     fields = {}
-    for kind in reversed(browser_checks.FIELDS):
+    # A host that asked for no requests for longer than a reader waits (pipeline/http.py RATE_LIMITED_KIND) is the
+    # step's error too, said after its screening; unlike a screening, it's not kept in checks.json, so the next run
+    # asks the host as usual.
+    for kind in (RATE_LIMITED_KIND, *reversed(browser_checks.FIELDS)):
         if kind not in refused:
             continue
         met = sorted(set(refused[kind]["met"]))
@@ -267,7 +273,7 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
               **({"platforms": platforms} if platforms else {})}
     if error:
         kind, status = error_kind(timed_out, checked, failed, fields.get(browser_checks.BLOCK_FIELD, []),
-                                  failed_sources)
+                                  failed_sources, fields.get(RATE_LIMITED_KIND, []))
         result.update(error_kind=kind, error_status=status)
         if failed:
             result["fetch_errors"] = failed[-KEPT_FETCH_ERRORS:]
