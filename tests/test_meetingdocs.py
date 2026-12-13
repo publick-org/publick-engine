@@ -3,9 +3,11 @@ Somerville posts its School Committee's. Run offline against two saved pages, tr
 meetings (tests/fixtures/meetingdocs_page*.html)."""
 
 import copy
+import io
 import json
 import re
 import sys
+import zipfile
 from datetime import datetime
 
 import pytest
@@ -280,6 +282,27 @@ def test_run_records_meetings_and_saves_their_documents(config, tmp_path):
     # Both pages were read: the first has a next page and reaches back no further than `since`.
     assert sum("meetingdocs?" in u for u in client.urls) == 2
     assert status["documents_added"] == 3  # the two agendas and the August minutes
+
+
+def test_a_word_file_that_cant_be_read_is_reported_and_the_rest_are_saved(config, tmp_path):
+    """One .docx whose XML is broken is that file's error: the run goes on to the meetings' other documents."""
+
+    class BrokenWord(FakeCity):
+        def get(self, url):
+            if url.endswith(".docx"):
+                broken = io.BytesIO()
+                with zipfile.ZipFile(broken, "w") as z:
+                    z.writestr("word/document.xml", "<w:document")
+                return FakeResponse(broken.getvalue())
+            return super().get(url)
+
+    status = fetch_meetingdocs_meetings.run(config, BrokenWord(), tmp_path, now=NOW)
+    assert len(status["errors"]) == 1
+    assert status["errors"][0].endswith(".docx: a Word (.docx) file that can't be read "
+                                        "(unclosed token: line 1, column 0)")
+    august = load(tmp_path)["meetingdocs-2026-08-31-school-committee-regular-meeting"]
+    assert "agendas" not in august and august["minutes"][0]["has_text"] is True
+    assert status["documents_added"] == 2  # the October agenda and the August minutes
 
 
 def test_a_run_reads_every_listing_each_with_its_own_boards(config, tmp_path):

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -983,17 +984,24 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
                    "fact_check": check("failed", {"field": "decisions", "entry": 1, "kind": "number", "what": "500"},
                                        {"field": "decisions", "entry": 2, "kind": "number", "what": "900"})},
         "weak": {"kind": "agenda", "headline": "Kowalczyk's permit.", "summary": "", "items": [],
-                 "fact_check": check("weak", {"field": "headline", "kind": "name", "what": "Kowalczyk"}, source="ai")},
-        "not yet": {"kind": "agenda", "headline": "A hearing.", "summary": "", "items": []},
+                 "fact_check": check("weak", {"field": "headline", "kind": "name", "what": "Kowalczyk"}, source="ai"),
+                 # A PDF pdfplumber couldn't read (pipeline/summarize.py's with_failures()), read this week.
+                 "read_failures": {"pdfplumber": "PSSyntaxError"}, "read_at": "2026-12-10T09:00:00-05:00"},
+        "not yet": {"kind": "agenda", "headline": "A hearing.", "summary": "", "items": [],
+                    "read_at": "2026-12-12T09:00:00+00:00"},
         "not minutes": {"kind": "minutes", "is_minutes": False, "headline": "", "summary": "", "decisions": []},
     }
     for name, record in records.items():
         (summaries / f"{name}.json").write_text(json.dumps(record))
     # Translations are in their own folder, and aren't counted again.
     (summaries / "es" / "failed.json").write_text(json.dumps({"headline": "Aprobó una subvención."}))
-    assert network.fact_checks(tmp_path) == {
+    assert network.fact_checks(tmp_path, now=datetime(2026, 12, 13, tzinfo=timezone.utc)) == {
         "summaries": 4, "ok": 1, "failed": 1, "weak": 1, "unchecked": 0, "not_yet": 1,
-        "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1}
+        "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1, "read_failures": 1,
+        "read_recently": 2, "read_failures_recently": 1}
+    # A week later, none was read lately.
+    later = network.fact_checks(tmp_path, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
+    assert (later["read_failures"], later["read_recently"], later["read_failures_recently"]) == (1, 0, 0)
     assert network.fact_checks(tmp_path / "nothing")["summaries"] == 0
 
 

@@ -4,6 +4,8 @@ checked word for word, so text is never lost or changed."""
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from pipeline import pdftext
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -83,3 +85,46 @@ def test_a_word_split_by_its_fonts_subset_is_one_word():
     # Words in different fonts, or apart by a space, stay apart.
     assert len(pdftext.joined([word("Present:", 72, 120, "Arial-BoldMT"), word("Aldermen", 120.2, 170, "ArialMT")])) == 2
     assert len(pdftext.joined([word("the", 72, 90, "ArialMT"), word("FY", 93.3, 105, "ABCDEF+ArialMT")])) == 2
+
+
+BROKEN = b"%PDF-1.4\nnot a PDF past its first line"
+
+
+def test_a_pdf_that_cant_be_read_is_read_as_one_with_no_text_and_its_failures_noted(monkeypatch, capsys):
+    monkeypatch.setattr(pdftext, "_warned", 0)
+    monkeypatch.setattr(pdftext, "_warned_of", set())
+    pdf = pdftext.Pdf(BROKEN, "minutes/broken.pdf")
+    assert pdftext.plain_text(pdf) == "" and pdftext.page_texts(pdf) is None and pdftext.pages(pdf) is None
+    assert pdftext.made_by(pdf) == "" and pdftext.readable(pdf) == (None, "not a supported style")
+    # Each reading's error is raised as Unreadable, the library's own its cause, and noted once.
+    with pytest.raises(pdftext.Unreadable) as raised:
+        pdf.reader()
+    e = raised.value
+    assert e.reading == "pypdf" and e.kind == type(e.__cause__).__name__ and str(e) == str(e.__cause__)
+    assert set(pdf.failures) == {"pypdf", "pdfplumber"}
+    out = capsys.readouterr().out
+    assert out.count("::warning::minutes/broken.pdf (sha256 ") == 2
+    assert f"its pypdf reading failed, and it's read without it ({pdf.failures['pypdf']}: " in out
+    # The same document read again (as a run reads it for its request, then for its record): noted, not warned again.
+    again = pdftext.Pdf(BROKEN)
+    pdftext.plain_text(again)
+    assert again.failures == {"pypdf": pdf.failures["pypdf"]} and capsys.readouterr().out == ""
+    # A document that reads well has none.
+    good = pdftext.Pdf(LEGISTAR)
+    pdftext.readable(good), pdftext.pages(good)
+    assert good.failures == {}
+
+
+def test_warnings_of_failed_readings_stop_at_a_limit(monkeypatch, capsys):
+    """A library update that fails every document fills no log: the records still keep each one's failures."""
+    monkeypatch.setattr(pdftext, "_warned", 0)
+    monkeypatch.setattr(pdftext, "_warned_of", set())
+    monkeypatch.setattr(pdftext, "WARNINGS_MAX", 2)
+    pdfs = [pdftext.Pdf(BROKEN + bytes([i])) for i in range(3)]
+    for pdf in pdfs:
+        pdftext.plain_text(pdf)
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 2
+    assert out[-1].endswith("(no more of these are printed this run; each document's record keeps them)")
+    assert all(pdf.failures == {"pypdf": pdfs[0].failures["pypdf"]} for pdf in pdfs)
+

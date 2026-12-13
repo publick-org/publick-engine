@@ -1611,10 +1611,13 @@ def pages(pdf) -> list[str] | None:
     read, or has no text at all), with text in a font with no map to characters read in the standard glyph order
     (page_text())."""
     from pipeline import pdftext
+    pdf = pdftext.read(pdf)
     try:
-        texts = [page_text(page) for page in pdftext.read(pdf).reader().pages]
-    except Exception:
+        texts = [page_text(page) for page in pdf.reader().pages]
+    except Exception as e:  # pdftext.Unreadable, or pypdf's error reading a page, of many types
+        pdftext.failed(pdf, "fact check's text", e)
         return None
+    pdftext.worked(pdf, "fact check's text")
     return texts if any(t.strip() for t in texts) else None
 
 

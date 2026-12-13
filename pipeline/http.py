@@ -397,11 +397,13 @@ def robots_text(response) -> str:
 
 
 def answer_text(response) -> str | None:
-    """The start of a server's answer, as an error keeps it."""
+    """The start of a server's answer, as an error keeps it; None where its body can't be read (a connection that
+    broke while it was read, a body already read) or it has none, which the error goes on without."""
     try:
-        return response.text[:300]
-    except Exception:
+        text = getattr(response, "text", None)
+    except (requests.RequestException, RuntimeError):
         return None
+    return text[:300] if isinstance(text, str) else None
 
 
 class FetchError(Exception):
@@ -477,6 +479,10 @@ def note_fetch_error(error: FetchError, where: str) -> None:
             pass  # The error raised still says so.
 
 
+# Whether a failure to note a page's platform (note_platform()) has been warned of in this process.
+_platform_warned = False
+
+
 def note_platform(host: str, response) -> None:
     """Note the platform a page shows, if it shows one (pipeline/platforms.py), when the environment names a file."""
     path = os.environ.get(PLATFORMS_ENV)
@@ -488,8 +494,12 @@ def note_platform(host: str, response) -> None:
         if name:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"{host}\t{name}\n")
-    except Exception:  # noqa: BLE001 - a note for the alert never stops a fetch
-        pass
+    except Exception as e:  # noqa: BLE001 - a note for the alert never stops a fetch
+        # Said once a process: a page the platforms' patterns fail on would otherwise be said on every fetch.
+        global _platform_warned
+        if not _platform_warned:
+            _platform_warned = True
+            print(f"::warning::{host}: the platform its pages show isn't noted ({type(e).__name__}: {str(e)[:200]})")
 
 
 def note_failed_source(table: str, name: str, error: Exception | None = None, kind: str | None = None) -> None:
