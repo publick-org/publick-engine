@@ -6,13 +6,14 @@ them (`source_name`), the first meeting day to collect (`since`), and its `views
 [[granicus_meetings.views]] table with its `view_id`, its `body` (the board a name that names no other is of),
 and its `bodies`, words in its names mapped to boards ("BOR Fiscal Committee" = "Board of Representatives Fiscal
 Committee"), the longest named winning, among the town's boards ([meetings] boards) and their aliases too. A view
-whose board posts its minutes elsewhere has `minutes = false`, so its meetings' pages don't send readers to
-the view for them. `exclude_pattern` leaves out rows by name.
+whose board posts its minutes elsewhere has `minutes = false`: its minutes links aren't saved, and its meetings'
+pages don't send readers to the view for them. `exclude_pattern` leaves out rows by name.
 
 Each run:
 - reads each view's page, and records each clip and upcoming event from `since` to days_ahead (default 90)
   ahead: the clips of one board's meeting of a day ("Part 1" and "Part 2"; "Pre-" and "Post-Executive
-  Session"), by their name without the sitting, status or revision (a time in it is kept), are one meeting, and
+  Session"), by their name without the sitting, status, revision or time, are one meeting (two sessions of a day whose
+  names give different times are two), and
   an upcoming event becomes the meeting its clip is later recorded for. A meeting keeps the ids of the rows it was
   recorded from (row_ids), so a row renamed ("CANCELLED - ...") or filed under another board by a change to the
   config stays its meeting; a new one's id is made from its board, its day and that name. A row whose board isn't
@@ -22,8 +23,8 @@ Each run:
 - marks a meeting after today of a view read whose row is gone as no longer listed (not today's: an event's
   row can leave the list as the meeting starts, before its recording is posted);
 - saves each meeting's agenda and minutes, newest meeting first, up to max_documents_per_run (default 60) a run;
-  the rest wait for the next run. A viewer link's redirects are read one at a time (HEAD requests), each target
-  unwrapped from Google Docs' viewer, which is never asked: a link that leads to it without an address to read
+  the rest wait for the next run. A viewer link is asked without following its redirects: each Location is
+  unwrapped from Google Docs' viewer and checked before it's asked, and the viewer is never asked: a link that leads to it without an address to read
   back fails as a document. The last target is downloaded, if it's a PDF; one that isn't (an agenda Granicus shows as a web page)
   is kept as the meeting's link, and listed in not_pdf. A host that refuses or fails isn't asked again this run:
   it's listed in failed_hosts, and the meeting keeps the link. A document that failed is tried again a week on.
@@ -42,6 +43,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from urllib.parse import urljoin
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -64,9 +66,9 @@ DOCUMENTS = (("agendas", "agenda", "agenda_url"), ("minutes", "minutes", "minute
 MAX_HOPS = 4
 
 
-class Refused(FetchError):
+class DocumentFailed(FetchError):
     """A document whose link leads somewhere this reader never asks (Google Docs' viewer, when its address can't be
-    read back): the document fails, not its host."""
+    read back), or round in redirects: the document fails, not its host."""
 
 
 def row_id(row: dict) -> str:
@@ -83,7 +85,7 @@ def read_views(client, settings: dict, boards: list, aliases: dict, since: str, 
                errors: list) -> tuple[dict, set, Counter, list]:
     """The meetings the views list from since to until, as {key: {"view": the view, "rows": its rows}}; the views
     read; the base names of rows whose board isn't known; and the views that failed."""
-    groups, read, unknown, failed = {}, set(), Counter(), []
+    groups, read, unknown, failed, seen = {}, set(), Counter(), [], set()
     exclude = settings.get("exclude_pattern")
     for view in settings["views"]:
         url = granicus.view_url(settings["host"], view["view_id"])
@@ -109,29 +111,74 @@ def read_views(client, settings: dict, boards: list, aliases: dict, since: str, 
         for row in rows:
             if not (since <= row["date"] <= until) or (exclude and re.search(exclude, row["name"], re.I)):
                 continue
+            # A clip in two views (a view of every meeting beside a board's) is read once, from the first.
+            if row_id(row) in seen:
+                continue
+            seen.add(row_id(row))
             board = granicus.board_for(row["name"], view, boards, aliases)
             if board is None:
-                # Reported by the name its rows share, without a time.
-                unknown[" ".join(granicus.TIME.sub(" ", granicus.base_name(row["name"])).split())] += 1
+                unknown[granicus.base_name(row["name"])] += 1
                 continue
             key = granicus.meeting_key(board, row)
             group = groups.setdefault(key, {"view": view, "rows": []})
             group["rows"].append(row)
     if failed and not read:
         raise FetchError(f"No view could be read: {'; '.join(errors)}")
-    return groups, read, unknown, failed
+    return split_sessions(groups), read, unknown, failed
+
+
+def split_sessions(groups: dict) -> dict:
+    """Groups whose rows' names give two or more times ("City Council on 2026-12-16 10:00 AM" and "... 5:30 PM")
+    split into a meeting a time, each keyed with its time; a row whose name gives none joins the earliest. A name's
+    time is otherwise not part of the key: an event named with its time is the meeting of a clip named without it,
+    or of one whose time was moved."""
+    found = {}
+    for key, group in groups.items():
+        times = sorted({t for r in group["rows"] if (t := granicus.time_of(r["name"]))})
+        if len(times) < 2:
+            found[key] = group
+            continue
+        for row in group["rows"]:
+            at = granicus.time_of(row["name"]) or times[0]
+            found.setdefault((*key[:2], f"{key[2]} {at}"), {"view": group["view"], "rows": []})["rows"].append(row)
+    return found
 
 
 def known_rows(store: dict) -> dict[str, str]:
-    """Each row id the town's Granicus meetings were recorded from, with its meeting's id."""
-    return {rid: m["id"] for m in store.values() if m.get("source") == SOURCE for rid in m.get("row_ids", [])}
+    """Each row id the town's Granicus meetings were recorded from, with its meeting's id (the first recorded, where
+    more than one has it)."""
+    found = {}
+    for m in sorted((m for m in store.values() if m.get("source") == SOURCE), key=lambda m: (m.get("first_seen", ""), m["id"])):
+        for rid in m.get("row_ids", []):
+            found.setdefault(rid, m["id"])
+    return found
 
 
-def record(store: dict, key: tuple, group: dict, settings: dict, stamp: str, known: dict, taken: set
-           ) -> tuple[dict, bool]:
-    """Record a group's meeting: the meeting one of its rows was recorded for before, whatever the rows are named or
-    the board they're filed under now (a name marked cancelled, a board added to the config), else the one its key
-    names."""
+def assign(store: dict, groups: dict) -> dict:
+    """Each group's meeting id, in two passes, so no group takes a meeting another's rows were recorded for: first
+    the meeting its rows were recorded for before, whatever they're named or filed under now (a name marked
+    cancelled, a board added to the config), the one most of them were; then, for the rest, the meeting its key
+    names, if no group has it; else a new id."""
+    known, chosen, taken = known_rows(store), {}, set()
+    for key in sorted(groups):
+        votes = Counter(known[row_id(r)] for r in groups[key]["rows"] if row_id(r) in known)
+        pick = next((m for m, _ in votes.most_common() if m not in taken), None)
+        if pick:
+            chosen[key] = pick
+            taken.add(pick)
+    for key in sorted(groups):
+        if key in chosen:
+            continue
+        new_id, n = meeting_id(key), 2
+        while new_id in taken or (new_id in store and store[new_id].get("source") != SOURCE):
+            new_id, n = f"{meeting_id(key)}-{n}", n + 1
+        chosen[key] = new_id
+        taken.add(new_id)
+    return chosen
+
+
+def record(store: dict, key: tuple, group: dict, settings: dict, stamp: str, chosen: str) -> tuple[dict, bool]:
+    """Record a group's meeting under its chosen id (assign())."""
     board, day, _ = key
     view = group["view"]
     # Clips in the page's order are newest first: the sittings in order are oldest first, part 1 before part 2.
@@ -139,16 +186,10 @@ def record(store: dict, key: tuple, group: dict, settings: dict, stamp: str, kno
     clips = [r for r in rows if r["kind"] == "clip"]
     first = clips[0] if clips else rows[0]
     status, special = granicus.status_of(first["name"], board)
-    earlier = next((known[row_id(r)] for r in rows if known.get(row_id(r)) not in (None, *taken)), None)
-    meeting = store.get(earlier or meeting_id(key))
-    if meeting is not None and meeting["id"] in taken:
-        meeting = None
+    meeting = store.get(chosen)
     created = meeting is None
     if created:
-        new_id, n = meeting_id(key), 2
-        while new_id in store:
-            new_id, n = f"{meeting_id(key)}-{n}", n + 1
-        meeting = {"id": new_id, "source": SOURCE, "first_seen": stamp,
+        meeting = {"id": chosen, "source": SOURCE, "first_seen": stamp,
                    "slug": unique_slug(f"{day}-{slugify(board)}", store), "date": day, "body": board,
                    "start_time": None, "status": status}
         store[meeting["id"]] = meeting
@@ -172,7 +213,6 @@ def record(store: dict, key: tuple, group: dict, settings: dict, stamp: str, kno
     merge(meeting, fields, stamp, track=True)
     meeting["row_ids"] = row_ids
     meeting["last_seen"] = stamp
-    taken.add(meeting["id"])
     return meeting, created
 
 
@@ -194,6 +234,9 @@ class Saver:
         self.asking = ""
 
     def wants(self, meeting: dict, field: str, link: str) -> bool:
+        # A view whose board posts its minutes elsewhere (minutes = false): its minutes links aren't saved.
+        if field == "minutes" and meeting.get("minutes_collected") is False:
+            return False
         return bool(meeting.get(link)) and not meeting.get(field) and meeting.get("status") != "cancelled"
 
     def save(self, meeting: dict, field: str, kind: str, link: str, errors: list) -> None:
@@ -205,14 +248,10 @@ class Saver:
             return
         self.asking = viewer
         try:
-            target = self.resolve(viewer)
-            if target is None:
+            response, target = self.fetch(viewer)
+            if response is None:
                 return
-            self.asking = target
-            response = self.client.get(target)
-            # Read before it was asked, it didn't redirect; one that does now isn't followed somewhere it shouldn't be.
-            self.allowed(str(getattr(response, "url", "") or target))
-        except Refused as e:
+        except DocumentFailed as e:
             self.failed_documents[viewer] = {"tried": self.today, "error": str(e)[:300]}
             errors.append(str(e))
             return
@@ -247,23 +286,30 @@ class Saver:
 
     @staticmethod
     def allowed(url: str) -> str:
+        """The address a link leads to, unwrapped from Google Docs' viewer; one that can't be read back is never
+        asked."""
+        url = unwrap(url)
         if granicus.never_asked(url):
-            raise Refused(f"{url}: Google Docs' viewer, whose document's address couldn't be read back; not asked")
+            raise DocumentFailed(f"{url}: Google Docs' viewer, whose document's address couldn't be read back; not asked")
         return url
 
-    def resolve(self, viewer: str) -> str | None:
-        """Where a viewer link's document is: each redirect read (a HEAD request) and unwrapped from Google Docs'
-        viewer, never asked for, up to MAX_HOPS; None where it leads to a host that failed this run."""
-        target = viewer
-        for _ in range(MAX_HOPS):
+    def fetch(self, viewer: str):
+        """A viewer link's document, as (the response, its address): each redirect answered, not followed, and its
+        Location unwrapped and checked before it's asked, up to MAX_HOPS; (None, address) where it leads to a host
+        that failed this run."""
+        target = self.allowed(viewer)
+        for _ in range(MAX_HOPS + 1):
             if granicus.host_of(target) in self.failed_hosts:
-                return None
+                return None, target
             self.asking = target
-            following = self.client.location(target)
+            response = self.client.get(target, follow=False)
+            if not 300 <= getattr(response, "status_code", 200) < 400:
+                return response, target
+            following = response.headers.get("Location")
             if not following:
-                return target
-            target = self.allowed(unwrap(following))
-        raise FetchError(f"{viewer}: more than {MAX_HOPS} redirects")
+                raise DocumentFailed(f"{target}: a redirect with no Location")
+            target = self.allowed(urljoin(target, following))
+        raise DocumentFailed(f"{viewer}: more than {MAX_HOPS} redirects")
 
     def fail_host(self, host: str, error: FetchError, errors: list) -> None:
         if host not in self.failed_hosts:
@@ -282,9 +328,9 @@ def read(job: Run) -> dict:
     groups, views_read, unknown, failed_views = read_views(
         client, settings, meetings_table.get("boards", []), meetings_table.get("aliases", {}), since, until, errors)
 
-    listed, created, known, taken = set(), 0, known_rows(store), set()
+    listed, created, chosen = set(), 0, assign(store, groups)
     for key, group in sorted(groups.items()):
-        meeting, new = record(store, key, group, settings, stamp, known, taken)
+        meeting, new = record(store, key, group, settings, stamp, chosen[key])
         created += new
         listed.add(meeting["id"])
     for meeting in store.values():

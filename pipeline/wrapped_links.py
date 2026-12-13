@@ -84,7 +84,7 @@ def unwrap_once(url: str) -> str | None:
     parts = _parts(url)
     if parts is None:
         return None
-    host = parts.hostname or ""
+    host = (parts.hostname or "").rstrip(".")
     if BARRACUDA.fullmatch(host):
         return _query(url, "a")
     if SAFE_LINKS.fullmatch(host):

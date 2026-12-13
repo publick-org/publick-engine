@@ -31,6 +31,12 @@ def stamford() -> dict:
                       {"view_id": 4, "body": "Board of Finance"}]}
 
 
+class Redirect(FakeResponse):
+    def __init__(self, location: str):
+        super().__init__(b"", {"Location": location})
+        self.status_code = 302
+
+
 class FakeGranicus:
     """Serves the saved views; each viewer link redirects as Stamford's do: the Board of Representatives' documents
     to its own site through Google Docs' viewer, the others' to Granicus's DocumentViewer through it too, but those
@@ -56,19 +62,14 @@ class FakeGranicus:
         return ("https://docs.google.com/gview?url=" + quote(f"https://{HOST}/DocumentViewer.php?file=cityofstamford_"
                                                              f"{kind}{clip}.pdf&view=1", safe="") + "&embedded=true")
 
-    def location(self, url: str) -> str | None:
-        self.urls.append(url)
-        self.request_count += 1
-        assert "docs.google.com" not in url
-        if "stamfordct.gov" in url:
-            raise FetchError(f"{url}: HTTP 403", 403)
-        # A viewer link redirects; the document it leads to doesn't.
-        return self.target(url) if "Viewer.php" in url and "DocumentViewer" not in url else None
-
-    def get(self, url: str) -> FakeResponse:
+    def get(self, url: str, follow: bool = True) -> FakeResponse:
         self.urls.append(url)
         self.request_count += 1
         assert "docs.google.com" not in url, "Google Docs' viewer is never asked"
+        if ("AgendaViewer" in url or "MinutesViewer" in url) and "ViewPublisher" not in url:
+            # A viewer link redirects; it's asked without following it.
+            assert not follow
+            return Redirect(self.target(url))
         if "ViewPublisher.php" in url:
             view = int(url.rsplit("=", 1)[1])
             if view in self.checked_views:
@@ -158,8 +159,7 @@ def test_the_name_without_its_sitting():
              "BOR Regular Meeting Pt. 2": "BOR Regular Meeting",
              "WPCA Special Board Meeting pt.1": "WPCA Special Board Meeting",
              "WPCA Regular Board Meeting 11.16.26": "WPCA Regular Board Meeting",
-             # A time is kept: it can be all that tells two sessions of a day apart.
-             "Zoning Board of Appeal on 2026-12-15 9:30 AM": "Zoning Board of Appeal 9:30 AM",
+             "Zoning Board of Appeal on 2026-12-15 9:30 AM": "Zoning Board of Appeal",
              # A status or a revision isn't part of the meeting's name.
              "CANCELLED - BOR Regular Board Meeting": "BOR Regular Board Meeting",
              "BOR Regular Board Meeting - REVISED": "BOR Regular Board Meeting",
@@ -237,11 +237,11 @@ def test_a_host_that_refuses(town, tmp_path):
 
 def test_a_document_that_fails_waits_a_week(town, tmp_path):
     class Missing(FakeGranicus):
-        def get(self, url):
+        def get(self, url, follow=True):
             if url.endswith("/16467.pdf"):
                 self.urls.append(url)
                 raise FetchError(f"{url}: HTTP 404", 404)
-            return super().get(url)
+            return super().get(url, follow)
 
     status, _, _ = run(town, tmp_path, Missing())
     viewer = f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467"
@@ -298,8 +298,7 @@ def test_an_upcoming_event_becomes_its_recording(config, tmp_path):
     page = (FIXTURES / "granicus_boston_view_1.html").read_text()
 
     class Boston(FakeGranicus):
-        def location(self, url):
-            self.urls.append(url)
+        def target(self, url):
             return "https://www.boston.gov/sites/default/files/agenda.pdf"
 
     status, store, _ = run(town, tmp_path, Boston(views={1: page}))
@@ -378,11 +377,81 @@ def test_google_docs_viewer_is_never_asked(town, tmp_path):
     class Opaque(FakeGranicus):
         def target(self, url):
             # A viewer link whose document's address can't be read back (a Drive file's).
-            return "https://docs.google.com/gview?srcid=abc&embedded=true"
+            return "https://docs.google.com./gview?srcid=abc&embedded=true"
 
     status, store, client = run(town, tmp_path, Opaque())
     assert status["documents_added"] == 0 and status["failed_documents"]
     assert not any("docs.google.com" in u for u in client.urls) and not status["failed_hosts"]
+
+    class Later(FakeGranicus):
+        # The document's own address redirects there in turn: that hop isn't asked either.
+        def get(self, url, follow=True):
+            if url.endswith("/16467.pdf"):
+                self.urls.append(url)
+                assert not follow
+                return Redirect("https://docs.google.com/gview?srcid=abc")
+            return super().get(url, follow)
+
+    status, store, client = run(town, tmp_path / "later", Later())
+    assert not any("docs.google.com" in u for u in client.urls)
+    assert f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467" in status["failed_documents"]
+    assert status["documents_added"] > 0 and not status["failed_hosts"]
+
+    # A viewer link the view's page itself writes inside Google's viewer is read back before it's asked.
+    views = FakeGranicus().views
+    views[14] = views[14].replace('href="//cityofstamford.granicus.com/AgendaViewer.php?view_id=14&clip_id=16467"',
+                                  'href="https://docs.google.com/gview?url=https%3A%2F%2Fcityofstamford.granicus.com%2FAgendaViewer.php'
+                                  '%3Fview_id%3D14%26clip_id%3D16467"')
+    status, store, client = run(town, tmp_path / "page", FakeGranicus(views=views))
+    assert not any("docs.google.com" in u for u in client.urls)
+    assert f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467" in client.urls
+
+
+def test_a_redirect_loop_fails_its_document_not_its_host(town, tmp_path):
+    class Loop(FakeGranicus):
+        def get(self, url, follow=True):
+            if url.endswith("/16467.pdf"):
+                self.urls.append(url)
+                return Redirect(url)
+            return super().get(url, follow)
+
+    status, store, _ = run(town, tmp_path, Loop())
+    assert not status["failed_hosts"] and f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467" in status["failed_documents"]
+    assert any(d["source_url"].startswith("https://www.boardofreps.org/") for m in store.values() for d in m.get("minutes", []))
+
+
+def test_a_clip_in_two_views_is_one_meeting(town, tmp_path):
+    views = FakeGranicus().views
+    views[99] = views[4]
+    town["granicus_meetings"]["views"].append({"view_id": 99, "body": "Board of Finance Committee"})
+    for _ in range(3):
+        _, store, _ = run(town, tmp_path, FakeGranicus(views=views))
+        dec10 = [m for m in store.values() if m["date"] == "2026-12-10"]
+        assert len(dec10) == 1 and dec10[0]["body"] == "Board of Finance" and dec10[0]["clip_ids"] == ["16478", "16483"]
+
+
+def test_an_event_named_with_its_time_and_its_clip_without(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["granicus_meetings"] = {"host": "boston.granicus.com", "page_url": "https://boston.granicus.com/ViewPublisher.php?view_id=1",
+                                 "source_name": "City of Boston", "since": "2026-12-01",
+                                 "views": [{"view_id": 1, "body": "City Council"}]}
+
+    def row(kind, number, name, when):
+        return (f'<tr><td headers="Name">{name}</td><td headers="Date">{when}</td><td>'
+                f'<a href="//boston.granicus.com/AgendaViewer.php?view_id=1&{kind}_id={number}">Agenda</a></td></tr>')
+
+    run(town, tmp_path, FakeGranicus(views={1: row("event", 1, "City Council on 2026-12-16 1:00 PM", "Dec 16, 2026 - 01:00 PM")}))
+    _, store, _ = run(town, tmp_path, FakeGranicus(views={1: row("clip", 9, "City Council on 2026-12-16", "Dec 16, 2026")}),
+                      now=NOW.replace(day=17))
+    [m] = store.values()
+    assert m["start_time"] == "13:00" and m["clip_ids"] == ["9"]
+
+
+def test_a_view_whose_minutes_are_elsewhere_saves_none(town, tmp_path):
+    views = FakeGranicus().views
+    views[3] = views[3].replace("AgendaViewer.php?view_id=3&clip_id=16463", "MinutesViewer.php?view_id=3&clip_id=16463")
+    _, store, _ = run(town, tmp_path, FakeGranicus(views=views))
+    assert not any(m.get("minutes") for m in store.values() if m["body"] == "Board of Education")
 
 
 def test_a_renamed_row_stays_its_meeting(town, tmp_path):
@@ -393,11 +462,12 @@ def test_a_renamed_row_stays_its_meeting(town, tmp_path):
     _, store, _ = run(town, tmp_path, FakeGranicus(views=views))
     [after] = [m for m in store.values() if m["body"] == "Board of Representatives"]
     assert after["id"] == bor["id"] and after["status"] == "cancelled" and after["listed"]
-    # A board added to the view's bodies files the same rows under it, as the same meetings.
+    # Rows filed under another board by a change to the config are the same meetings, under the new board.
     ids = {m["id"] for m in store.values()}
-    town["granicus_meetings"]["views"][2]["bodies"] = {"BOF Special Meeting": "Board of Finance"}
+    town["granicus_meetings"]["views"][2]["body"] = "Finance Board"
     _, store, _ = run(town, tmp_path)
     assert {m["id"] for m in store.values()} == ids
+    assert {m["body"] for m in store.values() if m["view_id"] == 4} == {"Finance Board"}
 
 
 def test_two_sessions_of_a_day_by_their_times(config, tmp_path):
@@ -432,10 +502,10 @@ def test_a_page_that_lists_nothing_unlists_nothing(config, tmp_path):
 
 def test_a_browser_check_on_the_granicus_site_stops_the_run(town, tmp_path):
     class Checked(FakeGranicus):
-        def location(self, url):
+        def get(self, url, follow=True):
             if "AgendaViewer" in url:
                 raise refusal("browser_check", f"{url}: a browser check", 403)
-            return super().location(url)
+            return super().get(url, follow)
 
     with pytest.raises(FetchError, match="browser check"):
         run(town, tmp_path, Checked())

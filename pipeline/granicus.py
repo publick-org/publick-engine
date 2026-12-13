@@ -32,7 +32,7 @@ from urllib.parse import urljoin, urlsplit
 from pipeline import dates
 from pipeline.civicplus import REVISED_LEAD, REVISED_TAIL, without_status
 from pipeline.meeting_names import find_board, parse_name
-from pipeline.wrapped_links import GOOGLE_VIEWER
+from pipeline.wrapped_links import GOOGLE_VIEWER, unwrap
 
 SOURCE = "granicus"
 HOST = re.compile(r"[a-z0-9-]+\.granicus\.com")
@@ -45,8 +45,9 @@ HEADERS = re.compile(r'\bheaders="\s*([A-Za-z]+)', re.I)
 HIDDEN = re.compile(r'<span[^>]*class="visuallyHidden"[^>]*>.*?</span>', re.S | re.I)
 # A hidden sort key some templates put before the date ("<span style="display:none;">1796630400</span>").
 SORT_KEY = re.compile(r'<span[^>]*display:\s*none[^>]*>.*?</span>', re.S | re.I)
-LINK = re.compile(r"""(?:href=|window\.open\()\s*["']([^"']*/(AgendaViewer|MinutesViewer|MediaPlayer)\.php\?[^"']*)["']""",
-                  re.I)
+# A row's links to its agenda, minutes and video: written as they are, or inside Google Docs' viewer, encoded or not.
+LINK = re.compile(r"""(?:href=|window\.open\()\s*["']([^"']*(?:/|%2F)(AgendaViewer|MinutesViewer|MediaPlayer)\.php(?:\?|%3F)"""
+                  r"""[^"']*)["']""", re.I)
 CLIP = re.compile(r"\bclip_id=(\d+)")
 EVENT = re.compile(r"\bevent_id=(\d+)")
 TIME = re.compile(r"\b(\d{1,2}):(\d{2})\s*([AP])\.?M\b\.?", re.I)
@@ -95,7 +96,8 @@ def parse_row(row: str, page: str) -> dict | None:
         return None
     links = {}
     for url, kind in LINK.findall(row):
-        links.setdefault(kind.lower(), urljoin(page, html.unescape(url)))
+        # Read back from Google Docs' viewer, where the page writes it inside one (pipeline/wrapped_links.py).
+        links.setdefault(kind.lower(), unwrap(urljoin(page, html.unescape(url))))
     ids = " ".join(links.values())
     clip, event = CLIP.search(ids), EVENT.search(ids)
     if not (clip or event):
@@ -120,12 +122,12 @@ def parse_listing(page: str, url: str) -> list[dict]:
 def base_name(name: str) -> str:
     """A clip's name without its sitting, its dates, its status ("CANCELLED -") or a revision: what's the same of
     every clip of one meeting. '12102026 BOF Regular Monthly Meeting - Pre-Executive Session' -> 'BOF Regular
-    Monthly Meeting'. A time is kept: two sessions of a board on one day can differ by nothing else ("City Council
-    on 2026-12-16 10:00 AM" and "... 5:30 PM"), and a site that names a meeting's time names it alike in its event
-    and its clip."""
+    Monthly Meeting'. A time is left out too: an event can name one its clip doesn't, or move; two sessions of a
+    day that differ by their times are told apart by the reader (fetch_granicus_meetings.split_sessions())."""
     name = REVISED_TAIL.sub("", REVISED_LEAD.sub("", without_status(name).strip()))
     name = SITTING.sub(" ", name)
     name = FIGURES.sub(" ", dates.without_dates(name))
+    name = TIME.sub(" ", name)
     name = re.sub(r"\(\s*\)", " ", name)
     return re.sub(r"\s{2,}", " ", re.sub(r"^[\s\-–:,]+|[\s\-–:,(]+$", "", name)).strip()
 
@@ -149,7 +151,11 @@ def status_of(name: str, board: str) -> tuple[str, bool]:
 
 
 def host_of(url: str | None) -> str:
-    return (urlsplit(url or "").hostname or "").lower()
+    """A URL's host, in lower case and without a trailing dot ("docs.google.com." is docs.google.com)."""
+    try:
+        return (urlsplit(url or "").hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
 
 
 def never_asked(url: str) -> bool:
