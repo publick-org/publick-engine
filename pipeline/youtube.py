@@ -99,6 +99,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
 from pipeline import cost_log, gemini, recordings
@@ -168,10 +169,15 @@ def video(video_id: str, title: str, published: str, source: dict) -> dict | Non
 
 
 def parse(feed: bytes, source: dict) -> list[dict]:
-    """The feed's videos of the source's boards."""
+    """The feed's videos of the source's boards. A feed that isn't XML, or declares entities, is a FetchError, so
+    the run notes it for the source and goes on."""
+    try:
+        entries = ET.fromstring(feed).findall("atom:entry", NS)
+    except (ET.ParseError, DefusedXmlException) as e:
+        raise FetchError(f"YouTube's feed for {source.get('channel') or source.get('playlist') or 'the source'} isn't a feed ({e})") from None
     found = (video(e.findtext("yt:videoId", "", NS), e.findtext("atom:title", "", NS),
                    e.findtext("atom:published", "", NS), source)
-             for e in ET.fromstring(feed).findall("atom:entry", NS))
+             for e in entries)
     return [f for f in found if f]
 
 

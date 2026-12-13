@@ -5,10 +5,10 @@ import io
 import zipfile
 
 import pytest
-from defusedxml import EntitiesForbidden
 
 from pipeline import meetings_query as mq
 from pipeline import opengov, wordfile, youtube
+from pipeline.http import FetchError
 
 # Ten entities, each ten of the one before: a few hundred bytes that expand to 10**9 "lol"s.
 LAUGHS = ("<!DOCTYPE {root} [<!ENTITY lol0 \"lol\">"
@@ -23,7 +23,7 @@ def billion_laughs(root: str, inside: str, attributes: str = "") -> bytes:
 
 def test_a_youtube_feed_that_expands_entities_is_refused():
     feed = billion_laughs("feed", "<entry><title>{lol}</title></entry>", ' xmlns="http://www.w3.org/2005/Atom"')
-    with pytest.raises(EntitiesForbidden):
+    with pytest.raises(FetchError, match=r"isn't a feed \(EntitiesForbidden"):
         youtube.parse(feed, {"boards": ["City Council"]})
 
 
