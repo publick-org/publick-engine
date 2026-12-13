@@ -621,6 +621,9 @@ PACKET = pdf_of("1. Agenda And Packet\nDocuments:\nAGENDA.PDF\nPACKET.PDF",
     # A file named for the agenda among other words.
     ("1. Materials\nDocuments:\n12-03-2026_MEETING_AGENDA.PDF", True),
     ("1. Materials\nDocuments:\nAGENDAITEMS.PDF", False),
+    # The agenda's title says "agenda", but its items are its business, each with its file.
+    ("PLANNING BOARD AGENDA\n1. 12 Main St site plan\nDocuments:\nSITE PLAN.PDF\n2. 40 Elm St subdivision\n"
+     "Documents:\nPLAT.PDF", False),
     ("No Agenda\nThere is no agenda available for this meeting. Please review the minutes.\n1.", False),
     ("", False),
     ("CITY COUNCIL AGENDA\n1. Call to order\n2. Roll call", False),
@@ -716,9 +719,9 @@ def test_a_packet_the_site_cant_give_now_is_an_error_and_saves_nothing():
 @pytest.mark.parametrize("error", [fetch_meetings.FetchError("HTTP 503", 503),
                                    fetch_meetings.FetchError("timed out", None, "timeout")])
 def test_by_the_meeting_an_agenda_whose_packet_cant_be_had_is_saved_as_it_is(error, capsys):
-    """The Agenda Center's agendas are fetched only for meetings from today on: the day before, the list of
+    """The Agenda Center's agendas are fetched only for meetings from today on: on the meeting's day, the list of
     files is kept rather than nothing."""
-    meeting, store = save_agenda(Packets(COVER, error=error), date="2026-12-02")
+    meeting, store = save_agenda(Packets(COVER, error=error), date="2026-12-01")
     assert store.files == {"agendas/146.pdf": COVER} and meeting["agendas"][-1]["source_url"] == COVER_URL
     assert "couldn't be had by the meeting" in capsys.readouterr().out
 
@@ -745,7 +748,7 @@ def test_a_packet_past_the_limit_isnt_read_further(monkeypatch):
 
 def test_a_browser_check_on_the_packet_stops_the_reader():
     with pytest.raises(fetch_meetings.BrowserCheck):
-        save_agenda(Packets(COVER, error=fetch_meetings.BrowserCheck("browser check", 403)), date="2026-12-02")
+        save_agenda(Packets(COVER, error=fetch_meetings.BrowserCheck("browser check", 403)), date="2026-12-01")
 
 
 def test_packets_arent_rechecked():

@@ -98,7 +98,7 @@ def cover(text: str) -> bool:
         headings = headings[len(header):]
     return (items > 0 and labels == items and len(files) >= labels and len(headings) <= items
             and all(len(h) <= HEADING_CHARS for h in headings)
-            and any(AGENDA_IN_FILES.search(line) for line in headings + header + files))
+            and any(AGENDA_IN_FILES.search(line) for line in headings + files))
 
 
 def packet_url(agenda_url: str) -> str:

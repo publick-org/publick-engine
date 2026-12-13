@@ -322,13 +322,13 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
     add_document(meeting, "agendas", "agenda", doc, now, track=not all(a.get("from_page") for a in agendas))
 
 
-# A packet longer than this isn't downloaded: its agenda is saved as it is. Far past any packet seen (Augusta's
-# longest, 212 pages, is 7 MB; its largest, 17 MB), so it stops only a runaway answer.
-MAX_PACKET_BYTES = 200 * 1024 * 1024
+# A packet longer than this isn't downloaded: its agenda is saved as it is. Well past the packets seen (Augusta's
+# longest, 212 pages, is 7 MB; its largest, 17 MB), so it stops a runaway answer, not a long packet.
+MAX_PACKET_BYTES = 50 * 1024 * 1024
 # How close to the meeting a packet that still can't be had (the site timing out or failing) stops being waited
 # for: the Agenda Center's agendas are fetched only for meetings from today on (agenda_center_calendar), so
-# once the day has passed, nothing would be saved at all.
-PACKET_LAST_CHANCE_DAYS = 1
+# once the day has passed, nothing would be saved at all. 0: the meeting's own day, the last run that asks.
+PACKET_LAST_CHANCE_DAYS = 0
 
 
 def last_chance(meeting: dict, now: str) -> bool:

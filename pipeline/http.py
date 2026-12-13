@@ -414,13 +414,12 @@ def read_limited(response, limit: int) -> bytes | None:
         length = (getattr(response, "headers", None) or {}).get("Content-Length", "")
         if length.isdigit() and int(length) > limit:
             return None
-        chunks, size = [], 0
+        body = bytearray()
         for chunk in response.iter_content(64 * 1024):
-            size += len(chunk)
-            if size > limit:
+            body += chunk
+            if len(body) > limit:
                 return None
-            chunks.append(chunk)
-        return b"".join(chunks)
+        return bytes(body)
     except requests.RequestException as e:
         raise FetchError(f"{getattr(response, 'url', '')}: {e}", None, "connection") from e
     finally:
@@ -1015,12 +1014,17 @@ class PoliteClient:
                 elif not follow:
                     response = self.session.get(url, timeout=timeout, allow_redirects=False,
                                                 **({"params": params} if params else {}),
-                                                **({"headers": headers} if headers else {}))
+                                                **({"headers": headers} if headers else {}),
+                                                **({"stream": True} if stream else {}))
                 else:
                     response = self.session.get(url, timeout=timeout,
                                                 **({"params": params} if params else {}),
                                                 **({"headers": headers} if headers else {}),
                                                 **({"stream": True} if stream else {}))
+                if stream and not 200 <= response.status_code < 300:
+                    # An answer that isn't the body asked for is read here, as an unstreamed one is, so that its
+                    # breaking off is retried like any request's.
+                    response.content
             except requests.RequestException as e:
                 last_error, asked = e, None
                 continue
@@ -1034,6 +1038,8 @@ class PoliteClient:
                 if lane and kind == NETWORK_BLOCK_KIND:
                     # A refused lane all the same: no process on the machine asks it again within its cool-down.
                     self._refuse(host, lane, response.status_code)
+                if stream:
+                    response.close()
                 raise refusal(kind, f"{where}: {REFUSED_AS[kind]}", response.status_code)
             if (wanted := self._wanted(response)) is not None:
                 if lane:
