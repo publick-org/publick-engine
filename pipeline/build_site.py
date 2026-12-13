@@ -1283,7 +1283,8 @@ def board_other_names(meetings: list[dict], boards) -> tuple[dict[str, set[str]]
     board from the same meetings whatever order they're read in."""
     uses: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
     for m in meetings:
-        for name in {slugify(n) for n in m.get("body_names", [])} - set(boards):
+        # A name with no letters or digits in it slugs to "": it has no address of its own.
+        for name in {slugify(n) for n in m.get("body_names", [])} - set(boards) - {""}:
             count, last = uses[name].get(m["body_slug"], (0, ""))
             uses[name][m["body_slug"]] = (count + 1, max(last, m["date"]))
     other_names: dict[str, set[str]] = defaultdict(set)
@@ -1507,9 +1508,10 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
     # one board, under its name as first recorded (pipeline/identity.py); the page another of its names
     # had sends readers to the board's.
     other_names, shared = board_other_names(meetings, boards)
+    # Said in the build's log, not as a warning: a name two boards share stays shared in every build after.
     if i18n.language() == "en":
-        for problem in shared:
-            print(f"::warning::{problem}")
+        for line in shared:
+            print(line)
     board_list = sorted(
         ({"slug": s, "name": ms[-1]["body"], "name_en": ms[-1]["body"], "url": ms[0]["body_url"],
           # A board with only meetings beyond that keeps its next one listed.

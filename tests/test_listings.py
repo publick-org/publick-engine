@@ -885,6 +885,27 @@ def test_a_board_listed_under_two_names_has_one_page(malden, tmp_path):
     assert "/meetings/boards/malden-tree-board/" not in (out / "sitemap.xml").read_text()
 
 
+def test_a_name_two_boards_listings_use_is_one_boards_other_address(malden, tmp_path, monkeypatch, capsys):
+    """Two boards whose meetings' listings both use a name that's no board's own: the name's address is one
+    board's other address, not both boards' (so its moved page is written once), and the build's log says so."""
+    malden["meetings"]["agenda_center"] = {"base_url": BASE, "since": "2026-08-01", "committees": COMMITTEES}
+    fetch_meetings.run(malden, FakeMalden(AGENDA_PAGE), tmp_path, now=NOW)
+    read = build_site.listings.read
+
+    def also_named(*args, **kwargs):
+        store, moved = read(*args, **kwargs)
+        for m in store.values():
+            m["body_names"] = [*m.get("body_names", []), "Land Use Board"]
+        return store, moved
+
+    monkeypatch.setattr(build_site.listings, "read", also_named)
+    boards = build_site.load_meetings(tmp_path, NOW.date(), town="Malden")["boards"]
+    assert len(boards) > 1
+    alsos = [u for b in boards for u in b["also_urls"]]
+    assert alsos.count("/meetings/boards/land-use-board/") == 1 and len(alsos) == len(set(alsos))
+    assert 'name a board "land-use-board"' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("lang", ["en", "es"])
 def test_moved_pages_of_two_meetings_on_one_day_have_titles_of_their_own(lang):
     """A board that meets twice in a day, each meeting with a moved page (an earlier listing's address):

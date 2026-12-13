@@ -93,6 +93,8 @@ def test_a_name_two_boards_listings_use_goes_to_one_board():
     # A name only one board's listings use is that board's, with no line.
     names, shared = build_site.board_other_names([listed("2026-09-01", "zoning-board", "ZBA")], boards)
     assert names == {"zoning-board": {"zba"}} and shared == []
+    # A name with no letters or digits has no address (it would be the boards list's own).
+    assert build_site.board_other_names([listed("2026-09-01", "zoning-board", "—", "")], boards) == ({}, [])
 
 
 def test_a_board_a_join_folds_in_whose_name_another_board_has_has_one_moved_page(tmp_path):
