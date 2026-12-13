@@ -652,10 +652,9 @@ def test_behind_lists_towns_without_a_good_update(tmp_path):
     rows = network.behind(root, 30, at)
     assert [r["folder"] for r in rows] == ["manchester-nh", "salem-ma"]
     assert rows[0]["problems"] == ["Check site", "Meetings behind"]
-    # No record at all: never run, so not launched either.
-    assert rows[1] == {"folder": "salem-ma", "last_good_at": None, "last_run_at": None, "problems": ["not launched"]}
+    assert rows[1] == {"folder": "salem-ma", "last_good_at": None, "last_run_at": None, "problems": []}
     text = network.behind_text(rows, 30)
-    assert "2 of the network's towns need attention" in text and "| salem-ma | never | never | not launched |" in text
+    assert "2 of the network's towns need attention" in text and "| salem-ma | never | never | no run since |" in text
     assert network.behind_text([], 30) == ""
     write_record(root, "gloucester-ma", finished_at="2026-10-02T09:00:00+00:00", deployed=True, stale=False,
                  fetched=True, steps=[], failing=["Average tax bill (Mass. DLS)"])
@@ -737,15 +736,15 @@ def test_the_alert_comments_only_on_causes_new_to_it_or_reaching_more_towns(tmp_
     rows = network.behind(root)
     found = network.alert_causes(root, rows)
     before = alerts.what_broke_text(found) + "\n" + network.behind_text(rows, 30)
-    assert alerts.listed_causes(before) == {"step:Check site|site_failed": 1, "not_launched|not_launched": 2}
+    assert alerts.listed_causes(before) == {"step:Check site|site_failed": 1, "no_run|no_run": 2}
     assert alerts.new_causes_text(found, before) == ""
     # The same text without the town that has no run: that cause is new.
-    without = alerts.what_broke_text([c for c in found if c["key"] != "not_launched|not_launched"])
+    without = alerts.what_broke_text([c for c in found if c["key"] != "no_run|no_run"])
     # A town more for a cause it lists: worse.
-    fewer = alerts.what_broke_text([{**c, "town_count": 1} if c["key"] == "not_launched|not_launched" else c for c in found])
+    fewer = alerts.what_broke_text([{**c, "town_count": 1} if c["key"] == "no_run|no_run" else c for c in found])
     assert "worse: 2 towns, up from 1" in alerts.new_causes_text(found, fewer)
     comment = alerts.new_causes_text(found, without)
-    assert comment.startswith("Newly needing attention:") and "**Not launched**" in comment and "Check site" not in comment
+    assert comment.startswith("Newly needing attention:") and "**No run yet**" in comment and "Check site" not in comment
     # The command the workflow runs, with the issue's text saved to a file.
     saved = tmp_path / "issue.md"
     saved.write_text(without)
@@ -767,8 +766,8 @@ def test_the_alerts_command_prints_every_cause_as_json(tmp_path):
                                     capture_output=True, text=True, check=True).stdout)
     assert out["towns"] == 3
     keys = {c["key"]: c for c in out["causes"]}
-    assert set(keys) == {"step:Check site|site_failed", "not_launched|not_launched"}
-    assert keys["not_launched|not_launched"]["towns"] == ["gloucester-ma", "salem-ma"]
+    assert set(keys) == {"step:Check site|site_failed", "no_run|no_run"}
+    assert keys["no_run|no_run"]["towns"] == ["gloucester-ma", "salem-ma"]
     assert all(isinstance(c["new"], bool) and isinstance(c["worse"], bool) for c in out["causes"])
 
 
@@ -1546,6 +1545,7 @@ def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_
         {"fetched_at": "2026-10-01T10:00:00+00:00", "published_at": "2026-10-01T12:00:00+00:00"}).encode()
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
     assert network.run_record(root, "salem-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
     assert network.run_record(root, "gloucester-ma") == {"finished_at": "2026-10-02T09:00:00+00:00"}
@@ -1566,6 +1566,7 @@ def test_without_the_bucket_a_town_kept_there_is_read_from_its_folder_with_a_war
     (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text('[town_data]\nmode = "store"\n')
     write_record(root, "salem-ma", finished_at="2026-10-02T09:00:00+00:00")
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.delenv("TOWN_DATA_BUCKET", raising=False)
     assert network.run_record(root, "salem-ma")["finished_at"] == "2026-10-02T09:00:00+00:00"
     assert "TOWN_DATA_BUCKET isn't set" in capsys.readouterr().err  # Not in a matrix or issue printed to stdout.
@@ -1618,6 +1619,7 @@ def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due
     s3 = RecordsS3({"salem-ma/data/run.json": b"not json"})
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     # Lynn, with no record yet, hasn't had its first fetches: not run either.
     assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
@@ -1629,21 +1631,25 @@ def test_a_town_kept_in_the_bucket_whose_record_can_t_be_read_isn_t_taken_as_due
         raise town_data.TownDataError("no keys")
     monkeypatch.setattr(town_data, "make_client", unreachable)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["gloucester-ma"]
     # Read, it's due as any town.
     s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     assert network.due(root, ["gloucester-ma", "salem-ma", "lynn-ma"], 20, at) == ["salem-ma", "gloucester-ma"]
     # The plan lists the towns it couldn't tell about, for the workflow to raise.
     s3.objects["salem-ma/data/run.json"] = b"not json"
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr("sys.argv", ["network", "plan", "--root", str(root), "--due-hours", "20",
                                      "--unread", str(tmp_path / "unread.txt")])
     assert network.main() == 0
     assert (tmp_path / "unread.txt").read_text() == "salem-ma\n"
     s3.objects["salem-ma/data/run.json"] = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     assert network.main() == 0
     assert (tmp_path / "unread.txt").read_text() == ""
 
@@ -1669,6 +1675,7 @@ def test_a_bad_publish_record_or_a_record_of_another_shape_is_its_own_town_s(tmp
                     "danvers-ma/data/run.json": json.dumps({"finished_at": "yesterday"}).encode()})
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     # A publish record that can't be read leaves the fetching run's, which says when the town is due.
     towns = ["salem-ma", "lynn-ma", "peabody-ma", "beverly-ma", "danvers-ma"]
@@ -1706,6 +1713,7 @@ def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp
     s3.objects["lynn-ma/data/run.json"] = json.dumps({"finished_at": "2026-10-02T10:00:00+00:00"}).encode()
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     assert network.run_record(root, "salem-ma") == {"finished_at": "salem-ma in git"}
     assert network.run_record(root, "lynn-ma") == {"finished_at": "2026-10-02T10:00:00+00:00"}
     assert "1 of 2 towns' run records couldn't be read" in capsys.readouterr().err
@@ -1715,6 +1723,7 @@ def test_a_town_s_bad_config_or_an_unreadable_bucket_never_stops_the_readers(tmp
         raise town_data.TownDataError("no keys")
     monkeypatch.setattr(town_data, "make_client", unreachable)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     assert network.run_record(root, "lynn-ma") == {"finished_at": "lynn-ma in git"}
     assert "can't be reached" in capsys.readouterr().err
 
@@ -1861,6 +1870,7 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     })
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
     assert rows["gloucester-ma"][0] == "not launched: its listings have no meetings yet"
@@ -1872,11 +1882,38 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     keys = {c["key"] for c in network.alert_causes(root, network.behind(root, 20, at), at)}
     assert {"not_launched|not_launched", "first_fetches_stopped|first_fetches_stopped",
             "first_fetches_stuck|first_fetches_stuck"} <= keys
-    # A time with no zone (as a worker might write it) is UTC, not the alert's end.
-    s3.objects["salem-ma/first-fetches.json"] = json.dumps({"state": "going", "at": "2026-12-12T09:00:00",
-                                                            "why": "run 1 done"}).encode()
+    # A stuck town's cause is dated from when its state was written, not its last run.
+    causes = {c["key"]: c for c in network.alert_causes(root, network.behind(root, 20, at), at)}
+    assert causes["first_fetches_stuck|first_fetches_stuck"]["since"].startswith("2026-12-12T09:00:00")
+    # A time with no zone is UTC: 08:00 on the 13th is stuck (over 24 hours before 12:00 UTC on the 14th) as UTC,
+    # but wouldn't be as New York's local time (13:00 UTC).
+    import time
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        s3.objects["salem-ma/first-fetches.json"] = json.dumps({"state": "going", "at": "2026-12-13T08:00:00",
+                                                                "why": "run 1 done"}).encode()
+        rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
+        assert rows["salem-ma"][0].startswith("first fetches stuck")
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+    # Brockton, going but its runs failing: listed, not launched, with its failed step.
+    write_record(root, "brockton-ma", finished_at="2026-12-14T11:00:00+00:00", launched_at=None,
+                 steps=[{"name": "Build site", "ok": False}])
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    s3.objects["brockton-ma/data/run.json"] = (root / "towns" / "brockton-ma" / "data" / "run.json").read_bytes()
     rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
-    assert rows["salem-ma"][0].startswith("first fetches stuck")
+    assert rows["brockton-ma"] == ["not launched", "Build site"]
+    # Lynn with no state yet (merged, not started), and Salem's unreadable: each its own cause.
+    del s3.objects["lynn-ma/first-fetches.json"]
+    s3.objects["salem-ma/first-fetches.json"] = b"not json"
+    rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
+    assert rows["lynn-ma"] == ["first fetches: not started"]
+    assert rows["salem-ma"][0].startswith("first fetches: their state couldn't be read")
+    keys = {c["key"] for c in network.alert_causes(root, network.behind(root, 20, at), at)}
+    assert {"first_fetches_not_started|first_fetches_not_started", "first_fetches_unread|first_fetches_unread"} <= keys
 
 
 @pytest.mark.launch_gate
@@ -1913,10 +1950,13 @@ def test_a_bucket_town_whose_record_was_lost_is_unread_not_unstarted(tmp_path, m
         (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
             f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
     monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
-    # Salem has data (its daily manifest) but its record is gone; Lynn has neither: its first fetches haven't run.
-    s3 = RecordsS3({"salem-ma/manifests/daily.json": b'{"files": {}}'})
+    # Salem's daily manifest lists its record, which is gone; Lynn has none: its first fetches haven't run (a manifest
+    # without run.json, a first run stopped short, is the same).
+    s3 = RecordsS3({"salem-ma/manifests/daily.json": json.dumps({"files": {"run.json": {"sha256": "x"}}}).encode(),
+                    "lynn-ma/manifests/daily.json": json.dumps({"files": {"meetings/meetings.json": {"sha256": "y"}}}).encode()})
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     assert network.unread_records(root) == {"salem-ma"}
     assert network.due(root, ["salem-ma", "lynn-ma"], 20, datetime(2026, 12, 14, tzinfo=timezone.utc)) == []
@@ -2032,23 +2072,62 @@ def test_a_library_with_no_years_is_named_daily_and_a_page_with_none_once(tmp_pa
 
 
 @pytest.mark.launch_gate
-def test_a_bucket_town_that_lost_its_record_isn_t_run_rather_than_held_or_marked_not_launched(tmp_path, steps):
+def test_a_bucket_town_that_lost_its_record_isn_t_run_but_one_whose_first_run_stopped_short_is(tmp_path, steps):
+    import shutil
+
+    from test_town_data import FakeS3
+
     from pipeline import town_data
     calls, _ = steps
-    root = make_root(tmp_path, towns=("salem-ma",))
-    (root / "towns" / "salem-ma" / "config" / "salem.toml").write_text(
-        '[storage]\nprefix = "salem-ma"\n[town_data]\nmode = "store"\n')
-    data = root / "towns" / "salem-ma" / "data"
-    data.mkdir(parents=True)
-    meetings_of(root, "salem-ma", {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}})
-    # Its pull found a finished daily manifest, but no run.json: a record lost. Not run, and nothing written.
-    town_data.write_mark(data, {"daily": '"e"', "recordings": None, "publish": None})
-    result = network.run_town(root, "salem-ma", fetch=False, deploy=True, reports=None)
+    root = make_root(tmp_path, towns=("nashua-nh",))
+    (root / "towns" / "nashua-nh" / "config" / "nashua.toml").write_text(
+        '[storage]\nprefix = "nashua-nh"\n[town_data]\nmode = "store"\n')
+    config = {"slug": "nashua", "town": {"state_abbr": "NH"}, "storage": {"prefix": "nashua-nh"},
+              "town_data": {"mode": "store"}}
+    s3 = FakeS3()
+    s3.versioned = True
+    store = town_data.Store(config, client=s3, bucket="town-data")
+    data = root / "towns" / "nashua-nh" / "data"
+    meetings = {"m1": {"body": "City Council", "date": "2026-12-01", "time": "", "title": "City Council"}}
+
+    def first_run(fail_record: bool = False):
+        town_data.lock(store, "daily", "d")
+        town_data.pull(store, data, "daily", store_only=True, first=True)
+        meetings_of(root, "nashua-nh", meetings)
+        if fail_record:
+            (data / "run.json").write_text("{}")
+            s3.broken.add(("put", "nashua-nh/data/run.json"))
+        try:
+            town_data.push(store, data, "daily", "d")
+        except town_data.TownDataError:
+            pass  # the upload that failed
+        s3.broken.clear()
+        town_data.unlock(store, "daily", "d")
+
+    def next_run():
+        shutil.rmtree(data)
+        town_data.pull(store, data, "daily", store_only=True, first=True)
+        calls.clear()
+        return network.run_town(root, "nashua-nh", fetch=False, deploy=False, reports=None)
+
+    # (a) A first run stopped before its record: the manifest has no run.json. Its next run goes on.
+    first_run()
+    assert "run.json" not in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    assert network.lost_record(root, "nashua-nh") is None
+    assert next_run()["ok"] and calls
+    # (b) A run whose upload of run.json failed: the same.
+    first_run(fail_record=True)
+    assert "run.json" not in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    assert next_run()["ok"] and calls
+    # A run that saved its record, then the record lost from the bucket: not run, and nothing written.
+    town_data.lock(store, "daily", "d")
+    (data / "run.json").write_text('{"finished_at": "2026-12-01T09:00:00+00:00"}')
+    town_data.push(store, data, "daily", "d")
+    town_data.unlock(store, "daily", "d")
+    assert "run.json" in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    # (A version kept is pulled back by the manifest's version id: lost means its versions too.)
+    del s3.objects["nashua-nh/data/run.json"]
+    s3.versions.pop("nashua-nh/data/run.json", None)
+    result = next_run()
     assert not calls and not result["ok"] and result["steps"][0]["name"] == "Read run record"
     assert not (data / "run.json").exists()
-    # A first push stopped before its manifest (unfinished) isn't a lost record: its next first run goes on.
-    town_data.write_mark(data, {"daily": '"e"', "recordings": None, "publish": None}, ["daily"])
-    assert network.lost_record(root, "salem-ma") is None
-    # Nor is a town with no daily manifest at all (its first fetches haven't saved).
-    town_data.write_mark(data, {"daily": None, "recordings": None, "publish": None})
-    assert network.lost_record(root, "salem-ma") is None

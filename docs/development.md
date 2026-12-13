@@ -56,11 +56,10 @@ pipeline/                   Python package
                             none. Run by the add-a-town helper and before a town's merge; each fetching run records it in
                             run.json ("agendas"), which a new town's first fetches read before it's announced. A
                             town not yet launched (network.launched(): run.json's launched_at) is published only once
-                            it passes (network.launch_held()); the daily alert names it, and a network's lists that
-                            read run records (publick.org's homepage builder and status page, and the sitemap index
-                            the MCP server, uptime checks and Search Console read) leave it out by launched(). A
-                            record from an engine before launched_at counts as launched, so a town in its first
-                            fetches when this engine comes in isn't held
+                            it passes (network.launch_held()). network.launched() is there for a network's own lists
+                            of towns to filter on; the daily alert names a town not launched whose run was held back,
+                            or whose first fetches stopped or stalled. A record from an engine before launched_at
+                            counts as launched, so a town in its first fetches when this engine comes in isn't held
   waiting.py                What a meetings reader leaves for a later run, and the newest meeting it's for, for its status file.
                             `python -m pipeline.waiting` prints the town's total waiting, every reader's together
   summarize.py              Daily: agenda and minutes PDFs -> summaries (AI), and full text for scans (AI) -> data/summaries/,

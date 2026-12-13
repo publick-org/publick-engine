@@ -416,22 +416,33 @@ def read_mark(data_dir: Path) -> dict | None:
         return None
 
 
-def write_mark(data_dir: Path, etags: dict, unfinished_by: list[str] | None = None) -> None:
-    """The pull's mark: each writer's manifest's ETag (none: no manifest), and the writers whose manifest is a first
-    push's, stopped before its own (unfinished())."""
+def write_mark(data_dir: Path, etags: dict, unfinished_by: list[str] | None = None,
+               recorded: bool | None = None) -> None:
+    """The pull's mark: each writer's manifest's ETag (none: no manifest), the writers whose manifest is a first
+    push's, stopped before its own (unfinished()), and whether the daily manifest lists the run record (LAST: a run
+    that finished saved it), if known."""
     # Its own .gitignore keeps the mark out of a commit of the folder, as data/costs/ is kept out.
     ignore = data_dir / MARK_DIR / ".gitignore"
     if not ignore.exists():
         write_atomic(ignore, "*\n")
-    write_atomic(data_dir / MARK, json.dumps({"manifests": etags, "unfinished": sorted(unfinished_by or [])},
-                                              indent=1, sort_keys=True) + "\n")
+    mark = {"manifests": etags, "unfinished": sorted(unfinished_by or [])}
+    if recorded is not None:
+        mark["recorded"] = recorded
+    write_atomic(data_dir / MARK, json.dumps(mark, indent=1, sort_keys=True) + "\n")
 
 
 def has_saved(data_dir: Path, writer: str) -> bool:
     """Whether the pull the folder's mark records found a finished manifest of the writer's: its data was saved
-    before (for the daily writer, by a run that also saved its run record)."""
+    before."""
     mark = read_mark(data_dir) or {}
     return bool((mark.get("manifests") or {}).get(writer)) and writer not in (mark.get("unfinished") or [])
+
+
+def record_listed(data_dir: Path) -> bool:
+    """Whether the pull the folder's mark records found the run record (LAST) listed by the daily manifest: a run
+    that finished saved it. A run stopped before it, or whose upload of it failed, leaves a manifest without it. A
+    mark from before this was kept says no."""
+    return (read_mark(data_dir) or {}).get("recorded") is True
 
 
 # ---- Pull --------------------------------------------------------------------------------------------
@@ -541,7 +552,8 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
         out.update(changed=[n for n in differ if n in here], only_here=sorted(set(here) - set(files)),
                    only_in_store=[n for n in differ if n not in here], missing=missing)
     write_mark(data_dir, {w: etag for w, (_, etag) in manifests.items()},
-               [w for w, (m, _) in manifests.items() if unfinished(m)])
+               [w for w, (m, _) in manifests.items() if unfinished(m)],
+               LAST in ((manifests["daily"][0] or {}).get("files") or {}))
     return out
 
 
@@ -699,7 +711,8 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
                                 f"one pulled; nothing is saved over it") from e
         answer = {"ETag": new_etag}
     write_mark(data_dir, {**mark["manifests"], writer: answer.get("ETag", "")},
-               [w for w in mark.get("unfinished") or [] if w != writer])
+               [w for w in mark.get("unfinished") or [] if w != writer],
+               mark.get("recorded") if writer != "daily" else LAST in saved)
     if failed:
         first = sorted(failed)[0]
         raise TownDataError(f"town data: {len(failed)} of {store.prefix}'s files weren't saved (data/{first}: "
