@@ -1067,7 +1067,7 @@ def test_a_page_with_settings_of_its_own(config, tmp_path):
 CAMBRIDGE = "https://portal.cpsd.us/school_committee/"
 CAMBRIDGE_AGENDA = CAMBRIDGE + "view_agenda.php?meetingID=592"
 # A row of the School Committee's table, trimmed: its agenda is a page of the portal, its minutes a PDF.
-CAMBRIDGE_PAGE = f"""<table><tr><th>Date</th><th>Title</th><th>Start Time</th><th></th></tr>
+CAMBRIDGE_PAGE = """<table><tr><th>Date</th><th>Title</th><th>Start Time</th><th></th></tr>
 <tr><td>2026-10-20</td><td>Regular Meeting</td><td>06:00 pm</td>
 <td><a href="notices/627_2026-10-20_2026-10-15.pdf" title="Notice">Notice (pdf)</a>
 <a href="view_agenda.php?meetingID=592" title="Agenda">Agenda</a>
