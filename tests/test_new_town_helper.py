@@ -396,6 +396,14 @@ def test_helper_names_a_granicus_video_site(tmp_path, network):
                          '<a href="https://boston.legistar.com/Calendar.aspx">Calendar</a>')
 
 
+def test_helper_names_an_iqm2_portal(tmp_path, network):
+    # A homepage that links the City Clerk's IQM2 portal (as Providence's City Council's site does).
+    home = ('<html><head><title>City</title></head><body><a href="https://providenceri.iqm2.com/Citizens/Default.aspx">'
+            'Agendas and minutes</a></body></html>')
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "a Granicus IQM2 portal ([iqm2_meetings]" in town.stopped and "by hand" in town.stopped
+
+
 def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
     timeout = FetchError(f"{BASE}: HTTPSConnectionPool(host='www.beverlyma.gov', port=443): Read timed out.")
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", timeout)])

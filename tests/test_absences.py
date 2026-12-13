@@ -133,7 +133,7 @@ def test_minutes_source_order_is_documented():
     city's posting of a meeting before its Archive Center."""
     assert absences.MINUTES_ORDER == ("drive", "finalsite", "page", "diligent", "boardbook", "opengov", "meetingdocs", "proudcity", "wordpress",
                                       "revize", "revize_calendar", "laserfiche", "civiclive",
-                                      "civicweb", "granicus", "sharpschool", "agendacenter", "civicclerk", "legistar", "primegov", "filelist", "archive")
+                                      "civicweb", "granicus", "iqm2", "sharpschool", "agendacenter", "civicclerk", "legistar", "primegov", "filelist", "archive")
 
 
 def test_a_source_that_doesnt_collect_minutes_from_the_meetings_date_yet_is_passed_over():

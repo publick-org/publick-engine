@@ -144,7 +144,8 @@ BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNu
            "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK,
            # A Granicus video site's listing pages or player, not Legistar's (legistar.com).
            "a Granicus video site's views ([granicus_meetings], as Stamford's)":
-               r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/"}
+               r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/",
+           "a Granicus IQM2 portal ([iqm2_meetings], as Providence's)": r"[\w-]+\.iqm2\.com"}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
 # fetch_meetings.BOARD_WORD), or a meeting or hearing of any kind.
 MEETING = r"\b(meetings?|hearings?)\b"
