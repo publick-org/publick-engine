@@ -669,6 +669,27 @@ class FakeDiligent:
         raise AssertionError(f"unexpected URL {url}")
 
 
+class FakeCivicWeb(FakeDiligent):
+    """Hartford's CivicWeb portal, an older Diligent Community: its list of meetings
+    (tests/fixtures/civicweb_hartford.json, trimmed) and the City Council's documents of
+    November 9, 2026 (civicweb_documents.json, their HTML left out), which it gives as the
+    list itself, with no Format or LastModified: the agenda (type 1), the agenda package (4),
+    and the minutes as a Word document shown as HTML (9). Each meeting is given them with ids
+    of its own; `documents` replaces a meeting's by its id."""
+    BASE = "https://hartford.civicweb.net"
+
+    def __init__(self, entries: list | None = None, documents: dict | None = None, content: dict | None = None):
+        import json
+        super().__init__(entries if entries is not None else json.loads((FIXTURES / "civicweb_hartford.json").read_text()),
+                         documents, content)
+        self.template = json.loads((FIXTURES / "civicweb_documents.json").read_text())
+
+    def documents_for(self, meeting_id: int) -> list:
+        if meeting_id in self.documents:
+            return self.documents[meeting_id]
+        return [{**d, "Id": meeting_id * 100 + d["DocumentType"], "MeetingId": meeting_id} for d in self.template]
+
+
 class FakeOpenGov:
     """Rhode Island's Open Meetings portal for South Kingstown's School Committee: its completed
     meetings' feed (tests/fixtures/opengov_completed.xml: four meetings of 2026 and one of

@@ -11,9 +11,11 @@ Each run reads the portal's list of meetings from `since` to days_ahead
 upcoming, or recent (recheck_days, default 60) and published: an agenda can be
 revised up to the meeting, and minutes are posted as a draft and adopted
 later. The agenda is saved as a PDF of the agenda alone, the minutes as the
-portal's PDF. A document is downloaded again only when the portal marks it
-modified, and saved as a new version, with the change in the meeting's
-history, only when its content changed. Newest meetings first, until a run
+portal's PDF (or their Word document printed to PDF). A document is downloaded
+again only when the portal marks it modified, or, on a portal that marks none
+(an older CivicWeb portal), while its meeting is today or upcoming; it's saved
+as a new version, with the change in the meeting's history, only when its
+content changed. Newest meetings first, until a run
 has saved max_documents_per_run (default 60): the first run of a long year
 reads the rest on later runs. A cancelled meeting's documents aren't read.
 An upcoming meeting that leaves the portal is marked as no longer listed.
@@ -33,7 +35,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import diligent, meeting_reader
+from pipeline import diligent, meeting_reader, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -44,10 +46,10 @@ from pipeline.waiting import Waiting
 POSTED_ON = "Diligent Community"
 
 
-def new_meeting(store: dict, found: dict, settings: dict, stamp: str) -> dict:
+def new_meeting(store: dict, found: dict, settings: dict, stamp: str, source: str = diligent.SOURCE) -> dict:
     meeting = {
-        "id": f"{diligent.SOURCE}-{found['id']}",
-        "source": diligent.SOURCE,
+        "id": f"{source}-{found['id']}",
+        "source": source,
         "source_url": diligent.meeting_page(settings, found["id"]),
         "source_name": settings["source_name"],
         "first_seen": stamp,
@@ -78,14 +80,28 @@ def original_filename(disposition: str) -> str | None:
     return found.group(1).strip() if found else None
 
 
+def saved_text_is(storage, field: str, latest: dict, content: bytes) -> bool:
+    """Whether the saved copy of a document holds the same words as `content` (wordfile.same_text); one that can't
+    be read doesn't."""
+    try:
+        saved = storage.get(field, latest["file"])
+    except (OSError, FetchError, KeyError):
+        return False
+    return wordfile.same_text(content, saved)
+
+
 def update_document(client, meeting: dict, kind: str, picked: dict, storage, settings: dict, stamp: str,
-                    counts: dict) -> None:
-    """Save the agenda or minutes the portal lists if it's new or changed, adding to `counts`."""
+                    counts: dict, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) -> None:
+    """Save the agenda or minutes the portal lists if it's new or changed, adding to `counts`. A document the portal
+    marks modified (LastModified) is downloaded again when the mark changes; one it gives no mark (an older CivicWeb
+    portal's) is downloaded again only while its meeting is today or upcoming, when an agenda is revised, and saved
+    only if its content changed."""
     field = "agendas" if kind == "agenda" else "minutes"
     docs = meeting.get(field, [])
     latest = docs[-1] if docs else None
     if latest and latest["source_url"] == picked["url"] and latest.get("last_modified") == picked["last_modified"]:
-        return
+        if picked["last_modified"] is not None or meeting["date"] < stamp[:10]:
+            return
     response = client.get(picked["url"])
     content = response.content
     if not content.startswith(b"%PDF"):
@@ -95,16 +111,22 @@ def update_document(client, meeting: dict, kind: str, picked: dict, storage, set
         # Marked modified with the same content: remember the mark, so it isn't downloaded again.
         latest["last_modified"] = picked["last_modified"]
         return
-    doc_id = f"{diligent.SOURCE}-{picked['id']}-{sha[:8]}"
+    if (latest and picked["last_modified"] is None and latest["source_url"] == picked["url"]
+            and saved_text_is(storage, field, latest, content)):
+        # Unmarked, printed again as other bytes with the same words (a print's own date, say): not a new version.
+        return
+    doc_id = f"{source}-{picked['id']}-{sha[:8]}"
     doc = save_document(storage, field, doc_id, content, stamp, sha, source_url=picked["url"],
-                        posted_by=settings["source_name"], posted_on=POSTED_ON,
+                        posted_by=settings["source_name"], posted_on=posted_on,
                         original_filename=original_filename(response.headers.get("content-disposition", "")),
                         last_modified=picked["last_modified"])
     add_document(meeting, field, kind, doc, stamp)
     counts["changed" if latest and latest["source_url"] == picked["url"] else "added"] += 1
 
 
-def read(job: Run) -> dict:
+def read(job: Run, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) -> dict:
+    """A run of a Diligent Community portal's reader: [diligent_meetings]'s, or another table's, whose meetings carry
+    its own source ("civicweb", pipeline/fetch_civicweb_meetings.py) and whose documents say where they're posted."""
     client, now, stamp, store = job.client, job.now, job.stamp, job.store
     storage, previous = job.storage, job.previous
     today = now.date().isoformat()
@@ -123,9 +145,9 @@ def read(job: Run) -> dict:
 
     created, listed = 0, set()
     for item in found:
-        meeting = store.get(f"{diligent.SOURCE}-{item['id']}")
+        meeting = store.get(f"{source}-{item['id']}")
         if meeting is None:
-            meeting = new_meeting(store, item, settings, stamp)
+            meeting = new_meeting(store, item, settings, stamp, source)
             created += 1
         fields = {k: item[k] for k in ("date", "body", "status", "special", "published", "location", "remote_url")}
         if item["start_time"]:
@@ -138,7 +160,7 @@ def read(job: Run) -> dict:
     errors, counts = [], {"added": 0, "changed": 0, "checked": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
-        if meeting.get("source") != diligent.SOURCE or meeting["date"] < since:
+        if meeting.get("source") != source or meeting["date"] < since:
             continue
         # An upcoming meeting no longer listed was most likely called off or moved.
         if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
@@ -150,8 +172,8 @@ def read(job: Run) -> dict:
             continue
         try:
             listing = json.loads(client.get(diligent.documents_url(settings, meeting["id"].split("-", 1)[1])).text)
-            picked = diligent.pick_documents(listing.get("Documents") or [], settings)
-        except (FetchError, ValueError, AttributeError) as e:
+            picked = diligent.pick_documents(diligent.document_list(listing), settings)
+        except (FetchError, ValueError) as e:
             errors.append(f"{meeting['source_url']}: {e}")
             continue
         counts["checked"] += 1
@@ -160,7 +182,8 @@ def read(job: Run) -> dict:
             # A board that posts its minutes elsewhere (minutes = false): none are read here.
             if kind in picked and (kind == "agenda" or settings.get("minutes", True)):
                 try:
-                    update_document(client, meeting, kind, picked[kind], storage, settings, stamp, counts)
+                    update_document(client, meeting, kind, picked[kind], storage, settings, stamp, counts, source,
+                                    posted_on)
                 except FetchError as e:
                     errors.append(str(e))
                     failed = True
