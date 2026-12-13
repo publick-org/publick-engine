@@ -413,7 +413,8 @@ def test_server_tools_are_read_only_and_scoped():
         async with Client(build_server(FakeReader(), mq.Scope(state="ma"))) as client:
             # The instructions name the scope, and say the record is all these tools hold, without sending the
             # client to other tools.
-            assert "the towns in MA" in client.instructions
+            assert client.instructions.startswith("Answers about the public meetings of the towns Publick covers in MA,")
+            assert "not every town in that state:" in client.instructions and "list_towns says whether" in client.instructions
             assert "official record only" in client.instructions and "nothing more on it" in client.instructions
             assert not re.search(r"\b(web|news)\b", client.instructions, re.IGNORECASE)
             assert "For what was decided" in client.instructions and "search_decisions" in client.instructions
@@ -430,6 +431,53 @@ def test_server_tools_are_read_only_and_scoped():
             assert [d["town"] for d in found.structured_content["decisions"]] == ["salem-ma"]
             refused = await client.call_tool("upcoming_meetings", {"town": "bristol-ct"})
             assert refused.is_error and "only about" in refused.content[0].text
+
+    asyncio.run(run())
+
+
+def test_server_names_its_states_from_the_town_list():
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    class Unreadable(FakeReader):
+        def towns(self):
+            raise mq.ReadError("The network's sitemap index can't be read. Try again.")
+
+    class Missing(FakeReader):
+        def towns(self):
+            raise FileNotFoundError("https://publick.org/sitemap.xml")
+
+    class Many(FakeReader):
+        def towns(self):
+            return [mq.Town(f"t-{a}{b}", f"https://t-{a}{b}.publick.org/") for a in "abcde" for b in "abcde"]
+
+    async def opening(reader, scope):
+        async with Client(build_server(reader, scope)) as client:
+            # The coverage is said before the first 512 characters run out, where a client may cut them.
+            head = client.instructions[:512]
+            assert not re.search(r"\b(web|news)\b", client.instructions, re.IGNORECASE)
+            return head
+
+    async def run():
+        head = await opening(FakeReader(), mq.Scope())
+        assert head.startswith("Answers about the public meetings of the towns Publick covers in CT and MA,")
+        assert "not every town in those states" in head and "list_towns says whether a town is covered" in head
+        # The list unreadable or missing, the server still starts, with its scope alone, naming no states.
+        for reader in (Unreadable(), Missing()):
+            head = await opening(reader, mq.Scope())
+            assert head.startswith("Answers about the public meetings of the towns Publick covers (every town "
+                                   "Publick covers),")
+            assert "It covers those towns only: list_towns" in head
+        head = await opening(Missing(), mq.Scope(state="ma"))
+        assert "not every town in that state:" in head
+        # Past MAX_STATES_NAMED states, how many, not each.
+        head = await opening(Many(), mq.Scope())
+        assert head.startswith("Answers about the public meetings of the towns Publick covers in 25 states,")
+        head = await opening(FakeReader(), mq.Scope(town="salem-ma"))
+        assert head.startswith("Answers about the public meetings of the town salem-ma,")
+        assert "list_towns says whether" not in head
 
     asyncio.run(run())
 

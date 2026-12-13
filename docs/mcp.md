@@ -30,6 +30,11 @@ record) and Publick's saved copy; each summary is labeled as written by a langua
 server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
+The instructions open with what the server covers: one town by name, or Publick's towns with their states,
+taken from the network's town list when the server is built (so a new state is named from its first town),
+and that it covers those towns only, not every town in those states. `list_towns` says whether a town is
+covered, and a search by state covers only Publick's towns there. They name no other tool or service.
+
 A meeting in a list (`upcoming_meetings`, `search_meetings`) always has `agenda` and `minutes`: null
 means the town hasn't posted that document yet. One the town links where no copy is saved (minutes on a
 records portal that answers a download with a browser check, or one not saved yet) has its `record` and no
