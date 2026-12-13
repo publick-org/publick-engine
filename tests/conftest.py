@@ -181,7 +181,10 @@ def server_url(site_dir):
 def browser():
     """Chromium, for a module's browser tests. They skip where Playwright or its browser isn't installed, except in
     CI (which sets CI), where the workflow installs both and a test that can't run is a failure."""
-    playwright_api = pytest.importorskip("playwright.sync_api")
+    if os.environ.get("CI"):
+        import playwright.sync_api as playwright_api
+    else:
+        playwright_api = pytest.importorskip("playwright.sync_api")
     with playwright_api.sync_playwright() as p:
         try:
             b = p.chromium.launch()
