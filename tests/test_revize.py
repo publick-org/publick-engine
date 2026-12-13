@@ -191,7 +191,8 @@ class FakeSite:
             return FakeResponse(json.dumps(self.calendar).encode())
         for path, name in self.pages.items():
             if url.endswith(path):
-                return FakeResponse(page(name).encode())
+                # A fixture's name, or a page's own HTML.
+                return FakeResponse((name if name.lstrip().startswith("<") else page(name)).encode())
         if ".docx" in url:
             return FakeResponse(docx(p("Community Preservation Committee") + p("Minutes of September 21, 2026")))
         if "Ordinances" in url and "ADA" not in url or "/O&L 10-6-26 Agenda.pdf" in url:
@@ -1225,3 +1226,228 @@ def test_a_board_page_with_no_agendas_list_reaches_the_daily_alert(config, tmp_p
     ("Revised Agenda_3-10-26.pdf", 1)])
 def test_a_revisions_number_beside_a_date(label, revision):
     assert revize.revision(label) == revision
+
+
+# ---- Finding the boards' pages -------------------------------------------------------------
+
+def board_page(heading: str = "Agendas and Minutes", subheader: str = "", rows: bool = True) -> str:
+    """A board's page: the module's list (with one row's anchor, or none yet), under a heading."""
+    anchor = '<a name="agendas_minutes_rz9001"></a>' if rows else ""
+    return (f'<html><head><base href="{QUINCY}/" /></head><body><h1 id="page-title">{heading}</h1>'
+            f'<div id="post"><span class="subheader">{subheader}</span><!--Agenda Minutes List Starts-->{anchor}'
+            "</div></body></html>")
+
+
+def list_page(links: list[tuple[str, str]], menu: list[tuple[str, str]] = ()) -> str:
+    """A list of boards' pages: links in its text, and in its menu of the section's pages (the "Related Pages")."""
+    def anchors(items):
+        return "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in items)
+    return (f'<html><head><base href="{QUINCY}/" /></head><body><nav><a href="government/index.php">Government</a>'
+            f'<a href="government/boards/other_board.php">Other Board</a></nav>'
+            f'<aside id="flyout-wrap"><ul>{anchors(menu)}</ul></aside>'
+            f'<div id="post"><ul>{anchors(links)}</ul><a href="Documents/roster.pdf">Roster</a>'
+            f'<a href="https://elsewhere.example.org/board.php">Regional Board</a></div>'
+            '<footer><a href="government/footer_link.php">Footer</a></footer></body></html>')
+
+
+def test_a_boards_page_is_known_by_its_module_not_its_address():
+    assert revize.has_module(page("fall_river_city_council.html"))
+    # A board that hasn't posted yet: the module's list, with no row.
+    assert revize.has_module(board_page(rows=False))
+    # Auburn's page address has the words; a page that only links it isn't a board's.
+    assert not revize.has_module('<a href="government/city_council/agendas_minutes.php">Agendas &amp; Minutes</a>')
+    assert not revize.parse_rows('<a href="government/city_council/agendas_minutes.php">x</a>', QUINCY)["module"]
+
+
+def test_a_lists_links_are_its_texts_and_its_menus_not_the_sites_navigation():
+    html_page = list_page([("government/agendas___minutes/planning_board.php", "Planning Board"),
+                           ("government/agendas___minutes/planning_board.php#2026", "Planning Board again")],
+                          menu=[("government/agendas___minutes/lepc.php", "LEPC")])
+    found = revize.content_links(html_page, f"{QUINCY}/government/agendas___minutes/index.php", QUINCY)
+    assert found == [{"url": f"{QUINCY}/government/agendas___minutes/planning_board.php", "text": "Planning Board"},
+                     {"url": f"{QUINCY}/government/agendas___minutes/lepc.php", "text": "LEPC"}]
+
+
+def test_the_homepages_links_to_its_lists():
+    home = (f'<html><head><base href="{QUINCY}/" /></head><body><a href="government/agendas___minutes/index.php">'
+            'Agendas and Minutes</a><a href="government/boards___commissions/index.php">Boards &amp; Commissions</a>'
+            '<a href="news/item.php">read more about Town seeks three for Boards and Commissions</a>'
+            '<a href="https://other.example.org/agendas.php">Agendas &amp; Minutes</a></body></html>')
+    assert [link["url"] for link in revize.index_links(home, f"{QUINCY}/", QUINCY)] == [
+        f"{QUINCY}/government/agendas___minutes/index.php", f"{QUINCY}/government/boards___commissions/index.php"]
+
+
+@pytest.mark.parametrize("label, heading, subheader, url, name", [
+    ("Planning Board", "Agendas and Minutes", "", "x/planning_board.php", "Planning Board"),
+    ("Development Review Board (DRB)", "", "", "x/drb.php", "Development Review Board"),
+    ("", "Select Board Agendas &amp; Minutes", "", "x/agendas___minutes.php", "Select Board"),
+    ("Agendas &amp; Minutes", "Agendas &amp; Minutes", "", "government/city_council/agendas_minutes.php", "City Council"),
+    ("LEPC", "Agendas and Minutes", "Local Emergency Planning Committee", "x/lepc.php", "Local Emergency Planning Committee"),
+    ("", "Agendas and Minutes", "Planning Board", "x/a.php", "Planning Board"),
+])
+def test_a_boards_name_from_its_list_or_its_page(label, heading, subheader, url, name):
+    assert revize.board_name(board_page(heading, subheader), f"{QUINCY}/{url}", label) == name
+
+
+def lists_site(extra: dict | None = None) -> dict:
+    """Quincy's lists: its Agendas and Minutes page, linking two boards' pages, a page that isn't a board's, and the
+    City Council's own list of its committees' pages."""
+    return {
+        f"{QUINCY}/government/agendas___minutes/index.php": list_page(
+            [("government/agendas___minutes/planning_board.php", "Planning Board"),
+             ("government/agendas___minutes/about.php", "About these pages")],
+            menu=[("government/agendas___minutes/lepc.php", "LEPC"),
+                  ("government/council/council_agendas___minutes/index.php", "City Council")]),
+        f"{QUINCY}/government/agendas___minutes/planning_board.php": board_page(),
+        f"{QUINCY}/government/agendas___minutes/lepc.php": board_page(subheader="Local Emergency Planning Committee",
+                                                                       rows=False),
+        f"{QUINCY}/government/agendas___minutes/about.php": "<html><body><div id='post'>About</div></body></html>",
+        f"{QUINCY}/government/council/council_agendas___minutes/index.php": list_page(
+            [], menu=[("government/council/council_agendas___minutes/finance_committee.php", "Finance Committee")]),
+        f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php": board_page("Quincy City Council"),
+        **(extra or {})}
+
+
+def test_the_lists_boards_pages_are_found_and_kept():
+    site, asked = lists_site(), []
+
+    def fetch(url):
+        asked.append(url)
+        return site.get(url)
+    index = f"{QUINCY}/government/agendas___minutes/index.php"
+    known = {}
+    found = revize.find_boards(fetch, [index], QUINCY, known, "2026-12-13", 50)
+    assert found == {"boards": {
+        f"{QUINCY}/government/agendas___minutes/planning_board.php": "Planning Board",
+        f"{QUINCY}/government/agendas___minutes/lepc.php": "Local Emergency Planning Committee",
+        f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php": "Finance Committee"},
+        "waiting": 0, "complete": True}
+    assert known[f"{QUINCY}/government/agendas___minutes/about.php"]["kind"] == "other"
+    assert known[f"{QUINCY}/government/council/council_agendas___minutes/index.php"]["kind"] == "index"
+    # The next time, the lists alone: the pages they link are known.
+    asked.clear()
+    revize.find_boards(fetch, [index], QUINCY, known, "2026-12-14", 50)
+    assert asked == [index, f"{QUINCY}/government/council/council_agendas___minutes/index.php"]
+    # A page that wasn't a board's is looked at again a month on: it may carry the module by then.
+    asked.clear()
+    revize.find_boards(fetch, [index], QUINCY, known, "2027-01-20", 50)
+    assert f"{QUINCY}/government/agendas___minutes/about.php" in asked
+
+
+def test_a_list_that_cant_be_read_drops_no_board_and_the_rest_wait_for_the_next_call():
+    site = lists_site()
+    index = f"{QUINCY}/government/agendas___minutes/index.php"
+    found = revize.find_boards(site.get, [index], QUINCY, known := {}, "2026-12-13", 2)
+    assert found["waiting"] == 2 and len(found["boards"]) == 1
+    found = revize.find_boards(site.get, [index], QUINCY, known, "2026-12-14", 50)
+    assert len(found["boards"]) == 3
+    found = revize.find_boards(lambda url: None, [index], QUINCY, known, "2026-12-15", 50)
+    assert len(found["boards"]) == 3 and not found["complete"]
+
+
+@pytest.fixture
+def quincy_config(config):
+    config["revize_meetings"] = {"site_url": QUINCY, "source_name": "City of Quincy", "since": "2026-07-01",
+                                 "boards": {"Planning Board": PLANNING_PAGE},
+                                 "index": ["government/agendas___minutes/index.php"]}
+    return config
+
+
+def quincy_site(**changes):
+    pages = {path[len(QUINCY) + 1:]: html_page for path, html_page in lists_site().items()}
+    pages.update({PLANNING_PAGE: "quincy_planning_board.html", **changes})
+    return FakeSite(pages=pages)
+
+
+def test_a_board_the_list_links_is_read_by_its_name_and_warned_of_once(quincy_config, tmp_path):
+    status = pages_fetch.run(quincy_config, quincy_site(), tmp_path, now=NOW)
+    assert status["boards_found"] == {
+        "Local Emergency Planning Committee": f"{QUINCY}/government/agendas___minutes/lepc.php",
+        "Finance Committee": f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php"}
+    assert status["new_boards_found"] == ["Finance Committee", "Local Emergency Planning Committee"]
+    assert any("Finance Committee: a board's page" in w for w in pages_fetch.warnings(status))
+    # The found boards' pages are read as the configured one is (they have no rows yet).
+    assert set(status["pages"]) == {"Planning Board", "Local Emergency Planning Committee", "Finance Committee"}
+    assert {m["body"] for m in load(tmp_path).values()} == {"Planning Board"}
+    site = quincy_site()
+    status = pages_fetch.run(quincy_config, site, tmp_path, now=NOW.replace(day=14))
+    assert status["new_boards_found"] == [] and set(status["boards_found"]) == {
+        "Local Emergency Planning Committee", "Finance Committee"}
+    # The lists, then the boards' pages: nothing looked at again.
+    assert f"{QUINCY}/government/agendas___minutes/about.php" not in site.urls
+
+
+def test_a_found_page_left_out_or_named_as_a_listed_board_is_not_read(quincy_config, tmp_path):
+    quincy_config["revize_meetings"]["skip_pages"] = ["government/agendas___minutes/lepc.php"]
+    quincy_config["revize_meetings"]["boards"]["Finance Committee"] = "government/finance.php"
+    status = pages_fetch.run(quincy_config, quincy_site(**{"government/finance.php": board_page()}), tmp_path, now=NOW)
+    assert status["boards_found"] == {}
+    assert any("named 'Finance Committee', as another page's board is" in e for e in status["errors"])
+
+
+def test_a_row_two_pages_list_is_the_first_pages(quincy_config, tmp_path):
+    quincy_config["revize_meetings"].pop("index")
+    quincy_config["revize_meetings"]["boards"]["Every Board"] = "government/all.php"
+    status = pages_fetch.run(quincy_config, quincy_site(**{"government/all.php": "quincy_planning_board.html"}), tmp_path,
+                             now=NOW)
+    assert status["rows_listed_twice"] == status["rows_listed"] > 0
+    assert {m["body"] for m in load(tmp_path).values()} == {"Planning Board"}
+
+
+def test_a_configs_index_and_skip_pages_are_checked(config):
+    config["revize_meetings"] = {"site_url": QUINCY, "source_name": "City of Quincy", "since": "2026-07-01",
+                                 "index": ["government/agendas___minutes/index.php"]}
+    revize.check(config)
+    for bad in ({"index": "government/agendas___minutes/index.php"}, {"skip_pages": [3]}, {"index": []},
+                {"max_index_checks_per_run": 0}):
+        broken = copy.deepcopy(config)
+        broken["revize_meetings"].update(bad)
+        with pytest.raises(SystemExit):
+            revize.check(broken)
+
+
+# ---- A status of the wrong kind ----------------------------------------------------------
+
+def test_a_pages_status_of_the_wrong_kind_is_read_as_none_not_a_crash(config, tmp_path):
+    status_file = tmp_path / "meetings" / "revize_status.json"
+    status_file.parent.mkdir(parents=True)
+    status_file.write_text(json.dumps({
+        "details_read": ["not", "a table"], "details": {"705": {"agendas": "x"}}, "pages": {"City Council": 3},
+        "rows_skipped": 7, "boards_found": "x", "index_pages": [1], "failed_files": "x"}))
+    status = pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    assert status["meetings_created"] == 6
+    assert "details_read: a list, not a table; read as empty" in status["errors"]
+    assert any(e.startswith("details: an entry for 705") for e in status["errors"])
+    assert any(e.startswith("pages: an entry for City Council") for e in status["errors"])
+
+
+def test_a_calendars_status_of_the_wrong_kind_is_read_as_none_not_a_crash(config, tmp_path):
+    status_file = tmp_path / "meetings" / "revize_calendar_status.json"
+    status_file.parent.mkdir(parents=True)
+    status_file.write_text(json.dumps({"calendar_events": ["official meetings"], "calendar_events_before": {"x": "y"},
+                                       "meetings_listed": "many", "unrecognized": 5, "repeating": {"a": 1}}))
+    status = calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    assert status["meetings_created"] and "calendar_events: a list, not a table; read as empty" in status["errors"]
+
+
+def test_retries_of_what_was_given_up_pause_when_the_site_is_down(config, tmp_path):
+    # Ten files given up a week ago come round again on a day the site times out: three are asked for, not ten.
+    week_ago = "2026-12-06"
+    files = [f"{FALL_RIVER}/City Council Agendas/old-{n}.pdf?t=1" for n in range(10)]
+    tries = revize.Tries({u: {"tries": revize.TRIES, "last": week_ago, "gone": False, "seen": week_ago} for u in files},
+                         "2026-12-13")
+
+    class Down:
+        request_count = 0
+
+        def get(self, url):
+            self.request_count += 1
+            raise FetchError(f"{url}: timed out", None, "timeout")
+    saver = revize.Saver(Down(), None, "revize", NOW.isoformat(), 60, tries)
+    errors = []
+    for n, url in enumerate(files):
+        meeting = {"date": "2026-12-01", "status": "scheduled"}
+        assert saver.save(meeting, "agendas", [{"url": url, "text": "Agenda"}], str(n), errors) in ("failed", "given up")
+    assert saver.client.request_count == revize.FAILURES_IN_A_ROW and tries.paused
+    # Asked again on the next run, and the run itself wasn't stopped: retries say nothing new of the site.
+    assert tries.again_on(files[-1]) == "2026-12-14" and not tries.again_on(files[0]) is None
