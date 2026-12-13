@@ -17,7 +17,8 @@ Each run:
 2. Transcribes the matched recordings, newest meeting first: each meeting
    once, and not one whose minutes have come. A recording is transcribed only
    if what it's likely to take fits what's left of the run's --hours (Whisper
-   at transcribe.SPEED times real time); the rest wait for the next run. The
+   at transcribe.SPEED times real time, or PROMPTED_SPEED for a meeting
+   with an agenda); the rest wait for the next run. The
    audio and the transcript go in the documents bucket, under recordings/ and
    transcripts/, and the recording's entry in recordings.json is saved after
    each one, so a run stopped partway keeps what it finished.
@@ -277,10 +278,11 @@ def needs_transcript(recording: dict) -> bool:
     return not recording.get("transcript") or (bool(recording.get("redo")) and recordings.usable(recording))
 
 
-def likely_seconds(recording: dict, audio: bool = False) -> float:
-    """How long the recording is likely to take to read and transcribe: by Whisper here, or by Gemini (a
-    fraction of that, YOUTUBE_SPEED). One whose transcript is read (Zoom's) is a few requests, unless audio:
-    its audio transcribed, where it has no transcript to read (transcribe_one() decides, once it's looked)."""
+def likely_seconds(recording: dict, audio: bool = False, prompted: bool = False) -> float:
+    """How long the recording is likely to take to read and transcribe: by Whisper here, slower where it's given
+    the meeting's agenda as hotwords (prompted: transcribe.PROMPTED_SPEED), or by Gemini (a fraction of that,
+    YOUTUBE_SPEED). One whose transcript is read (Zoom's) is a few requests, unless audio: its audio
+    transcribed, where it has no transcript to read (transcribe_one() decides, once it's looked)."""
     fixed = getattr(recordings.platform(recording["platform"]), "LIKELY_SECONDS", None)
     if fixed is not None and not audio:
         # A platform whose transcript is read, not made (Zoom's captions): a few requests.
@@ -288,7 +290,19 @@ def likely_seconds(recording: dict, audio: bool = False) -> float:
     length = max((recording.get("seconds") or UNKNOWN_SECONDS) - (recording.get("video_start") or 0), 0)
     if recording.get("platform") in recordings.BACKUP:
         return length / YOUTUBE_SPEED
-    return length / transcribe.SPEED + length * DOWNLOAD_SHARE
+    return length / (transcribe.PROMPTED_SPEED if prompted else transcribe.SPEED) + length * DOWNLOAD_SHARE
+
+
+def given_agenda(recording: dict, agenda: str, hours: float | None, audio: bool = False) -> str:
+    """The meeting's agendas' text to give the recording's transcriber, or none: none that gives a street or a name
+    (vocabulary.terms()), which would leave Whisper one read of each chunk, not two; and none for a recording
+    Whisper would take longer than a whole run's hours to read twice (likely_seconds()'s prompted), which is read
+    once, as it was before agendas were given, rather than wait for a run long enough."""
+    if not agenda or not vocabulary.terms(agenda):
+        return ""
+    if hours is not None and likely_seconds(recording, audio=audio, prompted=True) > hours * 3600:
+        return ""
+    return agenda
 
 
 class WouldNotFit(Exception):
@@ -312,7 +326,8 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
     and nothing done, where that would take longer than left seconds; NeverFits, a failed try, where longer
     than the run's whole budget of seconds. meter: the run's youtube.Meter, given to a platform whose requests
     are paid for (METERED). agenda: the text of the meeting's agendas (vocabulary.agenda_text()), given to a
-    platform whose transcriber spells their names (AGENDA)."""
+    platform whose transcriber spells their names (AGENDA), and to Whisper as its hotwords (transcriber's
+    agenda)."""
     source = config["recordings"]["sources"][recording["source"]]
     module = recordings.platform(source["platform"])
     name = recording["id"]
@@ -333,9 +348,10 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
             recording["audio_only"] = True
             if audio.seconds:
                 recording["seconds"] = audio.seconds
-            if budget is not None and likely_seconds(recording, audio=True) > budget:
+            agenda = given_agenda(recording, agenda, None if budget is None else budget / 3600, audio=True)
+            if budget is not None and likely_seconds(recording, audio=True, prompted=bool(agenda)) > budget:
                 raise NeverFits(f"its audio would take longer to transcribe than a run's {budget / 3600:g} hours") from None
-            if left is not None and likely_seconds(recording, audio=True) > left:
+            if left is not None and likely_seconds(recording, audio=True, prompted=bool(agenda)) > left:
                 raise WouldNotFit(recording["id"]) from None
     if hasattr(module, "transcript") and media is None:
         if not made:
@@ -358,7 +374,7 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
     model = model() if callable(model) else model
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        took = transcriber(model, media, folder, name, user_agent)
+        took = transcriber(model, media, folder, name, user_agent, **({"agenda": agenda} if agenda else {}))
         words = (folder / f"{name}.txt").read_bytes()
         audio = folder / f"{name}.ogg"
         if audio.exists() and media.get("keep", True):
@@ -370,7 +386,9 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         "file": f"{name}.txt", "sha256": hashlib.sha256(words).hexdigest(), "bytes": len(words),
         "words": transcribe.word_count(words.decode("utf-8")), "seconds": took["seconds"], "model": transcribe.MODEL,
         "transcribed_at": stamp, "download_seconds": took["download_seconds"],
-        "transcribe_seconds": took["transcribe_seconds"]}
+        "transcribe_seconds": took["transcribe_seconds"],
+        # Given the agenda as hotwords: its chunks kept with them and without (transcribe.transcribe()).
+        **({"hotword_chunks": took["hotword_chunks"]} if took.get("hotword_chunks") else {})}
     recording.pop("error", None)
     recording.pop("not_ready_since", None)
     recording.pop("redo", None)
@@ -424,7 +442,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
     meter = youtube.Meter(config, data_dir, now)
     try:
         for recording in todo:
-            if hours is not None and clock() - started + likely_seconds(recording) > hours * 3600:
+            meeting = meetings.get(moved.get(recording.get("meeting"), recording.get("meeting")))
+            agenda = given_agenda(recording, vocabulary.agenda_text(data_dir, meeting), hours)
+            if hours is not None and clock() - started + likely_seconds(recording, prompted=bool(agenda)) > hours * 3600:
                 waiting.append(recording["id"])
                 continue
             def whisper():
@@ -434,11 +454,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                 return model
 
             try:
-                meeting = meetings.get(moved.get(recording.get("meeting"), recording.get("meeting")))
                 if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
                                   transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
                                   budget=None if hours is None else hours * 3600, meter=meter,
-                                  agenda=vocabulary.agenda_text(data_dir, meeting)):
+                                  agenda=agenda):
                     done.append(recording["id"])
                 elif recording.get("refused_at") == today:
                     refused.append(recording["id"])

@@ -1320,3 +1320,69 @@ def test_an_agenda_record_that_isnt_one_doesnt_stop_the_run(config, data_dir, mo
     use(monkeypatch, platform)
     status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"))
     assert status["transcribed"] == ["fake-1"] and platform.agendas == [""]
+
+
+def test_whisper_is_given_its_meetings_agenda_and_planned_slower_for_it(config, data_dir, monkeypatch):
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["ac-1"]["agendas"] = [{"id": "a", "sha256": "a1", "file": "a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (data_dir / "summaries").mkdir()
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"plain_text": "1. 41 Hurd Street - Variance."}))
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27"), found("3", "School Committee", "2026-10-26")]))
+    agendas = {}
+
+    def transcriber(model, media, folder, name, user_agent, agenda=""):
+        agendas[name] = agenda
+        (folder / f"{name}.txt").write_text("[0:00:05] Call to order.\n")
+        return {"seconds": 3600, "download_seconds": 30, "transcribe_seconds": 1400,
+                **({"hotword_chunks": {"hotwords": 2}} if agenda else {})}
+
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model", transcriber=transcriber)
+    assert agendas == {"fake-1": "1. 41 Hurd Street - Variance.", "fake-3": ""}
+    saved = recordings.load(data_dir)
+    assert saved["fake-1"]["transcript"]["hotword_chunks"] == {"hotwords": 2}
+    assert "hotword_chunks" not in saved["fake-3"]["transcript"]
+    hour = {"platform": "fake", "seconds": 3600}
+    read = 3600 * fetch_recordings.DOWNLOAD_SHARE
+    assert fetch_recordings.likely_seconds(hour) == 3600 / transcribe.SPEED + read
+    assert fetch_recordings.likely_seconds(hour, prompted=True) == 3600 / transcribe.PROMPTED_SPEED + read
+
+
+def agenda_for(data_dir, meeting_id, text):
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store[meeting_id]["agendas"] = [{"id": "a", "sha256": "a1", "file": "a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (data_dir / "summaries").mkdir(exist_ok=True)
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"plain_text": text}))
+
+
+def recording_transcriber(agendas):
+    def transcriber(model, media, folder, name, user_agent, agenda=""):
+        agendas[name] = agenda
+        (folder / f"{name}.txt").write_text("[0:00:05] Call to order.\n")
+        return {"seconds": 3600, "download_seconds": 30, "transcribe_seconds": 1400}
+    return transcriber
+
+
+def test_an_agenda_with_no_street_or_name_isnt_given(config, data_dir, monkeypatch):
+    agenda_for(data_dir, "ac-1", "The meeting will be held in the chamber.")
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    agendas = {}
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model", transcriber=recording_transcriber(agendas))
+    assert agendas == {"fake-1": ""}
+
+
+def test_a_recording_too_long_to_read_twice_in_a_run_is_read_once_without_the_agenda(config, data_dir, monkeypatch):
+    agenda_for(data_dir, "ac-1", "1. 41 Hurd Street - Variance.")
+    # 4.2 hours: read twice it would take longer than a 2-hour run; once, it fits.
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27", seconds=15120)]))
+    agendas = {}
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, hours=2, load_model=lambda: "model",
+                                  transcriber=recording_transcriber(agendas), clock=lambda: 0.0)
+    assert status["transcribed"] == ["fake-1"] and agendas == {"fake-1": ""}
+    # An hour, with the run's whole two hours left: read twice.
+    agendas.clear()
+    hour = {"platform": "fake", "seconds": 3600}
+    assert fetch_recordings.given_agenda(hour, "41 Hurd Street", 2) == "41 Hurd Street"
+    assert fetch_recordings.given_agenda(hour, "41 Hurd Street", None) == "41 Hurd Street"
+    assert fetch_recordings.given_agenda(hour, "41 Hurd Street", 0.5) == ""
