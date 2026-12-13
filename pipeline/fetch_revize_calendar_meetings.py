@@ -92,7 +92,7 @@ def read_events(client, settings: dict, start: str, end: str, boards: list[str] 
     if not items:
         raise FetchError(f"{url}: no events at all; are webspace and server the site's?")
     wanted, unknown = calendar_names(settings), Counter()
-    found = {"total": len(items), "in_calendars": 0, "ids": set(), "repeating": Counter()}
+    found = {"total": len(items), "in_calendars": 0, "ids": set(), "repeating": Counter(), "by_calendar": Counter()}
     events = []
     # Each item is read and dropped in turn: what's kept is the events recorded.
     while items:
@@ -100,6 +100,7 @@ def read_events(client, settings: dict, start: str, end: str, boards: list[str] 
         if not isinstance(item, dict) or str(item.get("primary_calendar_name") or "").strip().lower() not in wanted:
             continue
         found["in_calendars"] += 1
+        found["by_calendar"][str(item.get("primary_calendar_name")).strip().lower()] += 1
         found["ids"].add(str(item.get("id") or item.get("rid") or ""))
         day = str(item.get("start") or "")[:10]
         if not (start <= day <= end):
@@ -127,7 +128,8 @@ def read_events(client, settings: dict, start: str, end: str, boards: list[str] 
 def record_event(store: dict, event: dict, settings: dict, stamp: str) -> tuple[dict, bool]:
     name = revize.event_name(event["title"])
     found = parse_name(name, [event["body"]], {})
-    status = found["status"]
+    # The status from the whole title: "… @ 4:00 PM - CANCELLED" has it after the time the name leaves out.
+    status = parse_name(event["title"], [event["body"]], {})["status"]
     meeting = store.get(meeting_id(event["id"]))
     created = meeting is None
     if created:
@@ -139,7 +141,7 @@ def record_event(store: dict, event: dict, settings: dict, stamp: str) -> tuple[
     fields = {"date": event["date"], "body": event["body"], "status": status, "special": found["special"],
               "title": title_for(event["body"], found["special"]), "posted_title": event["title"],
               "start_time": event["start_time"], "location": event["place"], "remote_url": event["remote_url"],
-              "listed": True}
+              "calendar": event["calendar"].strip().lower(), "listed": True}
     fields.update(event["video"] or {})
     merge(meeting, fields, stamp, track=True)
     meeting["last_seen"] = stamp
@@ -165,10 +167,16 @@ def read(job: Run) -> dict:
     # Upcoming meetings whose event is gone from the calendar: not one moved past days_ahead, which it still has.
     # Calendars of meetings with no events, where an earlier run listed meetings in them (renamed, or their events
     # moved to another), take none for gone, on this run or the next, until they have events again: the run warns.
-    listed_before = previous.get("listed_before") or previous.get("meetings_listed") or 0
-    emptied = not calendar["in_calendars"] and bool(listed_before)
+    # Each calendar of meetings by itself: one with no events, where an earlier run had some, is emptied until it has
+    # events again (its count kept as it was, in calendar_events_before).
+    counts = {c.strip().lower(): calendar["by_calendar"][c.strip().lower()] for c in settings["calendars"]}
+    before = {**previous.get("calendar_events", {}), **previous.get("calendar_events_before", {})}
+    if not before and previous.get("meetings_listed") and not calendar["in_calendars"]:
+        before = {c: previous["meetings_listed"] for c in counts}  # a status from before calendars were counted
+    emptied = sorted(c for c, n in counts.items() if not n and before.get(c))
     for meeting in store.values():
-        if (not emptied and meeting.get("source") == SOURCE and today <= meeting["date"] <= until
+        held = meeting.get("calendar") in emptied or (emptied and not meeting.get("calendar"))
+        if (not held and meeting.get("source") == SOURCE and today <= meeting["date"] <= until
                 and meeting["id"] not in listed and meeting.get("event_id") not in calendar["ids"]
                 and meeting.get("listed", True)):
             merge(meeting, {"listed": False}, stamp, track=True)
@@ -177,13 +185,17 @@ def read(job: Run) -> dict:
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
                          previous.get("failed_files"))
 
+    stopped = False
+
     def status() -> dict:
         return {
             "updated_at": stamp,
             "events_in_calendar": calendar["total"],
             "events_in_calendars_of_meetings": calendar["in_calendars"],
+            "calendar_events": counts,
+            # The calendars of meetings with no events where an earlier run had some: their meetings are kept.
             "calendars_emptied": emptied,
-            **({"listed_before": listed_before} if emptied else {}),
+            "calendar_events_before": {c: before[c] for c in emptied},
             "meetings_listed": len(listed),
             "meetings_created": created,
             "documents_added": saver.added,
@@ -196,8 +208,10 @@ def read(job: Run) -> dict:
             # Series of events (rrule), by name: not read as meetings.
             **new_names("repeating", calendar["repeating"], previous),
             "errors": errors,
-            # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
-            "failed_files": saver.failed_files(),
+            # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again. A
+            # run that stopped keeps the tries of the files it didn't reach.
+            "failed_files": {**({u: t for u, t in previous.get("failed_files", {}).items() if u not in saver.seen}
+                                if stopped else {}), **saver.failed_files()},
         }
 
     try:
@@ -205,6 +219,7 @@ def read(job: Run) -> dict:
             revize.save_all(saver, meeting, event, settings, event["id"], errors, waiting, today)
     except revize.Stopped:
         # The site seems down: what was read, and each file's tries, are kept for the next run; the step fails.
+        stopped = True
         job.save_store()
         from pipeline.files import save_json
         from pipeline.meeting_store import meetings_dir
@@ -225,8 +240,8 @@ def failure(e: FetchError) -> str:
 def warnings(status: dict) -> list[str]:
     found = []
     if status["calendars_emptied"]:
-        found.append("The calendars of meetings ([revize_calendar_meetings] calendars) have no events, where an earlier "
-                     "run listed meetings in them: its meetings are kept as they were. Has a calendar been renamed?")
+        found.append(f"Calendars of meetings with no events, where an earlier run had some: {', '.join(status['calendars_emptied'])}. "
+                     "Their meetings are kept as they were. Has a calendar been renamed?")
     found += [f"A series of events, not read as meetings: {name!r}" for name in status.get("new_repeating", [])]
     return found
 

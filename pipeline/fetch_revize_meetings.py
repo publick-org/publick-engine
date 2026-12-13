@@ -8,10 +8,11 @@ Each run:
 - reads every board's page (one request each), and records each row dated `since` or later as a meeting of
   its board, or updates it with what changed: its date, its note ("Cancelled" cancels it, "Special" makes it
   a special meeting), and its video. A row gives no time, so its meeting has none: "Posted on 11/24/26 at
-  2:40 PM" is when a file went up. A board's cancelled row and another of its rows that day, not cancelled
-  ("(SECOND POSTING)"), are one meeting (fold_reposted()). A row dated ahead with minutes and no agenda
-  ("Combined 2026 Minutes") isn't a meeting, and is reported. An upcoming meeting whose row is gone from its
-  page (read this run) is marked as no longer listed;
+  2:40 PM" is when a file went up. A board's cancelled row and its notice posted again that day ("(SECOND
+  POSTING)", or the same kind of meeting) are one meeting, the first posting's (fold_reposted()); a cancelled
+  meeting beside another kind stays its own. A row of minutes and no agenda that's a year's ("Combined 2026
+  Minutes", dated December 31) or dated ahead is never a meeting, and is reported (year_minutes()). An upcoming
+  meeting whose row is gone from its page (read this run) is marked as no longer listed;
 - reads the detail page ("More...") of each row that has one, when the row is new or its links have changed
   since its page was last read, and every run from then until two weeks after the meeting (a clerk attaches
   a file there without changing the row): new and changed rows first, then the meetings just held, then the
@@ -21,11 +22,12 @@ Each run:
   one with a text layer; what isn't saved, kept as links), newest meeting first, until the run has saved
   max_documents_per_run (default 60); the rest wait for the next run, which lists them again.
 
-A page that can't be read (an error, a page gone) is reported, and its board's meetings are left as they were.
+A page that can't be read (an error, a page gone) is reported, and its board's meetings, and what the last run knew
+of the page, are left as they were.
 Three boards' pages, or detail pages, failing one after another in a way that says the site is down (no answer, a
 timeout, a server error; not a 404) stop the run with an error, as three files do (pipeline/revize.py Saver),
-rather than spend its hours on retries: the run's status and meetings are saved first, so each file's tries count
-on. A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
+rather than spend its hours on retries: the run's status and meetings are saved first, so the tries of files that
+failed on their own, and of those not reached, count on (the failures that stopped it aren't counted). A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
 lists rows again, and the run warns: a maintenance page, or a template the reader doesn't know, isn't every meeting
 cancelled. The status file counts each page's rows, the rows with no date, and the dated tables with no record's
 anchor (a page with no row the reader can read is the sign that its template has changed, and the run warns of it).
@@ -44,6 +46,7 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -52,7 +55,7 @@ from urllib.parse import urljoin
 from pipeline import meeting_reader, revize
 from pipeline.filelist import title_for
 from pipeline.http import FetchError
-from pipeline.meeting_names import parse_name
+from pipeline.meeting_names import parse_name, words
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.waiting import Waiting
@@ -112,10 +115,16 @@ def with_detail(row: dict, detail: dict | None) -> dict:
         return row
     row = {**row, "links": list(row["links"])}
     extra = []
-    if row["minutes"]:
-        extra += detail["minutes"]
-    else:
+    own = [m for m in detail["minutes"] if not revize.EXECUTIVE.search(f"{m['text']} {revize.file_name(m['url'])}")]
+    row_own = [m for m in row["minutes"] if not revize.EXECUTIVE.search(f"{m['text']} {revize.file_name(m['url'])}")]
+    if not row["minutes"]:
         row["minutes"] = detail["minutes"]
+    elif not row_own and own:
+        # The row links an executive session's minutes; the detail page, the meeting's own: those are its minutes.
+        row["minutes"] = row["minutes"] + own
+        extra += [m for m in detail["minutes"] if m not in own]
+    else:
+        extra += detail["minutes"]
     top = max((a["revision"] for a in row["agendas"]), default=-1)
     newer = [a for a in detail["agendas"] if a["revision"] > top or not row["agendas"]]
     row["agendas"] = row["agendas"] + newer
@@ -125,26 +134,46 @@ def with_detail(row: dict, detail: dict | None) -> dict:
     return row
 
 
+# A row's note saying its notice was posted again.
+REPOSTED = re.compile(r"\b(?:re-?post(?:ed|ing)?|second\s+posting|posted\s+again|re-?notice[ds]?|new\s+posting)\b", re.I)
+
+
+def note_kind(row: dict, body: str) -> str:
+    """What kind of meeting a row's note says it is, without its status or a reposting ("Regular Meeting",
+    "Joint Meeting", or "" for none)."""
+    title = parse_name(f"{body} {row['note']}".strip(), [body], {})["title"]
+    left = REPOSTED.sub(" ", words(title).replace(words(body), " "))
+    return " ".join(w for w in re.sub(r"[()]", " ", left).split() if w not in ("meeting", "notice"))
+
+
 def fold_reposted(rows: list[tuple[str, str, dict]]) -> tuple[list[tuple[str, str, dict]], int]:
-    """A board's cancelled row and another row of its, the same day, not cancelled ("(SECOND POSTING)", the notice
-    posted again) are one meeting: the other row's, with the cancelled row's files as its links. Two rows of a day
-    neither cancelled ("Joint Meeting", "Regular Meeting") stay two meetings. Returns the rows, and how many were
-    folded."""
+    """A board's cancelled row and its notice posted again, the same day, are one meeting: the other row marked as
+    a repost ("(SECOND POSTING)") or of the same kind (the same note, its status aside). It's recorded as the
+    cancelled row's meeting (the earlier record, whose page address stays), from the repost's row, with the
+    cancelled row's files as its links; the repost's own record is named in `reposted_as`, to be merged away. A
+    cancelled row beside a meeting of another kind ("Joint Meeting" cancelled, "Regular Meeting" held) stays its
+    own, cancelled. Returns the rows, and how many were folded."""
     by_day: dict[tuple[str, str], list[int]] = {}
     for i, (body, _, row) in enumerate(rows):
         by_day.setdefault((body, row["date"]), []).append(i)
-    folded = set()
-    for indexes in by_day.values():
-        cancelled = [i for i in indexes if row_info(rows[i][2], rows[i][0])["status"] == "cancelled"]
+    folded, out = set(), list(rows)
+    for (body, _), indexes in by_day.items():
+        cancelled = [i for i in indexes if row_info(rows[i][2], body)["status"] == "cancelled"]
         held = [i for i in indexes if i not in cancelled]
-        if cancelled and held:
-            keep = rows[held[0]][2]
-            for i in cancelled:
-                gone = rows[i][2]
-                keep["links"] = keep["links"] + [{"url": x["url"], "text": x["text"]} for x in
-                                                 gone["agendas"] + gone["minutes"] + gone["links"]]
-                folded.add(i)
-    return [r for i, r in enumerate(rows) if i not in folded], len(folded)
+        for c in cancelled:
+            gone = rows[c][2]
+            match = next((h for h in held if h not in folded and (REPOSTED.search(rows[h][2]["note"])
+                                                                  or note_kind(rows[h][2], body) == note_kind(gone, body))),
+                         None)
+            if match is None:
+                continue
+            repost = rows[match][2]
+            keep = {**repost, "record": gone["record"], "reposted_as": repost["record"],
+                    "links": repost["links"] + [{"url": x["url"], "text": x["text"]}
+                                                for x in gone["agendas"] + gone["minutes"] + gone["links"]]}
+            out[c] = (rows[match][0], rows[match][1], keep)
+            folded.add(match)
+    return [r for i, r in enumerate(out) if i not in folded], len(folded)
 
 
 def read(job: Run) -> dict:
@@ -153,7 +182,7 @@ def read(job: Run) -> dict:
     today = now.date().isoformat()
     errors, waiting = [], Waiting()
     state = {"pages": {}, "rows": [], "read_pages": set(), "skipped": [], "folded": 0, "detail_count": 0,
-             "details_waiting": 0, "listed": set(), "created": 0}
+             "details_waiting": 0, "listed": set(), "created": 0, "stopped": False}
     details_read = dict(previous.get("details_read", {}))
     details = dict(previous.get("details", {}))
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
@@ -171,7 +200,7 @@ def read(job: Run) -> dict:
             "pages": state["pages"],
             "rows_listed": len(state["rows"]),
             "rows_without_date": sum(p["undated"] for p in state["pages"].values()),
-            # Rows not taken for a meeting: dated ahead with minutes and no agenda ("Combined 2026 Minutes").
+            # Rows not taken for a meeting: minutes and no agenda, of a year ("Combined 2026 Minutes") or dated ahead.
             "rows_skipped": state["skipped"],
             "rows_folded": state["folded"],
             "meetings_listed": len(state["listed"]),
@@ -187,21 +216,24 @@ def read(job: Run) -> dict:
             "details_read": {k: v for k, v in details_read.items() if kept(k)},
             "details": {k: v for k, v in details.items() if kept(k)},
             # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
-            # (A page not read this run keeps its files' tries for the next.)
+            # (A run that stopped, or didn't read every page, keeps the tries of the files it didn't reach.)
             "failed_files": {**({u: t for u, t in previous.get("failed_files", {}).items() if u not in saver.seen}
-                                if len(state["read_pages"]) < len(settings["boards"]) else {}),
+                                if state["stopped"] or len(state["read_pages"]) < len(settings["boards"]) else {}),
                              **saver.failed_files()},
         }
 
     try:
         read_pages(job, state, errors)
         read_details(job, state, details, details_read, errors)
-        for body, url, row in state["rows"]:
-            row = with_detail(row, details.get(row["record"]))
+        rows, state["folded"] = fold_reposted([(b, u, with_detail(r, details.get(r["record"])))
+                                               for b, u, r in state["rows"]])
+        for body, url, row in rows:
             meeting, new = record_row(store, row, body, url, settings, stamp)
             state["created"] += new
             state["listed"].add(meeting["id"])
             state.setdefault("plans", []).append((meeting, row))
+            if row.get("reposted_as"):
+                merge_repost(store, meeting, meeting_id(row["reposted_as"]), stamp)
         # Upcoming meetings whose row is gone from a page read this run.
         for meeting in store.values():
             if (meeting.get("source") == SOURCE and meeting["date"] >= today and meeting["id"] not in state["listed"]
@@ -211,6 +243,7 @@ def read(job: Run) -> dict:
             revize.save_all(saver, meeting, row, settings, row["record"], errors, waiting, today)
     except revize.Stopped:
         # The site seems down: what was read, and each file's tries, are kept for the next run; the step fails.
+        state["stopped"] = True
         job.save_store()
         save_status(job, status())
         raise
@@ -221,27 +254,60 @@ def read(job: Run) -> dict:
     return status()
 
 
+def merge_repost(store: dict, meeting: dict, repost_id: str, stamp: str) -> None:
+    """A repost recorded as its own meeting before it was folded into the cancelled posting's (`meeting`): taken out,
+    where nothing was saved for it; else kept, no longer listed, its documents where they are."""
+    other = store.get(repost_id)
+    if other is None or other is meeting:
+        return
+    if not (other.get("agendas") or other.get("minutes")):
+        del store[repost_id]
+    elif other.get("listed", True):
+        merge(other, {"listed": False}, stamp, track=True)
+
+
 def save_status(job: Run, status: dict) -> None:
     from pipeline.files import save_json
     from pipeline.meeting_store import meetings_dir
     save_json(meetings_dir(job.data_dir) / READER.status_file, status)
 
 
+# Minutes of a year, not of a meeting: "Combined 2026 Minutes", "Annual Minutes".
+YEARLY = re.compile(r"\b(?:combined|annual|yearly|year)\b", re.I)
+
+
+def year_minutes(row: dict, today: str) -> bool:
+    """Whether a row is minutes of a year or a time to come rather than of a meeting: minutes and no agenda, and
+    dated ahead, or at a year's end, or labelled as a year's ("Combined 2026 Minutes", which a clerk dates
+    December 31). Such a row is never a meeting, before its date or after."""
+    if row["agendas"] or not row["minutes"]:
+        return False
+    labels = " ".join([row["note"]] + [f"{m['text']} {revize.file_name(m['url'])}" for m in row["minutes"]])
+    return row["date"] > today or row["date"].endswith("-12-31") or bool(YEARLY.search(labels))
+
+
 def read_pages(job: Run, state: dict, errors: list) -> None:
-    """Read each board's page into state: its rows from `since`, and how it went."""
+    """Read each board's page into state: its rows from `since`, as each page is read, and how it went. A page not
+    read keeps what the last run knew of it (its rows, or that it was emptied)."""
     settings, previous, today = job.settings, job.previous, job.now.date().isoformat()
     since = str(settings["since"])
     before = previous.get("pages", {})
-    failed_in_a_row, rows = 0, []
+    failed_in_a_row = 0
     for body, url in board_pages(settings).items():
         try:
             page = job.client.get(url).text
         except FetchError as e:
             revize.stop_if_refused(e)
             errors.append(f"{body}: {e}")
+            if body in before:
+                state["pages"][body] = {**before[body], "unread": True}
             failed_in_a_row = failed_in_a_row + 1 if revize.transient(e) else 0
             if failed_in_a_row >= PAGES_FAILED_IN_A_ROW:
-                # The site is down, not one page gone: the step fails, rather than spend its hours on retries.
+                # The site is down, not one page gone: the step fails, rather than spend its hours on retries. The
+                # pages not reached keep what the last run knew of them.
+                for other in settings["boards"]:
+                    if other not in state["pages"] and other in before:
+                        state["pages"][other] = {**before[other], "unread": True}
                 raise revize.Stopped(f"{failed_in_a_row} boards' pages failed one after another, the last {e}") from None
             continue
         failed_in_a_row = 0
@@ -257,14 +323,12 @@ def read_pages(job: Run, state: dict, errors: list) -> None:
             continue
         state["read_pages"].add(url)
         for row in listed:
-            if row["date"] > today and row["minutes"] and not row["agendas"]:
-                # Minutes dated ahead aren't a meeting's ("Combined 2026 Minutes" on December 31): reported, kept as
-                # nothing.
+            if year_minutes(row, today):
+                # Reported, kept as nothing.
                 state["skipped"].append({"board": body, "date": row["date"], "note": row["note"],
                                          "minutes": [m["text"] for m in row["minutes"]]})
                 continue
-            rows.append((body, url, row))
-    state["rows"], state["folded"] = fold_reposted(rows)
+            state["rows"].append((body, url, row))
 
 
 def read_details(job: Run, state: dict, details: dict, details_read: dict, errors: list) -> None:
@@ -327,6 +391,8 @@ def failure(e: FetchError) -> str:
 def warnings(status: dict) -> list[str]:
     found = []
     for body, page in status["pages"].items():
+        if page.get("unread"):
+            continue  # Not read this run: its error says why.
         if page.get("emptied"):
             found.append(f"{body}: {page['url']} lists no meetings, where it listed some on the last run: its meetings "
                          "are kept as they were. Has the page's template changed, or is the site down for maintenance?")
@@ -334,8 +400,8 @@ def warnings(status: dict) -> list[str]:
             found.append(f"{body}: none of the rows of {page['url']} could be read ({page['undated']} with no date, "
                          f"{page.get('unanchored', 0)} with no record): has the page's template changed?")
     for row in status.get("rows_skipped", []):
-        found.append(f"{row['board']}: the row of {row['date']} ({row['note'] or 'no note'}) is dated ahead, with minutes "
-                     "and no agenda, so isn't taken for a meeting")
+        found.append(f"{row['board']}: the row of {row['date']} ({row['note'] or 'no note'}) has minutes and no agenda, "
+                     "and is a year's or dated ahead, so isn't taken for a meeting")
     return found
 
 

@@ -72,7 +72,7 @@ from pipeline.civicplus import is_zoom_link
 from pipeline.finalsite import recording
 from pipeline import http
 from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError
-from pipeline.meeting_names import find_board, words
+from pipeline.meeting_names import words
 from pipeline.meeting_store import add_document, pdf_has_text, save_document
 
 PAGES = "revize"
@@ -108,8 +108,13 @@ REVISED = re.compile(r"\b(revised|amended|updated|corrected)\b", re.I)
 # A column's own label for the agenda ("Agenda", "Agenda Packet", "Revised Agenda", "Amended"): a link labelled so is
 # the agenda wherever it is. Any other file is an agenda only if its label or file name says "agenda", and isn't one
 # of the papers that go with it (an addendum, an attachment, a part of a packet).
-COLUMN_LABEL = re.compile(r"(?:(?:revised|amended|updated|corrected)\s*)?(?:agenda)?\s*(?:packet)?", re.I)
-NOT_AGENDA = re.compile(r"\b(?:addend(?:um|a)|supplement(?:al)?|attachments?|exhibits?|part\s*\d+|backup)\b", re.I)
+COLUMN_LABEL = re.compile(r"(?:(?:revised|amended|updated|corrected)\s+)?agenda(?:\s+packet)?|agenda\s+packet|amended|revised",
+                          re.I)
+# A paper that goes with an agenda, not the agenda itself: an agenda only where the meeting has no plain agenda
+# (secondary(): "Agenda with Backup", "Supplemental Agenda", "Agenda Packet (Part 1 of 2)", of which the first part).
+SECONDARY = re.compile(r"\b(?:addend(?:um|a)|supplement(?:al)?|backup|part\s*\(?\d+)", re.I)
+# Not an agenda at all, whatever it names: an attachment, an exhibit, an item of one ("Agenda Item 5 - Site Plan").
+NOT_AGENDA = re.compile(r"\b(?:attachments?|exhibits?|agenda\s+item)\b", re.I)
 # Minutes that aren't the meeting's own record: an executive session's, read in its place only when they're all there is.
 EXECUTIVE = re.compile(r"\bexecutive\s+session\b", re.I)
 # "SECOND REVISED AGENDA": how many times it was revised.
@@ -119,7 +124,10 @@ ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, 
 ACCESSIBLE = re.compile(r"\bADA\b")
 # The last line of a place as a US address ends it: a town and its state, with or without a ZIP code ("Fall River,
 # MA 02722", "Quincy MA 02169").
-TOWN_LINE = re.compile(r"\w,?\s+[A-Z]{2}\.?(\s+\d{5}(-\d{4})?)?$")
+# The states' and DC's postal abbreviations: a line's last word is one where it ends as an address does.
+STATES = frozenset("""AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY
+    NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY""".split())
+TOWN_LINE = re.compile(r"\w(?P<comma>,)?\s+(?P<state>[A-Z]{2})\.?(?P<zip>\s+\d{5}(?:-\d{4})?)?\.?$")
 # A line of a description that's a sentence, not a line of an address: words ending in a full stop, or a link's.
 SENTENCE = re.compile(r"(?:\S+\s+){3,}\S*[.!?]\W*$|https?://")
 # A time after an event's name: "Licensing Board @6:00p.m.", "Board of Library Trustees at 1:00 p.m.",
@@ -151,9 +159,20 @@ def refused(error: FetchError) -> bool:
 
 
 def transient(error: FetchError) -> bool:
-    """Whether a failure says the site is down (no answer, a timeout, a server error), rather than that one address
-    is wrong (a 404): only these, one after another, stop a run."""
-    return error.kind in ("timeout", "connection") or (error.status or 0) >= 500
+    """Whether a failure says the site is down (no answer, a timeout, a server error, or a page where a file should
+    be: a maintenance or sign-in page answered 200), rather than that one address is wrong (a 404, a file of a kind
+    that isn't read): only these, one after another, stop a run."""
+    if isinstance(error, wordfile.Unreadable):
+        return False
+    return (error.kind in ("timeout", "connection") or (error.status or 0) >= 500
+            or (error.status is None and error.kind is None))
+
+
+def town_line(line: str) -> bool:
+    """Whether a line ends as a US address does: a town, then a state's abbreviation after a comma or before a ZIP
+    code ("Fall River, MA 02722", "Quincy MA 02169", "Fall River, MA"), not a time ("6:00 PM")."""
+    found = TOWN_LINE.search(line)
+    return bool(found and found["state"] in STATES and (found["comma"] or found["zip"]))
 
 
 def text(fragment: str) -> str:
@@ -217,11 +236,15 @@ def link_kind(label: str, url: str, cell_kind: str | None = None) -> str:
         return "video" if recording(url) else "link"
     if not is_file(url):
         return "link"
-    if "minute" in words or (cell_kind == "minutes" and "agenda" not in words):
+    name = file_name(url).lower()
+    # A minutes file, by its label or its file name, is never an agenda.
+    if "minute" in words or "minute" in name or (cell_kind == "minutes" and "agenda" not in words):
         return "minutes"
-    named = f"{words} {file_name(url).lower()}"
-    if cell_kind in ("agenda", "packet") or (words.strip() and COLUMN_LABEL.fullmatch(words.strip())) or (
-            "agenda" in named and not NOT_AGENDA.search(named)):
+    # A label says what a file is; its file name only where it has no label.
+    said = words.strip() or name
+    if NOT_AGENDA.search(said):
+        return "link"
+    if cell_kind in ("agenda", "packet") or COLUMN_LABEL.fullmatch(said) or "agenda" in said:
         return "agenda"
     return "link"
 
@@ -291,6 +314,7 @@ def add_link(row: dict, link: dict, cell_kind: str | None) -> None:
         # A packet holds the agenda: the agenda itself is taken first, at the same revision.
         packet = cell_kind == "packet" or ("packet" in label.lower() and "agenda" not in label.lower())
         row["agendas"].append({"url": link["url"], "text": label, "packet": packet,
+                               "secondary": bool(SECONDARY.search(label or file_name(link["url"]))),
                                "revision": revision(f"{label} {file_name(link['url'])}")})
     elif link["url"] not in {x["url"] for x in row["links"]}:
         row["links"].append({"url": link["url"], "text": label})
@@ -324,6 +348,12 @@ def chosen_agenda(agendas: list[dict]) -> list[dict]:
     only where it has no text layer."""
     if not agendas:
         return []
+    # The papers that go with an agenda only where there's no plain agenda; of those, the first part.
+    plain = [a for a in agendas if not a.get("secondary")]
+    if not plain:
+        first = min(agendas, key=lambda a: (part_number(a), agendas.index(a)))
+        return [first]
+    agendas = plain
     top = max(a["revision"] for a in agendas)
     found = [(i, a) for i, a in enumerate(agendas) if a["revision"] == top]
 
@@ -333,6 +363,12 @@ def chosen_agenda(agendas: list[dict]) -> list[dict]:
     accessible = best([x for x in found if ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
     other = best([x for x in found if not ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
     return [a for a in (accessible, other) if a]
+
+
+def part_number(agenda: dict) -> int:
+    """Which part of a packet a file is ("Part 2 of 3"), or 1."""
+    found = re.search(r"\bpart\s*\(?(\d+)", f"{agenda['text']} {file_name(agenda['url'])}", re.I)
+    return int(found.group(1)) if found else 1
 
 
 def chosen_minutes(minutes: list[dict]) -> list[dict]:
@@ -375,8 +411,8 @@ def event_place(event: dict) -> str | None:
     desc = LINK.sub("\n", unquote(event.get("desc") or ""))
     desc = re.sub(r"<br\s*/?>|</p>|</div>|</h\d>", "\n", desc, flags=re.I)
     lines = [text(line).strip(" *") for line in desc.split("\n")]
-    lines = [line for line in lines if line and not SENTENCE.search(line)]
-    end = next((i for i, line in enumerate(lines) if TOWN_LINE.search(line)), None)
+    lines = [line for line in lines if line and (town_line(line) or not SENTENCE.search(line))]
+    end = next((i for i, line in enumerate(lines) if town_line(line)), None)
     if end is None or any(len(line) > 80 for line in lines[:end + 1]):
         return None
     return ", ".join(lines[:end + 1])
@@ -411,9 +447,15 @@ def board_for(name: str, settings: dict, calendar: str | None = None, boards: li
     """A meeting's board: the longest of the town's boards ([meetings] boards) or of `bodies` (the names that differ
     from a board's) its name names; else its calendar's board, where `calendars` gives one, if the name names no
     other body ("Planning Board Meeting" on the Planning calendar, not "Bicycle Commission Meeting" on it)."""
-    found = find_board(name, list(boards), settings.get("bodies", {}))
+    found = longest_board(name, list(boards), settings.get("bodies", {}))
     if found:
-        return found
+        board, key = found
+        # "City Council Committee on Finance" isn't the City Council's meeting where only the council is listed: a
+        # committee or subcommittee the matched name doesn't have is another body's, reported, not filed under it.
+        rest = words(name).replace(words(key), " ")
+        if COMMITTEE.search(rest) and not COMMITTEE.search(key) and not COMMITTEE.search(board):
+            return None
+        return board
     calendars = settings.get("calendars")
     board = calendars.get(calendar) if isinstance(calendars, dict) and calendar else None
     if board is None:
@@ -421,6 +463,21 @@ def board_for(name: str, settings: dict, calendar: str | None = None, boards: li
     from pipeline.fetch_meetings import BOARD_WORD
     named = set(words(name).split())
     return board if set(words(board).split()) <= named or not BOARD_WORD.search(name) else None
+
+
+COMMITTEE = re.compile(r"\b(?:sub-?)?committees?\b", re.I)
+
+
+def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str] | None:
+    """The longest of the boards (or aliases) named in a name, as find_board() finds it: (its board, the name
+    matched)."""
+    text_words = words(name)
+    found = [(len(words(k)), target, k) for k, target in [(b, b) for b in boards] + list(aliases.items())
+             if words(k) in text_words]
+    if not found:
+        return None
+    _, target, key = max(found)
+    return target, key
 
 
 def excluded(name: str, settings: dict) -> bool:
@@ -448,6 +505,8 @@ class Saver:
     def __init__(self, client, storage, source: str, stamp: str, limit: int, failed: dict | None = None):
         self.client, self.storage, self.source, self.stamp, self.limit = client, storage, source, stamp, limit
         self.added = self.changed = self.downloads = self.failures = self.in_a_row = 0
+        # The failures one after another, with each file's tries before: undone if they stop the run.
+        self.streak: list[tuple[str, int]] = []
         self.failed = dict(failed or {})
         # The addresses asked about this run: the status keeps only their tries.
         self.seen: set[str] = set()
@@ -515,13 +574,24 @@ class Saver:
                 stop_if_refused(e)
                 errors.append(str(e))
                 gone = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
-                self.failed[copy["url"]] = TRIES if gone else self.failed.get(copy["url"], 0) + 1
+                before = self.failed.get(copy["url"], 0)
+                self.failed[copy["url"]] = TRIES if gone else before + 1
                 self.failures += 1
-                self.in_a_row = self.in_a_row + 1 if transient(e) else 0
+                if transient(e):
+                    self.in_a_row += 1
+                    self.streak.append((copy["url"], before))
+                else:
+                    self.in_a_row, self.streak = 0, []
                 if self.in_a_row >= FAILURES_IN_A_ROW:
+                    # The site is down, not these files: their tries aren't counted against them.
+                    for url, tries in self.streak:
+                        if tries:
+                            self.failed[url] = tries
+                        else:
+                            self.failed.pop(url, None)
                     raise Stopped(f"{FAILURES_IN_A_ROW} files failed one after another, the last {e}") from None
                 continue
-            self.in_a_row = 0
+            self.in_a_row, self.streak = 0, []
             self.failed.pop(copy["url"], None)
             tried.append(copy["url"])
             if kept is None:
@@ -585,9 +655,9 @@ def save_all(saver: Saver, meeting: dict, row: dict, settings: dict, record_id: 
             continue
         again = recheck(meeting, field, today)
         outcome = saver.save(meeting, field, copies, record_id, errors, recheck=again)
-        latest = (meeting.get(field) or [{}])[-1]
-        if outcome in ("same", "saved") and latest.get("source_url") and not uploaded(latest["source_url"]):
-            # Read today, or found unchanged: read again tomorrow, not later today.
+        source_url = (meeting.get(field) or [{}])[-1].get("source_url")
+        if (again or outcome == "saved") and outcome in ("same", "saved") and source_url and not uploaded(source_url):
+            # A file without ?t= read today: read again tomorrow, not later today.
             meeting[f"{field}_checked"] = today
         if outcome == "waiting":
             waiting.add(meeting["date"])

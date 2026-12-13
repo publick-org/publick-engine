@@ -49,7 +49,7 @@ def test_a_row_of_labelled_cells():
     row = next(r for r in rows if r["record"] == "705")
     assert row["agendas"] == [{"url": f"{FALL_RIVER}/City Council Agendas/2026/11-24-26/Agenda Packet - November 24, "
                                       "2026.pdf?t=202611201229560", "text": "Agenda Packet", "packet": False,
-                               "revision": 0}]
+                               "secondary": False, "revision": 0}]
     assert row["video"] == {"video_id": "itCcbhSWbSc"}
     assert row["detail"] == f"{FALL_RIVER}/agenda_detail_T7_R705.php"
     revised = next(r for r in rows if r["record"] == "690")
@@ -652,21 +652,40 @@ def test_a_page_named_for_two_boards_is_refused(config):
 # ---- The independent review's cases ------------------------------------------------------------
 
 def test_a_stopped_run_keeps_its_status_so_tries_count_across_runs(config, tmp_path):
-    def failing(original):
-        return lambda url: (_ for _ in ()).throw(FetchError(f"{url}: timed out", None, "timeout")) \
-            if ".pdf" in url else original(url)
-    for run in range(revize.TRIES + 1):
+    """A file that fails on its own (an HTTP 400) has its try counted, and the count is kept when the site then goes
+    down and stops the run. The files that failed as the site went down aren't counted against: it was the site."""
+    def site_now():
         site = fall_river_site()
-        site.get = failing(site.get)
-        if run < revize.TRIES:
-            with pytest.raises(revize.Stopped):
-                pages_fetch.run(config, site, tmp_path, now=NOW)
-        else:
-            # The first three files have had their tries: the run goes on to the others (which fail in turn).
-            with pytest.raises(revize.Stopped):
-                pages_fetch.run(config, site, tmp_path, now=NOW)
+        original = site.get
+
+        def get(url):
+            if "Joint Meeting of the City Council" in url:
+                raise FetchError(f"{url}: HTTP 400", 400)
+            if ".pdf" in url:
+                raise FetchError(f"{url}: timed out", None, "timeout")
+            return original(url)
+        site.get = get
+        return site
+    for run in range(2):
+        with pytest.raises(revize.Stopped):
+            pages_fetch.run(config, site_now(), tmp_path, now=NOW)
         status = json.loads((tmp_path / "meetings" / meeting_sources.status_file("revize")).read_text())
-    assert sum(1 for t in status["failed_files"].values() if t >= revize.TRIES) >= 3
+        joint = [t for u, t in status["failed_files"].items() if "Joint Meeting" in u]
+        # The three files of the streak that stopped the run aren't counted (a timeout before the 400 is: no streak).
+        assert joint == [run + 1] and len(status["failed_files"]) == 2
+
+
+def test_a_stop_keeps_the_tries_of_files_it_didnt_reach(config, tmp_path):
+    (tmp_path / "meetings").mkdir(parents=True)
+    later = f"{FALL_RIVER}/City Council Agendas/2026/6-23-26/later.pdf"
+    (tmp_path / "meetings" / meeting_sources.status_file("revize")).write_text(json.dumps({"failed_files": {later: 2}}))
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: (_ for _ in ()).throw(FetchError(f"{url}: HTTP 503", 503))
+                if ".pdf" in url else original(url))(site.get)
+    with pytest.raises(revize.Stopped):
+        pages_fetch.run(config, site, tmp_path, now=NOW)
+    status = json.loads((tmp_path / "meetings" / meeting_sources.status_file("revize")).read_text())
+    assert status["failed_files"] == {later: 2}
 
 
 def test_a_page_emptied_keeps_its_meetings_until_it_lists_rows_again(config, tmp_path):
@@ -711,15 +730,37 @@ def test_the_towns_boards_name_events_without_bodies(config, tmp_path):
 
 
 @pytest.mark.parametrize("label, url, kind", [
-    ("Revised Site Plan", "Revised Site Plan.pdf", "link"), ("Agenda Addendum", "Agenda Addendum.pdf", "link"),
+    ("Revised Site Plan", "Revised Site Plan.pdf", "link"), ("Agenda Addendum", "Agenda Addendum.pdf", "agenda"),
+    ("Site Plan", "Agenda Item 5 - Site Plan.pdf", "link"), ("", "Agenda Item 5.pdf", "link"), ("Updated", "u.pdf", "link"),
+    ("Corrected", "c.pdf", "link"), ("Packet", "p.pdf", "link"), ("Agenda", "Minutes 2026-11-10.pdf", "minutes"),
+    ("", "Planning Agenda 2026.pdf", "agenda"),
     ("Amended", "Council_2026_11_30_Amended_.pdf", "agenda"), ("Revised Agenda", "x.pdf", "agenda"),
-    ("Agenda Packet Part 2", "Packet Part 2.pdf", "link"), ("REVISED AGENDA - Watuppa", "R.pdf", "agenda")])
+    ("Agenda Packet Part 2", "Packet Part 2.pdf", "agenda"), ("REVISED AGENDA - Watuppa", "R.pdf", "agenda")])
 def test_only_an_agenda_is_taken_for_one(label, url, kind):
     assert revize.link_kind(label, f"{QUINCY}/{url}") == kind
 
 
 def test_an_addendum_isnt_a_revision():
     assert revize.revision("Agenda Addendum") == 0
+
+
+def agenda_row(*labels):
+    row = {"record": "1", "date": "2026-11-10", "note": "", "agendas": [], "minutes": [], "video": None, "detail": None,
+           "links": []}
+    for label in labels:
+        revize.add_link(row, {"url": f"{QUINCY}/{label}.pdf", "text": label}, None)
+    return row
+
+
+def test_papers_that_go_with_an_agenda_are_the_agenda_only_where_theres_no_plain_one():
+    row = agenda_row("Agenda", "Supplemental Agenda", "Agenda with Backup")
+    assert [a["text"] for a in revize.chosen_agenda(row["agendas"])] == ["Agenda"]
+    assert {x["text"] for x in revize.not_chosen(row, {f"{QUINCY}/Agenda.pdf"})} == {"Supplemental Agenda",
+                                                                                         "Agenda with Backup"}
+    row = agenda_row("Agenda Packet (Part 2 of 2)", "Agenda Packet (Part 1 of 2)")
+    assert [a["text"] for a in revize.chosen_agenda(row["agendas"])] == ["Agenda Packet (Part 1 of 2)"]
+    row = agenda_row("Agenda with Backup")
+    assert [a["text"] for a in revize.chosen_agenda(row["agendas"])] == ["Agenda with Backup"]
 
 
 def test_a_scan_whose_other_copy_was_given_up_isnt_downloaded_again(config, tmp_path):
@@ -778,11 +819,93 @@ def test_a_cancelled_posting_and_the_second_posting_are_one_meeting():
     first = {**rows[2], "record": "900", "note": "Cancelled"}
     second = {**rows[2], "record": "901", "note": "(SECOND POSTING)", "links": []}
     found, folded = pages_fetch.fold_reposted([("City Council", "u", first), ("City Council", "u", second)])
-    assert folded == 1 and [r["record"] for _, _, r in found] == ["901"]
+    # Recorded as the first posting's meeting (its page address stays), from the second posting's row.
+    assert folded == 1 and [(r["record"], r["reposted_as"], r["note"]) for _, _, r in found] == [
+        ("900", "901", "(SECOND POSTING)")]
     assert {link["url"] for link in found[0][2]["links"]} >= {a["url"] for a in first["agendas"]}
+    # The same kind of meeting, cancelled and posted again without saying so, is folded too.
+    again = {**rows[2], "record": "902", "note": "Regular Meeting"}
+    found, folded = pages_fetch.fold_reposted([("City Council", "u", {**first, "note": "Regular Meeting - Cancelled"}),
+                                               ("City Council", "u", again)])
+    assert folded == 1
     # Two meetings of a day, neither cancelled, stay two.
     found, folded = pages_fetch.fold_reposted([("City Council", "u", rows[0]), ("City Council", "u", rows[1])])
     assert folded == 0 and len(found) == 2
+
+
+def test_a_cancelled_meeting_beside_another_kind_stays_its_own_and_cancelled(config, tmp_path):
+    before = NOW.replace(day=1)
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=before)
+    cancelled = page("fall_river_city_council.html").replace("Joint Meeting", "Joint Meeting - Cancelled", 1)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(cancelled.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    status = pages_fetch.run(config, site, tmp_path, now=before)
+    store = load(tmp_path)
+    assert status["rows_folded"] == 0
+    assert store["revize-704"]["status"] == "cancelled" and store["revize-704"]["listed"] is True
+    assert store["revize-706"]["status"] == "scheduled"
+    assert not any("Joint Meeting" in link["text"] for link in store["revize-706"].get("links", []))
+
+
+def test_a_repost_recorded_before_the_fold_is_merged_into_the_first_postings_meeting(config, tmp_path):
+    before = NOW.replace(day=1)
+    two = page("fall_river_city_council.html").replace("Joint Meeting", "Regular Meeting", 1)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(two.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    pages_fetch.run(config, site, tmp_path, now=before)
+    store = load(tmp_path)
+    for record in ("704", "706"):
+        store[f"revize-{record}"].pop("agendas", None)
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    # 704 is cancelled; 706, the same kind of meeting that day, is its notice posted again.
+    cancelled = two.replace("Regular Meeting", "Regular Meeting - Cancelled", 1)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(cancelled.encode()) if url.endswith(COUNCIL_PAGE)
+                else original(url))(site.get)
+    status = pages_fetch.run(config, site, tmp_path, now=before)
+    store = load(tmp_path)
+    assert status["rows_folded"] == 1 and "revize-706" not in store
+    assert store["revize-704"]["status"] == "scheduled" and store["revize-704"]["agendas"]
+
+
+def test_minutes_of_a_year_are_never_a_meeting():
+    row = {"date": "2026-12-31", "note": "", "agendas": [], "video": None, "detail": None, "links": [],
+           "minutes": [{"url": f"{FALL_RIVER}/Combined 2026 Minutes.pdf", "text": "Minutes"}]}
+    # Dated ahead, and on January 2, once its date is past.
+    for today in ("2026-12-13", "2027-01-02"):
+        assert pages_fetch.year_minutes(row, today)
+    assert pages_fetch.year_minutes({**row, "date": "2026-06-30", "note": "Annual Minutes"}, "2027-01-02")
+    assert not pages_fetch.year_minutes({**row, "date": "2026-06-30",
+                                         "minutes": [{"url": f"{FALL_RIVER}/6-30-26.pdf", "text": "Minutes"}]}, "2027-01-02")
+
+
+def test_a_page_that_fails_keeps_what_was_known_of_it(config, tmp_path):
+    before = NOW.replace(day=1)
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=before)
+
+    def maintenance(site):
+        site.get = (lambda original: lambda url: FakeResponse(b"<html>Site maintenance</html>")
+                    if url.endswith(COUNCIL_PAGE) else original(url))(site.get)
+        return site
+    pages_fetch.run(config, maintenance(fall_river_site()), tmp_path, now=before)
+    status = pages_fetch.run(config, fall_river_site(missing=(COUNCIL_PAGE,)), tmp_path, now=before)
+    assert status["pages"]["City Council"]["emptied"] and status["pages"]["City Council"]["unread"]
+    pages_fetch.run(config, maintenance(fall_river_site()), tmp_path, now=before)
+    assert load(tmp_path)["revize-704"]["listed"] is True
+
+
+def test_a_stop_while_reading_pages_keeps_the_detail_pages_read(config, tmp_path):
+    config["revize_meetings"]["boards"] = {"City Council": COUNCIL_PAGE, "A": "a.php", "B": "b.php", "C": "c.php"}
+    pages_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: (_ for _ in ()).throw(FetchError(f"{url}: HTTP 503", 503))
+                if url.endswith(("/a.php", "/b.php", "/c.php")) else original(url))(site.get)
+    with pytest.raises(revize.Stopped):
+        pages_fetch.run(config, site, tmp_path, now=NOW)
+    status = json.loads((tmp_path / "meetings" / meeting_sources.status_file("revize")).read_text())
+    assert "705" in status["details_read"] and "705" in status["details"]
 
 
 def test_downloads_take_a_turn_at_revizes_file_servers(config, tmp_path, monkeypatch):
@@ -792,3 +915,85 @@ def test_downloads_take_a_turn_at_revizes_file_servers(config, tmp_path, monkeyp
     calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
     assert entered == [revize.FILES_GATE]
     assert calendar_fetch.READER.vendor is None and pages_fetch.READER.vendor is None
+
+
+# ---- The second review's cases ---------------------------------------------------------------
+
+@pytest.mark.parametrize("line, ends", [("Fall River, MA 02722", True), ("Fall River, MA 02722.", True),
+                                        ("Quincy MA 02169", True), ("Fall River, MA", True), ("6:00 PM", False),
+                                        ("Room 6 PM", False), ("Springfield, ZZ 01103", False)])
+def test_a_line_that_ends_as_an_address_does(line, ends):
+    assert revize.town_line(line) is ends
+
+
+def test_a_time_isnt_a_place():
+    item = {"desc": "Regular%20meeting%3Cbr%20%2F%3E6%3A00%20PM%3Cbr%20%2F%3E", "location": ""}
+    assert revize.event_place(item) is None
+    item = {"desc": "Room%20A%3Cbr%20%2F%3EFall%20River%2C%20MA%2002722.", "location": ""}
+    assert revize.event_place(item) == "Room A, Fall River, MA 02722."
+
+
+@pytest.mark.parametrize("title", ["Licensing Board @ 4:00 PM - CANCELLED", "Licensing Board - 1 PM Cancelled",
+                                   "Licensing Board 6:00 POSTPONED"])
+def test_a_status_after_the_time_is_read(config, tmp_path, title):
+    site = fall_river_site()
+    for item in site.calendar:
+        if item["title"].startswith("Licensing Board"):
+            item["title"] = title
+    calendar_fetch.run(config, site, tmp_path, now=NOW)
+    licensing = next(m for m in load(tmp_path).values() if m["body"] == "Licensing Board")
+    assert licensing["status"] in ("cancelled", "postponed")
+
+
+def test_a_page_where_a_file_should_be_counts_toward_the_stop(config, tmp_path):
+    site = fall_river_site()
+    site.get = (lambda original: lambda url: FakeResponse(b"<html><body>Please sign in</body></html>")
+                if ".pdf" in url else original(url))(site.get)
+    with pytest.raises(revize.Stopped, match="3 files failed"):
+        pages_fetch.run(config, site, tmp_path, now=NOW)
+    status = json.loads((tmp_path / "meetings" / meeting_sources.status_file("revize")).read_text())
+    # The site's fault, not the files': none of them is counted toward giving up.
+    assert status["failed_files"] == {}
+
+
+@pytest.mark.parametrize("name, bodies, board", [
+    ("City Council Committee on Finance", {}, None), ("City Council Meeting", {}, "City Council"),
+    ("City Council Finance Subcommittee", {}, None),
+    ("City Council Committee on Finance", {"Committee on Finance": "City Council Committee on Finance"},
+     "City Council Committee on Finance"),
+    # A committee the board's own name has: "Community Preservation" names the Community Preservation Committee.
+    ("Community Preservation Committee", {"Community Preservation": "Community Preservation Committee"},
+     "Community Preservation Committee"),
+    ("Facilities and Operations Subcommittee", {"Facilities and Operations": "School Committee Facilities Subcommittee"},
+     "School Committee Facilities Subcommittee")])
+def test_a_committee_isnt_filed_under_its_parent(name, bodies, board):
+    assert revize.board_for(name, {"bodies": bodies}, None, ["City Council"]) == board
+
+
+def test_the_meetings_own_minutes_on_its_detail_page_over_an_executive_sessions_in_its_row():
+    row = {"record": "1", "date": "2026-11-10", "note": "", "agendas": [], "video": None, "detail": "d", "links": [],
+           "minutes": [{"url": f"{QUINCY}/exec.pdf", "text": "Executive Session Minutes"}]}
+    detail = {"agendas": [], "links": [], "minutes": [{"url": f"{QUINCY}/m.pdf", "text": "Minutes of November 10"}]}
+    found = pages_fetch.with_detail(row, detail)
+    assert revize.chosen_minutes(found["minutes"])[0]["url"] == f"{QUINCY}/m.pdf"
+
+
+def test_each_calendar_of_meetings_emptied_by_itself(config, tmp_path):
+    config["revize_calendar_meetings"]["calendars"] = ["Official Meetings", "City Events"]
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    site = fall_river_site()
+    site.calendar = [i for i in site.calendar if i["primary_calendar_name"] != "Official Meetings"]
+    status = calendar_fetch.run(config, site, tmp_path, now=NOW)
+    later = next(m for m in load(tmp_path).values() if m["date"] == "2026-12-17")
+    assert status["calendars_emptied"] == ["official meetings"] and later["listed"] is True
+
+
+def test_a_meetings_check_date_is_written_only_when_its_file_was_read(config, tmp_path):
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW)
+    store = load(tmp_path)
+    # Saved today: read again tomorrow.
+    assert all(m.get("agendas_checked") == "2026-12-13" for m in store.values() if m.get("agendas"))
+    calendar_fetch.run(config, fall_river_site(), tmp_path, now=NOW.replace(day=20))
+    store = load(tmp_path)
+    # A week on, only the meetings read again (those a week ahead or less) have a new date.
+    assert {m["date"] for m in store.values() if m.get("agendas_checked") == "2026-12-20"} <= {"2026-12-20", "2026-12-27"}
