@@ -8,11 +8,10 @@ Each run:
 - reads every board's page (one request each), and records each row dated `since` or later as a meeting of
   its board, or updates it with what changed: its date, its note ("Cancelled" cancels it, "Special" makes it
   a special meeting), and its video. A row gives no time, so its meeting has none: "Posted on 11/24/26 at
-  2:40 PM" is when a file went up. A board's cancelled row and its notice posted again that day ("(SECOND
-  POSTING)", or the same kind of meeting) are one meeting, the first posting's (fold_reposted()); a cancelled
-  meeting beside another kind stays its own. A row of minutes and no agenda that's a year's ("Combined 2026
-  Minutes", dated December 31) or dated ahead is never a meeting, and is reported (year_minutes()). An upcoming
-  meeting whose row is gone from its page (read this run) is marked as no longer listed;
+  2:40 PM" is when a file went up. Each row is a meeting of its own: a cancelled posting and its notice posted
+  again the same day are two, one cancelled and one held. A row of minutes and no agenda worded as a year's
+  ("Combined 2026 Minutes", which a clerk dates December 31) is never a meeting, and is reported (year_minutes()).
+  An upcoming meeting whose row is gone from its page (read this run) is marked as no longer listed;
 - reads the detail page ("More...") of each row that has one, when the row is new or its links have changed
   since its page was last read, and every run from then until two weeks after the meeting (a clerk attaches
   a file there without changing the row): new and changed rows first, then the meetings just held, then the
@@ -26,8 +25,8 @@ A page that can't be read (an error, a page gone) is reported, and its board's m
 of the page, are left as they were.
 Three boards' pages, or detail pages, failing one after another in a way that says the site is down (no answer, a
 timeout, a server error; not a 404) stop the run with an error, as three files do (pipeline/revize.py Saver),
-rather than spend its hours on retries: the run's status and meetings are saved first, so the tries of files that
-failed on their own, and of those not reached, count on (the failures that stopped it aren't counted). A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
+rather than spend its hours on retries: the run's status and meetings are saved first, so every file's tries count
+on (pipeline/revize.py Saver: a file given up after failures that may pass is tried again a week on). A page that listed meetings and lists none now takes none of them for gone, on this run or the next, until it
 lists rows again, and the run warns: a maintenance page, or a template the reader doesn't know, isn't every meeting
 cancelled. The status file counts each page's rows, the rows with no date, and the dated tables with no record's
 anchor (a page with no row the reader can read is the sign that its template has changed, and the run warns of it).
@@ -52,10 +51,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
-from pipeline import meeting_reader, revize
+from pipeline import dates, meeting_reader, revize
 from pipeline.filelist import title_for
 from pipeline.http import FetchError
-from pipeline.meeting_names import parse_name, words
+from pipeline.meeting_names import parse_name
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.waiting import Waiting
@@ -134,54 +133,12 @@ def with_detail(row: dict, detail: dict | None) -> dict:
     return row
 
 
-# A row's note saying its notice was posted again.
-REPOSTED = re.compile(r"\b(?:re-?post(?:ed|ing)?|second\s+posting|posted\s+again|re-?notice[ds]?|new\s+posting)\b", re.I)
-
-
-def note_kind(row: dict, body: str) -> str:
-    """What kind of meeting a row's note says it is, without its status or a reposting ("Regular Meeting",
-    "Joint Meeting", or "" for none)."""
-    title = parse_name(f"{body} {row['note']}".strip(), [body], {})["title"]
-    left = REPOSTED.sub(" ", words(title).replace(words(body), " "))
-    return " ".join(w for w in re.sub(r"[()]", " ", left).split() if w not in ("meeting", "notice"))
-
-
-def fold_reposted(rows: list[tuple[str, str, dict]]) -> tuple[list[tuple[str, str, dict]], int]:
-    """A board's cancelled row and its notice posted again, the same day, are one meeting: the other row marked as
-    a repost ("(SECOND POSTING)") or of the same kind (the same note, its status aside). It's recorded as the
-    cancelled row's meeting (the earlier record, whose page address stays), from the repost's row, with the
-    cancelled row's files as its links; the repost's own record is named in `reposted_as`, to be merged away. A
-    cancelled row beside a meeting of another kind ("Joint Meeting" cancelled, "Regular Meeting" held) stays its
-    own, cancelled. Returns the rows, and how many were folded."""
-    by_day: dict[tuple[str, str], list[int]] = {}
-    for i, (body, _, row) in enumerate(rows):
-        by_day.setdefault((body, row["date"]), []).append(i)
-    folded, out = set(), list(rows)
-    for (body, _), indexes in by_day.items():
-        cancelled = [i for i in indexes if row_info(rows[i][2], body)["status"] == "cancelled"]
-        held = [i for i in indexes if i not in cancelled]
-        for c in cancelled:
-            gone = rows[c][2]
-            match = next((h for h in held if h not in folded and (REPOSTED.search(rows[h][2]["note"])
-                                                                  or note_kind(rows[h][2], body) == note_kind(gone, body))),
-                         None)
-            if match is None:
-                continue
-            repost = rows[match][2]
-            keep = {**repost, "record": gone["record"], "reposted_as": repost["record"],
-                    "links": repost["links"] + [{"url": x["url"], "text": x["text"]}
-                                                for x in gone["agendas"] + gone["minutes"] + gone["links"]]}
-            out[c] = (rows[match][0], rows[match][1], keep)
-            folded.add(match)
-    return [r for i, r in enumerate(out) if i not in folded], len(folded)
-
-
 def read(job: Run) -> dict:
     client, now, stamp, store, previous = job.client, job.now, job.stamp, job.store, job.previous
     settings = job.settings
     today = now.date().isoformat()
     errors, waiting = [], Waiting()
-    state = {"pages": {}, "rows": [], "read_pages": set(), "skipped": [], "folded": 0, "detail_count": 0,
+    state = {"pages": {}, "rows": [], "read_pages": set(), "skipped": [], "detail_count": 0,
              "details_waiting": 0, "listed": set(), "created": 0, "stopped": False}
     details_read = dict(previous.get("details_read", {}))
     details = dict(previous.get("details", {}))
@@ -200,9 +157,8 @@ def read(job: Run) -> dict:
             "pages": state["pages"],
             "rows_listed": len(state["rows"]),
             "rows_without_date": sum(p["undated"] for p in state["pages"].values()),
-            # Rows not taken for a meeting: minutes and no agenda, of a year ("Combined 2026 Minutes") or dated ahead.
+            # Rows not taken for a meeting: minutes of a year ("Combined 2026 Minutes"), with no agenda.
             "rows_skipped": state["skipped"],
-            "rows_folded": state["folded"],
             "meetings_listed": len(state["listed"]),
             "meetings_created": state["created"],
             "detail_pages_read": state["detail_count"],
@@ -225,15 +181,12 @@ def read(job: Run) -> dict:
     try:
         read_pages(job, state, errors)
         read_details(job, state, details, details_read, errors)
-        rows, state["folded"] = fold_reposted([(b, u, with_detail(r, details.get(r["record"])))
-                                               for b, u, r in state["rows"]])
-        for body, url, row in rows:
+        for body, url, row in state["rows"]:
+            row = with_detail(row, details.get(row["record"]))
             meeting, new = record_row(store, row, body, url, settings, stamp)
             state["created"] += new
             state["listed"].add(meeting["id"])
             state.setdefault("plans", []).append((meeting, row))
-            if row.get("reposted_as"):
-                merge_repost(store, meeting, meeting_id(row["reposted_as"]), stamp)
         # Upcoming meetings whose row is gone from a page read this run.
         for meeting in store.values():
             if (meeting.get("source") == SOURCE and meeting["date"] >= today and meeting["id"] not in state["listed"]
@@ -254,42 +207,36 @@ def read(job: Run) -> dict:
     return status()
 
 
-def merge_repost(store: dict, meeting: dict, repost_id: str, stamp: str) -> None:
-    """A repost recorded as its own meeting before it was folded into the cancelled posting's (`meeting`): taken out,
-    where nothing was saved for it; else kept, no longer listed, its documents where they are."""
-    other = store.get(repost_id)
-    if other is None or other is meeting:
-        return
-    if not (other.get("agendas") or other.get("minutes")):
-        del store[repost_id]
-    elif other.get("listed", True):
-        merge(other, {"listed": False}, stamp, track=True)
-
-
 def save_status(job: Run, status: dict) -> None:
     from pipeline.files import save_json
     from pipeline.meeting_store import meetings_dir
     save_json(meetings_dir(job.data_dir) / READER.status_file, status)
 
 
-# Minutes of a year, not of a meeting: "Combined 2026 Minutes", "Annual Minutes".
+# Minutes of a year, not of a meeting: "Combined 2026 Minutes", "2026 Annual Minutes", "Minutes for the Year 2026".
 YEARLY = re.compile(r"\b(?:combined|annual|yearly|year)\b", re.I)
+A_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
-def year_minutes(row: dict, today: str) -> bool:
-    """Whether a row is minutes of a year or a time to come rather than of a meeting: minutes and no agenda, and
-    dated ahead, or at a year's end, or labelled as a year's ("Combined 2026 Minutes", which a clerk dates
-    December 31). Such a row is never a meeting, before its date or after."""
+def year_minutes(row: dict) -> bool:
+    """Whether a row is a year's minutes rather than a meeting's: minutes and no agenda, and worded as a year's ("Combined
+    2026 Minutes": combined, annual or year, with "minutes" and a year, and no other date), whatever its date says (a
+    clerk dates it December 31). Never by its date alone: a meeting on December 31, an "Annual Meeting", a "Fiscal Year
+    2027 Budget" hearing, a "Combined Meeting with School Committee" are meetings."""
     if row["agendas"] or not row["minutes"]:
         return False
-    labels = " ".join([row["note"]] + [f"{m['text']} {revize.file_name(m['url'])}" for m in row["minutes"]])
-    return row["date"] > today or row["date"].endswith("-12-31") or bool(YEARLY.search(labels))
+    for label in [row["note"]] + [f"{m['text']} {revize.file_name(m['url'])}" for m in row["minutes"]]:
+        label = re.sub(r"[_\-]+", " ", label)
+        if (re.search(r"\bminutes\b", label, re.I) and YEARLY.search(label) and A_YEAR.search(label)
+                and not dates.find_date(label)):
+            return True
+    return False
 
 
 def read_pages(job: Run, state: dict, errors: list) -> None:
     """Read each board's page into state: its rows from `since`, as each page is read, and how it went. A page not
     read keeps what the last run knew of it (its rows, or that it was emptied)."""
-    settings, previous, today = job.settings, job.previous, job.now.date().isoformat()
+    settings, previous = job.settings, job.previous
     since = str(settings["since"])
     before = previous.get("pages", {})
     failed_in_a_row = 0
@@ -323,7 +270,7 @@ def read_pages(job: Run, state: dict, errors: list) -> None:
             continue
         state["read_pages"].add(url)
         for row in listed:
-            if year_minutes(row, today):
+            if year_minutes(row):
                 # Reported, kept as nothing.
                 state["skipped"].append({"board": body, "date": row["date"], "note": row["note"],
                                          "minutes": [m["text"] for m in row["minutes"]]})
@@ -400,8 +347,8 @@ def warnings(status: dict) -> list[str]:
             found.append(f"{body}: none of the rows of {page['url']} could be read ({page['undated']} with no date, "
                          f"{page.get('unanchored', 0)} with no record): has the page's template changed?")
     for row in status.get("rows_skipped", []):
-        found.append(f"{row['board']}: the row of {row['date']} ({row['note'] or 'no note'}) has minutes and no agenda, "
-                     "and is a year's or dated ahead, so isn't taken for a meeting")
+        found.append(f"{row['board']}: the row of {row['date']} ({row['note'] or 'no note'}) is a year's minutes, with "
+                     "no agenda, so isn't taken for a meeting")
     return found
 
 
