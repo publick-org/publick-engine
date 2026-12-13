@@ -94,12 +94,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+from defusedxml import ElementTree as ET
 
 from pipeline import cost_log, gemini, recordings
 from pipeline.config import network_dir

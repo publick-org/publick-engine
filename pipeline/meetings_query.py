@@ -31,7 +31,6 @@ import json
 import re
 import threading
 import time
-import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -40,6 +39,8 @@ from typing import Protocol
 from urllib.parse import urlparse, urlsplit
 
 import requests
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as ET
 
 NETWORK = "https://publick.org"
 USER_AGENT = "Publick meetings query (+https://publick.org)"
@@ -236,7 +237,7 @@ class SiteReader:
             return list(parsed[1])
         try:
             root = ET.fromstring(body)
-        except ET.ParseError:
+        except (ET.ParseError, DefusedXmlException):
             raise ReadError(f"The network's sitemap index ({self.network}/sitemap.xml) isn't XML.") from None
         found = {}
         for loc in root.iter():

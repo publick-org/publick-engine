@@ -7,11 +7,11 @@ against saved Gloucester data."""
 
 import re
 import time
-import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 import pytest
+from defusedxml import ElementTree as ET
 
 from pipeline import build_site, digest
 from pipeline import search_index as site_search
