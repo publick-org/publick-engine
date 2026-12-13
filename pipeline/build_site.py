@@ -854,10 +854,14 @@ def agenda_start(m: dict) -> str | None:
     the one its listing gives, for the page, the feed, the calendar and the export to give beside it; the listing's is
     kept. None where they agree, the agenda gives no clear time, its time is most likely a typo (3:00 AM, as
     check_listing() takes a listing's), or the meeting's time isn't the listing's (from_agenda()). Read from the
-    agenda's saved text, which the summary already keeps: no model is asked."""
+    agenda's saved text, which the summary already keeps: no model is asked. Where the summary has the start time
+    its model read from the same agenda (from_agenda()'s), the two must agree."""
     if not m["start_time"] or m["from_agenda"] or not m["preview"]:
         return None
     found = agenda_time.differs(doc_text(m["preview"]), m["date"], m["start_time"])
+    read = m["preview"].get("start_time") or ""
+    if read and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", read) and read != found:
+        return None
     return found if found and LIKELY_TIMES[0] <= found <= LIKELY_TIMES[1] else None
 
 
@@ -3050,8 +3054,8 @@ def write_feed(path: Path, meetings: list[dict], config: dict, base_url: str, bu
             # How it was checked, after the credit (factcheck.how_checked).
             credit = _("(AI summary of the agenda.)") + " " + checked_short(factcheck.how_checked(m["preview"], "agenda")) + "."
             # The agenda's own start time, where it isn't the listing's (agenda_start()).
-            differs = (" " + _("The agenda gives {time}.").format(time=format_time(m["agenda_start_time"]))
-                       if m.get("agenda_start_time") else "")
+            differs = (" " + _("Listed for {listed}; the agenda gives {time}.").format(
+                listed=format_time(m["start_time"]), time=format_time(m["agenda_start_time"])) if m.get("agenda_start_time") else "")
             items.append((m["agenda"]["fetched_at"], "agenda", _("{board}: agenda for {date}").format(board=m["body"], date=when), m,
                           (summary + " " + credit if summary else _("Agenda posted.")) + differs))
         rs = m["recording_summary"]
@@ -3439,16 +3443,19 @@ def write_llms_txt(out_dir: Path, config: dict, langs: list[str]) -> None:
         text += ["## Other languages", "", *(f"- [{i18n.LANGUAGES[lang]}]({base_url}/{lang}/)" for lang in others), ""]
     (out_dir / "llms.txt").write_text("\n".join(text), encoding="utf-8")
 
-# How many of the meetings whose agenda gives another start time than the listing agenda_times() names.
+# How many of the meetings whose agenda gives another start time than the listing agenda_time_report() names.
 AGENDA_TIMES_LISTED = 10
 
 
-def agenda_times(export: dict) -> dict:
+def agenda_time_report(export: dict) -> dict:
     """For the town's run record (run.json, "agenda_times"): of the upcoming meetings in the open data export
-    (meetings_export()) with a listed start time and an agenda, how many have an agenda that gives another
-    (agenda_start()), and the first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows."""
+    (meetings_export()) that are scheduled and listed, with a listed start time and an agenda whose text was read (one
+    with a summary, whose record keeps it), how many have an agenda that gives another time (agenda_start()), and the
+    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows."""
     today = (export.get("built_at") or "")[:10]
-    upcoming = [m for m in export.get("meetings", []) if m["date"] >= today and m.get("start_time") and m.get("agenda")]
+    upcoming = [m for m in export.get("meetings", []) if m["date"] >= today and m.get("start_time")
+                and m.get("status") == "scheduled" and m.get("listed") is not False
+                and (m.get("agenda") or {}).get("summary")]
     differ = [m for m in upcoming if m.get("agenda_start_time")]
     return {"agendas": len(upcoming), "differ": len(differ),
             "meetings": [{"id": m["id"], "date": m["date"], "start_time": m["start_time"],
@@ -3485,7 +3492,7 @@ def main() -> None:
         # For the run record: the upcoming meetings whose agenda gives another start time than their listing.
         export = args.out / "data" / "meetings.json"
         if export.exists():
-            report["agenda_times"] = agenda_times(json.loads(export.read_text(encoding="utf-8")))
+            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")))
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for lang, texts in missing.items():
         if texts.get("drafted"):

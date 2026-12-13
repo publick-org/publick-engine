@@ -834,7 +834,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # The town's corrections not shown (a summary made again, a listing changed), for the daily alert.
         built = json.loads(build_report.read_text())
         result["corrections"] = built.get("corrections", [])
-        # Upcoming meetings whose agenda gives another start time than their listing (build_site.agenda_times()).
+        # Upcoming meetings whose agenda gives another start time than their listing (build_site.agenda_time_report()).
         result["agenda_times"] = built.get("agenda_times")
         build_report.unlink()
     if steps[-1]["ok"]:

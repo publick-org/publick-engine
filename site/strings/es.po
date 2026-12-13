@@ -5229,6 +5229,11 @@ msgstr "Enlace a esta sección"
 msgid "Listed as “%(title)s”."
 msgstr "Anunciada como “%(title)s”."
 
+#: pipeline/build_site.py
+#, python-brace-format
+msgid "Listed for {listed}; the agenda gives {time}."
+msgstr "El listado dice {listed}; la agenda dice {time}."
+
 #. %(listing)s is where the city lists meetings, such as "city calendar" or "city's meeting portal".
 #: site/templates/macros.html
 #, python-format
@@ -8883,7 +8888,7 @@ msgstr "La agenda y las actas están en el <a href=\"%(url)s\">portal de reunion
 msgid "The agenda gives %(time)s."
 msgstr "La agenda dice %(time)s."
 
-#: pipeline/build_site.py pipeline/meeting_calendar.py
+#: pipeline/meeting_calendar.py
 #, python-brace-format
 msgid "The agenda gives {time}."
 msgstr "La agenda dice {time}."

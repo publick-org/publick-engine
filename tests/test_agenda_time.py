@@ -53,6 +53,9 @@ PLEDGE OF ALLEGIANCE"""
      "7:00 PM Call to order –", "2026-12-15", "19:00"),
     # A range's start, not its end.
     ("Cemeteries Advisory Committee\nTuesday, 15 December 2026 from 5:30pm to 7:00pm\nCity Hall", "2026-12-15", "17:30"),
+    # On the line after the date, with words naming the meeting.
+    ("Board of Selectmen\nDecember 15, 2026\n7:00 PM Regular Meeting", "2026-12-15", "19:00"),
+    ("Board of Selectmen\nDecember 15, 2026\n7:00 PM Open Session", "2026-12-15", "19:00"),
     # A laid-out agenda's Markdown.
     ("# CITY OF MALDEN\n\nTuesday, December 15, 2026 · 7:00 PM · City Council Chambers", "2026-12-15", "19:00"),
 ])
@@ -80,6 +83,26 @@ def test_the_time_the_heading_gives_for_the_meeting(text, day, time):
     ("City Council\nMonday, December 14, 2026\n2. Public Forum: Time Certain: 6:30 pm", "2026-12-14"),
     # The heading is another meeting's: its date isn't the meeting's.
     ("ARCHITECTURAL DESIGN REVIEW COMMITTEE\nMay 5, 2026, 8:30 a.m.\nCity Council Chambers", "2026-12-15"),
+    # Stamps dated the meeting's day: amended, revised, printed, prepared, updated, posted.
+    ("PLANNING BOARD\nAGENDA\nDecember 15, 2026\nAmended 12/15/2026 9:12 AM", "2026-12-15"),
+    ("PLANNING BOARD\nDecember 15, 2026\nRev. 12/15/26 9:12am", "2026-12-15"),
+    ("PLANNING BOARD\nPrinted 12/15/2026 9:12 AM", "2026-12-15"),
+    ("Date Prepared: December 15, 2026 9:00 AM", "2026-12-15"),
+    ("Updated: December 15, 2026 10:05 AM", "2026-12-15"),
+    ("Meeting Date: December 15, 2026\nPosting Time: 9:00 AM", "2026-12-15"),
+    ("Posted\n12/15/2026\n3:15 PM", "2026-12-15"),
+    ("December 15, 2026\nRECEIVED\n10:42 AM", "2026-12-15"),
+    # Another event named on the line above the time, or on its own line.
+    ("December 15, 2026\nSite Visit\nTime: 4:00 PM", "2026-12-15"),
+    ("December 15, 2026\nEXECUTIVE SESSION\nTime: 5:30 PM", "2026-12-15"),
+    ("December 15, 2026\n5:00 PM Holiday Ceremony", "2026-12-15"),
+    ("Holiday Tree Lighting 5:00 PM\nDecember 15, 2026", "2026-12-15"),
+    # Two meetings, one after the other, each with its time: no one start.
+    ("December 15, 2026\n6:30 PM Committee of the Whole\n7:00 PM City Council", "2026-12-15"),
+    ("December 15, 2026\n5:00 PM Swearing-In Ceremony\n6:00 PM Regular Meeting", "2026-12-15"),
+    # An item's time alone on a line, once the items have begun.
+    ("December 15, 2026\nTown Hall\n1. Call to order\n2. Pledge\n3. Public Hearing: Liquor license\n7:15 PM",
+     "2026-12-15"),
     # Two times given for the meeting: no clear one.
     ("Board of Public Education\nTuesday, December 15, 2026 at 5:00 PM\nTIME: 6:00 PM", "2026-12-15"),
     # No time at all, or none in the heading.
@@ -119,6 +142,10 @@ def test_the_build_keeps_the_listing_s_time_and_the_agenda_s_beside_it():
     # An agenda's time in the middle of the night is most likely its typo.
     night = "Board of Canvassers Meeting\nTuesday, August 4, 2026\n3:00 AM\nPosted on July 31, 2026, at 11:00 PM"
     assert build_site.agenda_start(listed(date="2026-08-04", start_time="15:00", preview={"plain_text": night})) is None
+    # Where the summary's model read the agenda's start time, the two must agree.
+    assert build_site.agenda_start(listed(preview={"plain_text": WORCESTER, "start_time": "18:00"})) == "18:00"
+    assert build_site.agenda_start(listed(preview={"plain_text": WORCESTER, "start_time": "18:30"})) is None
+    assert build_site.agenda_start(listed(preview={"plain_text": WORCESTER, "start_time": ""})) == "18:00"
 
 
 def test_a_correction_of_the_time_takes_its_place():
@@ -144,16 +171,22 @@ def test_it_is_said_in_the_town_s_other_languages():
     with i18n.use("es"):
         assert build_site.format_time("17:30") and _("The agenda gives {time}.") == "La agenda dice {time}."
         assert _("The agenda gives %(time)s.") == "La agenda dice %(time)s."
+        assert _("Listed for {listed}; the agenda gives {time}.") == "El listado dice {listed}; la agenda dice {time}."
 
 
 def test_the_run_record_counts_the_upcoming_meetings_whose_agenda_differs():
+    def row(id, day, agenda_start_time=None, summary=True, **fields):
+        return {"id": id, "date": day, "start_time": "18:30" if id == "a" else "19:00", "status": "scheduled",
+                "listed": True, "agenda_start_time": agenda_start_time,
+                "agenda": {"sha256": id, "summary": {"headline": "..."} if summary else None}, **fields}
     export = {"built_at": "2026-12-13T07:00:00-05:00", "meetings": [
-        {"id": "a", "date": "2026-12-15", "start_time": "18:30", "agenda_start_time": "18:00", "agenda": {"sha256": "1"}},
-        {"id": "b", "date": "2026-12-16", "start_time": "19:00", "agenda_start_time": None, "agenda": {"sha256": "2"}},
-        {"id": "c", "date": "2026-12-17", "start_time": "19:00", "agenda_start_time": None, "agenda": None},
-        {"id": "d", "date": "2026-12-01", "start_time": "19:00", "agenda_start_time": "18:00", "agenda": {"sha256": "3"}},
+        row("a", "2026-12-15", "18:00"), row("b", "2026-12-16"),
+        # Not counted: no agenda, an agenda with no summary (its text not read), cancelled, no longer listed, past.
+        {**row("c", "2026-12-17"), "agenda": None}, row("e", "2026-12-17", summary=False),
+        row("f", "2026-12-17", status="cancelled"), row("g", "2026-12-17", listed=False),
+        row("d", "2026-12-01", "18:00"),
     ]}
-    assert build_site.agenda_times(export) == {
+    assert build_site.agenda_time_report(export) == {
         "agendas": 2, "differ": 1,
         "meetings": [{"id": "a", "date": "2026-12-15", "start_time": "18:30", "agenda_start_time": "18:00"}]}
 
@@ -182,7 +215,7 @@ def test_a_built_meeting_page_feed_calendar_and_export_give_it(tmp_path):
     build_site.build("gloucester", site, data_dir=data, now=BUILT_AT)
     page = (site / "meetings" / slug / "index.html").read_text()
     assert "The agenda gives 5:30 PM." in page and "6:00 PM" in page
-    assert "The agenda gives 5:30 PM." in (site / "feed.xml").read_text()
+    assert "Listed for 6:00 PM; the agenda gives 5:30 PM." in (site / "feed.xml").read_text()
     assert "The agenda gives 5:30 PM." in (site / "meetings" / "calendar.ics").read_text().replace("\r\n ", "")
     row = next(r for r in json.loads((site / "data" / "meetings.json").read_text())["meetings"] if r["id"] == m["id"])
     assert (row["start_time"], row["agenda_start_time"]) == ("18:00", "17:30")
