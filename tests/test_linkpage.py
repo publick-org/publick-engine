@@ -14,7 +14,7 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
-from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, linkpage
+from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage, pdftext
 from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 10, 12, 7, 0, tzinfo=TZ)
@@ -781,6 +781,7 @@ def test_waltham(config, tmp_path):
     ({"one_meeting_a_day": "yes"}, "one_meeting_a_day must be true or false"),
     ({"minutes_in_agenda": "yes"}, "minutes_in_agenda must be true or false"),
     ({"columns": ["School Committee"]}, "columns must map"),
+    ({"page_documents": "view_agenda.php?("}, "page_documents isn't a regular expression"),
 ])
 def test_config_is_checked(change, message):
     settings = {k: v for k, v in {**methuen(), **change}.items() if v is not None}
@@ -1059,6 +1060,87 @@ def test_a_page_with_settings_of_its_own(config, tmp_path):
     assert build_site.page_sources(town) == [{"name": "Manchester School District", "url": MANSD_AGENDAS}]
     town["ical_meetings"] = {"source_name": "Manchester School District", "page_url": "https://www.mansd.org/page/calendar-bosc"}
     assert build_site.page_sources(town) == []
+
+
+# ---- Documents posted as web pages: Cambridge Public Schools' agendas -----------------------------
+
+CAMBRIDGE = "https://portal.cpsd.us/school_committee/"
+CAMBRIDGE_AGENDA = CAMBRIDGE + "view_agenda.php?meetingID=592"
+# A row of the School Committee's table, trimmed: its agenda is a page of the portal, its minutes a PDF.
+CAMBRIDGE_PAGE = """<table><tr><th>Date</th><th>Title</th><th>Start Time</th><th></th></tr>
+<tr><td>2026-10-20</td><td>Regular Meeting</td><td>06:00 pm</td>
+<td><a href="notices/627_2026-10-20_2026-10-15.pdf" title="Notice">Notice (pdf)</a>
+<a href="view_agenda.php?meetingID=592" title="Agenda">Agenda</a>
+<a href="admin/minutes/627_2026-10-20.pdf" title="Minutes">Minutes</a></td></tr></table>"""
+CAMBRIDGE_AGENDA_PAGE = """<html><head><script>var x = 1;</script></head><body>
+<h2>Regular Meeting | Agenda</h2><p>October 20, 2026 | 06:00 pm</p>
+<p>1. Public Comment (3 Minutes):</p><p>2. Student School Committee Report:</p></body></html>"""
+
+
+def cambridge(**more) -> dict:
+    """[page_meetings] for Cambridge's School Committee: its agendas are pages of the portal."""
+    return {"page_url": CAMBRIDGE, "source_name": "Cambridge Public Schools", "since": "2026-01-01",
+            "body": "School Committee", "name_columns": ["Title"], "page_documents": r"/view_agenda\.php\?", **more}
+
+
+def test_a_web_page_named_by_page_documents_is_a_document():
+    found, _ = linkpage.meetings(CAMBRIDGE_PAGE, CAMBRIDGE, cambridge())
+    assert found[0]["agenda_url"] == CAMBRIDGE_AGENDA
+    assert found[0]["minutes_url"] == CAMBRIDGE + "admin/minutes/627_2026-10-20.pdf"
+    # Without page_documents, the page is only a link.
+    found, _ = linkpage.meetings(CAMBRIDGE_PAGE, CAMBRIDGE, {k: v for k, v in cambridge().items() if k != "page_documents"})
+    assert "agenda_url" not in found[0] and "Agenda" in [link["text"] for link in found[0]["links"]]
+
+
+def test_a_web_page_document_under_a_dated_line_is_its_meetings():
+    # Lines of dates with each meeting's links under them, outside a table.
+    page = """<p>October 20, 2026 Regular Meeting</p><p><a href="view_agenda.php?meetingID=592">Agenda</a></p>
+<p><a href="admin/minutes/627_2026-10-20.pdf">Minutes</a></p>"""
+    found, unrecognized = linkpage.meetings(page, CAMBRIDGE, cambridge(name_columns=None))
+    assert not unrecognized and len(found) == 1
+    assert (found[0]["date"], found[0]["agenda_url"]) == ("2026-10-20", CAMBRIDGE_AGENDA)
+    assert found[0]["minutes_url"] == CAMBRIDGE + "admin/minutes/627_2026-10-20.pdf"
+
+
+def test_a_web_page_document_is_saved_as_a_pdf_of_its_text(config, tmp_path, monkeypatch):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = cambridge()
+    linkpage.check(town)
+    pages = {CAMBRIDGE: CAMBRIDGE_PAGE, CAMBRIDGE_AGENDA: CAMBRIDGE_AGENDA_PAGE}
+    status, store, _ = run(town, tmp_path, FakeLinkPage(replaced=pages))
+    assert not status["errors"] and status["documents_added"] == 2
+    agenda = store["page-2026-10-20-regular-meeting"]["agendas"][0]
+    assert (agenda["source_url"], agenda["converted_from"], agenda["has_text"]) == (CAMBRIDGE_AGENDA, "html", True)
+    assert agenda["posted_on"] == "the Cambridge Public Schools website"
+    text = pdftext.plain_text((tmp_path / "meetings" / "agendas" / agenda["file"]).read_bytes())
+    assert "Public Comment (3 Minutes)" in text and "var x" not in text
+    # While the meeting is upcoming its page is read again, and saved again only if its text changed.
+    status, store, client = run(town, tmp_path, FakeLinkPage(replaced=pages))
+    assert CAMBRIDGE_AGENDA in client.urls and status["documents_rechecked"] == 1 and status["documents_added"] == 0
+    assert len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 1
+    # A page whose markup changed but not its text, made as other bytes (as another fpdf2 might write it), is unchanged.
+    real = htmlfile.to_pdf
+    monkeypatch.setattr(htmlfile, "to_pdf", lambda page: real(page) + b"\n% another writer\n")
+    reworded = {**pages, CAMBRIDGE_AGENDA: CAMBRIDGE_AGENDA_PAGE.replace("<p>", '<p class="item">')}
+    status, store, _ = run(town, tmp_path, FakeLinkPage(replaced=reworded))
+    assert status["documents_rechecked"] == 1 and status["documents_changed"] == 0
+    assert len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 1
+    monkeypatch.setattr(htmlfile, "to_pdf", real)
+    changed = {**pages, CAMBRIDGE_AGENDA: CAMBRIDGE_AGENDA_PAGE.replace("3 Minutes", "2 Minutes")}
+    status, store, _ = run(town, tmp_path, FakeLinkPage(replaced=changed))
+    assert status["documents_changed"] == 1 and len(store["page-2026-10-20-regular-meeting"]["agendas"]) == 2
+    # Once the meeting has passed, it isn't read again.
+    _, _, client = run(town, tmp_path, FakeLinkPage(replaced=changed), now=datetime(2026, 10, 21, 7, 0, tzinfo=TZ))
+    assert CAMBRIDGE_AGENDA not in client.urls
+
+
+def test_a_web_page_document_with_no_text_is_an_error(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = cambridge()
+    status, store, _ = run(town, tmp_path, FakeLinkPage(replaced={CAMBRIDGE: CAMBRIDGE_PAGE,
+                                                                   CAMBRIDGE_AGENDA: "<html><body></body></html>"}))
+    assert status["errors"] == [f"{CAMBRIDGE_AGENDA}: a page with no text"]
+    assert not store["page-2026-10-20-regular-meeting"].get("agendas")
 
 
 @pytest.mark.parametrize("page, message", [

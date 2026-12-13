@@ -16,9 +16,12 @@ meeting's agenda and minutes are saved together, so it can go one over): the
 first run of a long year reads the rest on later runs. A Google Doc is edited in
 place, so it is exported again while it can still change, as for a Finalsite
 board (pipeline/fetch_finalsite_meetings.py); a Drive file's address names
-one file, which isn't read again. A YouTube link is the meeting's recording;
-other links (postings, folders, videos on Drive) are kept as links, never
-downloaded. A cancelled meeting's agenda is linked, not saved. An upcoming
+one file, which isn't read again. An agenda or minutes posted as a web page,
+its address matching [page_meetings] page_documents (Cambridge Public Schools'
+view_agenda.php), is saved as a PDF of its text (pipeline/htmlfile.py), read
+again while it can change, as a Google Doc is. A YouTube link is the meeting's
+recording; other links (postings, folders, videos on Drive) are kept as links,
+never downloaded. A cancelled meeting's agenda is linked, not saved. An upcoming
 meeting that leaves the page is marked as no longer listed.
 
 [page_meetings] other_pages are read with the page, as one list (a district

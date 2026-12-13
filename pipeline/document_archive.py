@@ -107,8 +107,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (archive_listing, browser_checks, finalsite, fulltext_index, laserfiche, listings, meeting_sources,
-                      pdftext, recordings, rhythms, wordfile)
+from pipeline import (archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+                      meeting_sources, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -627,6 +627,15 @@ def linked_only(config: dict, url: str) -> bool:
             and config.get("laserfiche_meetings", {}).get("download", True) is False)
 
 
+def page_document(client, url: str) -> tuple[bytes, str]:
+    """A document posted as a web page ([page_meetings] page_documents), as its reader saves it: a PDF of the page's
+    text (pipeline/htmlfile.py)."""
+    page = client.get(url).content.decode("utf-8", "replace")
+    if not htmlfile.paragraphs(page):
+        raise FetchError(f"{url}: a page with no text")
+    return htmlfile.to_pdf(page), "html"
+
+
 def file_link(url: str) -> str:
     """Where a meeting's link to a document is downloaded from: the file behind a viewer, else the link itself."""
     for of in FILE_LINKS:
@@ -900,8 +909,11 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                       "archived_at": stamp}
             downloads += 1
             try:
-                url = file_link(item["url"])
-                content, converted = wordfile.as_pdf(fetch_file(client, url), url)
+                if linkpage.is_page_document(item["url"], config.get("page_meetings", {})):
+                    content, converted = page_document(client, item["url"])
+                else:
+                    url = file_link(item["url"])
+                    content, converted = wordfile.as_pdf(fetch_file(client, url), url)
             except FetchError as e:
                 if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) == VENDOR_BUSY_KIND:
                     # The host refused the reader: not asked again this run, and the link isn't charged a try.

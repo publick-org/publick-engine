@@ -164,6 +164,20 @@ def test_archives_the_pdf_and_its_text_with_a_manifest_for_the_year(tmp_path, bu
     assert not list(tmp_path.rglob("*"))
 
 
+def test_a_document_posted_as_a_web_page_is_archived_as_its_reader_saves_it(tmp_path, bucket):
+    # [page_meetings] page_documents: the agenda is a page of the district's portal, not a file.
+    config = town()
+    config["page_meetings"] = {"page_documents": r"/view_agenda\.php\?"}
+    url = "https://portal.example/school_committee/view_agenda.php?meetingID=592"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=url))
+    page = b"<html><body><h2>Regular Meeting | Agenda</h2><p>1. Public Comment (3 Minutes):</p></body></html>"
+    summary, _ = run(config, {url: page}, store, tmp_path)
+    assert summary["archived"] == 1 and not summary["errors"]
+    record = bucket.manifest("2026")["documents"][f"1|agenda|{url}"]
+    assert record["converted_from"] == "html"
+    assert "Public Comment (3 Minutes)" in bucket.objects[f"{PREFIX}/archive/text/{record['sha256']}.txt"]["body"].decode()
+
+
 def test_a_second_run_downloads_nothing_already_archived(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path)
