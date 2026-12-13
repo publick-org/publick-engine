@@ -1308,6 +1308,12 @@ msgstr ""
 "<a href=\"%(url)s\">Calendario de reuniones</a> (.ics): agregue su dirección a su aplicación de "
 "calendario para seguir las reuniones de todas las juntas."
 
+#. %(network)s is the network's name, such as "Publick"; the line links to the network's support page.
+#: site/pages/about/index.html
+#, python-format
+msgid "<a href=\"%(url)s\">Support %(network)s</a>."
+msgstr "<a href=\"%(url)s\">Apoye a %(network)s</a>."
+
 #: site/templates/meeting.html
 #, python-format
 msgid "<a href=\"%(url)s\">Watch the recording</a> of this meeting on YouTube."
@@ -8644,6 +8650,12 @@ msgstr "dom"
 msgctxt "weekday"
 msgid "Sunday"
 msgstr "domingo"
+
+#. %(network)s is the network's name, such as "Publick".
+#: site/templates/footer.html
+#, python-format
+msgid "Support %(network)s"
+msgstr "Apoye a %(network)s"
 
 #: pipeline/row_line.py
 msgctxt "before a decision's title"

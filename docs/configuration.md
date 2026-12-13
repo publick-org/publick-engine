@@ -65,6 +65,7 @@ Each town gets its own `config/<town>.toml`, its own `data/`, and its own site a
    - `domain`: the site's address.
    - `network` (optional): the family of sites it belongs to, named in every footer. Leave it out for a stand-alone site.
    - `network_url` (optional): the network's homepage, which the network's name in the footer links to.
+   - `support_url` (optional): a link to support the network, listed in every footer and on the About page. In a network, only its `defaults/network.toml` sets it. Empty or left out, no page has it.
    - `contact_email`: shown on the About and Accessibility pages and used by the "Report an error" buttons.
    - `[site.colors]` (optional): the town's own colors, as `"#rrggbb"`. `primary` (links, buttons, map markers, and the share images' band, town name, and rule), `primary_dark` (headings, rules, the masthead), `primary_soft` (light backgrounds), and `accent` (the current page in the menu, flags, notices). Take them from the city's own website; `python -m pipeline.contrast` checks each against every background the pages put it on (WCAG AA: 4.5:1 for text), see [Accessibility](site.md#accessibility). `network` is the color of the network's name in the masthead and share images; Publick's is slate `#2c4a63`, the same for every town. Unset colors keep the defaults (Gloucester's navy and maroon).
 
