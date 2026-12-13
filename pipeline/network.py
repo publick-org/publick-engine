@@ -832,7 +832,10 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                       keyed(env), town_dir, BUILD_TIMEOUT))
     if build_report.exists():
         # The town's corrections not shown (a summary made again, a listing changed), for the daily alert.
-        result["corrections"] = json.loads(build_report.read_text()).get("corrections", [])
+        built = json.loads(build_report.read_text())
+        result["corrections"] = built.get("corrections", [])
+        # Upcoming meetings whose agenda gives another start time than their listing (build_site.agenda_times()).
+        result["agenda_times"] = built.get("agenda_times")
         build_report.unlink()
     if steps[-1]["ok"]:
         # The browser checks take most of a town's time, so they run on every core the memory allows (pytest-xdist).

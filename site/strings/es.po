@@ -8876,6 +8876,18 @@ msgstr "El presupuesto aprobado viene del <a href=\"%(url)s\">sitio web de la ci
 msgid "The agenda and minutes are on the <a href=\"%(url)s\">city's meeting portal</a>."
 msgstr "La agenda y las actas están en el <a href=\"%(url)s\">portal de reuniones de la ciudad</a>."
 
+#. %(time)s is a start time, such as "6:00 PM", as the meeting's posted agenda gives it, where the
+#. city's listing gives another.
+#: site/templates/meeting.html
+#, python-format
+msgid "The agenda gives %(time)s."
+msgstr "La agenda dice %(time)s."
+
+#: pipeline/build_site.py pipeline/meeting_calendar.py
+#, python-brace-format
+msgid "The agenda gives {time}."
+msgstr "La agenda dice {time}."
+
 #: site/templates/macros.html
 msgid ""
 "The agenda is a scanned document. A readable version of the full text will be added here; until "
@@ -9643,6 +9655,14 @@ msgstr ""
 "la de la ciudad, la del condado, el impuesto estatal de educación y la de las escuelas locales. "
 "New Hampshire nombra cada tasa por su año tributario, que va del 1 de abril al 31 de marzo; el "
 "DRA fija la tasa de cada pueblo en el otoño."
+
+#: site/pages/data/index.html
+msgid ""
+"The start time the meeting's agenda gives on its first page, where it differs from start_time; "
+"otherwise null. start_time stays the city's listing's."
+msgstr ""
+"La hora de inicio que da la primera página de la agenda de la reunión, cuando difiere de "
+"start_time; si no, null. start_time sigue siendo la del listado de la ciudad."
 
 #: site/states/ma/budget.html
 msgid "The state adds each year's figures after the city files them."

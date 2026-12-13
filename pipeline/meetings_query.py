@@ -556,6 +556,9 @@ def _about(export: dict) -> dict:
 def _brief(m: dict) -> dict:
     """A meeting in a list: when and where, and a link to everything else."""
     out = {k: m.get(k) for k in ("id", "date", "start_time", "board", "title", "status", "special")}
+    if m.get("agenda_start_time"):
+        # The agenda's first page gives another start time than the listing's.
+        out["agenda_start_time"] = m["agenda_start_time"]
     if m.get("listed") is False:
         out["removed_from_town_listing"] = True
     out["location"] = m.get("location")
