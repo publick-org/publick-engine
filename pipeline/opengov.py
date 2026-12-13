@@ -54,6 +54,18 @@ MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", 
 # its cancelled meetings' from then to CANCELLED_AHEAD_DAYS ahead (a meeting called off before its day).
 WINDOW_DAYS = 21
 CANCELLED_AHEAD_DAYS = 60
+# Every RECONCILE_EVERY_DAYS, the window reaches back RECONCILE_DAYS: a meeting filed weeks after its day.
+RECONCILE_EVERY_DAYS = 30
+RECONCILE_DAYS = 120
+# A prefix's whole history is read a quarter's months and days at a time (every year's), each a request of a
+# fourth of the whole feed's size, so a city's history isn't one request of megabytes.
+QUARTERS = ((1, 1, 3, 31), (4, 1, 6, 30), (7, 1, 9, 30), (10, 1, 12, 31))
+
+
+def normalize(name: str) -> str:
+    """A public body's name as compared: entities read, runs of spaces one ("Pawtucket Personnel  Board", as the
+    portal writes it in a feed, is its page's "Pawtucket Personnel Board")."""
+    return " ".join(html.unescape(name).split())
 
 
 def feed_url(feed: str, body: str, window: tuple[date, date] | None = None) -> str:
@@ -64,16 +76,22 @@ def feed_url(feed: str, body: str, window: tuple[date, date] | None = None) -> s
             f"&ToDate={end}&RefineSearch=&PublicBodies={quote(body)}")
 
 
-def windows(feed: str, today: date, last: date | None = None) -> list[tuple[date, date]]:
-    """The completed or cancelled feed's windows for a run on `today`, from WINDOW_DAYS before the last run (`last`,
-    or today), split at New Year: the portal's dates are months and days, so 12/28-01/10 isn't one window."""
-    start = min(last or today, today) - timedelta(days=WINDOW_DAYS)
+def windows(feed: str, today: date, last: date | None = None, back: int = WINDOW_DAYS) -> list[tuple[date, date]]:
+    """The completed or cancelled feed's windows for a run on `today`, from `back` days before the last run
+    (`last`, or today), split at New Year: the portal's dates are months and days, so 12/28-01/10 isn't one
+    window."""
+    start = min(last or today, today) - timedelta(days=back)
     end = today + timedelta(days=CANCELLED_AHEAD_DAYS if feed == "cancelled" else 0)
     found = []
     while start.year < end.year:
         found.append((start, date(start.year, 12, 31)))
         start = date(start.year + 1, 1, 1)
     return found + [(start, end)]
+
+
+def quarters(today: date) -> list[tuple[date, date]]:
+    """The windows a whole history is read in: each quarter's months and days, of every year (QUARTERS)."""
+    return [(date(today.year, a, b), date(today.year, c, d)) for a, b, c, d in QUARTERS]
 
 
 def prefixes(settings: dict) -> list[str]:
@@ -113,7 +131,7 @@ def parse_feed(text: str) -> list[dict]:
         description = html.unescape(item.findtext("description") or "")
         place = re.split(r"<br\s*/?>|Filed on:", description)[0]
         # "Pawtucket School Committee - Ad Hoc Subcommittee - 12/14/2026 06:00 PM": the name is before the last " - ".
-        name = (item.findtext("title") or "").rpartition(" - ")[0].strip()
+        name = normalize((item.findtext("title") or "").rpartition(" - ")[0])
         found.append({"id": int(link.group(1)), "date": when.date().isoformat(), "start_time": when.strftime("%H:%M"),
                       "location": " ".join(place.split()).strip(" ,"), **({"name": name} if name else {})})
     return found
@@ -122,7 +140,7 @@ def parse_feed(text: str) -> list[dict]:
 def _cell(page: str, label: str) -> str:
     """The value beside a label in the meeting page's table: 'Public Body Name:' -> 'South Kingstown School Committee'."""
     found = re.search(rf"{re.escape(label)}\s*</label>.*?</td>\s*<td[^>]*>(.*?)</td>", page, re.S)
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", found.group(1))).split()) if found else ""
+    return normalize(re.sub(r"<[^>]+>", " ", found.group(1))) if found else ""
 
 
 def filed_at(label: str) -> str | None:

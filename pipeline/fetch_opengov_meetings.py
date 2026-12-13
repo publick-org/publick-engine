@@ -43,7 +43,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from pipeline import clerkbase, meeting_reader, opengov
-from pipeline.meeting_reader import Reader, Run
+from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
@@ -170,11 +170,12 @@ TRIES = 3
 def town_feeds(client, settings: dict, since: str, today, history: dict, not_meetings: dict) -> dict:
     """The meetings from `since` on of every body whose name begins with one of the town's prefixes, from three
     feeds a prefix: upcoming; completed, for opengov.WINDOW_DAYS before the last run (a run that fails saves no
-    status, so a gap in runs is read across); cancelled, from then to opengov.CANCELLED_AHEAD_DAYS ahead. A
-    prefix not read before (history: each prefix's `since`, `bodies` and the day it was last read) has its whole
-    completed and cancelled feeds read once, as does one whose `since` moved earlier, or whose town added a body,
-    or not read for LONGEST_GAP_DAYS. A window's meetings of other years are dropped. Each meeting has its status,
-    and its body's name if a feed gave it."""
+    status, so a gap in runs is read across), or every RECONCILE_EVERY_DAYS for opengov.RECONCILE_DAYS (a
+    meeting filed weeks after its day); cancelled, from then to opengov.CANCELLED_AHEAD_DAYS ahead. A prefix not
+    read before (history: each prefix's `since`, `bodies`, the day it was last read and last reconciled) has its
+    whole completed and cancelled feeds read once, a quarter at a time (opengov.quarters), as does one whose
+    `since` moved earlier, or whose town added a body, or not read for LONGEST_GAP_DAYS. A window's meetings of
+    other years are dropped. Each meeting has its status, and its body's name if a feed gave it."""
     found = {}
     bodies = sorted(settings["bodies"])
     for prefix in opengov.prefixes(settings):
@@ -182,54 +183,64 @@ def town_feeds(client, settings: dict, since: str, today, history: dict, not_mee
         read = date.fromisoformat(last["read"]) if isinstance(last, dict) else None
         whole = (read is None or since < last["since"] or set(bodies) - set(last["bodies"])
                  or (today - read).days > LONGEST_GAP_DAYS)
+        reconciled = today if whole else date.fromisoformat(last.get("reconciled") or last["read"])
+        reconcile = not whole and (today - reconciled).days >= opengov.RECONCILE_EVERY_DAYS
+        back = opengov.RECONCILE_DAYS if reconcile else opengov.WINDOW_DAYS
         for feed in ("completed", "upcoming", "cancelled"):
-            spans = [None] if feed == "upcoming" or whole else opengov.windows(feed, today, read)
+            if feed == "upcoming":
+                spans, years = [None], False
+            elif whole:
+                spans, years = opengov.quarters(today), False
+            else:
+                spans, years = opengov.windows(feed, today, read, back), True
             for span in spans:
-                first, end = (d.isoformat() for d in span) if span else ("", "9999")
+                first, end = (d.isoformat() for d in span) if years else ("", "9999")
                 for item in read_feed(client, opengov.feed_url(feed, prefix, span)):
                     if item["date"] < since or not first <= item["date"] <= end or item["id"] in not_meetings:
                         continue
                     known = found.get(item["id"], {})
                     found[item["id"]] = {**item, **known, "name": known.get("name") or item.get("name"),
                                          "status": "cancelled" if feed == "cancelled" else known.get("status", "scheduled")}
-        history[prefix] = {"since": since, "bodies": bodies, "read": today.isoformat()}
+        history[prefix] = {"since": since, "bodies": bodies, "read": today.isoformat(),
+                           "reconciled": (today if reconcile else reconciled).isoformat()}
     for prefix in set(history) - set(opengov.prefixes(settings)):
         del history[prefix]
     return found
 
 
 def place(client, store: dict, items: dict, settings: dict, previous: dict, limit: int, errors: list,
-          waiting: Waiting) -> tuple[dict, dict, dict, dict, list, set]:
+          waiting: Waiting) -> dict:
     """Which body each meeting a town's prefixes listed is: its record's (pipeline/meeting_store.py) if it has
-    one, the name its upcoming item gives, or else its page's, read once. A meeting of a body not in
-    [opengov_meetings] bodies is remembered by its id (other_bodies) and not read again; one not yet read, past
-    the run's `limit` of pages, waits for a later run (unread), and one whose page can't be read is given up after
-    TRIES runs. A recorded meeting not yet checked against its page
+    one, the name its upcoming item gives, or else its page's, read once. Names are compared as opengov.normalize()
+    writes them. A meeting of a body not in [opengov_meetings] bodies is remembered by its id, with its body and
+    date, from `since` on (other_bodies), and not read again unless the town adds its body; one not yet read, past
+    the run's `limit` of pages, waits for a later run (unread). A recorded meeting not yet checked against its page
     (one recorded by a town read body by body, whose feed lists every body its name begins) is read too: one of
-    another body is moved to that body's board, or dropped if it has none (moved). Returns the meetings of the
-    town's bodies, each with its board and portal_body; the pages read, by id; other_bodies; unread; moved; and the
-    ids whose page couldn't be read this run."""
-    bodies = settings["bodies"]
-    other = {int(k): v for k, v in previous.get("other_bodies", {}).items()}
-    unread = {int(k): v for k, v in previous.get("unread", {}).items() if v["date"] >= str(settings["since"])}
-    unread_before = dict(unread)
+    another body is moved to that body's board, or dropped if it has none (moved). A page that can't be read, or
+    names no body, is tried on TRIES runs, then given up. Returns: found, the meetings of the town's bodies, each
+    with its board and portal_body; pages, those read, by id; other, unread, moved; failing, the ids whose page
+    couldn't be read this run; tries, those still to try again."""
+    since = str(settings["since"])
+    bodies = {opengov.normalize(k): v for k, v in settings["bodies"].items()}
+    portal = {opengov.normalize(k): k for k in settings["bodies"]}
+    other = {int(k): v for k, v in previous.get("other_bodies", {}).items() if v.get("date", since) >= since}
+    unread = {int(k): v for k, v in previous.get("unread", {}).items() if v["date"] >= since}
+    tries = {int(k): v for k, v in previous.get("tries", {}).items()}
     found, pages, moved, failing = {}, {}, [], set()
     for meeting_id, item in items.items():
         # A body remembered as another's stays so, unless the town has since added it.
-        if f"{opengov.SOURCE}-{meeting_id}" in store or (meeting_id in other and other[meeting_id] not in bodies):
+        if f"{opengov.SOURCE}-{meeting_id}" in store or (meeting_id in other and other[meeting_id]["body"] not in bodies):
             continue
         unread.pop(meeting_id, None)
-        name = item.get("name") or other.pop(meeting_id, None)
+        name = item.get("name") or other.pop(meeting_id, {}).get("body")
         if name in bodies:
-            found[meeting_id] = {**item, "board": bodies[name], "portal_body": name}
+            found[meeting_id] = {**item, "board": bodies[name], "portal_body": portal[name]}
         elif name:
-            other[meeting_id] = name
+            other[meeting_id] = {"body": name, "date": item["date"]}
         else:
-            unread[meeting_id] = {**{k: item[k] for k in ("date", "start_time", "location", "status")},
-                                  **({"tries": unread_before[meeting_id]["tries"]}
-                                     if "tries" in unread_before.get(meeting_id, {}) else {})}
+            unread[meeting_id] = {k: item[k] for k in ("date", "start_time", "location", "status")}
     unchecked = {int(m["id"].split("-", 1)[1]): m for m in store.values()
-                 if m.get("source") == opengov.SOURCE and m["date"] >= str(settings["since"]) and "portal_body" not in m}
+                 if m.get("source") == opengov.SOURCE and m["date"] >= since and "portal_body" not in m}
     due = sorted([(item["date"], i) for i, item in unread.items()] + [(m["date"], i) for i, m in unchecked.items()],
                  reverse=True)
     for day, meeting_id in due:
@@ -241,35 +252,40 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             failed = None if page["body"] else f"{opengov.meeting_url(meeting_id)}: no public body named"
         except FetchError as e:
             failed = str(e)
+        meeting = unchecked.get(meeting_id)
         if failed:
             errors.append(failed)
             failing.add(meeting_id)
-            if meeting_id in unread:
-                # Tried TRIES runs: given up, not asked again each run.
-                unread[meeting_id]["tries"] = unread[meeting_id].get("tries", 0) + 1
-                if unread[meeting_id]["tries"] >= TRIES:
-                    other[meeting_id] = "(page not read)"
+            tries[meeting_id] = tries.get(meeting_id, 0) + 1
+            if tries[meeting_id] >= TRIES:
+                # Given up, not asked again each run: a new meeting as of no body of the town's, a recorded one as
+                # recorded.
+                del tries[meeting_id]
+                if meeting is None:
+                    other[meeting_id] = {"body": "(page not read)", "date": day}
                     del unread[meeting_id]
+                else:
+                    meeting["portal_body"] = ""
             continue
+        tries.pop(meeting_id, None)
         pages[meeting_id] = page
-        meeting = unchecked.get(meeting_id)
+        body = page["body"]
         if meeting is None:
             item = unread.pop(meeting_id)
-            if page["body"] in bodies:
-                found[meeting_id] = {**item, "id": meeting_id, "board": bodies[page["body"]], "portal_body": page["body"]}
+            if body in bodies:
+                found[meeting_id] = {**item, "id": meeting_id, "board": bodies[body], "portal_body": portal[body]}
             else:
-                other[meeting_id] = page["body"]
-        elif page["body"] in bodies:
-            meeting["portal_body"] = page["body"]
-            if bodies[page["body"]] != meeting["body"]:
-                moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[page["body"]]})
+                other[meeting_id] = {"body": body, "date": day}
+        elif body in bodies:
+            meeting["portal_body"] = portal[body]
+            if bodies[body] != meeting["body"]:
+                moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[body]})
         else:
-            moved.append({"id": meeting["id"], "from": meeting["body"], "to": None, "portal_body": page["body"]})
-            other[meeting_id] = page["body"]
+            moved.append({"id": meeting["id"], "from": meeting["body"], "to": None, "portal_body": body})
+            other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
-    # A meeting no feed lists now isn't listed again (the feeds' windows have passed it): what's remembered of it goes.
-    other = {i: v for i, v in other.items() if i in items}
-    return found, pages, other, unread, moved, failing
+    return {"found": found, "pages": pages, "other": other, "unread": unread, "moved": moved, "failing": failing,
+            "tries": {i: n for i, n in tries.items() if i in unread or i in unchecked}}
 
 
 def read(job: Run) -> dict:
@@ -285,11 +301,14 @@ def read(job: Run) -> dict:
     town_wide = bool(opengov.prefixes(settings))
 
     errors, pages, failing, waiting = [], {}, set(), Waiting()
+    # A town read by prefix reads at most this many meetings' pages a run, newest first, to place them and to look
+    # for their documents together.
+    page_limit = settings.get("max_pages_per_run", 100)
     if town_wide:
         history = dict(previous.get("history", {}))
         items = town_feeds(client, settings, since, now.date(), history, not_meetings)
-        found, pages, other, unread, moved, failing = place(client, store, items, settings, previous,
-                                                   settings.get("max_pages_per_run", 100), errors, waiting)
+        placed = place(client, store, items, settings, previous, page_limit, errors, waiting)
+        found, pages, failing, moved = placed["found"], placed["pages"], placed["failing"], placed["moved"]
         for change in moved:
             if change["to"]:
                 merge(store[change["id"]], {"body": change["to"], "title": title_for(change["to"], False)}, stamp,
@@ -339,6 +358,10 @@ def read(job: Run) -> dict:
         # A meeting more than a week past, waiting for its minutes, is looked at every recheck_every_days.
         if (meeting_id not in pages and due and meeting.get("page_checked") and meeting["date"] < week
                 and meeting["page_checked"][:10] >= due):
+            continue
+        if town_wide and meeting_id not in pages and checked >= page_limit:
+            if not meeting.get("page_checked"):
+                waiting.add(meeting["date"])
             continue
         if counts["added"] >= limit:
             # A page already read, due only a check for changes, isn't waiting for its documents.
@@ -390,14 +413,22 @@ def read(job: Run) -> dict:
         "errors": errors,
     }
     if town_wide:
+        other = placed["other"]
+        # Each body's name, once: a new one is warned of (READER.unplaced), as a body the town may want to add.
+        names = {v["body"] for v in other.values() if not v["body"].startswith("(")}
         status |= {"moved": moved, "history": history,
+                   **new_names("other_body_names", names, previous),
                    "other_bodies": {str(k): v for k, v in sorted(other.items())},
-                   "unread": {str(k): v for k, v in sorted(unread.items())}}
+                   "unread": {str(k): v for k, v in sorted(placed["unread"].items())},
+                   "tries": {str(k): v for k, v in sorted(placed["tries"].items())}}
     return status
 
 
 READER = Reader("opengov_meetings", None, "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
-                hidden=("not_meetings", "other_bodies", "unread", "history"))
+                hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names"),
+                unplaced=("new_other_body_names", "A public body {name} has meetings on the Open Meetings portal under "
+                          "the town's prefix, and isn't in [opengov_meetings] bodies: its meetings are left out. "
+                          "Add it there to read them."))
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
