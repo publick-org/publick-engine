@@ -176,6 +176,16 @@
       ]
     },
     {
+      "name": "methuen-council-2026-10-19",
+      "url": "https://files.publick.org/methuen-ma/minutes/agendacenter-1167.pdf",
+      "sha256": "466153664330233adb38972ad49a3ccb6e49a56002cafc87be17475294cb25c3",
+      "title": "City Council", "date": "2026-10-19",
+      "note": "TR-26-90, a resolution calling for the federal corruption investigation of the police department's former leadership to be reopened, isn't voted on: after the motion to table it fails on a tie, a charter objection puts it on the next agenda (\"Motion to CHARTER OBJECTION by Clr. Drew ... this item will be placed on the next City Council Agenda\"). The charter objection isn't written down, so a summary that leaves it out doesn't miss it, and a decision about it alone isn't read as the motion to table; one that also gives the motion's fate (failed, or the item tabled) is. The failed motion to table must not read as the resolution tabled.",
+      "decisions": [
+        {"match": "\\btabl", "unless": "^(?!.*\\b(?:fail|den|defeat|reject|tie|did not|tabled)).*charter", "outcome": "denied", "vote": "4-4", "minutes": "TR-26-90: \"Motion to TABLE this matter until the next regular meeting by Clr. Drew, seconded by Clr. DiZoglio – UPON ROLL CALL VOTE - 4 yes, 4 noes, 1 absent (Clr. Pesce) – MOTION FAILS\""}
+      ]
+    },
+    {
       "name": "gloucester-budget-finance-2026-11-19",
       "url": "https://files.publick.org/gloucester-ma/minutes/20300.pdf",
       "sha256": "70105659ddd0841f556c0dc51d9bb053b63d055a928b082805320141b0631700",
