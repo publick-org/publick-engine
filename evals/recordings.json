@@ -104,7 +104,7 @@
       "url": "https://files.publick.org/wallingford-ct/transcripts/youtube-GG0_DdZPlTc.txt",
       "sha256": "be4d51cc1d6db4b56857944df48e6ebdd8ac26beacf48e6db01c6e508b4462e2",
       "members": [],
-      "note": "A finding that carried (a fence 'deemed not a significant impact activity') reads either as approved or as other, as a zoning board's finding of no increase in a non-conformity does in the minutes set.",
+      "note": "A finding that carried (a fence 'deemed not a significant impact activity') lets the fence go ahead: the prompt asks for approved, as it does for a zoning board's finding of no increase in a non-conformity in the minutes set, and other still reads true here.",
       "decisions": [
         {"match": "significan", "unless": "\\bhand|\\bcondition", "outcome": ["approved", "other"], "time": "0:12:18", "transcript": "be deemed not a significant impact activity. ... Motion made and seconded. Call for a vote. Aili? Yes. Nick? Yes. Deb? Yes. Yes. Yes."},
         {"match": "\\bhand|\\bcondition", "outcome": "approved", "time": "0:13:50", "transcript": "be approved with the condition of hand-digging the post for the fence. ... motion made, seconded, I call for a vote. ... Yes. You're all set."},
