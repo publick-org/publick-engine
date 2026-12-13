@@ -481,6 +481,34 @@ def test_a_writer_kept_only_in_the_store_never_starts_from_empty(store, s3, tmp_
         town_data.pull(store, tmp_path / "b", "daily", store_only=True)
 
 
+def test_first_starts_the_daily_writer_from_empty_only_when_the_store_has_none_of_its_data(store, s3, tmp_path):
+    # A town kept in "store" from the start: nothing saved yet, so its first fetch starts from empty.
+    assert town_data.pull(store, tmp_path / "new", "daily", store_only=True, first=True)["empty"]
+    # Its recordings saved first: still the daily writer's first run.
+    saved(store, s3, folder(tmp_path / "r", RECORDINGS), "recordings", "r")
+    assert town_data.pull(store, tmp_path / "rec", "daily", store_only=True, first=True)["files"] == len(RECORDINGS)
+    # Without --first, a store with none of its daily data says what's needed.
+    with pytest.raises(town_data.TownDataError, match="--first for a town's first run"):
+        town_data.pull(store, tmp_path / "plain", "daily", store_only=True)
+    # A daily manifest lost with its files left: --first doesn't start it over, and without it the refusal says why,
+    # not --first.
+    s3.objects["nashua-nh/data/run.json"] = b"{}"
+    with pytest.raises(town_data.TownDataError, match="the store has daily files"):
+        town_data.pull(store, tmp_path / "lost", "daily", store_only=True, first=True)
+    with pytest.raises(town_data.TownDataError, match="the store has daily files"):
+        town_data.pull(store, tmp_path / "lost2", "daily", store_only=True)
+    del s3.objects["nashua-nh/data/run.json"]
+    # Nor once a snapshot was made, which only a daily push makes and nothing deletes.
+    s3.objects["nashua-nh/snapshots/2026-10-01.tar.gz"] = b"tar"
+    with pytest.raises(town_data.TownDataError, match="it has snapshots"):
+        town_data.pull(store, tmp_path / "snap", "daily", store_only=True, first=True)
+    del s3.objects["nashua-nh/snapshots/2026-10-01.tar.gz"]
+    # Nor a daily manifest that was deleted.
+    s3.deleted.add("nashua-nh/manifests/daily.json")
+    with pytest.raises(town_data.TownDataError, match="its manifest was deleted"):
+        town_data.pull(store, tmp_path / "deleted", "daily", store_only=True, first=True)
+
+
 def test_a_town_s_first_recording_or_push_after_it_moved_starts_from_empty(store, s3, tmp_path):
     saved(store, s3, folder(tmp_path / "a", DAILY))
     # Neither writer has saved anything: their first run since the town moved.
