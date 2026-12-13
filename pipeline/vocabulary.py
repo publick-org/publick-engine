@@ -2,8 +2,8 @@
 
 A recording's transcript mishears the proper nouns a meeting is about more than any other words: "41 Heard
 Street" for 41 Hurd Street, "Pataka Boulevard" for Pawtucket Boulevard, a councilor's name spelled three ways.
-The meeting's agenda, posted before it, has most of them spelled right. So the transcriber is given them: Gemini
-in its prompt (pipeline/gemini.py).
+The meeting's agenda, posted before it, has most of them spelled right. So each transcriber is given them:
+Whisper as its hotwords (pipeline/transcribe.py), Gemini in its prompt (pipeline/gemini.py).
 
 The words come from each meeting's own agendas, as the recording's summary is checked against them
 (summarize.meeting_agendas(): each agenda's own text layer, not a model's reading of a scan), so there's no list
@@ -19,10 +19,11 @@ its names.
 Only the first MAX_CHARS of the agendas are read: an agenda posted with its packet can run to hundreds of
 pages, and its first pages hold what the meeting takes up.
 
-On 9 meetings Gemini transcribed from YouTube that have an agenda and minutes (8.8 hours), the share of the
-agendas' names the minutes also give that the transcript wrote right rose from 58% to 65% with them in the
-prompt, and the addresses the agenda gives another way fell from 2 of 56 to 1 of 54. Given another meeting's
-agenda instead, in 2.3 hours of recordings, it wrote none of its 36 terms.
+On 7 meetings Whisper transcribed that have an agenda and minutes (6.4 hours), the agenda names the minutes
+also give that the transcript wrote right rose from 52% to 70% with them as hotwords, and the addresses the
+agenda gives another way fell from 12 of 65 to 1 of 67. On 9 meetings Gemini transcribed from YouTube (8.8
+hours), with them in its prompt, the names rose from 58% to 65%, and the addresses fell from 2 of 56 to 1 of
+54. Given another meeting's agenda instead, neither wrote any of its terms (99 and 36) that wasn't said.
 """
 
 from __future__ import annotations

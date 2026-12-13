@@ -14,6 +14,28 @@ real time: Lowell's City Council of 2026-09-22, 4 h 14 min, in 48 minutes. A
 whole meeting read at once took 14 GB and was stopped for memory, so it's
 read CHUNK_SECONDS at a time.
 
+Where the meeting has an agenda, Whisper is given the streets and names it
+gives as its hotwords (pipeline/vocabulary.py), at most HOTWORD_TOKENS of
+them: "41 Heard Street" was written for 41 Hurd Street, "Pataka Boulevard"
+for Pawtucket Boulevard. They're given to every 30-second window it reads.
+(initial_prompt wouldn't do: with condition_on_previous_text off, it's given
+only to a chunk's first window.) With hotwords, Whisper sometimes leaves
+passages out: given a Concord Planning Board agenda's twelve terms, it wrote
+687 of the 1,683 words of the meeting's first ten minutes. So each chunk is
+read twice, without and with them, and its transcript is the one with them
+unless it has fewer than KEEP of the other's words, or far more (MORE). That
+takes over twice as long (PROMPTED_SPEED); a recording that would take
+longer than a whole run that way is read once, without them
+(fetch_recordings.py).
+
+On 7 recorded meetings with an agenda and minutes (6.4 hours), the addresses
+the agenda gives another way fell from 12 of 65 to 1 of 67, and the agenda
+names the minutes also give that the transcript wrote right rose from 52% to
+70%; 2 of the 15 chunks were the ones without hotwords, and the transcripts
+kept 99% of the words. Given another meeting's agenda, Whisper wrote none of
+its 99 terms in 2.75 hours; ten minutes of silence, noise and a tone gave no
+words with hotwords or without.
+
 The transcript is plain text, a paragraph a line, each starting with where it
 is in the recording ("[1:02:03] ..."), for the summary to be written from and
 checked against (pipeline/summarize.py) and, later, for a decision to link its
@@ -44,6 +66,17 @@ CHUNK_SECONDS = 30 * 60
 # can take on (pipeline/fetch_recordings.py): measured at 4.6 to 5.3 on four CPUs at first, and at 7.1
 # to 14.3 on the Recordings runs of 2026-10-30 to 2026-11-02 (ten recordings of 32 minutes to 3.3 hours).
 SPEED = 6.0
+# The same for a recording given hotwords, whose every chunk is read twice (transcribe()): with them, at 76% to 84%
+# of the speed without, measured on three meetings of 0.8 to 1.4 hours and a clip whose windows fell back to
+# higher temperatures. Erring slow: 2.2, where the two reads took 2.2 to 2.6 times one.
+PROMPTED_SPEED = 2.2
+# The most of the agenda's terms Whisper is given, in its tokens: faster-whisper keeps at most 223 (half its
+# 448), cutting the rest off mid-word.
+HOTWORD_TOKENS = 200
+# A chunk's transcript with hotwords is kept only if it has at least KEEP of the words of the one without them, and
+# no more than MORE of them and EXTRA words: one that left passages out, or wrote words over and over (the
+# agenda's, into music or crosstalk), isn't.
+KEEP, MORE, EXTRA = 0.85, 1.3, 10
 # A paragraph of the transcript ends at a pause this long, or once it runs this long.
 PAUSE_SECONDS = 2.0
 PARAGRAPH_SECONDS = 60.0
@@ -124,19 +157,57 @@ def load_model(name: str = MODEL, threads: int | None = None):
                         cpu_threads=threads, revision=MODEL_REVISION if name == MODEL else None)
 
 
+def hotwords(model, agenda: str) -> str:
+    """The agenda's streets and names (pipeline/vocabulary.py) as Whisper's hotwords, as many as fit in
+    HOTWORD_TOKENS of its tokenizer's; empty without an agenda."""
+    if not agenda:
+        return ""
+    from pipeline import vocabulary
+    tokenizer = getattr(model, "hf_tokenizer", None)
+    # As faster-whisper counts them, without the tokenizer's own start and end.
+    count = ((lambda term: len(tokenizer.encode(" " + term, add_special_tokens=False).ids)) if tokenizer
+             else (lambda term: len(term) // 3 + 1))
+    return vocabulary.phrase(agenda, HOTWORD_TOKENS, count)
+
+
+def segments(model, audio, start: float, hot: str = "") -> list[tuple[float, float, str]]:
+    """One chunk's segments, (start, end, text), with their times in the whole recording. With hotwords, a window
+    Whisper reads again at a higher temperature is sampled once, not five times (best_of): its five took a third
+    longer on a chunk whose windows fell back, and such a reading is the one most likely to be left for the chunk
+    without them."""
+    found, _ = model.transcribe(audio, language="en", beam_size=1, vad_filter=True, condition_on_previous_text=False,
+                                **({"hotwords": hot, "best_of": 1} if hot else {}))
+    return [(start + s.start, start + s.end, s.text.strip()) for s in found if s.text.strip()]
+
+
+def words(found: list[tuple[float, float, str]]) -> int:
+    """The words in a chunk's segments."""
+    return sum(len(text.split()) for _, _, text in found)
+
+
 def transcribe(model, path: Path, length: float | None = None, chunk: float = CHUNK_SECONDS,
-               read=samples) -> list[tuple[float, float, str]]:
+               read=None, hot: str = "", chunks: dict | None = None) -> list[tuple[float, float, str]]:
     """The audio's segments, (start, end, text), with their times in the whole recording, read chunk
-    seconds at a time."""
+    seconds at a time. Given hotwords (hot), each chunk is read without them and with them, and kept with them
+    unless that has fewer than KEEP of the words without, or more than MORE of them and EXTRA; chunks, if given, counts the chunks kept each way ("hotwords",
+    "without")."""
     length = duration(path) if length is None else length
+    read = read or samples
     out = []
     start = 0.0
     while start < length:
         audio = read(path, start, chunk)
         if len(audio):
-            segments, _ = model.transcribe(audio, language="en", beam_size=1, vad_filter=True,
-                                           condition_on_previous_text=False)
-            out += [(start + s.start, start + s.end, s.text.strip()) for s in segments if s.text.strip()]
+            plain = segments(model, audio, start)
+            if hot:
+                prompted = segments(model, audio, start, hot)
+                kept = ("hotwords" if KEEP * words(plain) <= words(prompted) <= MORE * words(plain) + EXTRA
+                        else "without")
+                if chunks is not None:
+                    chunks[kept] = chunks.get(kept, 0) + 1
+                out += prompted if kept == "hotwords" else plain
+            else:
+                out += plain
         start += chunk
     return out
 
@@ -181,17 +252,19 @@ def word_count(transcript: str) -> int:
     return len(untimed(transcript).split())
 
 
-def run(model, media: dict, folder: Path, name: str, user_agent: str, clock=time.monotonic) -> dict:
-    """Save a recording's audio under folder as <name>.ogg and transcribe it to <name>.txt. Returns the
-    audio's length and how long each part took."""
+def run(model, media: dict, folder: Path, name: str, user_agent: str, clock=time.monotonic, agenda: str = "") -> dict:
+    """Save a recording's audio under folder as <name>.ogg and transcribe it to <name>.txt, with the streets and
+    names of the meeting's agendas (agenda, their text) as hotwords where it has any. Returns the audio's length,
+    how long each part took, and, given hotwords, how many chunks were kept with them and without."""
     started = clock()
     audio = folder / f"{name}.ogg"
     save_audio(media, audio, user_agent)
     read_at = clock()
     length = duration(audio)
-    words = text(transcribe(model, audio, length))
-    if not words.strip():
+    hot, chunks = hotwords(model, agenda), {}
+    said = text(transcribe(model, audio, length, hot=hot, chunks=chunks))
+    if not said.strip():
         raise TranscribeError("Whisper heard nothing in the recording")
-    (folder / f"{name}.txt").write_text(words, encoding="utf-8")
+    (folder / f"{name}.txt").write_text(said, encoding="utf-8")
     return {"seconds": round(length), "download_seconds": round(read_at - started),
-            "transcribe_seconds": round(clock() - read_at)}
+            "transcribe_seconds": round(clock() - read_at), **({"hotword_chunks": chunks} if hot else {})}
