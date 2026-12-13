@@ -1245,3 +1245,78 @@ def test_a_video_several_listings_link_stays_where_it_was_matched(config, nashua
         saved = recordings.load(nashua)["youtube-shared"]
         first = first or (saved["meeting"], saved["matched_at"])
         assert (saved["meeting"], saved["matched_at"]) == first and "rematched_to" not in saved
+
+
+class FakeGeminiAgenda(FakeGemini):
+    """A platform whose transcriber is given the meeting's agenda (AGENDA), as YouTube's Gemini is."""
+    AGENDA = True
+
+    def __init__(self, found):
+        super().__init__(found)
+        self.refusing = False
+        self.agendas = []
+
+    def transcript(self, client, source, recording, storage=None, today=None, agenda=""):
+        self.agendas.append(agenda)
+        return super().transcript(client, source, recording, storage, today)
+
+
+def test_a_transcriber_that_spells_the_agenda_is_given_its_meetings_agenda(config, data_dir, monkeypatch):
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["ac-1"]["agendas"] = [{"id": "a", "sha256": "a1", "file": "a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (data_dir / "summaries").mkdir()
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"plain_text": "1. 41 Hurd Street - Variance."}))
+    platform = FakeGeminiAgenda([found("1", "City Council", "2026-10-27"), found("3", "School Committee", "2026-10-26")])
+    use(monkeypatch, platform)
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"))
+    assert sorted(status["transcribed"]) == ["fake-1", "fake-3"]
+    # The School Committee's meeting has no agenda saved: its transcriber is given none.
+    assert sorted(platform.agendas) == ["", "1. 41 Hurd Street - Variance."]
+
+
+def test_a_transcriber_that_doesnt_spell_the_agenda_isnt_given_it(config, data_dir, monkeypatch):
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["ac-1"]["agendas"] = [{"id": "a", "sha256": "a1", "file": "a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (data_dir / "summaries").mkdir()
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"plain_text": "1. 41 Hurd Street - Variance."}))
+    platform = FakeGemini([found("1", "City Council", "2026-10-27")])
+    platform.refusing = False
+    use(monkeypatch, platform)
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"))
+    assert status["transcribed"] == ["fake-1"] and status["errors"] == []
+
+
+def test_a_recording_of_a_meeting_merged_into_another_is_given_that_ones_agenda(config, data_dir, monkeypatch):
+    platform = FakeGeminiAgenda([found("1", "City Council", "2026-10-27")])
+    use(monkeypatch, platform)
+    read = listings.read
+
+    def merged(data_dir, *args, **kwargs):
+        meetings, moved = read(data_dir, *args, **kwargs)
+        meetings["ac-9"] = {**meetings.pop("ac-1"), "id": "ac-9", "agendas": [{"id": "a", "sha256": "a1", "file": "a.pdf"}]}
+        return meetings, {**moved, "ac-1": "ac-9"}
+
+    monkeypatch.setattr(listings, "read", merged)
+    (data_dir / "summaries").mkdir()
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"plain_text": "1. 41 Hurd Street - Variance."}))
+    store = recordings.load(data_dir) or {}
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"), find_only=True)
+    store = recordings.load(data_dir)
+    store["fake-1"]["meeting"] = "ac-1"
+    recordings.save(data_dir, store)
+    fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"))
+    assert platform.agendas == ["1. 41 Hurd Street - Variance."]
+
+
+def test_an_agenda_record_that_isnt_one_doesnt_stop_the_run(config, data_dir, monkeypatch):
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["ac-1"]["agendas"] = [{"id": "a", "sha256": "a1", "file": "a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    (data_dir / "summaries").mkdir()
+    (data_dir / "summaries" / "a1.json").write_text(json.dumps({"kind": "agenda", "plain_text": 41}))
+    platform = FakeGeminiAgenda([found("1", "City Council", "2026-10-27")])
+    use(monkeypatch, platform)
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: pytest.fail("Gemini, not Whisper"))
+    assert status["transcribed"] == ["fake-1"] and platform.agendas == [""]
