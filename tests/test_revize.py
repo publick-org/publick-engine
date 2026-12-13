@@ -1216,3 +1216,12 @@ def test_a_board_page_with_no_agendas_list_reaches_the_daily_alert(config, tmp_p
     status = pages_fetch.run(config, site, tmp_path, now=NOW)
     code, sources = noted_sources(tmp_path, monkeypatch, config, status)
     assert code == 1 and [s["name"] for s in sources] == ["City of Fall River: Planning Board"]
+
+
+@pytest.mark.parametrize("label, revision", [
+    ("Revised Agenda 2 3-10-26", 2), ("Revised_Agenda_2_3-10-26.pdf", 2), ("Revised Agenda #2 3-10-26", 2),
+    ("Revised Agenda 2 3/10/26", 2), ("Revision 2 - 3/10/26", 2), ("Revision", 1),
+    ("Revised_Agenda_3_10_26", 1), ("Revised Agenda 3 10 26", 1), ("Revised_3-10-26", 1),
+    ("Revised Agenda_3-10-26.pdf", 1)])
+def test_a_revisions_number_beside_a_date(label, revision):
+    assert revize.revision(label) == revision

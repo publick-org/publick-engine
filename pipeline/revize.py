@@ -109,7 +109,7 @@ DETAIL = re.compile(r"agenda_detail_T\d+_R\d+\.php", re.I)
 CELL_KINDS = {"agenda_doc": "agenda", "packet_doc": "packet", "minutes_doc": "minutes", "video_url": "video"}
 # The files a link can be: anything else is a page, kept as a link.
 FILE = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|rtf|txt)$", re.I)
-REVISED = re.compile(r"\b(revised|amended|updated|corrected)\b", re.I)
+REVISED = re.compile(r"\b(revised|revision|amended|updated|corrected)\b", re.I)
 # A column's own label for the agenda ("Agenda", "Agenda Packet", "Revised Agenda", "Amended"): a link labelled so is
 # the agenda wherever it is. Any other file is an agenda only if its label or file name says "agenda", and isn't one
 # of the papers that go with it (an addendum, an attachment, a part of a packet).
@@ -223,7 +223,8 @@ def revision(label: str) -> int:
     and "Revised Agenda 2" are 2; a file name's underscores part its words ("Planning_Revised_PBA")."""
     # A date isn't a revision's number ("Revised Agenda 3-10-26", "Revised_Agenda_3_10_26", "Revised Agenda 3 10 26").
     label = label.replace("_", " ")
-    label = re.sub(r"(?<!\d)\d{1,4}[-/. ]\d{1,2}[-/. ]\d{1,4}(?!\d)", " ", label)
+    # The same mark between a date's parts, so a revision's number isn't taken into one ("Revised Agenda 2 3-10-26").
+    label = re.sub(r"(?<!\d)\d{1,4}([-/. ])\d{1,2}\1\d{1,4}(?!\d)", " ", label)
     label = re.sub(r"-+", " ", label)
     found = REVISED.search(label)
     if not found:
@@ -567,8 +568,9 @@ def excluded(name: str, settings: dict) -> bool:
 
 class Tries:
     """The addresses that failed (files, boards' pages, detail pages), each with its tries, from one run's status
-    (failed_files) to the next's: {"tries", "last" (the day of the last try), "gone" (for good: a 404, a 410, a kind
-    that isn't read), "seen" (the last day a page read listed it)}. One that has failed TRIES times is given up: for
+    (failed_files) to the next's: {"tries", "last" (the day of the last try), "gone" (for good: a file of a kind that
+    isn't read, at once, or one that answered 404 or 410 once it has failed its tries), "seen" (the last day a page
+    read listed it), "kind" and "status" (of its last failure)}. One that has failed TRIES times is given up: for
     good where it's gone, else until RETRY_GIVEN_UP_DAYS after its last try, so a site down for days only delays it.
     An entry not listed for FORGET_AFTER_DAYS is forgotten. An entry kept as a bare count (an earlier version's) is
     read as its tries, tried last today; one that can't be read is dropped, and noted."""
