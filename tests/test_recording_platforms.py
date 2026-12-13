@@ -754,3 +754,99 @@ def test_gemini_is_asked_through_the_runs_client(monkeypatch):
     assert youtube.transcript(client, METHUEN_SCHOOLS, {"id": "youtube-abc", "video_id": "abc", "seconds": 600,
                                                         "title": "x", "date": "2026-10-26"}) is None
     assert client.request_count == 3 and answers == []
+
+
+# A meeting's first minutes, as Gemini wrote them, and its paragraphs again for a piece asked for twice.
+SAID = ("Good evening and welcome to the Biddeford School Committee meeting of October 28th. Will the clerk please "
+        "call the roll. Mayor LaFountain, here. Vice Chair Potvin, here. Member Clearwater, here. Member Ruel, here. "
+        "Next is the approval of the minutes of October 14th. Motion by Member Potvin, seconded by Member "
+        "Clearwater. All in favor? The minutes are approved. Next is the consent agenda with appointments and "
+        "resignations as listed in the packet, including the food service and bus driver appointments. ")
+INVENTED = ("Okay let's call the meeting to order and all rise for the pledge. Welcome everybody, first item on the "
+            "agenda is a letter of interest for the vacancy. Anyone for public forum? Seeing none, motion to close "
+            "public forum, made by Vice Chair Doherty, seconded by Mr. Murphy. All in favor? Aye. Item two is the "
+            "interview and appointment of the candidates, and each will have five minutes to speak to the board. "
+            "Our first candidate taught in the district for twenty years and now runs a tutoring center downtown, "
+            "and she says the budget for special education is what brought her to apply. The second candidate is a "
+            "parent of three children at the middle school who has served on the parent teacher organization. ")
+
+
+def meeting_text(text, start=0, every=60, times=5):
+    """Paragraphs of text, a minute apart from start: about 90 words each."""
+    return "\n".join(f"[{transcribe.stamp(start + i * every)}] {text}" for i in range(times))
+
+
+def test_a_transcript_gemini_wrote_again_differently_isnt_kept():
+    kept = []
+    post = FakeHTTP((200, interaction(meeting_text(SAID))), (200, interaction(meeting_text(INVENTED))))
+    with pytest.raises(gemini.Inconsistent, match="isn't kept"):
+        gemini.transcribe(post, "abc", 600, "School Committee", "2026-10-28", "k", keep=kept.append)
+    # The piece with the most words asked for again; then the parts kept are dropped, for the next try.
+    assert post.calls[1][1]["json"]["input"][0]["processing"]["start_offset"] == "0s"
+    assert post.calls[1][1]["json"]["input"][0]["processing"]["end_offset"] == "300s"
+    assert kept[-1] == {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "parts": {}}
+
+
+def test_a_transcript_gemini_writes_again_alike_is_kept():
+    again = meeting_text(SAID.replace("Will the clerk please", "Would the clerk").replace("here", "present"))
+    post = FakeHTTP((200, interaction(meeting_text(SAID))), (200, interaction(again)))
+    text, usage = gemini.transcribe(post, "abc", 600, "School Committee", "2026-10-28", "k")
+    assert text.startswith("[0:00:00] Good evening") and usage["requests"] == 2
+
+
+def test_a_transcript_too_short_to_tell_by_or_a_check_refused_is_kept():
+    post = FakeHTTP((200, interaction("[0:00:05] Call to order. [0:01:00] Adjourned.")))
+    gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k")
+    assert len(post.calls) == 1
+    post = FakeHTTP((200, interaction(meeting_text(SAID))), BLOCKED)
+    text, _ = gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k")
+    assert text.startswith("[0:00:00] Good evening") and len(post.calls) == 2
+
+
+def test_the_pieces_checked_are_the_busiest_and_never_too_short_for_the_api():
+    lines = [f"[0:00:10] {'word ' * 20}", f"[0:06:00] {'word ' * 200}", f"[0:10:30] {'word ' * 300}"]
+    # The busiest five minutes first, cut to the video's end; none with fewer than CHECK_WORDS.
+    assert gemini.busiest(lines, 0, 1800) == [(600, 900), (300, 600)]
+    assert gemini.busiest(lines, 0, 640) == [(340, 640), (300, 600)]
+    assert gemini.busiest(lines[:1], 0, 1800) == []
+    # From where the meeting starts in the video (a link's &t=).
+    assert gemini.busiest(lines, 100, 1800) == [(400, 700), (100, 400)]
+    assert gemini.busiest([f"[0:07:00] {'word ' * 200}"], 130, 1800) == [(130, 430)]
+
+
+def test_a_second_piece_that_agrees_keeps_the_transcript(monkeypatch):
+    monkeypatch.setattr(gemini, "CHECK_TRIGRAMS", 20)
+    text = meeting_text(SAID) + "\n" + meeting_text(INVENTED, start=600)
+    elsewhere = meeting_text("The snow plows will run all night on the north side, and parking bans begin at "
+                             "eight on every posted street until the storm is over and the roads are clear. ")
+    # The busiest piece (INVENTED's, 0:10:00) answered unlike the transcript; the next (0:00:00) alike.
+    post = FakeHTTP((200, interaction(text)), (200, interaction(elsewhere)), (200, interaction(meeting_text(SAID))))
+    kept, usage = gemini.transcribe(post, "abc", 1200, "x", "2026-10-28", "k")
+    assert kept.startswith("[0:00:00] Good evening") and usage["requests"] == 3
+    assert [kwargs["json"]["input"][0]["processing"]["start_offset"] for _, kwargs in post.calls[1:]] == ["600s", "0s"]
+
+
+def test_no_speech_where_the_transcript_has_words_disagrees():
+    post = FakeHTTP((200, interaction(meeting_text(SAID))), (200, interaction(gemini.NO_SPEECH)),
+                    (200, interaction(gemini.NO_SPEECH)))
+    with pytest.raises(gemini.Inconsistent, match="0%"):
+        gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k")
+
+
+def test_a_check_gemini_cant_answer_doesnt_cost_a_try_or_the_transcript():
+    post = FakeHTTP((200, interaction(meeting_text(SAID))), (400, {"error": {"message": "Request contains an invalid argument"}}))
+    text, _ = gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k")
+    assert text.startswith("[0:00:00] Good evening")
+
+
+def test_a_check_gemini_is_unavailable_for_waits_with_the_parts_kept():
+    kept = []
+    post = FakeHTTP((200, interaction(meeting_text(SAID))),
+                    (429, {"error": {"message": "Quota exceeded for requests per day"}}))
+    with pytest.raises(gemini.Unavailable):
+        gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k", keep=kept.append)
+    assert kept[-1]["parts"]["0"]
+    # The next try asks only for the check.
+    post = FakeHTTP((200, interaction(meeting_text(SAID))))
+    text, usage = gemini.transcribe(post, "abc", 600, "x", "2026-10-28", "k", done=kept[-1])
+    assert usage["requests"] == 1 and post.calls[0][1]["json"]["input"][0]["processing"]["end_offset"] == "300s"

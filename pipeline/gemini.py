@@ -43,6 +43,20 @@ pipeline/youtube.py counts each against the network's requests for the day
 before it's sent (QUOTA_ZONE's day, as the API counts them) and writes each
 answered one to the town's cost log.
 
+Gemini has written a whole meeting that wasn't the recording's: three tries at Biddeford's School Committee
+of 2026-10-28 gave three meetings, with three roll calls, none of them its minutes'. So once every part is
+answered, the five minutes of the transcript with the most words (CHECK_SECONDS) are asked for again, and the
+transcript is kept only if at least CHECK_AGREE of the answer's runs of three words are in it, within a part's
+length of the piece (consistent()); where they aren't, the next busiest five minutes are asked for, and the
+transcript is kept if either agrees (CHECK_PIECES). Asked again, the same recordings' transcripts agreed at 0.36
+or more in 163 checks over 34 meetings (27 hours; the least, a meeting of poor microphones and crosstalk), and the
+Biddeford transcripts at 0.05 or less. A transcript that fails is a failed try (Inconsistent), and its kept parts
+are dropped, so the next try asks for the whole video afresh. A transcript too short to tell by (CHECK_WORDS), an
+answer too short (CHECK_TRIGRAMS), or a piece Gemini refuses or can't answer doesn't hold the transcript back;
+an answer of no speech, for five minutes the transcript has words in, is taken as disagreeing. The check reads at
+most two pieces, so one invented part of a meeting otherwise right can pass, and so can a transcript of another
+meeting of the same board, which shares its opening's words: another meeting's busiest piece agreed at up to 0.61.
+
 The request is the Interactions API's (POST /v1beta/interactions, the key in
 x-goog-api-key), with the video as {"type": "video", "uri": <its link>} and
 store false, so Google keeps no copy of the conversation. The API key is
@@ -82,6 +96,15 @@ NO_SPEECH = "[no speech]"
 # Asked for a part the model's filters refuse: its filters refused none of the parts gemini-3.8-flash did, where
 # tried (South Kingstown's 2026-10-26, 0:40:00-1:00:00).
 FALLBACK = "gemini-3.6-flash"
+# The piece asked for again to check the transcript is Gemini's (consistent()): its length; the fewest runs of three
+# words its answer must have to tell by; and the least share of them the transcript must have.
+CHECK_SECONDS = 5 * 60
+CHECK_TRIGRAMS = 100
+CHECK_AGREE = 0.25
+# The fewest words the transcript's busiest piece must have for it to be asked for again: fewer can't tell.
+CHECK_WORDS = 150
+# The most pieces asked for again: a second only where the first doesn't agree.
+CHECK_PIECES = 2
 # The shortest piece a part Gemini's filters refuse is split into; a piece that short still refused is a GAP.
 MIN_PIECE = 5 * 60
 GAP = "[Not transcribed: Gemini declined this part of the recording.]"
@@ -98,6 +121,8 @@ If nothing is said in this part, write only [no speech]."""
 LINE = re.compile(r"^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?\]\s*(.*)$")
 # A time inside a line: gemini-3.8-flash has written a whole part as one line, its paragraphs' times inline.
 INLINE = re.compile(r"[ \t]*(\[\d{1,3}:\d{2}(?::\d{2})?\])")
+# A line's time as stamp() writes it, for the words of a transcript without its times (trigrams()).
+LINE_TIME = re.compile(r"^\[[\d:]+\] ", re.M)
 
 
 def api_key() -> str | None:
@@ -131,6 +156,13 @@ def output_text(response: dict) -> str:
     return "\n".join(texts)
 
 
+def seconds_of(m: re.Match) -> int:
+    """A LINE's time in seconds: [h:mm:ss], or [m:ss] with the minutes past 59."""
+    if m.group(3):
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
 def paragraphs(text: str, start: int, end: int) -> list[tuple[float, str]]:
     """The part's paragraphs, each with its time in the whole recording. A time the model gave from the start of
     the part, not of the recording, is moved to the recording's; a line without a time joins the paragraph
@@ -139,8 +171,7 @@ def paragraphs(text: str, start: int, end: int) -> list[tuple[float, str]]:
     for line in INLINE.sub(r"\n\1", text).splitlines():
         m = LINE.match(line)
         if m:
-            h, mnt, s = (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m.group(3) else (0, int(m.group(1)), int(m.group(2)))
-            found.append([h * 3600 + mnt * 60 + s, m.group(4).strip()])
+            found.append([seconds_of(m), m.group(4).strip()])
         elif line.strip() == NO_SPEECH:
             continue
         elif line.strip() and found:
@@ -160,6 +191,11 @@ class NotPublic(FetchError):
     """Gemini can't open the video (HTTP 403, "permission"): it isn't public yet, as a live stream's
     recording often isn't for hours after the stream ends. Asking again later may help; asking again now
     won't."""
+
+
+class Inconsistent(TranscribeError):
+    """Asked again for a piece of the video, Gemini wrote little of what its transcript has there: one of the two
+    isn't the recording's (consistent())."""
 
 
 class Blocked(FetchError):
@@ -226,11 +262,85 @@ def piece(post, video_id: str, start: int, end: int, title: str, date: str, key:
         middle = start + (end - start) // 2
         return (piece(post, video_id, start, middle, title, date, key, model, sleep, usage, gate, paid)
                 + piece(post, video_id, middle, end, title, date, key, model, sleep, usage, gate, paid))
+    counted(usage, data)
+    return [f"[{stamp(t)}] {words}" for t, words in paragraphs(text, start, end)]
+
+
+def counted(usage: dict, data: dict) -> None:
+    """Add an answered request's tokens to usage (output_tokens counts the model's thoughts, as they're billed)."""
     used = data.get("usage") or {}
     usage["requests"] += 1
     usage["input_tokens"] += used.get("total_input_tokens", 0)
     usage["output_tokens"] += used.get("total_output_tokens", 0) + used.get("total_thought_tokens", 0)
-    return [f"[{stamp(t)}] {words}" for t, words in paragraphs(text, start, end)]
+
+
+def trigrams(text: str) -> set[tuple[str, ...]]:
+    """The text's runs of three words, in lowercase, without punctuation or times."""
+    words = re.findall(r"[^\W_]+(?:'[^\W_]+)*", LINE_TIME.sub("", text).replace("’", "'").lower())
+    return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+
+
+def timed(lines: list[str]) -> list[tuple[int, str]]:
+    """The transcript's paragraphs with their times in seconds, without a GAP."""
+    return [(seconds_of(m), m.group(4)) for line in lines if (m := LINE.match(line)) and not m.group(4).endswith(GAP)]
+
+
+def busiest(lines: list[str], start: int, seconds: int, span: int = CHECK_SECONDS) -> list[tuple[int, int]]:
+    """The span seconds of the video from start, aligned to it, whose paragraphs have the most words, by their
+    times, most first: those with CHECK_WORDS, none overlapping. A last one shorter than MIN_LAST_PART, which the
+    API has no frame for, is moved back."""
+    words: dict[int, int] = {}
+    for at, said in timed(lines):
+        if start <= at < seconds:
+            window = start + (at - start) // span * span
+            words[window] = words.get(window, 0) + len(said.split())
+    out = []
+    for at in sorted((w for w in words if words[w] >= CHECK_WORDS), key=lambda w: (-words[w], w)):
+        end = min(at + span, seconds)
+        out.append((max(start, end - max(span, MIN_LAST_PART)) if end - at < MIN_LAST_PART else at, end))
+    return out
+
+
+def agreement(post, video_id: str, lines: list[str], piece: tuple[int, int], title: str, date: str, key: str,
+              model: str, sleep, usage: dict, clip: int, gate=None, paid=None) -> float | None:
+    """The share of the runs of three words (trigrams()) in Gemini's answer for a piece of the video, asked again,
+    that the transcript has within a part's length (clip) of it: the opening's pledge and roll call, said at every
+    meeting of a board, can't vouch for a piece an hour on. An answer of no speech where the transcript has words
+    is 0. None where it can't tell: an answer with fewer than CHECK_TRIGRAMS runs, or none at all (Gemini's filters
+    refuse the piece, it answers nothing, or with an error asking again won't mend). Unavailable and NotPublic are
+    raised, as for a part: the transcript waits for a later run, its parts kept."""
+    try:
+        data, text = ask(post, request(video_id, *piece, title, date, model), key, sleep, gate, paid)
+    except (Unavailable, NotPublic):
+        raise
+    except (FetchError, TranscribeError):
+        return None
+    counted(usage, data)
+    said = paragraphs(text, *piece)
+    if not said:
+        return 0.0
+    again = trigrams(" ".join(words for _, words in said))
+    if len(again) < CHECK_TRIGRAMS:
+        return None
+    near = " ".join(words for at, words in timed(lines) if piece[0] - clip <= at < piece[1] + clip)
+    return len(again & trigrams(near)) / len(again)
+
+
+def consistent(post, video_id: str, lines: list[str], start: int, seconds: int, title: str, date: str, key: str,
+               model: str, sleep, usage: dict, clip: int = CLIP_SECONDS, gate=None, paid=None) -> float | None:
+    """Whether Gemini, asked again for the transcript's busiest pieces (busiest()), writes them alike: the
+    agreement() of the first piece that reaches CHECK_AGREE, of up to CHECK_PIECES asked; the least of them where
+    none does; None where none could tell, with no request where the transcript has no piece with CHECK_WORDS. A
+    second piece is asked for only where the first doesn't agree, so one answer that isn't the recording's doesn't
+    throw a transcript away."""
+    found = []
+    for piece in busiest(lines, start, seconds)[:CHECK_PIECES]:
+        agree = agreement(post, video_id, lines, piece, title, date, key, model, sleep, usage, clip, gate, paid)
+        if agree is not None and agree >= CHECK_AGREE:
+            return agree
+        if agree is not None:
+            found.append(agree)
+    return min(found) if found else None
 
 
 def parts(start: int, seconds: int, clip: int = CLIP_SECONDS) -> list[tuple[int, int]]:
@@ -254,21 +364,27 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
     they aren't asked for again, except one with a GAP. keep(done) is called after each part, to save them;
     done holds no token counts, since it's kept in the documents bucket (one from before that has them
     loses them). start is where in the video the meeting starts (a link's &t=): the parts are from there,
-    their times still the video's. gate and paid: ask()'s, for each request."""
+    their times still the video's. gate and paid: ask()'s, for each request. Once every part is answered, the
+    transcript is checked against a piece of it asked for again (consistent()): one that fails raises
+    Inconsistent, its kept parts dropped (keep() given none)."""
     if not done or done.get("model") != model or done.get("clip") != clip:
         done = {"model": model, "clip": clip, "parts": {}}
     done.pop("usage", None)
     usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
-    for start, end in parts(start, seconds, clip):
+    for at, end in parts(start, seconds, clip):
         # A part kept with a gap is asked for again: the filters, or FALLBACK, may let it through now.
-        if str(start) in done["parts"] and not any(line.endswith(GAP) for line in done["parts"][str(start)]):
+        if str(at) in done["parts"] and not any(line.endswith(GAP) for line in done["parts"][str(at)]):
             continue
-        done["parts"][str(start)] = piece(post, video_id, start, end, title, date, key, model, sleep, usage, gate,
-                                          paid)
+        done["parts"][str(at)] = piece(post, video_id, at, end, title, date, key, model, sleep, usage, gate, paid)
         keep(done)
-    lines = [line for start in sorted(done["parts"], key=int) for line in done["parts"][start]]
+    lines = [line for at in sorted(done["parts"], key=int) for line in done["parts"][at]]
     if not lines:
         raise TranscribeError("Gemini heard nothing in the recording")
     if all(line.endswith(GAP) for line in lines):
         raise TranscribeError("Gemini declined every part of the recording")
+    agree = consistent(post, video_id, lines, start, seconds, title, date, key, model, sleep, usage, clip, gate, paid)
+    if agree is not None and agree < CHECK_AGREE:
+        keep({"model": model, "clip": clip, "parts": {}})
+        raise Inconsistent(f"asked again for a piece of the video, Gemini wrote little of its transcript there "
+                           f"({agree:.0%} of its runs of three words): the transcript isn't kept")
     return "".join(line + "\n" for line in lines), usage
