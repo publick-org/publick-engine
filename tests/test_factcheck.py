@@ -259,6 +259,62 @@ def test_a_not_in_what_was_decided_isnt_a_no():
     assert [(p["entry"], p["kind"]) for p in decisions(*wrong, doc=doc)["problems"]] == [(1, "outcome")]
 
 
+def test_a_veto_overridden_isnt_a_no():
+    # Waltham's City Council, 2026-08-03: two orders the Mayor vetoed, passed over the veto.
+    doc = ("3. The Ordinances and Rules Committee recommended the Order # 36946 RCI 1, 2, 3 be \napproved notwithstanding "
+           "the disapproval of the Mayor. Councillor Harris moved that \nthe action of the Committee be the action of the "
+           "Council. Roll call required.\nIn favor: Councillors Bradley-MacArthur, Dunn, Durkee, Hanley, Harris, Katz, "
+           "King, \nLaFauci, McLaughlin, Tzioumis, Vidal and President Logan.\nOpposed: LeBlanc.\nRecused: None.\n"
+           "Absent: Brasco, LaCava.\nApproved: 12-1-0-2.\n")
+    quote = ("The Ordinances and Rules Committee recommended the Order # 36946 RCI 1, 2, 3 be approved notwithstanding the "
+             "disapproval of the Mayor...Approved: 12-1-0-2.")
+    for decision in ("Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 notwithstanding the disapproval of the Mayor, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 over the Mayor's disapproval, 12-1-0-2.",
+                     "Overrode the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3 despite the Mayor's objection, 12-1-0-2.",
+                     "Approved Order #36946 RCI 1, 2, 3; the Mayor's disapproval was overridden, 12-1-0-2."):
+        assert [p["kind"] for p in decisions((decision, "approved", quote), doc=doc)["problems"]] == [], decision
+        assert factcheck.labeled(decision, "approved") == "approved", decision
+    # A headline that says so is the decision's yes, not a no.
+    record = {"kind": "minutes", "headline": "Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval",
+              "summary": "Overrode the Mayor's disapproval of Order #36946 RCI 1, 2, 3.",
+              "decisions": ["Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2."],
+              "decision_evidence": [{"outcome": "approved", "quote": quote}]}
+    assert factcheck.check(record, "minutes", [doc])["problems"] == []
+    # A veto that stood, or an override that failed, is still a no; and so is a disapproval that wasn't overridden.
+    for decision in ("Disapproved Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Failed to override the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Did not approve Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval, 12-1-0-2.",
+                     "Sustained the Mayor's disapproval of Order #36946 RCI 1, 2, 3, 12-1-0-2.",
+                     "Denied Order #36946 RCI 1, 2, 3 notwithstanding the committee's recommendation, 12-1-0-2."):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "approved", quote), doc=doc)["problems"]], decision
+    # An override the decision doesn't say carried keeps the disapproval's no, in a decision, a label and a headline.
+    short = ("A motion to override the disapproval of the Mayor was made. Roll call: 7 in favor, 6 opposed. Two-thirds "
+             "being required, the order remains disapproved.\n")
+    for decision in ("Voted 7-6 to override the Mayor's disapproval of Order 36946, short of the two-thirds required.",
+                     "An attempt to override the Mayor's disapproval of Order 36946 fell short.",
+                     "Lacked the two-thirds needed to override the Mayor's disapproval of Order 36946.",
+                     "Did not have the votes to override the Mayor's disapproval of Order 36946.",
+                     "Failed to override the Mayor's disapproval of Order 36946."):
+        assert "outcome" in [p["kind"] for p in decisions(
+            (decision, "approved", "A motion to override the disapproval of the Mayor was made"), doc=short)["problems"]], decision
+        assert factcheck.says_no(decision) and factcheck.labeled(decision, "approved") is None, decision
+    lacks = {"kind": "minutes", "headline": "Council lacks votes to override Mayor's disapproval of Waltham Street sidewalks",
+             "summary": "", "decisions": ["Approved the Waltham Street sidewalk order."],
+             "decision_evidence": [{"outcome": "approved", "quote": "A motion to override the disapproval of the Mayor was made"}]}
+    assert "outcome" in [p["kind"] for p in factcheck.check(lacks, "minutes", [short])["problems"] if p["field"] == "headline"]
+    # Nor is a disapproval the decision made "over" something an override.
+    for decision in ("Voted over two sessions to disapprove the site plan for 5 Main Street.",
+                     "Debated over whether to disapprove the site plan for 5 Main Street."):
+        assert factcheck.says_no(decision) and factcheck.labeled(decision, "approved") is None, decision
+    failed = doc.replace("Approved: 12-1-0-2.", "The motion to override failed, 7-6, two-thirds being required.")
+    assert "outcome" in [p["kind"] for p in decisions(
+        ("Approved Order #36946 RCI 1, 2, 3 notwithstanding the Mayor's disapproval.", "approved",
+         "be approved notwithstanding the disapproval of the Mayor. ... The motion to override failed, 7-6"),
+        doc=failed)["problems"]]
+
+
 def test_a_two_thirds_vote_can_fail_with_more_for():
     doc = "A motion to override the tax cap. The motion failed on a roll call vote, 9-5, needing 10 votes."
     record = {"kind": "minutes", "headline": "", "summary": "", "decisions": ["Rejected a motion to override the tax cap, 9-5."],

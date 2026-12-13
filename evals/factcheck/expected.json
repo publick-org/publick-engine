@@ -1004,15 +1004,11 @@
  "waltham-ma 04167a80ee8c": {
   "document": "04167a80ee8c4b26474330a2581922a7fa6d35e9bfbc3694a0fc8e89ec851d78",
   "hidden": [
-   "decisions 4",
-   "decisions 5",
    "decisions 11"
   ],
   "kind": "minutes",
   "meeting": "City Council, 2026-08-03",
   "problems": [
-   "decisions 4: outcome approved, but the decision or the minutes say no",
-   "decisions 5: outcome approved, but the decision or the minutes say no",
    "decisions 11: outcome tabled, but the minutes say the motion didn't carry"
   ],
   "result": "failed",
