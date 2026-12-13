@@ -91,8 +91,10 @@ def minutes_source(config: dict, m: dict) -> tuple[str, str] | None:
         if source in LINKED and LINKED[source] in meetings:
             found.append((source, str(meetings[LINKED[source]]["since"])))
         elif source in SCHOOL_SOURCES and meeting_sources.table_of(source) in config:
-            # A source whose board posts its minutes elsewhere (minutes = false) carries none.
-            if config[meeting_sources.table_of(source)].get("minutes", True):
+            # A source whose board posts its minutes elsewhere (minutes = false) carries none, nor a listing that
+            # says so of its own (a Granicus view's minutes = false: minutes_collected).
+            if (config[meeting_sources.table_of(source)].get("minutes", True)
+                    and listing_in(m, source).get("minutes_collected", True)):
                 found.append((source, str(config[meeting_sources.table_of(source)]["since"])))
         elif source in ("archive", "calendar") and "archive" in config:
             found.append(("archive", str(config["archive"]["minutes_since"])))
@@ -132,7 +134,9 @@ def minutes_gap(config: dict, m: dict, today: date) -> dict | None:
         school = next((s for s in SCHOOL_SOURCES if s in sources(m)), None)
         if school:
             where = listing_in(m, school)
-            gap.update(source=school, url=where.get("source_url"), name=where.get("source_name"))
+            # A listing whose board posts its minutes elsewhere (minutes_collected false) isn't where they may be.
+            if where.get("minutes_collected", True):
+                gap.update(source=school, url=where.get("source_url"), name=where.get("source_name"))
         return gap
     source, since = found
     if m["date"] < since:

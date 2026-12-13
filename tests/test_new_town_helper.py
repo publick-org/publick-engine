@@ -385,6 +385,17 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]
 
 
+def test_helper_names_a_granicus_video_site(tmp_path, network):
+    # A homepage that links its boards' Granicus views and videos (as Stamford's Board of Representatives' site does).
+    home = ('<html><head><title>City</title></head><body><a href="https://cityofstamford.granicus.com/player/clip/'
+            '16467?view_id=14&amp;redirect=true">Video</a></body></html>')
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "a Granicus video site's views ([granicus_meetings]" in town.stopped and "by hand" in town.stopped
+    # Legistar's own pages, on its own host, aren't taken for one.
+    assert not re.search(new_town.BY_HAND["a Granicus video site's views ([granicus_meetings], as Stamford's)"],
+                         '<a href="https://boston.legistar.com/Calendar.aspx">Calendar</a>')
+
+
 def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
     timeout = FetchError(f"{BASE}: HTTPSConnectionPool(host='www.beverlyma.gov', port=443): Read timed out.")
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", timeout)])
@@ -527,6 +538,9 @@ def test_bls_area_is_a_city_or_a_town():
     assert new_town.bls_area("Andover", "MA", text)[0].startswith("CS25")
     assert new_town.bls_area("Lowell", "ME", text)[1] == "Lowell town, ME"
     assert new_town.bls_area("Nowhere", "MA", text) is None
+    # A Connecticut city that is its town too: BLS names it "city/town".
+    stamford = "area_type_code\tarea_code\tarea_text\nG\tCT0973000000000\tStamford city/town, CT\t0\tT\t1066\n"
+    assert new_town.bls_area("Stamford", "CT", stamford) == ("CT0973000000000", "Stamford city/town, CT")
 
 
 def test_calendar_names_from_the_calendar_page():
