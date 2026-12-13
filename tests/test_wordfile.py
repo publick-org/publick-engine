@@ -114,6 +114,23 @@ def test_a_word_file_that_cant_be_read_is_unreadable():
         wordfile.as_pdf(broken.getvalue(), "https://example.org/a.docx")
 
 
+def encrypted_docx() -> bytes:
+    """A .docx whose document part is marked encrypted (the zip's flag bit 0), as a password-protected zip is."""
+    content = bytearray(docx(p("Agenda")))
+    for signature, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        at = content.find(signature)
+        while at != -1:
+            content[at + flags] |= 1
+            at = content.find(signature, at + 4)
+    return bytes(content)
+
+
+def test_a_word_file_zipfile_cant_open_is_unreadable():
+    """An encrypted part raises RuntimeError in zipfile, not one of its parse errors: still the one file's error."""
+    with pytest.raises(wordfile.Unreadable, match=r"a Word \(.docx\) file that can't be read"):
+        wordfile.as_pdf(encrypted_docx(), "https://example.org/a.docx")
+
+
 @pytest.mark.parametrize("content", [b"<html>Sign in</html>", b"", docx(p("Agenda"))[:40]], ids=["html", "empty", "cut"])
 def test_what_may_read_another_time_isnt_unreadable(content):
     """A sign-in page where a file should be, an empty body, a download cut short."""

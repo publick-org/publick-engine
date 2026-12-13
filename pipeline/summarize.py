@@ -893,10 +893,12 @@ class StoppedEarly(RuntimeError):
 def page_count(pdf: bytes | pdftext.Pdf) -> int | None:
     pdf = pdftext.read(pdf)
     try:
-        return len(pdf.reader().pages)
+        count = len(pdf.reader().pages)
     except Exception as e:  # pdftext.Unreadable, or pypdf's error reading the page tree, of many types
         pdftext.failed(pdf, "page count", e)
         return None
+    pdftext.worked(pdf, "page count")
+    return count
 
 
 def document(storage, kind: str, doc: dict) -> bytes:
@@ -904,6 +906,9 @@ def document(storage, kind: str, doc: dict) -> bytes:
     recorded in parts (pipeline/recordings.py)."""
     folder = KINDS[kind]["folder"]
     if not doc.get("parts"):
+        # Its name, for a warning that a reading of it failed while its request is made from its bytes alone.
+        if doc.get("sha256"):
+            pdftext.named(doc["sha256"], doc["file"])
         return storage.get(folder, doc["file"])
     return "\n".join(f"Part {i}: {part.get('title') or ''}\n" + storage.get(folder, part["file"]).decode("utf-8")
                      for i, part in enumerate(doc["parts"], 1)).encode("utf-8")
@@ -1332,15 +1337,19 @@ def own_text(record: dict, pdf: bytes) -> dict:
     return with_failures(record, pdf)
 
 
-def with_failures(record: dict, pdf: pdftext.Pdf, kept: bool = False) -> dict:
-    """The record with the readings of its PDF that failed (pdftext.failed(): {reading: the error's type}), or
-    without any where none did; kept: with those it already has too, for a record whose text wasn't read again. The
-    town's run record counts the documents with any (pipeline/network.py's fact_checks()), so a status page shows a
-    town whose share of documents that can't be read jumps (a PDF library update that fails every document of a
-    kind), which a warning in a run's log alone wouldn't."""
-    found = {**(record.get("read_failures") or {} if kept else {}),
-             **(pdf.failures if isinstance(pdf, pdftext.Pdf) else {})}
+def with_failures(record: dict, pdf: pdftext.Pdf, kept: bool = False, at: datetime | None = None) -> dict:
+    """The record with when its PDF was last read ("read_at") and the readings of it that failed then
+    (pdftext.failed(): "read_failures", {reading: the error's type}), or none where none did; kept: with those it
+    already has too, but those this reading did again (pdftext.worked()), for a record whose text wasn't read again.
+    The town's run record counts the documents read in its last days, and those with a failure (pipeline/network.py's
+    fact_checks()), so a status page shows a town whose share of documents that can't be read jumps (a PDF library
+    update that fails every document of a kind), which a warning in a run's log alone wouldn't."""
+    failures = pdf.failures if isinstance(pdf, pdftext.Pdf) else {}
+    done = pdf.read if isinstance(pdf, pdftext.Pdf) else set()
+    before = {k: v for k, v in (record.get("read_failures") or {}).items() if k not in done} if kept else {}
+    found = {**before, **failures}
     record = {k: v for k, v in record.items() if k != "read_failures"}
+    record["read_at"] = (at or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     if found:
         record["read_failures"] = dict(sorted(found.items()))
     return record
@@ -1530,7 +1539,7 @@ def save_summary(config: dict, data_dir: Path, kind: str, meeting: dict, doc: di
             # Checked as it's saved, so no summary is ever shown unchecked (pipeline/factcheck.py).
             words |= translate.summary_words(record) | factcheck.town_words(config)
             record["fact_check"] = factcheck.check(record, kind, factcheck.pages(pdf), words, meeting_date=meeting["date"])
-        record = with_failures(record, pdf, kept=True)
+        record = with_failures(record, pdf, kept=True, at=now)
     # Logged before its file is written: a run stopped between the two has paid for it, and the next run
     # makes it again (the log counts the first as replaced).
     new = log.add("summary", key, paid, doc=doc["sha256"], model=settings["model"], usage=usage,
@@ -2417,7 +2426,7 @@ class SummaryRun:
                     # A new record: the one read may be the run's (Records), kept as it's saved.
                     record = {**record, "fact_check": factcheck.check(record, kind, factcheck.pages(pdf), self.check_words,
                                                                       meeting_date=meeting["date"])}
-                record = with_failures(record, pdf, kept=True)
+                record = with_failures(record, pdf, kept=True, at=self.now)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # free, and tried again next run; the rest go on
                 self.errors.append(f"{kind} {doc['id']}: its text couldn't be read ({e})")
@@ -2552,7 +2561,7 @@ class SummaryRun:
                     # A scan's summary can now be checked, against the transcription (weaker: both are the model's).
                     record["fact_check"] = factcheck.check(record, kind, factcheck.pages(parsed), self.check_words,
                                                             meeting_date=meeting["date"])
-                record = with_failures(record, parsed, kept=True)
+                record = with_failures(record, parsed, kept=True, at=self.now)
                 save_record(self.data_dir, doc["sha256"], record, self.records)
             except Exception as e:  # one bad document must not stop the rest
                 self.failed += 1

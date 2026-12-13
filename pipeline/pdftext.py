@@ -71,12 +71,14 @@ class Pdf:
     """A PDF read once: pypdf's reader and pdfplumber's lines of it (lines()) are made when first asked for and
     kept, with what reading it raised, so each is made once however many of this module's functions, and
     pipeline/votes.py's and pipeline/factcheck.py's, are given it. name: the document's, for a warning that a
-    reading of it failed. failures: each reading of it that failed, and the type of what it raised (failed())."""
+    reading of it failed. failures: each reading of it that failed, and the type of what it raised (failed()); read:
+    each that worked (worked()), so a failure an earlier reading of the document noted can be known to be past."""
 
     def __init__(self, data: bytes, name: str = ""):
         self.data = data
         self.name = name
         self.failures: dict[str, str] = {}
+        self.read: set[str] = set()
         self._reader = None
         self._lines = None
         # What each page shows beside its text, read with its lines (page_marks()).
@@ -90,6 +92,7 @@ class Pdf:
             from pypdf import PdfReader
             try:
                 self._reader = PdfReader(io.BytesIO(self.data))
+                self.read.add("pypdf")
             except Exception as e:  # pypdf's errors for a malformed file are of many types
                 self._reader = Unreadable("pypdf", e)
                 self._reader.__cause__ = e
@@ -108,6 +111,23 @@ _warned = 0
 # The (document's hash, reading) of each warning printed, so a document read more than once in a run (for its request,
 # then for its record) is warned of once.
 _warned_of: set[tuple[str, str]] = set()
+# Documents' names by their hash (named()), for a warning about a PDF read from its bytes alone (a summary request's),
+# where the reader knows the document. Emptied when full.
+NAMES: dict[str, str] = {}
+NAMES_MAX = 4096
+
+
+def named(sha256: str, name: str) -> None:
+    """Name the document with this hash, for warnings about a PDF of it read without its name (failed())."""
+    if len(NAMES) >= NAMES_MAX:
+        NAMES.clear()
+    NAMES[sha256] = name
+
+
+def worked(pdf: bytes | Pdf, reading: str) -> None:
+    """Note that a reading of the PDF worked (Pdf.read)."""
+    if isinstance(pdf, Pdf):
+        pdf.read.add(reading)
 
 
 def failed(pdf: bytes | Pdf, reading: str, error: Exception) -> None:
@@ -130,7 +150,8 @@ def failed(pdf: bytes | Pdf, reading: str, error: Exception) -> None:
         return
     _warned_of.add((digest, reading))
     _warned += 1
-    name = f"{pdf.name} " if isinstance(pdf, Pdf) and pdf.name else ""
+    name = pdf.name if isinstance(pdf, Pdf) and pdf.name else NAMES.get(digest, "")
+    name = f"{name} " if name else ""
     more = (" (no more of these are printed this run; each document's record keeps them)"
             if _warned == WARNINGS_MAX else "")
     print(f"::warning::{name}(sha256 {digest[:12]}): its {reading} reading failed, and it's read without it "
@@ -149,6 +170,7 @@ def made_by(pdf: bytes | Pdf) -> str:
     except Exception as e:  # Unreadable, or pypdf's error reading the metadata, of many types
         failed(pdf, "metadata", e)
         return ""
+    worked(pdf, "metadata")
     return f"{meta.get('/Producer') or ''} {meta.get('/Creator') or ''}".strip()
 
 
@@ -181,6 +203,7 @@ def plain_text(pdf: bytes | Pdf) -> str:
     if pdf._plain_text is None:
         try:
             pdf._plain_text = "\n".join((page.extract_text() or "").strip() for page in pdf.reader().pages).strip()
+            worked(pdf, "text")
         except Exception as e:  # Unreadable, or pypdf's error reading a page, of many types
             failed(pdf, "text", e)
             pdf._plain_text = ""
@@ -223,6 +246,7 @@ def plumbed(pdf: Pdf) -> Pdf:
     if pdf._lines is None:
         try:
             pdf._lines, pdf._marks = _lines(pdf.data)
+            pdf.read.add("pdfplumber")
         except Exception as e:  # pdfplumber's (and pdfminer's) errors for a malformed file are of many types
             pdf._lines = Unreadable("pdfplumber", e)
             pdf._lines.__cause__ = e
@@ -354,6 +378,7 @@ def pages(pdf: bytes | Pdf) -> list[dict] | None:
     except Exception as e:  # Unreadable, or pypdf's error reading a page, of many types
         failed(pdf, "pages", e)
         return None
+    worked(pdf, "pages")
     return out
 
 

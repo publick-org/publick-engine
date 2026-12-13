@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -602,14 +603,15 @@ def test_a_pdf_a_library_cant_read_is_noted_in_its_record_and_counted(tmp_path, 
     assert result["summarized"] == 1
     record = saved(tmp_path, sha)
     assert record["read_failures"] == {"pdfplumber": "ValueError"}
-    # Not laid out (that needs pdfplumber's lines), so its plain text is kept, from pypdf.
     # Not laid out (that needs pdfplumber's lines): with no text read, it's transcribed as a scan is.
     assert record["transcript_source"] == "ai"
     assert record["text_note"] == "couldn't be read: an update that can't read this file"
-    # Warned of once, with the document's hash and the error's type, though its requests read it too.
+    # Warned of once, with the document's file, hash and the error's type, though its request read it first.
     out = capsys.readouterr().out
-    assert out.count(f"(sha256 {sha[:12]}): its pdfplumber reading failed") == 1 and "(ValueError: " in out
-    assert network.fact_checks(tmp_path)["read_failures"] == 1
+    assert out.count(f"::warning::m.pdf (sha256 {sha[:12]}): its pdfplumber reading failed") == 1
+    assert "(ValueError: " in out
+    counts = network.fact_checks(tmp_path, now=datetime.fromisoformat(record["read_at"]))
+    assert (counts["read_failures"], counts["read_recently"], counts["read_failures_recently"]) == (1, 1, 1)
 
     # Read again with pdfplumber working (its text laid out anew): the record no longer names a failure.
     monkeypatch.undo()
@@ -617,6 +619,21 @@ def test_a_pdf_a_library_cant_read_is_noted_in_its_record_and_counted(tmp_path, 
     summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
     assert "read_failures" not in saved(tmp_path, sha)
     assert network.fact_checks(tmp_path)["read_failures"] == 0
+
+
+def test_a_failure_a_later_reading_doesnt_meet_again_is_cleared(tmp_path):
+    """A record whose text is current, read again for its fact check: the readings that now work drop their failures;
+    one that isn't done again keeps its own, not known to be past."""
+    config = load_config("gloucester")
+    sha = minutes_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    record = saved(tmp_path, sha)
+    assert "read_failures" not in record and record["read_at"] == FETCHED_AT.isoformat(timespec="seconds")
+    summarize.save_record(tmp_path, sha, {**record, "fact_check": {**record["fact_check"], "version": 0},
+                                          "read_failures": {"pypdf": "PdfReadError", "pdfplumber": "PSSyntaxError",
+                                                            "annotations": "KeyError"}})
+    assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)["laid_out"] == 1
+    assert saved(tmp_path, sha)["read_failures"] == {"annotations": "KeyError"}
 
 
 def test_a_summary_is_checked_against_its_documents_text(tmp_path):

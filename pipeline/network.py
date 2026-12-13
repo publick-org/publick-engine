@@ -1374,17 +1374,34 @@ def watched_problems(record: dict, name: str) -> list[str]:
         return []
 
 
-def fact_checks(data: Path) -> dict:
+# Days back the run record counts the documents read, and those a reading of failed (fact_checks()): a share of
+# these, not of every summary a town has, moves when a library update starts failing every new document of a kind.
+READ_DAYS = 7
+
+
+def read_since(at: str | None, since: str) -> bool:
+    """Whether a record's read_at (an ISO time with its offset) is at or after since (UTC)."""
+    try:
+        return bool(at) and datetime.fromisoformat(at) >= datetime.fromisoformat(since)
+    except (TypeError, ValueError):  # a read_at that isn't a time: not counted as recent
+        return False
+
+
+def fact_checks(data: Path, now: datetime | None = None) -> dict:
     """How the town's summaries fared against their documents (pipeline/factcheck.py), for the
     status page: how many summaries each result has ("not_yet": no check saved), how many of them
     the site holds something back from, how many decisions or agenda items it leaves out, how
     many vote counts the documents don't give it takes out of the text, and how many of their PDFs
-    a reading of failed ("read_failures": pipeline/summarize.py's with_failures()), whose share of
-    the summaries jumps when a library update fails every document of a kind."""
+    a reading of failed when last read ("read_failures": pipeline/summarize.py's with_failures()),
+    and of those read in the last READ_DAYS, how many ("read_recently") and how many failed
+    ("read_failures_recently"): a share that jumps when a library update fails every document of
+    a kind."""
     # Imported here, as listings is in activity(): factcheck needs the readers' packages.
     from pipeline import factcheck
     counts = {"summaries": 0, "ok": 0, "failed": 0, "weak": 0, "unchecked": 0, "not_yet": 0,
-              "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0}
+              "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0,
+              "read_recently": 0, "read_failures_recently": 0}
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
     for path in sorted((data / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         # A document filed as minutes that isn't any isn't shown, or checked.
@@ -1392,6 +1409,9 @@ def fact_checks(data: Path) -> dict:
             continue
         counts["summaries"] += 1
         counts["read_failures"] += bool(record.get("read_failures"))
+        if read_since(record.get("read_at"), since):
+            counts["read_recently"] += 1
+            counts["read_failures_recently"] += bool(record.get("read_failures"))
         fc = record.get("fact_check")
         if not fc:
             counts["not_yet"] += 1

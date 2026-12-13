@@ -1617,6 +1617,7 @@ def pages(pdf) -> list[str] | None:
     except Exception as e:  # pdftext.Unreadable, or pypdf's error reading a page, of many types
         pdftext.failed(pdf, "fact check's text", e)
         return None
+    pdftext.worked(pdf, "fact check's text")
     return texts if any(t.strip() for t in texts) else None
 
 
