@@ -264,6 +264,9 @@ def with_published(record: dict, published: dict | None) -> dict:
     # The fetching run's seconds stay its own; the publishing run's are its own record's.
     record["published_seconds"] = published.get("seconds")
     record["published_engine"] = published.get("engine")
+    # The publish that first put the town up.
+    if published.get("launched_at") and not record.get("launched_at"):
+        record["launched_at"] = published["launched_at"]
     # A correction fixed and published since is no longer listed.
     if "corrections" in published:
         record["corrections"] = published["corrections"]
@@ -272,9 +275,21 @@ def with_published(record: dict, published: dict | None) -> dict:
     return record
 
 
+# The towns kept in the town data bucket alone, by network folder: read once a process, as their run records are.
+_STORE_TOWNS: dict[str, dict[str, dict]] = {}
+
+
 def store_towns(root: Path) -> dict[str, dict]:
-    """The towns kept in the town data bucket alone ([town_data] mode = "store"), by folder, with their configs. A
-    town whose config can't be read is left to its own job, which fails on it."""
+    """The towns kept in the town data bucket alone ([town_data] mode = "store"), by folder, with their configs, read
+    once a process (the plan, the alert and their readers each ask). A town whose config can't be read is left to its
+    own job, which fails on it."""
+    key = str(root.resolve())
+    if key not in _STORE_TOWNS:
+        _STORE_TOWNS[key] = read_store_towns(root)
+    return _STORE_TOWNS[key]
+
+
+def read_store_towns(root: Path) -> dict[str, dict]:
     found = {}
     for name in town_dirs(root):
         try:
@@ -370,6 +385,11 @@ def stored_records(root: Path) -> dict[str, dict]:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
             if not body:
+                # No record: a town whose first fetch hasn't saved one (its daily manifest, if any, doesn't list it),
+                # or a record lost (its manifest lists it), which isn't one to start over or leave out: read as unread.
+                daily, _ = store.manifest("daily")
+                if RUN_RECORD in ((daily or {}).get("files") or {}):
+                    return name, None
                 return name, {}
             record = json.loads(body)
             if not isinstance(record, dict):
@@ -436,7 +456,8 @@ def full_fetch_at(record: dict) -> str | None:
 def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) -> list[str]:
     """The towns whose last full fetch finished more than `hours` ago, or that never had one, oldest first. A town
     kept in the town data bucket alone whose record it couldn't give isn't one: its folder has no record, or an old
-    one, and it would be fetched again at every start until the bucket answers."""
+    one, and it would be fetched again at every start until the bucket answers. Nor is such a town with no record yet:
+    its first fetches haven't run."""
     at = at or datetime.now(timezone.utc)
     unknown = unread_records(root) & set(towns)
     _LEFT_OUT.setdefault(str(root.resolve()), set()).update(unknown)
@@ -445,6 +466,15 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
              f"read, so whether they're due isn't known: {', '.join(sorted(unknown)[:5])}"
              + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""))
         towns = [t for t in towns if t not in unknown]
+    # A town kept in the bucket alone that has no run record there yet hasn't had its first fetches, the only runs
+    # that may start its data from empty: a daily run of it would be refused. Left out until they've run.
+    store = store_towns(root)
+    unstarted = sorted(t for t in towns if t in store and not run_record(root, t))
+    if unstarted:
+        print(f"::notice::{len(unstarted)} towns kept in the town data bucket alone haven't had their first fetches, "
+              f"so they aren't run: {', '.join(unstarted[:5])}" + (f" and {len(unstarted) - 5} more"
+                                                                   if len(unstarted) > 5 else ""), file=sys.stderr)
+        towns = [t for t in towns if t not in unstarted]
     last = {t: last_fetched(root, t) for t in towns}
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
@@ -731,6 +761,25 @@ def run_costs(root: Path, name: str, run: str, began: datetime, ended: datetime,
         return None
 
 
+def lost_record(root: Path, name: str) -> str | None:
+    """Why a town kept in the town data bucket alone has lost its run record, or None: the pull in its folder found
+    a finished daily manifest that lists run.json (a run that finished saved it), but no run.json. Restore it from its
+    earlier version in the bucket. A manifest without it (a first run stopped, or whose upload of it failed) isn't a
+    lost record: the town's next run saves one."""
+    try:
+        config = town_config(root, name)
+    except (SystemExit, OSError, ValueError):
+        return None
+    if (config.get("town_data") or {}).get("mode") != "store":
+        return None
+    from pipeline import town_data
+    data = root / TOWNS / name / "data"
+    if (town_data.read_mark(data) is None or (data / RUN_RECORD).exists() or not town_data.has_saved(data, "daily")
+            or not town_data.record_listed(data)):
+        return None
+    return "its daily manifest in the town data bucket lists its run record (data/run.json), but the bucket hasn't it"
+
+
 def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     """Why a town kept in the town data bucket alone ([town_data] mode = "store") can't be run from its folder, or
     None if it can: a pull of it finished there (pipeline/town_data.py's mark, which a job's sync leaves; the run
@@ -772,6 +821,17 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result.update(ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
         if collect:
             result["collected"] = False
+        if reports:
+            reports.mkdir(parents=True, exist_ok=True)
+            (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return result
+    # A town kept in the bucket alone whose data was saved there but whose run record isn't: a record lost. It isn't
+    # run, so it's neither published from a guess nor recorded as never launched; the plan and the alert name it.
+    lost = lost_record(root, name)
+    if lost:
+        print(f"::error::{name}: {lost}, so it isn't run.")
+        steps.append({"name": "Read run record", "ok": False, "error": lost, "seconds": 0.0})
+        result.update(ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
         if reports:
             reports.mkdir(parents=True, exist_ok=True)
             (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -845,7 +905,14 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                           {**keyed(env), "PUBLICK_SITE_DIR": str(site),
                            **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
     checked = any(s["name"] == "Check site" and s["ok"] for s in steps)
-    if deploy and checked:
+    # A town not yet launched is published only once its data passes the launch check (launch_held()); until then it
+    # has no site. A network's own lists of towns can leave it out by launched().
+    before = folder_record(town_dir / "data")
+    held = None if not (deploy and checked) or launched(before) else launch_held(root, name)
+    if held:
+        result["held_back"] = f"not launched: {held}"
+        print(f"::notice::{name}: not published: {result['held_back']}.")
+    if deploy and checked and not held:
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
                                            "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
         if steps[-1]["ok"]:
@@ -860,6 +927,12 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()
+    # When the town was first put up: kept from its record (a record from before launched_at: its run's time), or now,
+    # once published.
+    # (Published: the site is up from then, whether or not visitors' check of it passed.)
+    published = any(s["name"] == "Publish site" and s["ok"] for s in steps)
+    result["launched_at"] = ((before.get("launched_at") or before.get("finished_at") or result["finished_at"])
+                             if launched(before) else result["finished_at"] if published else None)
     # The run's seconds from start to end: its steps' and the time between them.
     result["seconds"] = round(time.monotonic() - clock, 1)
     if fetch and (town_dir / "data").is_dir():
@@ -910,7 +983,7 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
     writer), so it records them in run.json itself."""
     record = json.loads((data / RUN_RECORD).read_text(encoding="utf-8"))
     published = {"fetched_at": record.get("finished_at"), "published_at": result["finished_at"],
-                 "seconds": result.get("seconds"), "engine": result["engine"],
+                 "launched_at": result.get("launched_at"), "seconds": result.get("seconds"), "engine": result["engine"],
                  "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
         published["corrections"] = result["corrections"]
@@ -1429,6 +1502,43 @@ def folder_bytes(folder: Path) -> int:
     return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder.is_dir() else 0
 
 
+def launched(record: dict) -> bool:
+    """Whether the town's site has been put up: its record's launched_at (set by the first run that published it), or,
+    in a record from an engine before launched_at, any record at all (the town was up then; a town in its first
+    fetches when this engine came is taken as launched). A town with no record, or whose record's launched_at is null,
+    isn't: its site isn't published. For a network's own lists of towns to filter on."""
+    if not record:
+        return False
+    return bool(record["launched_at"]) if "launched_at" in record else True
+
+
+def launch_held(root: Path, name: str) -> str | None:
+    """Why a town not yet launched isn't published by this run, or None if it may be: its listings hold meetings, and
+    the launch check of its data as this run leaves it (pipeline/launch_check.py) passes, or has too few meetings held
+    to tell and at least one held meeting has its agenda. Read again here, before publishing: the run record's is
+    counted after."""
+    data = root / TOWNS / name / "data"
+    try:
+        meetings = json.loads((data / "meetings" / "meetings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meetings = {}
+    if isinstance(meetings, dict) and isinstance(meetings.get("meetings"), list):
+        meetings = meetings["meetings"]  # an older listing's shape
+    if not isinstance(meetings, (dict, list)) or not meetings:
+        return "its listings have no meetings yet"
+    if (town_config(root, name).get("meetings") or {}).get("documents", True) is False:
+        return None  # a town that collects no documents: its meetings are what it posts
+    check = agenda_coverage(root, name)
+    if check.get("error"):
+        return f"its agendas couldn't be counted: {check['error']}"
+    if check.get("checked"):
+        problems = [p for p in check.get("problems") or [] if not p.startswith((" ", "Boards"))]
+        return None if check.get("ok") else "its launch check failed: " + "; ".join(problems or ["see its run record"])
+    if check.get("with_agenda", 0) >= 1:
+        return None
+    return f"no meeting held has an agenda yet ({check.get('why') or 'too few to tell'})"
+
+
 def good(record: dict) -> bool:
     """A good update: the site was published, and the data isn't behind."""
     return bool(record.get("deployed")) and not record.get("stale")
@@ -1478,6 +1588,8 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     at = at or datetime.now(timezone.utc)
     rows = []
     unread = unread_records(root)
+    statuses = first_fetches_statuses(root, [t for t in town_dirs(root) if t not in unread
+                                             and not launched(run_record(root, t))])
     for name in town_dirs(root):
         record = run_record(root, name)
         if name in unread:
@@ -1488,10 +1600,19 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
-        if (last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
+        # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
+        status = statuses.get(name, ...)
+        unlaunched = not_launched_problems(name, record, at, status) if not launched(record) else []
+        failed_steps = any(not s["ok"] for s in record.get("steps", []))
+        if not launched(record) and not unlaunched and isinstance(status, dict) and not failed_steps:
+            continue  # being added, its first fetches going and not stuck: nothing for anyone to do yet
+        if not launched(record) and not unlaunched and status is not ...:
+            unlaunched = ["not launched"]  # kept in the bucket alone, its first fetches ended or failing
+        if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
                 and not empty and not record.get("corrections") and not watched and not governing):
             continue
         problems = [NO_MEETINGS] if empty else []
+        problems += unlaunched
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
         problems += [f"{r['label']} behind" for r in record.get("sources") or [] if r.get("stale")]
         problems += [f"{label}: checks failing" for label in record.get("failing") or []]
@@ -1503,9 +1624,74 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         problems += watched
         if governing:
             problems.append("governing body: " + governing.replace("|", "\\|"))
-        rows.append({"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"),
-                     "problems": problems})
+        row = {"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"), "problems": problems}
+        if unlaunched and isinstance(status, dict) and status.get("at"):
+            row["first_fetches_at"] = status["at"]  # when its first fetches' state was last written, to date it by
+        rows.append(row)
     return rows + failing_states(root) + gemini_refusals(root, hours, at)
+
+
+# A town's first fetches on AWS still "going" this long after their last run ended are taken as stuck.
+FIRST_FETCHES_STUCK_HOURS = 24
+# Where a town's first fetches stand, under its prefix in the town data bucket (publick.org's workers/daily_aws.py).
+FIRST_FETCHES_STATUS = "first-fetches.json"
+
+
+def first_fetches_statuses(root: Path, names: list[str]) -> dict:
+    """Where the first fetches of the towns named stand (<prefix>/first-fetches.json), for those kept in the town data
+    bucket alone, read at once with one client: a status (dict), None if there's none, or an error's name. Towns not
+    kept in the bucket alone, or with no bucket set, are left out."""
+    store = store_towns(root)
+    names = [n for n in names if n in store]
+    if not names or not os.environ.get("TOWN_DATA_BUCKET"):
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pipeline import town_data
+    try:
+        client = town_data.make_client()
+    except (town_data.TownDataError, ImportError) as e:
+        return {n: type(e).__name__ for n in names}
+
+    def read(name: str):
+        try:
+            s3 = town_data.Store(store[name], client=client)
+            body = s3.get(s3.key(FIRST_FETCHES_STATUS))
+            status = json.loads(body) if body else None
+            return name, status if status is None or isinstance(status, dict) else "ValueError"
+        except Exception as e:  # its own town's, never the report's
+            return name, type(e).__name__
+    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+        return dict(pool.map(read, names))
+
+
+def not_launched_problems(name: str, record: dict, at: datetime, status) -> list[str]:
+    """For a town not yet launched: why its last run didn't publish it (held_back), and, for a town kept in the town
+    data bucket alone, its first fetches if they stopped, or are still going FIRST_FETCHES_STUCK_HOURS after their
+    last run ended. status: first_fetches_statuses()'s for it (... for a town not kept there). None of these (first
+    fetches going, no run held back yet): nothing, so towns being added don't fill the alert."""
+    problems = [record["held_back"].replace("|", "\\|")] if record.get("held_back") else []
+    if status is ...:
+        return problems
+    if isinstance(status, str):
+        return problems + [f"first fetches: their state couldn't be read ({status})"]
+    if status is None:
+        return problems + ["first fetches: not started"]
+    state, why = status.get("state"), str(status.get("why") or "").replace("|", "\\|")
+    if state == "stopped":
+        problems.append(f"first fetches stopped: {why}")
+    elif state != "going" and not problems:
+        # Done and not published (a run that didn't reach its publish), or a state this doesn't know: said so.
+        problems.append("not launched" if state == "done" else f"not launched: first fetches {state!r}")
+    elif state == "going":
+        try:
+            since = datetime.fromisoformat(status["at"])
+            since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)  # a time with no zone is UTC
+        except (KeyError, TypeError, ValueError):
+            since = None
+        if since is None or since < at - timedelta(hours=FIRST_FETCHES_STUCK_HOURS):
+            problems.append(f"first fetches stuck: going, last run ended {status.get('at') or 'unknown'} ({why})")
+    return problems
 
 
 def town_config(root: Path, name: str) -> dict:
@@ -1641,6 +1827,22 @@ def town_alert_problems(root: Path, name: str, record: dict) -> list[dict]:
 ROW_TEXT = 300
 
 
+# The alert rows of a town not launched (not_launched_problems()), each its own cause: (row's start, kind, subject).
+LAUNCH_CAUSES = (("not launched", "not_launched", "Not launched"),
+                 ("first fetches stopped", "first_fetches_stopped", "First fetches"),
+                 ("first fetches stuck", "first_fetches_stuck", "First fetches"),
+                 ("first fetches: not started", "first_fetches_not_started", "First fetches"),
+                 ("first fetches: their state", "first_fetches_unread", "First fetches"))
+LAUNCH_PREFIXES = tuple(start for start, _, _ in LAUNCH_CAUSES)
+LAUNCH_KEYS = {f"{kind}|{kind}" for _, kind, _ in LAUNCH_CAUSES}
+
+
+def launch_problem(text: str) -> dict:
+    """An alert row's line about a town not launched, as its cause's problem."""
+    _, kind, subject = next(c for c in LAUNCH_CAUSES if text.startswith(c[0]))
+    return alerts.problem(f"{kind}|{kind}", subject, kind, alerts.MEETINGS, text)
+
+
 def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours: float = BEHIND_HOURS) -> list[dict]:
     """The causes behind the daily alert's rows (behind()), most urgent first (alerts.causes()): one pass over the
     run records of the towns listed, and a cause each for the network's own rows (a state's sources, Gemini)."""
@@ -1653,7 +1855,11 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             network_rows.append(row)
             continue
         record = run_record(root, name)
-        if UNREAD_RECORD in row["problems"]:
+        launch = [launch_problem(p) for p in row["problems"] if p.startswith(LAUNCH_PREFIXES)]
+        if launch and UNREAD_RECORD not in row["problems"]:
+            # A town not launched: why, and its first fetches, each its own cause; and what its record says, if any.
+            problems = launch + (town_alert_problems(root, name, record) if record else [])
+        elif UNREAD_RECORD in row["problems"]:
             # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
             problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",
                                        alerts.MEETINGS, UNREAD_RECORD)]
@@ -1673,13 +1879,21 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         # Without the record's problems_since (from before it), a problem keeping the town from a good update
         # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
         # (no run yet, no meetings).
-        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record"}
+        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record", *LAUNCH_KEYS}
         dated = {p["key"] for p in problems if p["key"] not in unkept
                  and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
         good = alerts.parse(record.get("last_good_at"))
+        since = alerts.since_map(problems, record.get("problems_since"), stamp, record.get("last_good_at"))
+        # A town's first fetches stopped or stuck: since their state was written, not since its last run, so the
+        # cause's age doesn't start again every day.
+        first_at = alerts.parse(row.get("first_fetches_at"))
+        for p in problems:
+            if first_at and p["key"].startswith("first_fetches_"):
+                since[p["key"]] = first_at.isoformat(timespec="seconds")
+                dated.add(p["key"])
         towns.append({"folder": name, "problems": problems, "dated": dated,
                       "listed_after": (good + timedelta(hours=hours)).isoformat() if good else None,
-                      "since": alerts.since_map(problems, record.get("problems_since"), stamp, record.get("last_good_at"))})
+                      "since": since})
     found = alerts.causes(towns, at)
     extra = [alerts.network_cause(f"network:{r['folder']}|{'refused' if 'Gemini' in r['folder'] else 'statewide'}",
                                   r["folder"], "refused" if "Gemini" in r["folder"] else "statewide",
