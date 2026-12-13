@@ -379,7 +379,7 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
             'UserFiles/Servers/Server_109726/Image/logo.svg"></body></html>')
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
     # The engine reads it ([civiclive_meetings]), but its homepage links no page of boards: set up by hand.
-    assert code == 2 and "a CivicLive website ([civiclive_meetings]" in town.stopped and "by hand" in town.stopped
+    assert code == 2 and "a CivicLive website whose page of boards the helper didn't find" in town.stopped and "by hand" in town.stopped
     # The report shows the homepage answered, and what it was.
     assert [(a.what, a.answer) for a in town.answers if a.what == "Homepage"] == [
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]

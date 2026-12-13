@@ -1128,3 +1128,103 @@ def test_a_board_read_with_no_meeting_is_reported_from_the_first_run(config, tmp
     answers["139685"] = {"d": {"DataObject": [{"Name": "2026", "Type": "content_folder", "ItemId": 990001}]}}
     status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
     assert status["boards"]["assessors"]["no_meetings"] == "no files in its folders of years read this run"
+
+
+def test_a_board_linked_by_the_sites_number_for_its_page_is_read():
+    index = (f'<html><head><base href="https://www.lynnma.gov/cms/One.aspx?portalId=109810&amp;pageId=136134" />'
+             f'</head><body><a href="/cms/One.aspx?portalId=109810&amp;pageId=136134">Municipal Meetings</a>'
+             f'<a href="/cms/One.aspx?portalId=109810&amp;pageId=135583">Planning Board</a>'
+             f'<a href="https://cityoflynn.hosted2.civiclive.com/cms/One.aspx?pageId=146641">Meeting Archive</a>'
+             f'<a href="{INDEX}/city_council">City Council</a></body></html>')
+    # Not the list's own page, nor another host's.
+    assert civiclive.boards(index, INDEX) == [
+        {"name": "Planning Board", "url": "https://www.lynnma.gov/cms/One.aspx?pageId=135583", "page": "page-135583"},
+        {"name": "City Council", "url": f"{INDEX}/city_council", "page": "city_council"}]
+
+
+def test_a_page_linked_by_its_address_and_its_number_is_read_once(config, tmp_path):
+    site = FakeSite()
+    original, index = site.get, (FIXTURES / "civiclive_index.html").read_text()
+    index = index.replace("</body>", '<a href="/cms/One.aspx?pageId=136282">ZBA</a></body>')
+
+    def get(url):
+        if url == INDEX:
+            return Response(index.encode(), url)
+        if url.endswith("pageId=136282"):
+            return original(f"{INDEX}/zoning_board_of_appeals")
+        return original(url)
+    site.get = get
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
+    assert status["errors"] == [] and "page-136282" not in status["boards"]
+    assert "ZBA" not in status["boards_without_meetings"]
+    assert all(not m["id"].endswith("-zba") for m in load(tmp_path).values())
+
+
+def test_an_older_folder_is_read_again_about_monthly(config, tmp_path):
+    # 2026's folders, two years on: past REREAD_DAYS, read the first time, then again with their library once a
+    # month has gone by, so a file deleted from one is taken off its meeting in about two months.
+    later = datetime(2028, 6, 1, 7, 0, tzinfo=TZ)
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=later)
+    council = contentitems.library(page("city_council"))[0]
+    folders = {i["ItemId"] for i in contentitems.items(folder_answers()[council]) if contentitems.is_folder(i)}
+    answers = folder_answers()
+    gone = item(answers, "City Council Minutes 4142026")
+    for a in answers.values():
+        a["d"]["DataObject"] = [i for i in contentitems.items(a) if i is not gone and i["ItemId"] != gone["ItemId"]]
+    for day in range(2, 30):
+        site = FakeSite(copy.deepcopy(answers))
+        fetch_civiclive_meetings.run(config, site, tmp_path, now=later.replace(day=day))
+        assert not {str(f) for f in folders} & set(site.posted), day
+    assert str(gone["ItemId"]) in load(tmp_path)["civiclive-2026-04-14-city-council"]["entries"]
+    # Missing on two reads of its folder (ABSENT_RUNS), a month or so apart.
+    for month, day in [(m, d) for m in (7, 8) for d in range(1, 16)]:
+        fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=later.replace(month=month, day=day))
+    assert str(gone["ItemId"]) not in load(tmp_path)["civiclive-2026-04-14-city-council"]["entries"]
+
+
+@pytest.mark.parametrize("name, committee", [
+    ("WAYS &amp; MEANS COMMITTEE MEETING June 2, 2026", "Ways and Means Committee"),
+    ("Committee on Finance and Committee on Rules June 2, 2026", "Committee on Finance"),
+])
+def test_committee_names_typed_in_capitals_or_two_at_once(name, committee):
+    assert civiclive.committee_phrase(civiclive.clean(name))[0] == committee
+
+
+@pytest.mark.parametrize("fails", ["error", "no library"])
+def test_a_renamed_page_that_cant_be_read_keeps_its_boards_meetings(config, tmp_path, fails):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    zoning = [i for i, m in load(tmp_path).items() if m["body"] == "Zoning Board of Appeals"]
+    for day in range(14, 24):
+        site = renamed_address(FakeSite(), "zoning_board_of_appeals", "zba")
+        get = site.get
+
+        def broken(url, get=get):
+            if url == f"{INDEX}/zba":
+                if fails == "error":
+                    raise FetchError(f"{url}: HTTP 500", 500)
+                return Response(b"<p>Under construction.</p>", url)
+            return get(url)
+        site.get = broken
+        fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=day))
+        store = load(tmp_path)
+        assert all(store[i]["listed"] for i in zoning), day
+    # Read again, it's the same board's, with the same meetings.
+    site = renamed_address(FakeSite(), "zoning_board_of_appeals", "zba")
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=24))
+    assert status["meetings_created"] == 0 and all(load(tmp_path)[i]["listed"] for i in zoning)
+
+
+def test_a_renamed_page_whose_settings_lose_its_number_keeps_its_ids(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    before = set(load(tmp_path))
+    site = renamed_address(FakeSite(), "zoning_board_of_appeals", "zba")
+    get = site.get
+
+    def numberless(url):
+        found = get(url)
+        if url.endswith("/zba"):
+            return Response(re.sub(r'"PageId":"\d+"|pageId=\d+', "", found.text).encode(), url)
+        return found
+    site.get = numberless
+    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=14))
+    assert status["meetings_created"] == 0 and set(load(tmp_path)) == before and site.downloads() == []

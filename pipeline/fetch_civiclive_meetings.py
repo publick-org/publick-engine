@@ -18,7 +18,9 @@ same run (a page and a request), or sooner once a request with them fails; in th
 library with no folder for it yet has its top folder read each run. Then it asks the service for the folders of a
 year (civiclive.year_of) from `since` on, and for each folder in them one level down: each run, this year's and,
 until RECENT_YEAR_DAYS into a year, last year's; when the library is read again, each year's that ended less than
-REREAD_DAYS ago (minutes are filed months late); and an older folder once, the first time it's seen. A library's
+REREAD_DAYS ago (minutes are filed months late); and an older folder the first time it's seen, then again with its
+library once it's gone OLD_FOLDER_DAYS unread, so a file deleted from it is taken off in about two months (missing on
+ABSENT_RUNS reads). A library's
 folders with no year aren't read, and are named in the status (boards, other_folders). Lynn's 32 boards take about
 30 requests a run; a library read again takes a few more (its page, its top folder, and last year's folders). Requests to the site are
 spaced request_delay apart (default 1.2 seconds).
@@ -98,6 +100,9 @@ RECENT_YEAR_DAYS = 60
 # How long after a year's end its folder is still read whenever the library is read again: minutes are filed months
 # after their meeting, and a folder's files deleted or renamed.
 REREAD_DAYS = 400
+# How long an older folder goes unread before it's read again, when its library is: a file deleted from it is missing
+# on ABSENT_RUNS of these reads, about two months, before it's taken off.
+OLD_FOLDER_DAYS = 30
 # How far into a year a board whose library has no folder for it yet has its top folder read each run (a request), for
 # the new year's folder; after that, a folder added is found when the library is read again.
 NEW_YEAR_DAYS = 31
@@ -143,7 +148,7 @@ def read_library(client, board: dict, stamp: str, kept: dict | None = None, town
         raise NoLibrary(f"{board['url']}: no document library on the page")
     page_url = getattr(response, "url", None) or board["url"]
     library = {"page_url": page_url, "folder": found[0], "settings": found[1], "read_at": stamp,
-               **{k: (kept or {})[k] for k in ("read_folders", "known_years", "sizes", "had_years") if k in (kept or {})}}
+               **{k: (kept or {})[k] for k in ("read_folders", "folders_read_at", "known_years", "sizes", "had_years") if k in (kept or {})}}
     read_top(client, library, board["name"], town)
     return library
 
@@ -216,12 +221,15 @@ def board_files(client, board: dict, kept: dict | None, job: Run, since_year: in
                 raise LostYears(f"{board['url']}: its library shows no folders of years now, where it had "
                                 f"{len(kept['years'])}", library)
             done = set(library.get("read_folders", []))
+            read_at = library.get("folders_read_at") or {}
 
             def wanted(folder: dict) -> bool:
                 year = folder["year"]
                 ended = (now.date() - date(year, 12, 31)).days
+                # An older folder not read for OLD_FOLDER_DAYS (or not known when it was) is read with its library.
+                stale = read_at.get(folder["id"], "") < (now.date() - timedelta(days=OLD_FOLDER_DAYS)).isoformat()
                 return year >= since_year and (year >= recent or folder["id"] not in done
-                                               or (reread and ended < REREAD_DAYS))
+                                               or (reread and (ended < REREAD_DAYS or stale)))
 
             folders = [f for f in library["years"] if wanted(f)]
             top_ids = {f["id"] for f in folders}
@@ -239,6 +247,7 @@ def board_files(client, board: dict, kept: dict | None, job: Run, since_year: in
             library, reread = None, True
             continue
         library["read_folders"] = sorted(done | {f["id"] for f in folders})
+        library["folders_read_at"] = {**read_at, **{f["id"]: now.date().isoformat() for f in folders}}
         library["sizes"] = {**(library.get("sizes") or {}), **sizes}
         return library, files, folders, reread
     raise AssertionError("unreachable")
@@ -479,7 +488,16 @@ def read(job: Run) -> dict:
         page_ids.setdefault(civiclive.site_page(library), civiclive.page_id(url))
 
     def page_of(board: dict, library: dict) -> str:
-        return page_ids.setdefault(civiclive.site_page(library), civiclive.page_id(board["url"]))
+        """The name a board's page's meetings' ids are made from. A page not known by its number yet (its settings
+        no longer give it, say) is the page kept at the same address, or with the same library's folder, if either is
+        known: only a page never seen takes its own address's name."""
+        key = civiclive.site_page(library)
+        if key not in page_ids:
+            same = [kept[board["url"]]] if board["url"] in kept else []
+            same += [k for k in kept.values() if library.get("folder") and k.get("folder") == library.get("folder")]
+            page_ids[key] = next((page_ids[civiclive.site_page(k)] for k in same if civiclive.site_page(k) in page_ids),
+                                 civiclive.page_id(board["url"]))
+        return page_ids[key]
 
     for board in listed_boards:
         if board["url"] in kept:
@@ -498,7 +516,13 @@ def read(job: Run) -> dict:
                  for e in m.get("entries", {}).values()}
     not_boards_before = job.previous.get("not_boards") or {}
     not_boards = {}
+    # The pages read this run: a page the list links twice (by its address and by its number) is read once.
+    read_pages, twice = set(), set()
     for board in listed_boards:
+        if board["page"] in read_pages and board["url"] in kept:
+            libraries[board["url"]] = kept[board["url"]]
+            twice.add(board["url"])
+            continue
         checked = (not_boards_before.get(board["url"]) or {}).get("checked")
         if checked and board["url"] not in kept and board["url"] not in held_urls and (
                 job.now - datetime.fromisoformat(checked) < timedelta(days=CACHE_DAYS)):
@@ -534,6 +558,10 @@ def read(job: Run) -> dict:
             read_anew.add(board["url"])
         board["page"] = page_of(board, library)
         libraries[board["url"]] = library
+        if board["page"] in read_pages:
+            twice.add(board["url"])
+            continue
+        read_pages.add(board["page"])
         if library.get("had_years") and not library["years"]:
             no_years[board["page"]] = {"name": board["name"], "since": (job.previous.get("no_years") or {}).get(
                 board["page"], {}).get("since", stamp)}
@@ -584,6 +612,11 @@ def read(job: Run) -> dict:
     found_reports = {k: sorted({n for r in reports.values() for n in r.get(k, [])}) for k in REPORTS}
 
     held = holders(store)
+    # Pages on the list, not read this run and with no library kept, which could be a board's under a renamed address:
+    # any first seen this run, and, on any run, one with a board's label.
+    unread_pages = [b for b in listed_boards if b["url"] not in kept and (b["page"] in failed or b["url"] in not_boards)]
+    unknown = any(b["page"] in failed or not_boards[b["url"]].get("checked") == stamp for b in unread_pages)
+    unknown_names = {words(b["name"]) for b in unread_pages}
     # The boards the list had on the last run (but those excluded now) that it doesn't have now: more than half of
     # them at once, in a town of more than SMALL_TOWN boards, is a list cut short, which takes nothing off, until the
     # same shorter list has held for SHORT_LIST_DAYS (accepted, and said so). Either way they're reported (vanished).
@@ -622,9 +655,11 @@ def read(job: Run) -> dict:
             continue
         excluded_now = board_url in excluded or words(entry.get("board_name") or "") in leave_out
         if excluded_now or board_url not in current:
-            # The board's going is the list's (or the config's), which the guard above weighs.
+            # The board's going is the list's (or the config's), which the guard above weighs. While a page new to the
+            # list can't be read, it may be this board's under a renamed address: no evidence until it's read.
             by_board.add(entry_id)
-            evidence = not cut_short
+            evidence = not cut_short and (excluded_now or not (
+                unknown or words(entry.get("board_name") or "") in unknown_names))
         elif current[board_url]["page"] in no_years or current[board_url]["page"] in failed:
             # A library that's lost its folders of years, or failed this run: its files may be posted still, under
             # folders not read. No evidence, until it's excluded or its years come back.
@@ -679,7 +714,7 @@ def read(job: Run) -> dict:
     empty = []
     for board in listed_boards:
         library, counted = libraries.get(board["url"]), per_board.get(board["page"])
-        if board["page"] in failed or not library or not counted or board["url"] in holding:
+        if board["page"] in failed or not library or not counted or board["url"] in holding | twice:
             continue
         if not library.get("years"):
             why = "its library has no folders of years"

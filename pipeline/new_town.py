@@ -138,7 +138,8 @@ BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNu
            "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
                r"community\.highbond\.com|diligent\.community|diligentoneplatform",
-           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK,
+           "a CivicLive website whose page of boards the helper didn't find from its homepage ([civiclive_meetings], "
+           "as Lynn's)": civiclive.MARK,
            # A Granicus video site's listing pages or player, not Legistar's (legistar.com).
            "a Granicus video site's views ([granicus_meetings], as Stamford's)":
                r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/"}
@@ -400,8 +401,8 @@ def find_platform(town: NewTown, client) -> None:
 
 
 # A CivicLive homepage's link to the page that lists the boards, by its label: "Municipal Meetings" before "Agendas &
-# Minutes" before "Boards & Commissions". At most CIVICLIVE_PAGES of them are read, and the first that links at least
-# CIVICLIVE_BOARDS pages below it is taken.
+# Minutes" before "Boards & Commissions". At most CIVICLIVE_PAGES of each are read, and the first that links at least
+# CIVICLIVE_BOARDS pages below it with a document library is taken.
 CIVICLIVE_LINKS = (r"\bmeetings?\b", r"\b(?:agendas?|minutes)\b", r"\bboards?\b")
 CIVICLIVE_PAGES = 3
 CIVICLIVE_BOARDS = 2
@@ -414,12 +415,16 @@ def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
     links = [link for link in links_in(page, page_url) if urlsplit(link["url"]).hostname == host and link["text"]]
     tried = []
     for pattern in CIVICLIVE_LINKS:
+        candidates = []
         for link in links:
             url = link["url"].split("#")[0].rstrip("/")
-            if url in tried or len(tried) >= CIVICLIVE_PAGES or not re.search(pattern, link["text"], re.I):
-                continue
+            if url not in tried and url not in candidates and re.search(pattern, link["text"], re.I):
+                candidates.append(url)
+        for url in candidates[:CIVICLIVE_PAGES]:
             tried.append(url)
             listing = try_get(client, url)
+            # The list's own address, after a redirect (a link to the site's page by its number).
+            url = (getattr(listing, "url", None) or url) if listing is not None else url
             boards = civiclive.boards(listing.text, url) if listing is not None else []
             if len(boards) < CIVICLIVE_BOARDS:
                 continue
@@ -428,6 +433,8 @@ def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
                 found = try_get(client, board["url"])
                 if found is not None and not contentitems.library(found.text):
                     without.append(board["name"])
+            if len(boards) - len(without) < CIVICLIVE_BOARDS:
+                continue
             town.site["civiclive"] = {"index_url": url, "boards": [b["name"] for b in boards], "exclude": without}
             town.found(1, "CivicLive boards' pages", f"{len(boards)} pages listed, {len(boards) - len(without)} with a "
                        "document library", url)

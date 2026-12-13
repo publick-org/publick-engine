@@ -5,7 +5,8 @@ document library with the same script and service as SharpSchool (pipeline/conte
 boards' meeting notices, agendas and minutes there, a library on each board's page. Lynn, Massachusetts lists its
 boards on one page (/community/municipal_meetings_page), each linking the board's own page below it
 (/community/municipal_meetings_page/planning_board; a page can redirect elsewhere on the site, as the City
-Council's does to /cms/one.aspx?pageId=135503). Each board's library has a folder a year ("2026", "2026 Meetings",
+Council's does to /cms/one.aspx?pageId=135503; another city's list can link a page by its number,
+/cms/One.aspx?pageId=135583). Each board's library has a folder a year ("2026", "2026 Meetings",
 "2025-2026", "FY2026", "Planning Board 2026": the year and nothing else but the board's name and words that say what a
 folder of meetings holds; "Budget 2026" and "City Council Meeting Schedule 2026" are folders of something else),
 holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). [civiclive_meetings.pages] names a page's board
@@ -147,7 +148,20 @@ def page_id(url: str) -> str:
     doesn't change them: ".../municipal_meetings_page/planning_board" -> "planning_board". The name a page's
     meetings' ids are first made from is kept by the page's number on the site (site_page), so an address renamed
     later doesn't change them either."""
+    numbered = numbered_page(url)
+    if numbered:
+        return f"page-{numbered}"
     return urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def numbered_page(url: str) -> str | None:
+    """The page a link to the site's page by its number names ("/cms/One.aspx?portalId=109810&pageId=135583" ->
+    "135583"), or None for any other link."""
+    parts = urlsplit(url)
+    if not parts.path.lower().endswith("/one.aspx"):
+        return None
+    found = SITE_PAGE.search("?" + parts.query)
+    return found.group(1) if found else None
 
 
 SITE_PAGE = re.compile(r"[?&]pageId=(\d+)", re.I)
@@ -171,12 +185,17 @@ def site_page(library: dict) -> str:
 def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...] = (),
            pages: dict | None = None) -> list[dict]:
     """The boards a city's page of them lists: each link to a page right below it on the site
-    (/community/municipal_meetings_page/planning_board below /community/municipal_meetings_page), with its label,
-    once each, in the page's order: [{"name": "Planning Board", "url": ...}]. A board whose label is in `exclude`
-    (any case) is left out. `pages` ([civiclive_meetings.pages]) names a page's board otherwise than its label: its
-    key is the label, the page's address, or its page_id; each board's "page" is its page_id."""
+    (/community/municipal_meetings_page/planning_board below /community/municipal_meetings_page), or to a page of
+    the site by its number (/cms/One.aspx?pageId=135583), but the list's own, with its label, once each, in the page's
+    order: [{"name": "Planning Board", "url": ...}]. A board whose label is in `exclude` (any case) is left out.
+    `pages` ([civiclive_meetings.pages]) names a page's board otherwise than its label: its key is the label, the
+    page's address, or its page_id; each board's "page" is its page_id."""
     index = urlsplit(index_url)
     below = index.path.rstrip("/").lower() + "/"
+    # The list's own number, from the address the page is drawn for ("<base href=...pageId=136134>").
+    own = re.search(r"""<base\b[^>]*\bhref\s*=\s*["']([^"']+)""", index_html, re.I)
+    own = numbered_page(html.unescape(own.group(1))) if own else None
+    own = own or numbered_page(index_url)
     leave_out = {words(e) for e in exclude}
     found, seen = [], set()
     for href, text in LINK.findall(index_html):
@@ -184,10 +203,19 @@ def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...]
         parts = urlsplit(url)
         rest = parts.path.lower()[len(below):] if parts.path.lower().startswith(below) else ""
         name = label(text)
-        if parts.hostname != index.hostname or not rest.strip("/") or "/" in rest.strip("/") or not name:
+        numbered = numbered_page(url)
+        if parts.hostname != index.hostname or not name:
             continue
-        # The same page linked with a slash at its end and without, in the site's menu and the page's list.
-        url = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+        if numbered:
+            if numbered == own:
+                continue
+            # A page by its number, whatever else the link's address carries.
+            url = f"{parts.scheme}://{parts.netloc}{parts.path}?pageId={numbered}"
+        elif not rest.strip("/") or "/" in rest.strip("/"):
+            continue
+        else:
+            # The same page linked with a slash at its end and without, in the site's menu and the page's list.
+            url = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
         if url.lower() in seen:
             continue
         seen.add(url.lower())
@@ -314,14 +342,17 @@ def committee_phrase(text: str, town: str = "") -> tuple[str, bool, int] | None:
         elif after and after[0].lower() in ("on", "for"):
             for j, word in enumerate(after[1:], 1):
                 pair = tuple(w.lower() for w in after[j:j + 2])
-                if ends(word) or pair in NOT_A_NAME_PAIRS:
+                # Another committee named after it ("Committee on Finance and Committee on Rules") is its own.
+                if ends(word) or pair in NOT_A_NAME_PAIRS or word.lower() in ("committee", "subcommittee"):
                     break
                 tail.append(word)
             while tail and tail[-1].lower() in JOINING:
                 tail.pop()
             tail = [after[0], *tail] if tail else []
         phrase = [*tokens[start:i], "Subcommittee" if sub else "Committee", *tail]
-        if all(w.isupper() for w in phrase if w.isalpha() and w not in ("Committee", "Subcommittee")):
+        # Typed in capitals, but for "and" read for "&" ("WAYS &amp; MEANS COMMITTEE").
+        own_words = [w for w in phrase if w.isalpha() and w not in ("Committee", "Subcommittee")]
+        if own_words and all(w.isupper() or w.lower() in JOINING for w in own_words) and any(w.isupper() for w in own_words):
             phrase = [w.lower() if w.lower() in JOINING else w.title() for w in phrase]
         return " ".join(phrase), sub, merged[start][1]
     return None
