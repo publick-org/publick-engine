@@ -30,6 +30,19 @@ record) and Publick's saved copy; each summary is labeled as written by a langua
 server's instructions say the town's document is the official record. A meeting the town has taken off its
 own listing (the export's `listed: false`, which its page flags) is marked `removed_from_town_listing`.
 
+A meeting's `status` in `upcoming_meetings`, `search_meetings` and `get_meeting` is the export's, except
+that a `scheduled` meeting on or before the town's today becomes:
+
+- `held` where the record shows it took place: its minutes (saved, or linked by the town) or a recording
+  of it (transcribed, or matched to it). An agenda doesn't count: it's posted before the meeting.
+- `past` once its day has ended with neither posted yet. Minutes are often posted weeks later, so `past`
+  doesn't say the meeting wasn't held.
+
+A meeting today with nothing posted stays `scheduled` until the day ends. The town's today is the date
+where it is, taken from the UTC offset of its export's `built_at`. The export's other statuses
+(`cancelled`, `postponed`, `rescheduled`) are given as they are. The export itself keeps its own
+`status`: the open-data format doesn't change.
+
 The instructions open with what the server covers: one town by name, or Publick's towns with their states,
 taken from the network's town list when the server is built (so a new state is named from its first town),
 and that it covers those towns only, not every town in those states. `list_towns` says whether a town is

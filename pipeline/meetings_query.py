@@ -77,6 +77,10 @@ LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, 
               "left out of this list. Give date_to to include them, or use upcoming_meetings for the coming weeks.")
 # A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
 DOCUMENTS = ("agenda", "minutes", "recording")
+# A listed meeting's status as these tools give it (_status()): the export's "scheduled" becomes "held" where the record
+# shows the meeting took place, or "past" once its day has ended in the town without that; the export's other statuses
+# ("cancelled", "postponed", "rescheduled") are given as they are.
+HELD, PAST = "held", "past"
 
 
 class QueryError(ValueError):
@@ -390,7 +394,7 @@ class Meetings:
                     if start.isoformat() <= (m.get("date") or "") <= end.isoformat()]
         meetings.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or "", m.get("board") or ""))
         return {**_about(export), "from": start.isoformat(), "to": end.isoformat(),
-                "meetings": [_brief(m) for m in meetings]}
+                "meetings": [_brief(m, start) for m in meetings]}
 
     def search_meetings(self, town: str | None, text: str | None = None, board: str | None = None,
                         date_from: str | None = None, date_to: str | None = None, limit: int = 20) -> dict:
@@ -402,7 +406,8 @@ class Meetings:
         # With no end date, meetings after the town's today that have nothing posted yet are left out (and
         # counted), so they don't come ahead of the meetings that have something to read; unless the dates
         # asked for start today or later. date_to, or upcoming_meetings, gives them.
-        today = self.today(export).isoformat()
+        day_now = self.today(export)
+        today = day_now.isoformat()
         hide_later = not end and not (start and start >= today)
         found, later = [], 0
         for m in export.get("meetings", []):
@@ -420,7 +425,8 @@ class Meetings:
         found.sort(key=lambda m: (m.get("date") or "", m.get("start_time") or ""), reverse=True)
         limit = max(1, min(int(limit), 100))
         out = {**_about(export), "count": len(found),
-               "meetings": [{**_brief(m), "matched": _matched(words, m)} if words else _brief(m) for m in found[:limit]]}
+               "meetings": [{**_brief(m, day_now), "matched": _matched(words, m)} if words else _brief(m, day_now)
+                            for m in found[:limit]]}
         if later:
             out["later_scheduled"] = {"count": later, "note": LATER_NOTE}
         return out
@@ -432,7 +438,7 @@ class Meetings:
         for m in export.get("meetings", []):
             if wanted and wanted in (m.get("id"), (m.get("url") or "").rstrip("/"),
                                      (m.get("url") or "").rstrip("/").rsplit("/", 1)[-1]):
-                return {**_about(export), "meeting": _whole(m)}
+                return {**_about(export), "meeting": _whole(m, self.today(export))}
         raise QueryError(f"No meeting {meeting!r} in {place.slug}: give its id or page address, "
                          "as search_meetings or upcoming_meetings give them.")
 
@@ -554,9 +560,27 @@ def _about(export: dict) -> dict:
             "documentation": export.get("documentation"), "license": export.get("license")}
 
 
-def _brief(m: dict) -> dict:
+def _held(m: dict) -> bool:
+    """Whether the record shows a meeting took place: its minutes (saved, or linked by the town) or a recording of it
+    (transcribed, or matched to it). An agenda doesn't: it's posted before the meeting."""
+    return bool(m.get("minutes") or m.get("minutes_url") or m.get("recording") or m.get("recordings"))
+
+
+def _status(m: dict, today: date) -> str | None:
+    """A meeting's status as of the town's today: "held" for a "scheduled" meeting on or before today whose record shows
+    it took place (_held()); "past" for one whose day has ended without that; else the export's own."""
+    status, day = m.get("status"), m.get("date") or ""
+    if status != "scheduled" or not day or day > today.isoformat():
+        return status
+    if _held(m):
+        return HELD
+    return PAST if day < today.isoformat() else status
+
+
+def _brief(m: dict, today: date) -> dict:
     """A meeting in a list: when and where, and a link to everything else."""
     out = {k: m.get(k) for k in ("id", "date", "start_time", "board", "title", "status", "special")}
+    out["status"] = _status(m, today)
     if m.get("listed") is False:
         out["removed_from_town_listing"] = True
     out["location"] = m.get("location")
@@ -597,9 +621,11 @@ def _document(kind: str, doc: dict) -> str | None:
     return doc.get("transcript_sha256") if kind == "recording" else doc.get("sha256")
 
 
-def _whole(m: dict) -> dict:
-    """A meeting whole, as the export gives it, with each summary labeled for what it is."""
+def _whole(m: dict, today: date) -> dict:
+    """A meeting whole, as the export gives it, with each summary labeled for what it is, and its status as of the town's
+    today (_status())."""
     out = json.loads(json.dumps(m))
+    out["status"] = _status(m, today)
     if out.get("listed") is False:
         out["removed_from_town_listing"] = True
     moved = _moved_from(out)

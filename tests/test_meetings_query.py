@@ -107,6 +107,72 @@ def test_upcoming_is_from_today_and_keeps_cancelled_marked():
     assert all("agenda" in m and m["agenda"] is None for m in got["meetings"])
 
 
+def test_a_past_meeting_says_whether_the_record_shows_it_was_held():
+    """A "scheduled" meeting whose day has passed is "held" where its minutes or a recording are posted, and "past"
+    where nothing shows it took place; an agenda alone doesn't."""
+    reader = FakeReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    linked = meeting("6", "2026-12-01", "Board of Health")
+    linked["minutes_url"] = "https://town.example/minutes/6.pdf"  # linked by the town, no copy saved
+    agenda_only = meeting("7", "2026-12-02", "Conservation Commission")
+    agenda_only["agenda"] = {"url": "https://town.example/agenda/7.pdf", "summary": None}
+    matched = meeting("8", "2026-12-03", "School Committee")
+    matched["recordings"] = [{"url": "https://www.youtube.com/watch?v=sc", "title": "School Committee", "part": 1}]
+    data["meetings"] += [linked, agenda_only, matched, meeting("9", "2026-12-04", "Zoning Board", status="postponed"),
+                         meeting("10", "2026-12-05", "Library Trustees", listed=False)]
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    m = mq.Meetings(reader, today=date(2026, 12, 9))
+    got = {x["id"]: x for x in m.search_meetings("gloucester-ma", date_to="2027-12-31")["meetings"]}
+    assert got["1"]["status"] == "held"  # its minutes are saved and summarized
+    assert got["6"]["status"] == "held"
+    assert got["recording-town-meeting-2026-11-16"]["status"] == "held"  # transcribed recording
+    assert got["8"]["status"] == "held"  # a recording matched to it
+    assert got["7"]["status"] == "past"
+    # The export's other statuses are given as they are, past or not.
+    assert got["3"]["status"] == "cancelled" and got["9"]["status"] == "postponed"
+    # One the town took off its listing is still marked so.
+    assert got["10"]["status"] == "past" and got["10"]["removed_from_town_listing"] is True
+    # Today's and later meetings are still scheduled.
+    assert got["2"]["status"] == got["4"]["status"] == "scheduled"
+    # get_meeting gives the same status; the export's own is read from the export.
+    assert m.get_meeting("gloucester-ma", "1")["meeting"]["status"] == "held"
+    assert m.get_meeting("gloucester-ma", "7")["meeting"]["status"] == "past"
+    assert m.get_meeting("gloucester-ma", "2")["meeting"]["status"] == "scheduled"
+
+
+def test_a_meeting_today_is_scheduled_until_its_day_ends_unless_its_record_is_posted():
+    today = date(2026, 12, 9)
+    assert mq._status(meeting("a", "2026-12-09", "City Council"), today) == "scheduled"
+    assert mq._status(meeting("b", "2026-12-09", "City Council", "Met."), today) == "held"
+    assert mq._status(meeting("c", "2026-12-08", "City Council"), today) == "past"
+    # Minutes dated after today (a listing's mistake) don't make a meeting held before its day.
+    assert mq._status(meeting("d", "2026-12-10", "City Council", "Met."), today) == "scheduled"
+    assert mq._status(meeting("e", "2026-12-08", "City Council", "Met.", status="cancelled"), today) == "cancelled"
+
+
+def test_past_is_by_the_towns_date_not_utc(monkeypatch):
+    """At 03:00 UTC on 2026-12-10 it is still 2026-12-09 in a town at UTC-5 (its export's built_at), so a meeting that
+    day is still scheduled there."""
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, 3, 0, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(mq, "datetime", Clock)
+    reader = FakeReader()
+    data = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    data["meetings"].append(meeting("11", "2026-12-09", "Finance Committee"))
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    m = mq.Meetings(reader)
+    assert m.get_meeting("gloucester-ma", "11")["meeting"]["status"] == "scheduled"
+    assert m.get_meeting("gloucester-ma", "1")["meeting"]["status"] == "held"
+    data["built_at"] = "2026-12-09T09:00:00+00:00"  # a town at UTC: its day has ended
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(data)
+    assert mq.Meetings(reader).get_meeting("gloucester-ma", "11")["meeting"]["status"] == "past"
+
+
 def test_search_meetings_by_words_board_and_dates():
     m = make()
     assert [x["id"] for x in m.search_meetings("gloucester-ma", text="short-term rental")["meetings"]] == ["1"]
@@ -594,6 +660,7 @@ def test_a_recording_in_parts_has_no_one_document():
     m = recorded("r", "2026-11-16", "Town Meeting", "Approved the budget.")
     m["recording"].update(sha256="b" * 64, transcript_sha256="c" * 64)
     # The transcript file's own sha256, as the archive lists it, not the summary's.
-    assert mq._brief(m)["recording"]["document"] == "c" * 64 and mq._whole(m)["recording"]["document"] == "c" * 64
+    day = date(2026, 12, 9)
+    assert mq._brief(m, day)["recording"]["document"] == "c" * 64 and mq._whole(m, day)["recording"]["document"] == "c" * 64
     del m["recording"]["transcript_sha256"]  # in parts, or an export from before it
-    assert "document" not in mq._brief(m)["recording"] and "document" not in mq._whole(m)["recording"]
+    assert "document" not in mq._brief(m, day)["recording"] and "document" not in mq._whole(m, day)["recording"]
