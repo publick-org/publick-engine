@@ -1777,3 +1777,37 @@ def test_a_document_librarys_problems_are_a_check_for_a_persons_eye():
     from pipeline import alerts
     found = alerts.town_problems({}, {}, ["document libraries: no library on the page of Board of Health"])
     assert [(p["kind"], p["severity"]) for p in found] == [("library_names", alerts.REVIEW)]
+
+
+def test_a_document_librarys_boards_gone_and_other_minutes_are_named_once(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, new_vanished=["Planning Board"], cut_short="4 of the 6 boards known before ...",
+                         new_minutes_not_replaced=["City Council 2026-04-14: Minutes final (minutes saved from 'A')"])
+    problems = network.library_problems({"library_names": network.library_names(data, {}, at=at)})
+    assert problems == ["document libraries: 4 of the 6 boards known before ...",
+                        "document libraries: gone from the list, or their library from their page: Planning Board",
+                        "document libraries: other minutes for a meeting with minutes saved, not taken: "
+                        "City Council 2026-04-14: Minutes final (minutes saved from 'A')"]
+    # The next run's status names none of them anew: the alert doesn't either.
+    write_library_status(data, 0, vanished=["Planning Board"])
+    assert network.library_problems({"library_names": network.library_names(data, {}, at=at)}) == []
+
+
+def test_a_boards_folders_are_known_by_its_page_not_its_label(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, boards={"city_council": {"name": "City Council", "other_folders": ["Rules Committee"]}})
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    write_library_status(data, 0, boards={"city_council": {"name": "Lynn City Council",
+                                                           "other_folders": ["Rules Committee"]}})
+    renamed = {"library_names": network.library_names(data, first, at=at)}
+    assert network.library_problems(renamed) == []
+
+
+def test_the_library_status_files_are_the_sources_that_report_them():
+    from pipeline import meeting_sources
+    assert network.LIBRARY_STATUS_FILES == tuple(s.status_file for s in meeting_sources.SOURCES
+                                                 if s.reports_libraries) == ("civiclive_status.json",)

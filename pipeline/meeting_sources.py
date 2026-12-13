@@ -97,6 +97,10 @@ class MeetingSource:
     # Laserfiche), whose refusal is the town's own host's. A refusal says who hosts the refused site (operator()).
     operator: str | None = None
     hosts_site: bool = True
+    # Whether its reader's status reports what it couldn't read of a site's document libraries, as
+    # pipeline/fetch_civiclive_meetings.py's does (unread, no_library, failing, vanished, minutes_not_replaced, boards'
+    # other_folders), for the daily alert (pipeline/network.py library_names()).
+    reports_libraries: bool = False
 
     @property
     def table(self) -> str:
@@ -137,7 +141,7 @@ SOURCES = (
                   platform="Laserfiche", hosts_site=False),
     MeetingSource("civiclive", N_("city's website"), "Fetch the city's CivicLive meetings",
                   "pipeline.fetch_civiclive_meetings", "pipeline.civiclive", page_key="index_url", school=False,
-                  platform="CivicLive"),
+                  platform="CivicLive", reports_libraries=True),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
                   "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
                   platform="SharpSchool"),
