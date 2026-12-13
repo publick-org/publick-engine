@@ -23,7 +23,10 @@ robots), so:
   never in an address a log could show.
 - The transcript is Gemini's, from the video's public link
   (pipeline/gemini.py): this platform makes its own, rather than giving
-  ffmpeg and Whisper an address to read. It's asked for a part at a time,
+  ffmpeg and Whisper an address to read. Gemini is given the streets and
+  names of the meeting's agendas, to spell them as the agenda does
+  (pipeline/vocabulary.py; fetch_recordings.transcribe_one() gives the
+  agendas' text to a platform with AGENDA). It's asked for a part at a time,
   and the parts answered are kept in the documents bucket
   (transcripts/<id>.parts.json) until the last is: a try stopped by an
   error, or by Gemini being unavailable, goes on from there. Gemini
@@ -102,7 +105,7 @@ import requests
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
-from pipeline import cost_log, gemini, recordings
+from pipeline import cost_log, gemini, recordings, vocabulary
 from pipeline.config import network_dir
 from pipeline.http import FetchError
 
@@ -118,6 +121,8 @@ NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/s
 READS_MEETINGS = True
 # fetch_recordings.transcribe_one() gives transcript() the run's Meter.
 METERED = True
+# Its transcript() is given the text of the meeting's agendas (agenda), for Gemini to spell their names.
+AGENDA = True
 # The service counted in cost_log.DailyRequests.
 SERVICE = "gemini"
 # Days after the meeting a video Gemini can't open yet (HTTP 403, not public to it) waits without a failed try.
@@ -379,14 +384,15 @@ class Meter:
 
 
 def transcript(client, source: dict, recording: dict, storage=None, post=None,
-               today: date | None = None, meter: Meter | None = None) -> tuple[str, dict] | None:
+               today: date | None = None, meter: Meter | None = None, agenda: str = "") -> tuple[str, dict] | None:
     """The video's transcript and how it was made (the model; not the tokens it took, since the recording's
     record is public), or None while it can't be made yet: no key, still live, its
     length not known, Gemini unavailable for now (the day's requests used up, or busy), or the video not
     public to Gemini yet, up to PUBLIC_WAIT_DAYS after the meeting. The parts answered
     so far are kept in storage (transcripts/<id>.parts.json), so a try cut short goes on from where it
     stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither. Gemini is
-    asked through the run's client (client.post), as every request of the run is, unless post is given."""
+    asked through the run's client (client.post), as every request of the run is, unless post is given. agenda: the
+    text of the meeting's agendas, whose streets and names Gemini is given to spell (pipeline/vocabulary.py)."""
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
@@ -408,7 +414,9 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
                                         recording["date"], key, model, done=done, keep=keep,
                                         start=int(recording.get("video_start") or 0),
                                         gate=meter.gate if meter else None,
-                                        paid=(lambda model, data: meter.paid(model, data, recording["id"])) if meter else None)
+                                        paid=(lambda model, data: meter.paid(model, data, recording["id"]))
+                                        if meter else None,
+                                        vocabulary=vocabulary.phrase(agenda, gemini.VOCABULARY_CHARS) if agenda else "")
     except gemini.Unavailable:
         return None
     except gemini.NotPublic:

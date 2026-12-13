@@ -43,6 +43,11 @@ pipeline/youtube.py counts each against the network's requests for the day
 before it's sent (QUOTA_ZONE's day, as the API counts them) and writes each
 answered one to the town's cost log.
 
+Where the meeting has an agenda, the streets and names it gives (pipeline/vocabulary.py) are added to the
+prompt (VOCABULARY), at most VOCABULARY_CHARS of them, to be spelled so where they're said, and written only
+where they are; the fallback model and the halves of a refused part are given them too. A part kept from a try
+before the agenda was saved isn't asked for again with it.
+
 The request is the Interactions API's (POST /v1beta/interactions, the key in
 x-goog-api-key), with the video as {"type": "video", "uri": <its link>} and
 store false, so Google keeps no copy of the conversation. The API key is
@@ -93,6 +98,11 @@ Transcribe everything said in this part, word for word, in the language spoken. 
 Write one paragraph a line, starting a new one when the speaker or the subject changes, or at least once a minute. Start each paragraph with the time in the whole recording when it begins, in brackets, as [h:mm:ss] (for example [0:21:05]).
 
 If nothing is said in this part, write only [no speech]."""
+# Added to PROMPT for a meeting whose agenda gives streets or names (pipeline/vocabulary.py).
+VOCABULARY = ("\n\nThe meeting's agenda names these streets, people and places. Where one of them is said, spell it as "
+              "written here. Don't write any of them unless it is said: {vocabulary}")
+# The agenda's terms, at most, in characters: about 300 tokens a request.
+VOCABULARY_CHARS = 1200
 
 # [h:mm:ss], or [m:ss] with the minutes past 59 ([84:10]) as the model sometimes writes them.
 LINE = re.compile(r"^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?\]\s*(.*)$")
@@ -108,15 +118,19 @@ def video_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def request(video_id: str, start: int, end: int, title: str, date: str, model: str = MODEL) -> dict:
-    """The request for one part of the video's transcript."""
+def request(video_id: str, start: int, end: int, title: str, date: str, model: str = MODEL,
+            vocabulary: str = "") -> dict:
+    """The request for one part of the video's transcript, with the agenda's terms (VOCABULARY) where given."""
+    prompt = PROMPT.format(title=title, date=date, start=stamp(start), end=stamp(end))
+    if vocabulary:
+        prompt += VOCABULARY.format(vocabulary=vocabulary)
     return {
         "model": model,
         "store": False,
         "input": [
             {"type": "video", "uri": video_url(video_id),
              "processing": {"type": "static", "start_offset": f"{start}s", "end_offset": f"{end}s", "fps": FPS}},
-            {"type": "text", "text": PROMPT.format(title=title, date=date, start=stamp(start), end=stamp(end))},
+            {"type": "text", "text": prompt},
         ],
         "generation_config": {"max_output_tokens": MAX_OUTPUT_TOKENS, "temperature": 0, "thinking_level": THINKING},
     }
@@ -206,17 +220,18 @@ def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> t
 
 
 def piece(post, video_id: str, start: int, end: int, title: str, date: str, key: str, model: str, sleep,
-          usage: dict, gate=None, paid=None) -> list[str]:
+          usage: dict, gate=None, paid=None, vocabulary: str = "") -> list[str]:
     """A part's paragraphs, "[h:mm:ss] ..." a line, adding its tokens to usage. A part the model's filters refuse
     is asked of FALLBACK; one both refuse is asked for in halves, down to MIN_PIECE, and a piece still refused
     is a GAP at its start."""
     try:
-        data, text = ask(post, request(video_id, start, end, title, date, model), key, sleep, gate, paid)
+        data, text = ask(post, request(video_id, start, end, title, date, model, vocabulary), key, sleep, gate, paid)
     except Blocked:
         data = None
         if model != FALLBACK:
             try:
-                data, text = ask(post, request(video_id, start, end, title, date, FALLBACK), key, sleep, gate, paid)
+                data, text = ask(post, request(video_id, start, end, title, date, FALLBACK, vocabulary), key, sleep,
+                                 gate, paid)
                 usage["fallback_requests"] = usage.get("fallback_requests", 0) + 1
             except Blocked:
                 pass
@@ -224,8 +239,8 @@ def piece(post, video_id: str, start: int, end: int, title: str, date: str, key:
         if end - start <= MIN_PIECE:
             return [f"[{stamp(start)}] {GAP}"]
         middle = start + (end - start) // 2
-        return (piece(post, video_id, start, middle, title, date, key, model, sleep, usage, gate, paid)
-                + piece(post, video_id, middle, end, title, date, key, model, sleep, usage, gate, paid))
+        return (piece(post, video_id, start, middle, title, date, key, model, sleep, usage, gate, paid, vocabulary)
+                + piece(post, video_id, middle, end, title, date, key, model, sleep, usage, gate, paid, vocabulary))
     used = data.get("usage") or {}
     usage["requests"] += 1
     usage["input_tokens"] += used.get("total_input_tokens", 0)
@@ -244,7 +259,7 @@ def parts(start: int, seconds: int, clip: int = CLIP_SECONDS) -> list[tuple[int,
 
 def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: str, model: str = MODEL,
                clip: int = CLIP_SECONDS, sleep=time.sleep, done: dict | None = None,
-               keep=lambda done: None, start: int = 0, gate=None, paid=None) -> tuple[str, dict]:
+               keep=lambda done: None, start: int = 0, gate=None, paid=None, vocabulary: str = "") -> tuple[str, dict]:
     """The video's transcript, as transcribe.text() writes one ("[h:mm:ss] ..." a paragraph a line), and the
     tokens this call's requests took (output_tokens counts the model's thoughts too, as they're billed).
     post(url, json, headers, timeout) is the run's client's (pipeline/http.py PoliteClient.post, which answers an
@@ -254,7 +269,8 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
     they aren't asked for again, except one with a GAP. keep(done) is called after each part, to save them;
     done holds no token counts, since it's kept in the documents bucket (one from before that has them
     loses them). start is where in the video the meeting starts (a link's &t=): the parts are from there,
-    their times still the video's. gate and paid: ask()'s, for each request."""
+    their times still the video's. gate and paid: ask()'s, for each request. vocabulary: the agenda's terms, for
+    the prompt (VOCABULARY), or empty."""
     if not done or done.get("model") != model or done.get("clip") != clip:
         done = {"model": model, "clip": clip, "parts": {}}
     done.pop("usage", None)
@@ -264,7 +280,7 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
         if str(start) in done["parts"] and not any(line.endswith(GAP) for line in done["parts"][str(start)]):
             continue
         done["parts"][str(start)] = piece(post, video_id, start, end, title, date, key, model, sleep, usage, gate,
-                                          paid)
+                                          paid, vocabulary)
         keep(done)
     lines = [line for start in sorted(done["parts"], key=int) for line in done["parts"][start]]
     if not lines:
