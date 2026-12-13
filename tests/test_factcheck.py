@@ -320,6 +320,58 @@ def test_a_motion_held_to_the_next_meeting_is_continued():
     assert [p["kind"] for p in decisions(("Held the appointment.", "continued", quote), doc=held)["problems"]] == ["outcome"]
 
 
+def test_a_policy_marked_hold_is_continued():
+    # Methuen's School Committee policy subcommittee, 2026-09-18: each policy's code and how it ended, "HOLD" for one
+    # kept for a later meeting, as "PASSED" for one adopted.
+    doc = ("9. Review and Approval of Recommendations for Section J\n- JL: HOLD\n- JLA: Removed\n- JLCA: PASSED\n"
+           "- JLCD: Hold for review by our nurses\n- JQ:PASSED\n- JRD: HOLD\n- Hold for legal council as in DCF etc\n"
+           "6. Initial Review of Proposed E-Bike Policy\n- MASC: recommends legal consultation\n- HOLD\n"
+           "7. Initial Review of Proposed Artificial Intelligence Policy\n- must define terms better\n- HOLD for now\n"
+           "8. Public hearing\n- The committee will hold a hearing on the household hazardous waste policy.\n"
+           "- JLB: Hold Harmless agreement PASSED\n- JLC: Hold\n")
+    for decision, quote in (("Held policy JL for further review.", "JL: HOLD"),
+                            ("Held policy JLCD for review by nurses.", "JLCD: Hold for review by our nurses"),
+                            ("Held policy JRD for legal counsel review.", "JRD: HOLD"),
+                            ("Held the proposed E-Bike Policy for further review.", "HOLD"),
+                            ("Held the proposed Artificial Intelligence Policy for further review.", "HOLD for now"),
+                            ("Continued policy JL to a later meeting.", "JL: HOLD")):
+        assert [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]] == [], quote
+        if decision.startswith("Held"):
+            assert [p["kind"] for p in decisions((decision, "tabled", quote), doc=doc)["problems"]] == [], quote
+    # A hold in a sentence isn't the mark; nor "Hold" that isn't in capitals, or a mark and the next one.
+    for decision, quote in (("Held the hazardous waste policy for review.", "The committee will hold a hearing"),
+                            ("Held the household hazardous waste policy for review.", "household hazardous waste policy"),
+                            ("Held the Hold Harmless agreement for review.", "JLB: Hold Harmless agreement PASSED"),
+                            ("Held policy JLC for review.", "JLC: Hold"),
+                            ("Held policy JLA for review.", "JL: HOLD\n- JLA: Removed")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
+    # Nor does the mark make a decision continued whose words don't say it was held or put off, or held for review.
+    for decision in ("Approved policy JL.", "Reviewed policy JL.", "Held a hearing on policy JL.",
+                     "Held a hearing for policy JL.", "Held a vote for policy JL and passed it."):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", "JL: HOLD"), doc=doc)["problems"]], decision
+    # A policy's mark is that policy's: not another's, and a mark without a code isn't one that names a code.
+    for decision, quote in (("Held policy JLCA for further review.", "JL: HOLD"),
+                            ("Held policy JLCA for further review.", "HOLD")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
+    # Other lines that start with HOLD aren't the mark.
+    other = doc + "HOLD PUBLIC HEARING ON ZONING AMENDMENT\nHOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0\n"
+    for decision, quote in (("Held a public hearing for the zoning amendment.", "HOLD PUBLIC HEARING ON ZONING AMENDMENT"),
+                            ("Held the YMCA agreement pending review.", "HOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=other)["problems"]], quote
+    # The subcommittee's other marks (2026's minutes).
+    for quote in ("JL: HOLD", "JLCD: Hold for review by our nurses", "HOLD", "HOLD for now", "J-1.2: HOLD.", "IKB- HOLD",
+                  "JIHA: HOLD", "JFABC: HOLD contingent on title", "JI: HOLD for questions about rights listed",
+                  "IHCA:HOLD for “enrichment” language", "JJF and JJF-R: Hold for Business Office review"[11:],
+                  "- HOLD for district advisement", "IJNDD- hold for review"):
+        assert factcheck.HOLD_MARK.fullmatch(quote), quote
+    for quote in ("hold a hearing", "household", "HOLD HARMLESS", "Hold Harmless Grant", "Motion to HOLD the item",
+                  "TO HAVE AND TO HOLD", "THRESH HOLDS FOR", "Hold Item #10c CC Under Privilege", "hold", "Hold",
+                  "JL: HOLD. JLA: PASSED", "on hold pending review", "Robert Millar/Annie Schneider:Hold- Belonging",
+                  "JL: HOLD lifted, PASSED 5-0", "hold for two weeks then vote", "Hold for attic stock of carpet",
+                  "HOLD-HARMLESS AGREEMENT", "HOLD PUBLIC HEARING ON ZONING AMENDMENT"):
+        assert not factcheck.HOLD_MARK.fullmatch(quote), quote
+
+
 def test_an_item_held_under_privilege_is_continued():
     # Worcester's City Council, 2026-11-24: a councilor's hold puts an item over to the next regular meeting.
     doc = ("Mayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll call vote of \n"

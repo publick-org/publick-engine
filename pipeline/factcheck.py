@@ -166,7 +166,7 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
 # the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued. 14: an amount's cents with a
-# space after the point ("$ 575, 578. 50").
+# space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued.
 VERSION = 14
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
@@ -934,6 +934,34 @@ def held_under_privilege(text: str, doc: str, places: list[tuple[int, int]]) -> 
     return False
 
 
+# Methuen's School Committee policy subcommittee marks a policy it keeps for a later meeting "HOLD", after the policy's
+# code or alone, with what it waits for or not ("JL: HOLD", "IKB- HOLD", "- HOLD", "JFABC: HOLD contingent on title",
+# "JI: HOLD for questions about rights listed"), or "Hold for review by our nurses". Only a quote that's that mark and
+# nothing more (HOLD_MARK): "HOLD" in capitals, alone or with what it waits for ("for", "pending", "until",
+# "contingent"), as the minutes mark a policy PASSED or REMOVED; or "Hold for ... review". Not a "hold" in a sentence
+# ("hold a hearing", "household", "TO HAVE AND TO HOLD", "HOLD-HARMLESS AGREEMENT", "HOLD PUBLIC HEARING"). A mark with
+# a policy's code is that policy's: the decision names the code; a mark without one isn't a decision's that names a code.
+HOLD_MARK = re.compile(r"(?:-\s*)?(?:(?P<code>[A-Z][\w.-]{0,19}?)\s*[:-]\s*)?"
+                       r"(?:HOLD(?:\s+(?:for|pending|until|contingent)\b[^.;\n]*)?|[Hh]old\s+for\s+[^.;\n]*?\breview\b[^.;\n]*)\.?")
+# A policy's code, as the subcommittee writes it: "JL", "JLCDC", "JJF-R", "J-1.2".
+POLICY_CODE = re.compile(r"(?<![\w-])(?:[A-Z]{2,6}(?:-[A-Z\d]+(?:\.\d+)*)?|[A-Z]-\d+(?:\.\d+)*)(?![\w-])")
+# The decision's words for it: "Held policy JL for further review", "held ... pending legal review" (HELD_FOR), or the
+# words for continued (SAYS). Not just "held ... for": "Held a vote for policy JL".
+HELD_FOR = re.compile(r"\bheld\b[^.;]{0,150}?\b(?:for\s+(?:\S+\s+){0,4}?(?:review|input|advisement|questions?|edits|"
+                      r"language|consultation)\b|for\s+now\b|pending\b|until\b|contingent\b)", re.I)
+
+
+def held_for_review(text: str, quote: str) -> bool:
+    """Whether a decision is a policy held for a later meeting: its quote is the minutes' mark for it (HOLD_MARK), with
+    the policy's code the decision names or none, and its words say it was held for review (HELD_FOR) or continued."""
+    mark = HOLD_MARK.fullmatch(quote.strip())
+    if not mark or not (HELD_FOR.search(text) or SAYS["continued"].search(text)):
+        return False
+    code = mark.group("code")
+    named = {c.lower() for c in POLICY_CODE.findall(text)}
+    return code.lower() in named if code else not named
+
+
 # A vote's count in the minutes' words: "5-0", "3 in favor, 2 opposed", "Yea: 10 ... Nay: 1",
 # "In Favor: 2 ... In Opposition: 3", "2 yea to 11 nay"; a roll call's names before each count, as
 # Nashua's minutes give it ("Yea: Alderman Thibeault, ... Alderwoman Kelly 6 Nay: Alderman Johnson 1");
@@ -1266,7 +1294,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
         if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
-                outcome == "continued" and held_under_privilege(text, doc, places)):
+                outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)

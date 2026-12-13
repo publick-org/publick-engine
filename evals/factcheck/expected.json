@@ -620,25 +620,11 @@
  },
  "methuen-ma 494407f791ce": {
   "document": "494407f791ce2bf43d10b022e06aa2fcc6a6120c77239f25038f993df11a97d7",
-  "hidden": [
-   "decisions 1",
-   "decisions 6",
-   "decisions 8",
-   "decisions 12",
-   "decisions 13",
-   "decisions 14"
-  ],
+  "hidden": [],
   "kind": "minutes",
   "meeting": "School Committee Policy Subcommittee, 2026-09-18",
-  "problems": [
-   "decisions 1: outcome continued, but the decision or the minutes don't say so",
-   "decisions 6: outcome continued, but the decision or the minutes don't say so",
-   "decisions 8: outcome continued, but the decision or the minutes don't say so",
-   "decisions 12: outcome continued, but the decision or the minutes don't say so",
-   "decisions 13: outcome continued, but the decision or the minutes don't say so",
-   "decisions 14: outcome continued, but the decision or the minutes don't say so"
-  ],
-  "result": "failed",
+  "problems": [],
+  "result": "ok",
   "shown": {
    "decisions": {},
    "headline": "Passed several Section J policies on student records while holding E-Bike, AI, and nurse-review policies for further study.",
