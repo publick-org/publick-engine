@@ -64,10 +64,10 @@ def feed_url(feed: str, body: str, window: tuple[date, date] | None = None) -> s
             f"&ToDate={end}&RefineSearch=&PublicBodies={quote(body)}")
 
 
-def windows(feed: str, today: date) -> list[tuple[date, date]]:
-    """The completed or cancelled feed's windows for a run on `today`, split at New Year: the portal's dates are
-    months and days, so 12/28-01/10 isn't one window."""
-    start = today - timedelta(days=WINDOW_DAYS)
+def windows(feed: str, today: date, last: date | None = None) -> list[tuple[date, date]]:
+    """The completed or cancelled feed's windows for a run on `today`, from WINDOW_DAYS before the last run (`last`,
+    or today), split at New Year: the portal's dates are months and days, so 12/28-01/10 isn't one window."""
+    start = min(last or today, today) - timedelta(days=WINDOW_DAYS)
     end = today + timedelta(days=CANCELLED_AHEAD_DAYS if feed == "cancelled" else 0)
     found = []
     while start.year < end.year:

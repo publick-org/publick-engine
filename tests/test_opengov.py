@@ -383,7 +383,8 @@ def test_first_run_reads_the_whole_history_once(city, tmp_path):
     status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
     # Three feeds for the town, however many bodies: the completed and cancelled ones whole, this once.
     assert len(feeds(client)) == 3 and all("FromDate=&" in url for url in feeds(client))
-    assert status["history"] == {"Central Falls": "2026-01-01"}
+    assert status["history"] == {"Central Falls": {"since": "2026-01-01", "read": "2026-12-13",
+                                                   "bodies": ["Central Falls City Council", "Central Falls School Board"]}}
     # 2026's meetings of the town's bodies; 2025's and 2008's are before since.
     assert set(store) == {"opengov-1096219", "opengov-1096662", "opengov-1096568", "opengov-1097138"}
     assert store["opengov-1096219"]["body"] == "School Board" and store["opengov-1096662"]["body"] == "City Council"
@@ -413,8 +414,13 @@ def test_later_runs_read_a_window_of_weeks(city, tmp_path):
 
 def test_a_window_drops_other_years(city, tmp_path):
     _, first, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
-    # A year on, the portal's window of November 22 to December 13 serves 2026's meetings again: another year's.
+    # A year on (its last run the day before), the portal's window of November 22 to December 13 serves 2026's
+    # meetings again: another year's.
     a_year_on = datetime(2027, 12, 13, 7, 0, tzinfo=TZ)
+    path = tmp_path / "meetings" / "opengov_status.json"
+    saved = json.loads(path.read_text())
+    saved["history"]["Central Falls"]["read"] = "2027-12-12"
+    path.write_text(json.dumps(saved))
     status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=a_year_on)
     assert all(store[k]["last_seen"] == first[k]["last_seen"] for k in first if k != "opengov-1097138")
     assert pages(client) == set() and status["other_bodies"] == {}
@@ -491,7 +497,7 @@ def test_a_new_since_reads_the_history_again(city, tmp_path):
     run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
     city["opengov_meetings"]["since"] = "2025-01-01"
     status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
-    assert all("FromDate=&" in url for url in feeds(client)) and status["history"] == {"Central Falls": "2025-01-01"}
+    assert all("FromDate=&" in url for url in feeds(client)) and status["history"]["Central Falls"]["since"] == "2025-01-01"
     assert "opengov-1082127" in store
 
 
@@ -509,3 +515,33 @@ def test_prefix_config_check(settings, message):
 def test_prefix_config():
     opengov.check({"slug": "central-falls", "opengov_meetings": central_falls()})
     opengov.check({"slug": "x", "opengov_meetings": {**central_falls(), "prefix": ["Central Falls City", "Central Falls School"]}})
+
+
+def test_a_gap_in_runs_is_read_across(city, tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2026, 11, 1, 7, 0, tzinfo=TZ))
+    # Six weeks without a run that saved: the window starts three weeks before the last one.
+    _, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    completed = parse_qs(urlsplit(feeds(client)[0]).query)
+    assert (completed["FromDate"][0], completed["ToDate"][0]) == ("10/11/2026", "12/13/2026")
+    assert "opengov-1096662" in store and "opengov-1096219" in store
+
+
+def test_a_body_added_has_its_meetings_read(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    city["opengov_meetings"]["bodies"]["Central Falls Housing Authority"] = "Housing Authority"
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # Its history is read whole again, and its meeting remembered as another body's is now the town's.
+    assert all("FromDate=&" in url for url in feeds(client))
+    assert store["opengov-1096326"]["body"] == "Housing Authority" and "1096326" not in status["other_bodies"]
+
+
+def test_a_page_that_cant_be_read_is_given_up(city, tmp_path):
+    client = lambda: FakeOpenGovTown(bodies=BODIES, pages={1096550: "<html>Error</html>"})  # noqa: E731
+    for _ in range(2):
+        status, _, c = run(city, tmp_path, client(), now=DECEMBER)
+        assert status["unread"]["1096550"]["tries"] in (1, 2) and any("no public body" in e for e in status["errors"])
+    status, _, _ = run(city, tmp_path, client(), now=DECEMBER)
+    assert "1096550" not in status["unread"] and status["other_bodies"]["1096550"] == "(page not read)"
+    _, _, c = run(city, tmp_path, client(), now=DECEMBER)
+    assert 1096550 not in pages(c)
