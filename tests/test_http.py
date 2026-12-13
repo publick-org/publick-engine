@@ -6,6 +6,7 @@ import socket
 import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -444,7 +445,8 @@ def test_a_retry_after_past_the_cap_stops_asking_the_host_for_the_rest_of_the_ru
                                                                                   monkeypatch):
     clock[0] = NOW.timestamp()
     refusals, failures = refusals_noted(tmp_path, monkeypatch)
-    server = Server(lambda url: (status, {"Retry-After": retry}) if "slow.example.org" in url else (200, {}))
+    server = Server(lambda url: (status, {"Retry-After": retry}) if urlsplit(url).hostname == "slow.example.org"
+                    else (200, {}))
     c = PoliteClient("test", delay=0)
     c.session = server
     with pytest.raises(http.RateLimited) as e:
