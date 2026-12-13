@@ -323,7 +323,7 @@ def outline(polygons: list) -> list[list]:
     count = defaultdict(int)
     for poly in polygons:
         for ring in poly:
-            for a, b in zip(ring, ring[1:]):
+            for a, b in zip(ring, ring[1:], strict=False):
                 if a != b:
                     count[frozenset((tuple(a), tuple(b)))] += 1
     edges = defaultdict(list)

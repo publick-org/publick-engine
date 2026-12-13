@@ -21,21 +21,12 @@ from test_spanish_site import built  # noqa: F401 (fixture)
 from pipeline import build_site
 from site_checks.pages import sample
 
-playwright_api = pytest.importorskip("playwright.sync_api")
 axe_module = pytest.importorskip("axe_playwright_python.sync_playwright")
 
 WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]
 VIEWPORTS = {"desktop": {"width": 1280, "height": 900}, "phone": {"width": 320, "height": 640}}
 SCHEMES = ["light"]
 PATHS = PAGE_PATHS + ["/no-such-page/"]
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with playwright_api.sync_playwright() as p:
-        b = p.chromium.launch()
-        yield b
-        b.close()
 
 
 @pytest.fixture(scope="module")
@@ -230,7 +221,7 @@ def test_site_search_words_together_first(browser, server_url):
     together = [r["marks"] == ["Finance Committee"] for r in rows]
     assert any(together) and not all(together)
     for when in (True, False):
-        block = [t for r, t in zip(rows, together) if r["upcoming"] == when]
+        block = [t for r, t in zip(rows, together, strict=True) if r["upcoming"] == when]
         assert block == sorted(block, reverse=True), (when, block)
     context.close()
 

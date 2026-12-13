@@ -35,11 +35,16 @@ def run_extract(monkeypatch, folder, files=DOWNLOADS):
     figures.load.cache_clear()
 
 
+def extract_fixture_figures(monkeypatch, folder):
+    """Extract the fixture files' figures into folder, in place of the engine's."""
+    run_extract(monkeypatch, folder / "figures")
+    return folder / "figures"
+
+
 @pytest.fixture
 def nh_figures(tmp_path, monkeypatch):
     """The fixture files' figures, in place of the engine's."""
-    run_extract(monkeypatch, tmp_path / "figures")
-    yield tmp_path / "figures"
+    yield extract_fixture_figures(monkeypatch, tmp_path)
     figures.load.cache_clear()
 
 
@@ -197,8 +202,19 @@ def test_school_figures(nh_figures, tmp_path):
 
 # ---- The site ----
 
-@pytest.fixture
-def nh_site(nh_figures, tmp_path, data_dir, monkeypatch):
+@pytest.fixture(scope="module")
+def nh_site(tmp_path_factory, data_dir):
+    """Manchester's site, built once for the tests that read it: they mustn't change it."""
+    tmp_path = tmp_path_factory.mktemp("nh_site")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        try:
+            extract_fixture_figures(monkeypatch, tmp_path)
+            return build_nh_site(tmp_path, data_dir, monkeypatch)
+        finally:
+            figures.load.cache_clear()
+
+
+def build_nh_site(tmp_path, data_dir, monkeypatch):
     data = tmp_path / "data"
     shutil.copytree(data_dir, data)
     for name in ("finance", "schools"):

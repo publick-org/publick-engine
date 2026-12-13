@@ -31,7 +31,7 @@ def test_a_vocabulary_stops_at_its_limit_a_whole_term_at_a_time():
 
 def test_an_agenda_of_many_addresses_still_gives_its_names():
     agenda = "\n".join(f"{n} Elm Street, {n} Oak Avenue, {n} Pine Road, {n} {s} Lane" for n, s in
-                       zip(range(1, 60), ["Birch", "Cedar", "Maple", "Aspen", "Willow", "Spruce"] * 10))
+                       zip(range(1, 60), ["Birch", "Cedar", "Maple", "Aspen", "Willow", "Spruce"] * 10, strict=False))
     agenda += "\nPresented by Councilor Haxhiaj and Councilor Toomey."
     assert vocabulary.phrase(agenda, 120).endswith("Haxhiaj, Toomey")
 

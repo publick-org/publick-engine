@@ -296,7 +296,7 @@ def replay(item: dict, words: frozenset) -> dict:
             numbers = kept(checked, kind, field)
             hidden += [f"{field} {i + 1}" for i in range(len(value)) if i + 1 not in numbers]
             # Only what differs from the summary's own entry (a vote count taken out).
-            shown[field] = {str(n): t for n, t in zip(numbers, out.get(field) or []) if t != value[n - 1]}
+            shown[field] = {str(n): t for n, t in zip(numbers, out.get(field) or [], strict=False) if t != value[n - 1]}
         else:
             shown[field] = out.get(field) or ""
             before, after = len(factcheck.sentences(value or "")), len(factcheck.sentences(shown[field]))

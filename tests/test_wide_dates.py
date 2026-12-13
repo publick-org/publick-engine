@@ -20,7 +20,6 @@ from jinja2 import Environment, FileSystemLoader
 
 from pipeline import build_site, i18n
 
-playwright_api = pytest.importorskip("playwright.sync_api")
 
 # The calendar's 28-year cycle: every month and day, Feb 29 too, falls on every weekday, so every
 # date as it's shown, "Wed, Sep 30" to "Thu, Feb 29", is here.
@@ -86,14 +85,6 @@ def site():
     with serve(folder) as url:
         yield url
     shutil.rmtree(folder)
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with playwright_api.sync_playwright() as p:
-        b = p.chromium.launch()
-        yield b
-        b.close()
 
 
 def test_every_weekday_month_and_day_is_shown():

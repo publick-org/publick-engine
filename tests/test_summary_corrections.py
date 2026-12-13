@@ -34,7 +34,7 @@ def recording(**fields):
 def shown(record: dict) -> dict:
     """A summary as load_meetings() has it by then: its decisions as Decisions, each with its title."""
     return {**record, "decisions": [Decision(d, 3, "quote", "approved", title, True, "schools")
-                                    for d, title in zip(record["decisions"], record["decision_titles"])]}
+                                    for d, title in zip(record["decisions"], record["decision_titles"], strict=True)]}
 
 
 def corrected(corrections, m=None, raw=None, english=None, in_language=None):

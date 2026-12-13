@@ -130,7 +130,7 @@ def mvr_row(line: str) -> tuple[str, dict] | None:
     if len(money) != len(MONEY):
         return None
     record = {"ratio": whole(ratio[0]) if ratio else None, "rate": number(rate[0]) if rate else None}
-    record.update({field: whole(v) for field, v in zip(MONEY, money)})
+    record.update({field: whole(v) for field, v in zip(MONEY, money, strict=True)})
     return name, record
 
 

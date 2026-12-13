@@ -98,9 +98,13 @@ def make_fixture_data(data_dir: Path) -> None:
 
 
 def _build_fixture_site() -> Path:
+    """The fixture town's data and site. Built as conftest is imported, before pytest captures output, so what the
+    steps print (fetch_311's summary, the build's progress) goes to build.log beside them, not into pytest's report:
+    under pytest-xdist, each worker's would be printed whenever it exits, after the summary."""
     base = Path(tempfile.mkdtemp(prefix="publick-test-"))
-    make_fixture_data(base / "data")
-    build_site.build("gloucester", base / "site", data_dir=base / "data", now=BUILT_AT)
+    with open(base / "build.log", "w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+        make_fixture_data(base / "data")
+        build_site.build("gloucester", base / "site", data_dir=base / "data", now=BUILT_AT)
     return base
 
 
@@ -171,6 +175,22 @@ def serve(site_dir):
 def server_url(site_dir):
     with serve(site_dir) as url:
         yield url
+
+
+@pytest.fixture(scope="module")
+def browser():
+    """Chromium, for a module's browser tests. They skip where Playwright or its browser isn't installed, except in
+    CI (which sets CI), where the workflow installs both and a test that can't run is a failure."""
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    with playwright_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except playwright_api.Error as e:
+            if os.environ.get("CI"):
+                raise
+            pytest.skip(f"no browser to launch: {str(e).splitlines()[0]}")
+        yield b
+        b.close()
 
 
 @pytest.fixture(autouse=True)

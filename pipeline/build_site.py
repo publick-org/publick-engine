@@ -529,7 +529,7 @@ def decision_labels(shown: dict, raw: dict | None, n: int, english: bool) -> lis
             # A translation's own titles (in_language()), as the fact check leaves them.
             values = shown.get(field) if shown.get("translated") else None
         lists.append(values if isinstance(values, list) and len(values) == n else [None] * n)
-    return list(zip(*lists))
+    return list(zip(*lists, strict=True))
 
 
 # What was discussed, as a recording's summary gives each matter: its short name, a colon, then what was said
@@ -633,7 +633,7 @@ def decisions_shown(shown: dict, english: dict | None, raw: dict | None, recordi
                      title if title and (checked_titles or title_supported(title, text)) else None,
                      main if isinstance(main, bool) else None, topic if topic in summarize.TOPICS else None,
                      moment=moment)
-            for text, (page, quote), outcome, (title, main, topic), moment in zip(texts, cited, outcomes, labels, at)]
+            for text, (page, quote), outcome, (title, main, topic), moment in zip(texts, cited, outcomes, labels, at, strict=False)]
 
 
 # Hosts whose links open a viewer, not the PDF itself, so a link to a page (#page=3) does nothing there.
@@ -817,7 +817,7 @@ def has_public_hearing(preview: dict | None) -> bool:
         return named
     if hearings.held_items(preview):
         return True
-    return bool(preview.get("not_shown")) and not any(hearings.put_off(i, a) for i, a in zip(items, actions)) and named
+    return bool(preview.get("not_shown")) and not any(hearings.put_off(i, a) for i, a in zip(items, actions, strict=True)) and named
 
 
 def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
@@ -829,7 +829,7 @@ def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
     if not items or len(actions) != len(items):
         return None
     actions = [a if a in summarize.ITEM_ACTIONS else "unstated" for a in actions]
-    groups = [(group, [item for item, a in zip(items, actions) if a == group]) for group in summarize.ITEM_ACTIONS]
+    groups = [(group, [item for item, a in zip(items, actions, strict=True) if a == group]) for group in summarize.ITEM_ACTIONS]
     groups = [(group, entries) for group, entries in groups if entries]
     if 2 * sum(a != "unstated" for a in actions) < len(items) or len(groups) < 2:
         return None
@@ -1056,7 +1056,7 @@ def shown_in_english(shown: dict, english: dict) -> dict:
     if len(decisions) == len(texts):
         out["decisions"] = [Decision(text, d.page, d.quote, d.outcome, title if isinstance(title, str) else None, d.main,
                                      d.topic, d.corrected, d.moment) if isinstance(d, Decision) else text
-                            for text, d, title in zip(texts, decisions, titles)]
+                            for text, d, title in zip(texts, decisions, titles, strict=True)]
     return out
 
 
@@ -1441,11 +1441,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m["decisions_from"] = decisions_kind(m, ms_en, english["recording_summary"])
         sorted_decisions = {"decided": [], "recommended": [], "procedural": []}
         if m["decisions_from"] == "minutes":
-            for d, shown in zip(ms_en.get("decisions", []), ms.get("decisions", [])):
+            for d, shown in zip(ms_en.get("decisions", []), ms.get("decisions", []), strict=False):
                 sorted_decisions[decision_kind(d)].append(shown)
         elif m["decisions_from"] == "recording":
             rs_en, rs = english["recording_summary"], m["recording_summary"]
-            for d, shown in zip(rs_en.get("decisions", []), rs.get("decisions", [])):
+            for d, shown in zip(rs_en.get("decisions", []), rs.get("decisions", []), strict=False):
                 sorted_decisions[decision_kind(d)].append(shown)
         m["decisions"] = sorted_decisions
         # Whether the decisions are shown in English on another language's page.
@@ -3172,7 +3172,7 @@ def export_summary(record: dict | None, kind: str, withheld: bool, recording: di
         out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in texts]
         times = record.get("decision_times") or []
         if kind == "recording" and recording and len(times) == len(texts):
-            for decision, time in zip(out["decisions"], times):
+            for decision, time in zip(out["decisions"], times, strict=True):
                 at = moments.moment(recording, time)
                 if at:
                     decision["moment"] = at
