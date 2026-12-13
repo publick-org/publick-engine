@@ -12,11 +12,15 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import absences, fetch_granicus_meetings, granicus, meeting_sources
+from pipeline.granicus import host_of
 from pipeline.http import FetchError, refusal
 from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 12, 13, 7, 0, tzinfo=TZ)
 HOST = "cityofstamford.granicus.com"
+# The city's website, which refuses, and Google Docs' viewer, which is never asked: compared by host.
+CITY = "www.stamfordct.gov"
+GOOGLE = "docs.google.com"
 PDF = (FIXTURES / "malden_minutes.pdf").read_bytes()
 
 
@@ -65,7 +69,7 @@ class FakeGranicus:
     def get(self, url: str, follow: bool = True) -> FakeResponse:
         self.urls.append(url)
         self.request_count += 1
-        assert "docs.google.com" not in url, "Google Docs' viewer is never asked"
+        assert host_of(url) != GOOGLE, "Google Docs' viewer is never asked"
         if ("AgendaViewer" in url or "MinutesViewer" in url) and "ViewPublisher" not in url:
             # A viewer link redirects; it's asked without following it.
             assert not follow
@@ -77,7 +81,7 @@ class FakeGranicus:
             if view in self.failing_views:
                 raise FetchError(f"{url}: HTTP 500", 500)
             return FakeResponse(self.views[view].encode())
-        if "stamfordct.gov" in url:
+        if host_of(url) == CITY:
             raise FetchError(f"{url}: HTTP 403", 403)
         if url.endswith(".pdf") or "DocumentViewer.php" in url:
             # Each document its own bytes, as real ones are.
@@ -198,7 +202,7 @@ def test_a_run(town, tmp_path):
     assert bor["minutes"][0]["source_url"] == "https://www.boardofreps.org/Data/Sites/43/userfiles/minutes/2026/16467.pdf"
     assert bor["agendas"][0]["viewer_url"] == f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467"
     assert bor["agendas"][0]["posted_by"] == "City of Stamford"
-    assert not any("docs.google.com" in u for u in client.urls)
+    assert not any(host_of(u) == GOOGLE for u in client.urls)
     # The Board of Education's agendas from Granicus's own files; its minutes are posted elsewhere.
     [boe] = [m for m in meetings[("Board of Education", "2026-12-01")] if m["posted_title"] == "BOE Regular Meeting"]
     assert "DocumentViewer.php" in boe["agendas"][0]["source_url"] and boe["minutes_collected"] is False
@@ -228,11 +232,11 @@ def test_a_host_that_refuses(town, tmp_path):
     status, store, client = run(town, tmp_path, client)
     assert list(status["failed_hosts"]) == ["www.stamfordct.gov"]
     # Asked once, then not again this run; the run goes on, and the meeting keeps its link.
-    assert sum("stamfordct.gov" in u for u in client.urls) == 1
+    assert sum(host_of(u) == CITY for u in client.urls) == 1
     boe = [m for m in store.values() if m["body"] == "Board of Education" and m["date"] == "2026-12-01"]
     assert all("agendas" not in m and m["agenda_url"].startswith(f"https://{HOST}/AgendaViewer.php") for m in boe)
     assert any(m.get("agendas") for m in store.values() if m["body"] == "Board of Representatives")
-    assert any("www.stamfordct.gov" in e for e in status["errors"])
+    assert any(e.startswith(f"{CITY}: ") for e in status["errors"])
 
 
 def test_a_document_that_fails_waits_a_week(town, tmp_path):
@@ -381,7 +385,7 @@ def test_google_docs_viewer_is_never_asked(town, tmp_path):
 
     status, store, client = run(town, tmp_path, Opaque())
     assert status["documents_added"] == 0 and status["failed_documents"]
-    assert not any("docs.google.com" in u for u in client.urls) and not status["failed_hosts"]
+    assert not any(host_of(u) == GOOGLE for u in client.urls) and not status["failed_hosts"]
 
     class Later(FakeGranicus):
         # The document's own address redirects there in turn: that hop isn't asked either.
@@ -393,7 +397,7 @@ def test_google_docs_viewer_is_never_asked(town, tmp_path):
             return super().get(url, follow)
 
     status, store, client = run(town, tmp_path / "later", Later())
-    assert not any("docs.google.com" in u for u in client.urls)
+    assert not any(host_of(u) == GOOGLE for u in client.urls)
     assert f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467" in status["failed_documents"]
     assert status["documents_added"] > 0 and not status["failed_hosts"]
 
@@ -403,7 +407,7 @@ def test_google_docs_viewer_is_never_asked(town, tmp_path):
                                   'href="https://docs.google.com/gview?url=https%3A%2F%2Fcityofstamford.granicus.com%2FAgendaViewer.php'
                                   '%3Fview_id%3D14%26clip_id%3D16467"')
     status, store, client = run(town, tmp_path / "page", FakeGranicus(views=views))
-    assert not any("docs.google.com" in u for u in client.urls)
+    assert not any(host_of(u) == GOOGLE for u in client.urls)
     assert f"https://{HOST}/AgendaViewer.php?view_id=14&clip_id=16467" in client.urls
 
 
