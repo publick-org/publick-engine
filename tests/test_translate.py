@@ -1391,3 +1391,21 @@ def test_an_entry_is_kept_from_the_translation_replaced_when_only_that_one_was_r
               "previous": translate.previous_of(good, "agenda")}
     keep = translate.kept_entries(tmp_path, "es", "agenda", changed, latest, translate.glossary.entries(config))
     assert keep["items"] == [None, good["items"][1], *good["items"][2:]]
+
+
+def test_an_address_s_pieces_are_not_a_summary_s_words():
+    """An email or web address's pieces aren't words a summary writes: "carson" from "jcarson@methuen.gov"
+    would make Carson an ordinary word, and the name unchecked, in every town of the network."""
+    record = {"summary": "Email jcarson@ci.methuen.ma.us or JSmith@Methuen.GOV, or visit "
+                         "https://www.cityofmethuen.net/planning-board?id=4, www.lawrence.org and mass.gov/info-details/x.",
+              "items": ["Forms are at andover.edu/forms (or dracut.com)."]}
+    assert translate.summary_words(record) == {"or", "visit", "and", "are", "at"}
+
+
+def test_words_beside_an_address_are_still_a_summary_s_words():
+    """Only the address goes: the words around it, joined to it by punctuation, still count, and a word that
+    is also a domain's ending ("net income", "the U.S.") isn't an address."""
+    record = {"headline": "Questions to clerk@salem.gov; wastewater rates",
+              "summary": "See (www.salem.org/rates), pickleball courts. The net income rose for the U.S. side."}
+    assert translate.summary_words(record) == {"to", "wastewater", "rates", "pickleball",
+                                               "courts", "net", "income", "rose", "for", "the", "side"}

@@ -668,13 +668,25 @@ def write_network_words(root: Path) -> dict:
     return {"towns": towns, "words": len(words), "changed": write_words(root / NETWORK_WORDS, words)}
 
 
+# An email or web address in a summary: "jcarson@methuen.gov", "https://www.cityofmethuen.net/x",
+# "www.town.org", "mass.gov/info". Its pieces aren't words the summary writes: "carson" taken from an address
+# would make that name an ordinary word in every town of the network. Each part starts where a token does
+# (no letter, dot or hyphen before it), so a long run of text is matched in one pass.
+WEB_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+                         r"|(?<![\w.-])(?:https?://|www\.)[^\s<>\"'()\[\]]+"
+                         r"|(?<![\w.@/-])[\w-]+(?:\.[\w-]+)*\.(?:gov|org|com|net|us|edu)(?![\w-])(?:/[^\s<>\"'()\[\]]*)?",
+                         re.I)
+SUMMARY_WORD = re.compile(r"\b[a-z]+\b")
+
+
 def summary_words(record: dict) -> set[str]:
-    """One summary's words in lowercase, as town_words() counts them."""
+    """One summary's words in lowercase, as town_words() counts them, leaving out email and web addresses
+    (WEB_ADDRESS)."""
     words: set[str] = set()
     for field in ("headline", "summary", "items", "decisions", "discussion"):
         value = record.get(field) or ""
         for text in value if isinstance(value, list) else [value]:
-            words.update(re.findall(r"\b[a-z]+\b", text))
+            words.update(SUMMARY_WORD.findall(WEB_ADDRESS.sub(" ", text)))
     return words
 
 
