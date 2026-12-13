@@ -95,8 +95,8 @@ def header_mark(client, url: str) -> str | None:
     """The Last-Modified a document's address answers a HEAD with (an older CivicWeb portal's, whose listing of a
     meeting's documents gives none), or None where it gives none, the client can't ask, or the HEAD fails (a host
     that refuses HEAD): the document is then read as one with no mark. A listing pass, which downloads no document,
-    asks none. A host that refuses the client (a browser check, a long Retry-After) stops the reader, as a GET's
-    refusal would."""
+    asks none. A host that refuses the client (a browser check, a long Retry-After) is an error, as a GET's
+    refusal is (the meeting's error)."""
     head = getattr(client, "head", None)
     if head is None or listing():
         return None

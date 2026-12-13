@@ -237,8 +237,9 @@ def test_a_failed_save_is_tried_again(city, tmp_path, monkeypatch):
     assert len(store["civicweb-18595"]["minutes"]) == 2
 
 
-def test_a_browser_check_on_a_head_stops_the_reader(city, tmp_path):
-    """A host that refuses the client on a HEAD isn't asked for the document straight after."""
+def test_a_browser_check_on_a_head_isnt_followed_by_a_get(city, tmp_path):
+    """A host that refuses the client on a HEAD isn't asked for the document straight after: the refusal is the
+    meeting's error, as a GET's would be."""
     from pipeline.http import BrowserCheck
 
     run(city, tmp_path)
