@@ -34,6 +34,11 @@ client's BrowserCheck) is never worked around. The run's status names it in refu
 refusal and the boards whose meetings it listed in the last year, and the site's freshness row says why those
 boards' documents are behind (pipeline/browser_checks.py).
 
+A calendar that still lists meetings but whose documents have stopped coming (a changed page whose links its reader
+no longer finds) fails the step with its own kind of error, documents_missing, judged by its own history
+(pipeline/documents_missing.py quiet_stretch()): the status's documents_missing names it. One that only dates meetings
+(a calendar feed, a page of dates) never does.
+
 Usage:
     python -m pipeline.fetch_meetings [--town gloucester]
 """
@@ -52,12 +57,12 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from pipeline import (agendacenter, civicclerk, civicplus, dnn, filelist, ical, identity, legistar, pdftext, primegov,
-                      recording_meetings, schedule, wordfile)
+from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, ical, identity, legistar,
+                      meeting_sources, pdftext, primegov, recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import BrowserCheck, FetchError, note_failed_source, read_limited, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, note_failed_source, read_limited, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -1119,6 +1124,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # boards they list: the site's freshness row and notes name them (pipeline/browser_checks.py).
     refused: dict[str, dict] = {}
     seen: dict[str, Calendar] = {}
+    # The calendars read this run, for whether their documents have stopped coming (quiet_calendars()).
+    read: list[Calendar] = []
     new_count = 0
     # Each board's name as first recorded, so one listed in two places is one board.
     known = identity.known_boards(store, config["town"]["name"])
@@ -1149,6 +1156,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             note_failed_source(calendar.table or "", calendar.name)
             continue
         checked[calendar.name] = {"updated_at": stamp, "listed": len(events)}
+        read.append(calendar)
         if calendar.on_page is not None:
             checked[calendar.name]["on_page"] = calendar.on_page
         if calendar.unmatched:
@@ -1228,6 +1236,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(f"{meeting['id']}: {e!r}")
 
+    quiet = quiet_calendars(read, store, today.isoformat())
+    for name, found in quiet.items():
+        checked[name]["documents_missing"] = found
+
     filed: list[str] = []
     renamed = rename(store, town_calendars, aliases, config["town"]["name"], seen, recorded, filed)
     beside = seen_once_beside_another(store, config["town"]["name"], (today - timedelta(days=PAST_LINK_DAYS)).isoformat())
@@ -1260,9 +1272,27 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "errors": errors,
         "failed_calendars": failed,
         **({"refused_calendars": refused} if refused else {}),
+        # Calendars that list meetings but whose documents have stopped coming (quiet_calendars()).
+        **({"documents_missing": quiet} if quiet else {}),
     }
     save_json(status_path, status)
     return status
+
+
+def quiet_calendars(read: list[Calendar], store: dict, today: str) -> dict[str, dict]:
+    """The calendars read this run that still list meetings but whose documents have stopped coming, each judged by
+    its own meetings in the store (documents_missing.quiet_stretch()), by name, each noted with its kind of error
+    (http.note_failed_source()). One whose source only dates meetings (meeting_sources.DATES_ONLY: a calendar feed, a
+    page of dates, a recording) isn't judged."""
+    found = {}
+    for calendar in read:
+        if meeting_sources.source_of_table(calendar.table or "") in meeting_sources.DATES_ONLY:
+            continue
+        missing = documents_missing.quiet_stretch([m for m in store.values() if calendar.owns(m)], today)
+        if missing:
+            found[calendar.name] = missing
+            note_failed_source(calendar.table or "", calendar.name, kind=DOCUMENTS_MISSING)
+    return found
 
 
 # The boards a refused calendar is said to list (boards_listed()): those with a meeting from it within this many days.
@@ -1317,6 +1347,10 @@ def main() -> int:
     if status["failed_calendars"]:
         # Other calendars' updates are kept; the site shows when meetings were last checked.
         print(f"::error::Meetings could not be fetched from: {', '.join(status['failed_calendars'])}")
+        return 1
+    if status.get("documents_missing"):
+        for name, found in status["documents_missing"].items():
+            print(f"::error::{name}: {documents_missing.describe(found)}")
         return 1
     return 0
 

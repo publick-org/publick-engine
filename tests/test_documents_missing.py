@@ -1,0 +1,156 @@
+"""A source that still lists meetings but whose documents have stopped coming, judged by its own history
+(pipeline/documents_missing.py), for every reader and every city calendar."""
+
+from datetime import date, datetime, timedelta
+
+import pytest
+from conftest import TZ
+
+from pipeline import documents_missing, fetch_meetings, http, meeting_reader
+from pipeline.documents_missing import quiet_stretch
+from pipeline.fetch_meetings import Calendar
+from pipeline.meeting_reader import Reader
+from pipeline.meeting_store import load_store
+
+TODAY = "2026-12-13"
+
+
+def meeting(day: str, documented: bool = True, lag: int = 0, source: str = "example", **fields) -> dict:
+    """A past meeting recorded the week before its day, with an agenda saved `lag` days after its day (or the day
+    before it, lag 0), or none."""
+    seen = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
+    m = {"id": f"{source}-{day}-{len(fields)}", "source": source, "date": day, "first_seen": f"{seen}T08:00:00-05:00",
+         "start_time": "18:00", "body": "Planning Board", "status": "scheduled", "title": "Planning Board", **fields}
+    if documented:
+        saved = date.fromisoformat(day) + timedelta(days=lag if lag else -1)
+        m["agendas"] = [{"id": "a", "sha256": "0" * 64, "fetched_at": f"{saved.isoformat()}T08:00:00-05:00"}]
+    return m
+
+
+def weekly(start: str, count: int, **kw) -> list[dict]:
+    first = date.fromisoformat(start)
+    return [meeting((first + timedelta(weeks=i)).isoformat(), **kw) for i in range(count)]
+
+
+def test_a_source_that_posts_for_every_meeting_is_reported_after_a_few_without():
+    history = weekly("2026-06-01", 20)
+    quiet = weekly("2026-10-26", 7, documented=False)
+    # 20 of 21 (the history counted as if one more had none): 0.048^3 > 1e-4, ^4 isn't.
+    assert quiet_stretch(history + quiet[:3], TODAY) is None
+    found = quiet_stretch(history + quiet[:4], TODAY)
+    assert found and found["meetings"] == 4 and found["since"] == "2026-10-26" and found["rate"] == 0.95
+    # One document since, and it's quiet again.
+    assert quiet_stretch(history + quiet[:4] + [meeting("2026-12-10")], TODAY) is None
+
+
+def test_a_new_source_or_one_with_little_history_is_never_reported():
+    assert quiet_stretch(weekly("2026-10-01", 5) + weekly("2026-11-05", 5, documented=False), TODAY) is None
+    assert quiet_stretch(weekly("2026-11-01", 6, documented=False), TODAY) is None
+    assert quiet_stretch([], TODAY) is None
+
+
+def test_a_source_that_only_dates_meetings_is_never_reported():
+    assert quiet_stretch(weekly("2026-01-05", 49, documented=False), TODAY) is None
+
+
+def test_minutes_posted_weeks_late_arent_taken_for_a_broken_reader():
+    # A source of minutes only, saved four weeks after each meeting: its last month has none, as it always has.
+    history = weekly("2026-03-02", 30, lag=28)
+    recent = weekly("2026-10-05", 10, documented=False)
+    assert quiet_stretch(history + recent[-4:], TODAY) is None
+    # Ten weeks with none is past its own lag.
+    assert quiet_stretch(history + recent, TODAY)
+
+
+def test_called_off_unlisted_and_upcoming_meetings_dont_count():
+    history = weekly("2026-06-01", 20)
+    quiet = weekly("2026-11-02", 3, documented=False)
+    others = [meeting("2026-11-20", False, status="cancelled"),
+              meeting("2026-11-21", False, title="CANCELLED: Planning Board"),
+              meeting("2026-11-22", False, listed=False), meeting("2026-12-20", False)]
+    assert quiet_stretch(history + quiet + others, TODAY) is None
+    assert quiet_stretch(history + quiet + others + [meeting("2026-12-07", False)], TODAY)["meetings"] == 4
+
+
+def test_meetings_listed_before_the_source_saved_documents_dont_lower_its_rate():
+    # A listing that reaches back a year before its first saved document: those meetings never had one read.
+    backfill = weekly("2026-01-05", 30, documented=False)
+    history = weekly("2026-08-03", 12)
+    quiet = weekly("2026-10-26", 6, documented=False)
+    assert quiet_stretch(backfill + history + quiet, TODAY)["rate"] == 0.92
+
+
+def test_a_link_the_listing_gives_is_a_document():
+    history = [{**meeting(m["date"], False), "minutes_url": "https://city.example/m.pdf"}
+               for m in weekly("2026-06-01", 20)]
+    assert quiet_stretch(history + weekly("2026-10-26", 6, documented=False), TODAY)
+
+
+# ---- Every reader: judged from the store once its run is done --------------------------------------------
+
+CONFIG = {"slug": "town", "town": {"name": "Town"}, "site": {"user_agent": "publick-test", "timezone": "America/New_York"},
+          "example_meetings": {"source_name": "Example Schools"}}
+NOW = datetime(2026, 12, 13, 9, tzinfo=TZ)
+READER = Reader("example_meetings", "example", "The example portal")
+
+
+def reads(store_meetings):
+    def read(job):
+        for m in store_meetings:
+            job.store[m["id"]] = m
+        return {"errors": []}
+    return read
+
+
+def test_a_reader_whose_documents_stop_fails_with_its_own_kind(tmp_path, monkeypatch, capsys):
+    quiet = weekly("2026-06-01", 20) + weekly("2026-10-26", 6, documented=False)
+    # Another source's meetings in the town's store are its own business.
+    others = weekly("2026-06-01", 20, source="other")
+    status = meeting_reader.run(READER, reads(quiet + others), CONFIG, None, tmp_path, NOW)
+    assert status["documents_missing"]["meetings"] == 6
+    assert len(load_store(tmp_path)) == 46
+    noted = tmp_path / "failed"
+    monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
+    monkeypatch.setattr(meeting_reader, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr("sys.argv", ["fetch", "--data", str(tmp_path)])
+    assert meeting_reader.main(READER, lambda config, client, data_dir: status, None) == 1
+    assert noted.read_text() == "example_meetings\tExample Schools\tdocuments_missing\t\n"
+    assert "::error::The example portal: no document for its last 6 past meetings (since 2026-10-26)" in (
+        capsys.readouterr().out)
+
+
+def test_a_reader_that_judges_its_own_listing_isnt_judged_again(tmp_path):
+    quiet = weekly("2026-06-01", 20) + weekly("2026-10-26", 6, documented=False)
+    own = Reader("example_meetings", "example", "The example portal", judges_documents=True)
+    assert "documents_missing" not in meeting_reader.run(own, reads(quiet), CONFIG, None, tmp_path, NOW)
+    assert "documents_missing" in meeting_reader.run(READER, reads(quiet), CONFIG, None, tmp_path, NOW)
+
+
+@pytest.mark.parametrize("table", ["schedule_meetings", "ical_meetings"])
+def test_a_reader_of_dates_only_isnt_judged(tmp_path, table):
+    source = table.removesuffix("_meetings")
+    quiet = weekly("2026-06-01", 20, source=source) + weekly("2026-10-26", 6, documented=False, source=source)
+    assert meeting_reader.quiet(Reader(table, None, "x"), {m["id"]: m for m in quiet}, TODAY) is None
+
+
+# ---- Every city calendar: judged after the run, by the meetings it owns ------------------------------------
+
+def test_each_city_calendar_is_judged_by_its_own_meetings(tmp_path, monkeypatch):
+    noted = tmp_path / "failed"
+    monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
+    quiet = weekly("2026-06-01", 20, source="civicclerk") + weekly("2026-10-26", 6, documented=False, source="civicclerk")
+    fine = weekly("2026-06-01", 26, source="legistar")
+    dated = weekly("2026-06-01", 26, documented=False, source="schedule")
+    store = {m["id"]: m for m in quiet + fine + dated}
+
+    def calendar(name, source, table):
+        c = Calendar(name, lambda *a: [], lambda m: m.get("source") == source)
+        c.table = table
+        return c
+    read = [calendar("CivicClerk", "civicclerk", "meetings.civicclerk"),
+            calendar("Legistar", "legistar", "meetings.legistar"),
+            calendar("Published schedule", "schedule", "schedule_meetings")]
+    found = fetch_meetings.quiet_calendars(read, store, TODAY)
+    assert list(found) == ["CivicClerk"] and found["CivicClerk"]["meetings"] == 6
+    assert noted.read_text() == "meetings.civicclerk\tCivicClerk\tdocuments_missing\t\n"
+    assert documents_missing.describe(found["CivicClerk"]).startswith("no document for its last 6 past meetings")
