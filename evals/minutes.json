@@ -42,7 +42,7 @@
       "url": "https://files.publick.org/manchester-nh/minutes/civicclerk-4994.pdf",
       "sha256": "88215315001e1e97d0fedeb4f1534d039cf0a2ed711175d416986b614225db52",
       "title": "Board of Mayor and Aldermen", "date": "2026-05-05",
-      "short_headline": {"match": "budget", "why": "The school budget motion that failed, and the budget resolutions tabled."},
+      "short_headline": {"match": "budget|sewer|bond", "why": "The school budget motion that failed, the budget resolutions tabled, or the $248,475,000 sewer and wastewater bonds approved."},
       "decisions": [
         {"match": "234,981,749|enroll|Sapienza", "unless": "tabl|\\bbond", "outcome": "denied", "vote": "2-11", "amounts": [234981749], "names": ["Sapienza"], "minutes": "Alderman Sapienza's motion on the school budget: \"Aldermen Barry, ... and Burkush voted nay. Aldermen Kantor and Sapienza voted yea. The motion failed.\""},
         {"match": "Public Safety|Hanover", "outcome": "denied", "minutes": "Motion to refer to the Committee on Public Safety, Health and Traffic: \"... voted nay. Aldermen Kantor, Terrio, Sapienza, Vincent, and Thomas voted yea. Alderman O'Neil abstained. The motion failed.\""},
