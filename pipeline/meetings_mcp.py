@@ -41,8 +41,8 @@ def read_only(title: str) -> ToolAnnotations:
 
 
 INSTRUCTIONS = """\
-Answers about the public meetings of the towns Publick covers ({scope}), from the agendas and minutes \
-each town posts. Each meeting has the town's own document (the record), Publick's saved copy, and a \
+Answers about the public meetings of {coverage}, from the agendas and minutes each town posts. \
+{only}Each meeting has the town's own document (the record), Publick's saved copy, and a \
 plain-language summary written by a language model and labeled as one, where a copy is saved (a document \
 with no saved copy is labeled so, and has no summary); the town's document is the \
 official record. A meeting marked removed_from_town_listing is one the town took off its own listing, \
@@ -74,8 +74,44 @@ model's reading of a scan, either of which can misread words and figures; or, fo
 text: a machine transcript, which isn't the official record (the minutes are, once posted)."""
 
 
+# The most states the instructions name; past it they give how many, and list_towns gives the towns.
+MAX_STATES_NAMED = 20
+
+
+def coverage(reader: Reader, scope: Scope) -> tuple[str, int]:
+    """The towns a server covers, as its instructions open with them: one town by its name, or Publick's towns
+    with their states, from the network's own town list, so a state is named from its first town's site. If the
+    list can't be read (or isn't there), the scope alone. With how many states it names."""
+    if scope.town:
+        return scope.describe(), 0
+    try:
+        states = sorted({t.state.upper() for t in reader.towns() if scope.allows(t.slug)})
+    except (QueryError, OSError):
+        states = []
+    if not states:
+        return f"the towns Publick covers ({scope.describe()})", 0
+    if len(states) > MAX_STATES_NAMED:
+        return f"the towns Publick covers in {len(states)} states", len(states)
+    named = states[0] if len(states) == 1 else ", ".join(states[:-1]) + " and " + states[-1]
+    return f"the towns Publick covers in {named}", len(states)
+
+
+def only(scope: Scope, states: int) -> str:
+    """The sentence after the opening: that the server covers its towns only, not their states' others."""
+    if scope.town:
+        return ""
+    where = ("" if not (scope.state or states) else
+             ", not every town in that state" if scope.state or states == 1 else ", not every town in those states")
+    return (f"It covers those towns only{where}: list_towns says whether a town is covered, and a search by state "
+            "covers only Publick's towns there. ")
+
+
 def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: str = NETWORK) -> MCPServer:
-    meetings = Meetings(reader or SiteReader(network), scope)
+    """The server for a scope. Its instructions name the states its towns are in as the town list gives them when
+    it's built: a server kept for a long time names a new state only once it's built again."""
+    reader = reader or SiteReader(network)
+    meetings = Meetings(reader, scope)
+    covered, states = coverage(reader, scope)
     archive = Archive(meetings)
     one_town = scope.town is not None
     town_help = (f"Always {scope.town}; may be left out." if one_town
@@ -92,9 +128,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     server = MCPServer(name="publick-meetings", title="Publick: town meetings",
                        instructions=INSTRUCTIONS.format(
-                           scope=scope.describe(),
+                           coverage=covered, only=only(scope, states),
                            decisions_where="in this town" if one_town
-                           else "in one town or across a state's towns, a state at a time"), website_url=network,
+                           else "in one town or across Publick's towns in a state, a state at a time"),
+                       website_url=network,
                        icons=[Icon(src=f"{network}/favicon.svg", mime_type="image/svg+xml", sizes=["any"]),
                               Icon(src=f"{network}/apple-touch-icon.png", mime_type="image/png",
                                    sizes=["180x180"])])
@@ -110,7 +147,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="List the towns covered", annotations=read_only("List the towns covered"),
                  description=f"The towns this server covers ({scope.describe()}), each with its site, "
                              "a page at a time (offset, limit up to 500; next_offset for the next page). "
-                             "state: a two-letter code (ma) to list one state's towns.")
+                             "state: a two-letter code (ma) to list one state's towns. A town that isn't listed "
+                             "isn't covered, and these tools have nothing on it.")
     async def list_towns(
             state: Annotated[str | None, about("A state's two-letter code, such as ma, to list only its towns.")] = None,
             offset: Annotated[int, about("How many towns to skip: the next_offset the page before gave. 0 if left "
@@ -196,7 +234,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             = None,
             state: Annotated[str | None, about(
                 f"{scope.town}'s state's two-letter code; may be left out." if one_town else
-                "A state's two-letter code, such as ma, to search its towns' decisions. A search of more than "
+                "A state's two-letter code, such as ma, to search the decisions of Publick's towns in it (not the "
+                "state's other towns). A search of more than "
                 f"{MAX_TOWNS_PER_SEARCH} towns at once may be refused: then name a town.")] = None,
             kind: Annotated[str | None, about(
                 "decided, recommended or procedural; every kind if left out.")] = None,
