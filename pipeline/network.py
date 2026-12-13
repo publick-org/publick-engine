@@ -1597,29 +1597,38 @@ ALERTS_SEND_PREFIX = "address alerts: "
 
 def alerts_send_problem(record: dict, at: datetime, hours: float = ALERTS_SEND_HOURS) -> tuple[str, str | None] | None:
     """What the daily alert says of a town's last address alerts send (ALERTS_SEND in its run record), and since when:
-    that it failed, and why, or that none was tried for `hours` (the send itself not run, or its result not saved).
-    None for a send that went, or a record without one."""
+    that it failed, and why (since the first of its failures in a row), or that none was tried for `hours` though the
+    town has had a good update since its last (the send itself not run, or its result not saved; since it became
+    overdue). A town without a good update since is listed for that, which is why no send was due. None for a send
+    that went, or a record without one."""
     send = record.get(ALERTS_SEND)
     if not isinstance(send, dict):
         return None
     tried = send.get("at") if isinstance(send.get("at"), str) else None
     if send.get("result") == "failed":
-        why = str(send.get("why") or "no reason given")[:200].replace("|", "\\|")
+        # One line of the issue's table: a page's newlines and pipes never break it.
+        why = " ".join(str(send.get("why") or "no reason given").split())[:200].replace("|", "\\|")
         since = send.get("failed_since") if isinstance(send.get("failed_since"), str) else tried
         return f"{ALERTS_SEND_PREFIX}the last send failed ({why}), {tried or 'unknown'}", since
-    when = alerts.parse(tried)
-    if when is None or when < at - timedelta(hours=hours):
-        return f"{ALERTS_SEND_PREFIX}none sent since {tried or 'unknown'}", tried
+    when, good = alerts.parse(tried), alerts.parse(last_good(record))
+    if when is None:
+        return f"{ALERTS_SEND_PREFIX}none sent since unknown", None
+    if when < at - timedelta(hours=hours) and good and good > when:
+        overdue = (when + timedelta(hours=hours)).isoformat(timespec="seconds")
+        return f"{ALERTS_SEND_PREFIX}none sent since {tried}", overdue
     return None
 
 
 def follows_alerts(root: Path, name: str) -> bool:
-    """Whether the town's config sends address alerts ([alerts] follow). A config that can't be read is taken to, so a
-    send that failed isn't hidden by it."""
+    """Whether the town still sends address alerts ([alerts] follow) from the job that records them: its daily runs on
+    AWS ([runs] daily = "aws"). A town moved back to the towns job, whose sends aren't recorded, keeps its last AWS
+    send in its record, which says nothing now. A config that can't be read is taken to, so a send that failed isn't
+    hidden by it."""
     try:
-        return bool((town_config(root, name).get("alerts") or {}).get("follow"))
+        config = town_config(root, name)
     except (SystemExit, OSError, ValueError, StopIteration):
         return True
+    return bool((config.get("alerts") or {}).get("follow")) and (config.get("runs") or {}).get("daily") == "aws"
 
 
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
@@ -1920,6 +1929,9 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             record = {}
         elif not record:
             problems = [alerts.problem("no_run|no_run", "No run yet", "no_run", alerts.MEETINGS, "no run since")]
+        elif row["problems"] and all(p.startswith(ALERTS_SEND_PREFIX) for p in row["problems"]):
+            # Listed for its address alerts alone: what else its record holds didn't list it, so isn't a cause here.
+            problems = []
         else:
             problems = town_alert_problems(root, name, record)
         if NO_MEETINGS in row["problems"]:
@@ -1948,7 +1960,7 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             if first_at and p["key"].startswith("first_fetches_"):
                 since[p["key"]] = first_at.isoformat(timespec="seconds")
                 dated.add(p["key"])
-        # A town's address alerts: since its sends started failing, or its last was tried, as its record says.
+        # A town's address alerts: since its sends started failing, or it became overdue.
         send_at = alerts.parse(row.get("alerts_send_since"))
         if send_at and ALERTS_SEND_KEY in since:
             since[ALERTS_SEND_KEY] = send_at.isoformat(timespec="seconds")
