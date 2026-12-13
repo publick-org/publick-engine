@@ -1,0 +1,35 @@
+[
+ {
+  "AgendaCover": "",
+  "DocumentType": 1,
+  "Html": "",
+  "Id": 169203,
+  "IsPublic": true,
+  "MeetingId": 18595,
+  "Name": "Hybrid City Council - Nov 09 2026",
+  "PublicReleaseDelayDateString": "",
+  "Type": 1
+ },
+ {
+  "AgendaCover": "",
+  "DocumentType": 4,
+  "Html": "",
+  "Id": 169202,
+  "IsPublic": false,
+  "MeetingId": 18595,
+  "Name": "Hybrid City Council - Nov 09 2026",
+  "PublicReleaseDelayDateString": "",
+  "Type": 1
+ },
+ {
+  "AgendaCover": "",
+  "DocumentType": 9,
+  "Html": "",
+  "Id": 170091,
+  "IsPublic": false,
+  "MeetingId": 18595,
+  "Name": "Hybrid City Council - Nov 09 2026",
+  "PublicReleaseDelayDateString": "",
+  "Type": 2
+ }
+]

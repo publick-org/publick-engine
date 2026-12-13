@@ -435,6 +435,7 @@
 {% set source = g.get("source") %}
 {% if source in ("finalsite", "drive", "page", "sharpschool") %}{% set where_url, where = g.url, _("%(name)s website", name=g.name) %}
 {% elif source in ("diligent", "boardbook") %}{% set where_url, where = g.url, _("%(name)s meeting portal", name=g.name) %}
+{% elif source == "civicweb" %}{% set where_url, where = g.url, _("city's meeting portal") %}
 {% elif source == "opengov" %}{% set where_url, where = g.url, _("state's Open Meetings portal") %}
 {% elif source == "meetingdocs" %}{% set where_url, where = g.url, _("city's events calendar") %}
 {% elif source == "laserfiche" %}{% set where_url, where = g.url, _("city's records portal") %}
@@ -656,7 +657,7 @@
 {% set __ = about.notes.append(_("This meeting isn't on the City of %(town)s calendar.", town=town.name)) %}
 {% elif m.source == "agendacenter" %}
 {% set __ = about.links.append({"url": m.source_url, "label": _("City Agenda Center")}) %}
-{% elif m.source in ("civicclerk", "legistar", "primegov", "granicus") %}
+{% elif m.source in ("civicclerk", "legistar", "primegov", "civicweb", "granicus") %}
 {% set __ = about.links.append({"url": m.source_url, "label": _("City meeting portal")}) %}
 {% elif m.source_url %}
 {% set __ = about.links.append({"url": m.source_url, "label": _("City calendar")}) %}

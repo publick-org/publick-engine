@@ -149,6 +149,11 @@ SOURCES = (
     MeetingSource("civiclive", N_("city's website"), "Fetch the city's CivicLive meetings",
                   "pipeline.fetch_civiclive_meetings", "pipeline.civiclive", page_key="index_url", school=False,
                   platform="CivicLive", reports_libraries=True),
+    # A city's own Diligent Community portal, under its older name CivicWeb (pipeline/civicweb.py): read as a school
+    # district's is ("diligent"), its meetings the city's.
+    MeetingSource("civicweb", N_("city's meeting portal"), "Fetch the city's CivicWeb meetings",
+                  "pipeline.fetch_civicweb_meetings", "pipeline.civicweb", school=False,
+                  platform="Diligent Community"),
     MeetingSource("granicus", N_("city's meeting portal"), "Fetch the city's Granicus meetings",
                   "pipeline.fetch_granicus_meetings", "pipeline.granicus", school=False, platform="Granicus"),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",

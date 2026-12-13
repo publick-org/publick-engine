@@ -122,6 +122,10 @@
   {# Translators: %(since)s is a month, such as "January 2024". #}
   <li>{% trans url=meeting_links.website, since=config.proudcity_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
+  {% if config.civicweb_meetings is defined %}
+  {# Translators: %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans source=config.civicweb_meetings.source_name, url=config.civicweb_meetings.page_url, since=config.civicweb_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> {{ source }}, from its <a href="{{ url }}">CivicWeb meeting portal</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
   {% if config.sharpschool_meetings is defined %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as "Springfield Public Schools". %(since)s is a month, such as "January 2024". #}
   <li>{% trans board=config.sharpschool_meetings.body, source=config.sharpschool_meetings.source_name, url=config.sharpschool_meetings.page_url, since=config.sharpschool_meetings.since | date("month") %}<strong>{{ board }} minutes:</strong> {{ source }}, from the library of minutes on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>

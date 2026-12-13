@@ -1604,6 +1604,16 @@ msgstr ""
 "<strong>Cantidad grande:</strong> todavía no se usa. Hace falta un año de agendas de %(town)s con"
 " suficientes cantidades en dólares para saber qué es grande allí."
 
+#. %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>Meetings, agendas, and minutes:</strong> %(source)s, from its <a "
+"href=\"%(url)s\">CivicWeb meeting portal</a>, where its boards post them, from %(since)s on."
+msgstr ""
+"<strong>Reuniones, agendas y actas:</strong> %(source)s, de su <a href=\"%(url)s\">portal de "
+"reuniones CivicWeb</a>, donde sus juntas las publican, desde %(since)s."
+
 #. %(archive)s is the name of the city's archive of documents, such as "Document Center". %(since)s is
 #. a month, such as "January 2024".
 #: site/pages/about/index.html

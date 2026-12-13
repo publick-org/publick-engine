@@ -1,0 +1,98 @@
+[
+ {
+  "ExternalCalendar": false,
+  "Id": 18639,
+  "MeetingDate": "2027-01-25",
+  "MeetingDateTime": "2027-01-25 19:00",
+  "MeetingLocation": "hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "07:00 PM",
+  "Name": "City Council - Jan 25 2027",
+  "Published": false,
+  "TypeId": 10,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18615,
+  "MeetingDate": "2026-12-14",
+  "MeetingDateTime": "2026-12-14 19:00",
+  "MeetingLocation": "hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "07:00 PM",
+  "Name": "Hybrid City Council - Dec 14 2026",
+  "Published": true,
+  "TypeId": 10,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18595,
+  "MeetingDate": "2026-11-09",
+  "MeetingDateTime": "2026-11-09 19:00",
+  "MeetingLocation": "hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "07:00 PM",
+  "Name": "Hybrid City Council - Nov 09 2026",
+  "Published": true,
+  "TypeId": 10,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18598,
+  "MeetingDate": "2026-10-28",
+  "MeetingDateTime": "2026-10-28 17:30",
+  "MeetingLocation": "Virtual on Zoom https://us02web.zoom.us/j/82125708608?pwd=MGUxeXF0Q09zUW55eTVqVHZ6d0k3dz09 Meeting ID 821 2570 8608 Passcode 109720",
+  "MeetingTime": "05:30 PM",
+  "Name": "Civilian Police Review Board - Oct 28 2026",
+  "Published": true,
+  "TypeId": 33,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18341,
+  "MeetingDate": "2026-10-21",
+  "MeetingDateTime": "2026-10-21 18:00",
+  "MeetingLocation": "Hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "06:00 PM",
+  "Name": "Cancelation Labor, Education, Workforce & Youth Development Committee - Oct 21 2026",
+  "Published": true,
+  "TypeId": 24,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18555,
+  "MeetingDate": "2026-09-01",
+  "MeetingDateTime": "2026-09-01 18:00",
+  "MeetingLocation": "Hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "06:00 PM",
+  "Name": "*CANCELLED* Health & Human Services Committee - Sep 01 2026",
+  "Published": true,
+  "TypeId": 19,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 18537,
+  "MeetingDate": "2026-08-04",
+  "MeetingDateTime": "2026-08-04 18:00",
+  "MeetingLocation": "Hpatv.org / Channel 96 on Comcast & 6032 Frontier",
+  "MeetingTime": "06:00 PM",
+  "Name": "*CANCELLED* Health & Human Services Committee - Aug 04 2026",
+  "Published": true,
+  "TypeId": 19,
+  "VideoIcon": ""
+ },
+ {
+  "ExternalCalendar": false,
+  "Id": 17019,
+  "MeetingDate": "2025-12-11",
+  "MeetingDateTime": "2025-12-11 18:15",
+  "MeetingLocation": "Virtual",
+  "MeetingTime": "06:15 PM",
+  "Name": "Cancel Hartford's Redevelopment Agency  - Dec 11 2025",
+  "Published": true,
+  "TypeId": 68,
+  "VideoIcon": ""
+ }
+]
