@@ -68,6 +68,10 @@ SUMMARY_NOTE = ("Written by a language model from the document linked beside it,
                 "Quote and cite the document, not the summary: get_document_text gives its full text (document).")
 RECORDING_NOTE = ("Written by a language model from a machine transcript of the recording linked beside it, which "
                   "is the record until the minutes are posted. Cite the recording, not the summary.")
+# Added to a summary's note where its fact check failed: what "failed" means, as each site's /data/ page says it. The
+# parts that failed are already left out (pipeline/factcheck.py: shown()), so "failed" doesn't mean what's given is wrong.
+FAILED_NOTE = ("Its fact_check \"failed\": the check found something in it that the document doesn't support, and that "
+               "part is left out here (not_shown counts the decisions or items left out).")
 LATER_NOTE = ("Meetings listed after today (cancelled ones too) with no agenda, minutes or recording posted yet, "
               "left out of this list. Give date_to to include them, or use upcoming_meetings for the coming weeks.")
 # A meeting's documents in the export, each with a summary: its agenda, its minutes, and its recording's transcript.
@@ -607,6 +611,8 @@ def _whole(m: dict) -> dict:
             doc["document"] = _document(kind, doc)
         if doc and doc.get("summary"):
             doc["summary"]["note"] = RECORDING_NOTE if kind == "recording" else SUMMARY_NOTE
+            if doc["summary"].get("fact_check") == "failed":
+                doc["summary"]["note"] += " " + FAILED_NOTE
         elif not doc and kind != "recording" and out.get(f"{kind}_url"):
             out[kind] = {"url": out[f"{kind}_url"], "saved_copy_url": None, "summary": None, "note": LINKED_NOTE}
     return out

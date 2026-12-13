@@ -165,8 +165,8 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # more of the minutes' words for continued, referred and denied. 11: a count with no one against beside someone
 # opposed; a recording's misheard street names. 12: a text font's characters in the Private Use Area, read as the letters
 # they show; amounts with a space after each thousands comma ("$12, 931, 640"); a name broken at a line's end ("Go-\nNorth");
-# the town's own name (town_words()).
-VERSION = 12
+# the town's own name (town_words()). 13: Worcester's "Held Under Privilege" as continued.
+VERSION = 13
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -895,6 +895,35 @@ SAYS = {
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
     "withdrawn": re.compile(r"\bwithdr\w*", re.I),
 }
+# Worcester's council: an item a councilor holds is marked "Held Under Privilege – Rosen" (or "Held Under Privilege as
+# Amended – King", "Held Under Privilege - Petty (See Item #8a CC)") on a line of its own, and taken up at the next
+# regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
+# "Hold the Item Under Privilege", which can fail; not the heading ("11. HELD UNDER PRIVILEGE") of the items held at
+# the last meeting; nor an item's note of its earlier holds, "(Held Under Privilege - King October 6, 2026 and ...)".
+# A councilor's name: capitalized words, none of them a month's name (an earlier hold's date, "- Petty November").
+HELD_NAME = r"(?!(?:" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\b)(?-i:[A-Z])[\w'’.-]*"
+HELD_LINE = re.compile(r"held\s+under\s+privilege(?:\s+as\s+amended)?\s*[-–—]\s*" + HELD_NAME + r"(?:\s+" + HELD_NAME + r")?"
+                       r"(?:\s*\(\s*see\s+item\s+#?\s*\w+(?:\s+\w+)?\s*\))?", re.I)
+# A decision's own words for it: "Held the rodeo draft ordinance under privilege".
+HELD_TEXT = re.compile(r"\bheld\b[^;]{0,150}?\bunder\s+privilege\b", re.I)
+
+
+def held_under_privilege(text: str, doc: str, places: list[tuple[int, int]]) -> bool:
+    """Whether a decision says it was held under privilege (HELD_TEXT), and its quote is, at one of the places it's
+    found in the minutes, from the start of a line that is a councilor's hold at this meeting and nothing else (HELD_LINE), after a
+    line that doesn't leave a note of earlier holds open ("(", "and")."""
+    if not HELD_TEXT.search(text):
+        return False
+    for s, _ in places:
+        # The line the quote starts on, not another item's hold the quote runs on into; the quote can run on past it
+        # (into a page's header).
+        start, stop = doc.rfind("\n", 0, s) + 1, doc.find("\n", s)
+        line = doc[start:len(doc) if stop < 0 else stop].strip()
+        if HELD_LINE.fullmatch(line) and not re.search(r"(?:\(|\band)$", doc[:start].rstrip(), re.I):
+            return True
+    return False
+
+
 # A vote's count in the minutes' words: "5-0", "3 in favor, 2 opposed", "Yea: 10 ... Nay: 1",
 # "In Favor: 2 ... In Opposition: 3", "2 yea to 11 nay"; a roll call's names before each count, as
 # Nashua's minutes give it ("Yea: Alderman Thibeault, ... Alderwoman Kelly 6 Nay: Alderman Johnson 1");
@@ -1226,7 +1255,8 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
             problems.append({"kind": "outcome", "what": "approved, but the decision or the minutes say no"})
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
-        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)):
+        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
+                outcome == "continued" and held_under_privilege(text, doc, places)):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)

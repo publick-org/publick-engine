@@ -176,6 +176,20 @@ def test_get_meeting_by_id_or_address_labels_the_summary():
         m.get_meeting("gloucester-ma", "nope")
 
 
+def test_a_failed_fact_check_says_what_was_left_out():
+    """A summary whose fact check failed says what that means, as the site's /data/ page does: what failed is left out."""
+    reader = FakeReader()
+    m1 = meeting("1", "2026-12-08", "Planning Board", "Discussed short-term rentals.",
+                 [("decided", "Approved the short-term rental ordinance, 5-2.")])
+    m1["minutes"]["summary"].update(fact_check="failed", not_shown=1, checked="pdf")
+    m7 = meeting("7", "2026-11-24", "City Council", "Approved the minutes.")
+    m7["minutes"]["summary"].update(fact_check="ok", not_shown=0, checked="pdf")
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(export("Gloucester", "Massachusetts", "ma", [m1, m7]))
+    m = mq.Meetings(reader, mq.Scope(), today=date(2026, 12, 9))
+    assert m.get_meeting("gloucester-ma", "1")["meeting"]["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE + " " + mq.FAILED_NOTE
+    assert m.get_meeting("gloucester-ma", "7")["meeting"]["minutes"]["summary"]["note"] == mq.SUMMARY_NOTE
+
+
 def test_a_meeting_known_from_its_recording_has_its_decisions_and_its_move():
     """A meeting with no agenda or minutes, whose decisions were heard in its recording, is found by them, and gives its
     recording and the day it was first listed for."""
