@@ -4892,12 +4892,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -5256,12 +5258,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -5626,12 +5630,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -5811,6 +5817,7 @@
    "strings": {
     "es": {
      "Board of Mayor and Aldermen": "Junta del Alcalde y Concejales",
+     "Committee on Community Improvement": "Comité de Mejoras Comunitarias",
      "Committee on Finance": "Comité de Finanzas",
      "Committee on Lands and Buildings": "Comité de Terrenos y Edificios",
      "Committee on Public Safety, Health & Traffic": "Comité de Seguridad Pública, Salud y Tránsito"
@@ -5879,12 +5886,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -6148,12 +6157,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -6425,12 +6436,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -6653,12 +6666,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -6884,12 +6899,14 @@
       "definition": "A reduction or cancellation of a property tax bill, granted by the assessors, for example after an error in the assessment.",
       "also": [
        "abate"
-      ]
+      ],
+      "context": "\\btax(?:es|ed)?\\b|assessor|assessment|excise|motor vehicle|valuation|exempt|propert(?:y|ies)\\b"
      },
      "es": {
       "term": "reducción de impuestos (abatement)",
       "definition": "Una rebaja o cancelación de la factura del impuesto a la propiedad, que otorgan los tasadores, por ejemplo después de un error en la tasación.",
-      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*"
+      "pattern": "\\b(?:reduc|rebaj|exonera|condon)\\w*",
+      "context": "impuest|tributari|tasador|tasación|avalúo|exención"
      }
     },
     "ADA": {
@@ -7067,6 +7084,23 @@
   }
  },
  "documents": [
+  {
+   "town": "gloucester-ma",
+   "name": "gloucester-ma 2026-08-06 Board of Health minutes",
+   "kind": "minutes",
+   "title": "Board of Health",
+   "date": "2026-08-06",
+   "body": "Board of Health",
+   "sha256": "a7ffa26d3134335e8b22ce501a241e07bd253ab1edfe79d489da2e8c60f57f21",
+   "english": {
+    "headline": "Board reviews tobacco retailer compliance and plans regulation amendment; approved July 9 minutes 4-0",
+    "summary": "The Board discussed enforcement efforts against tobacco retailers selling non-FDA-approved products, including legal pushback from one retailer's lawyer and a response from the Attorney General's office. Staff gave updates on septic compliance, food safety, opioid abatement, a state performance survey, prevention programs, and communicable disease trends. The Board agreed to wait until September to act on a proposed regulation amendment requiring retailer compliance with federal, state, and local law.",
+    "decisions": [
+     "Approved the July 9, 2026 Board of Health minutes as amended, 4-0."
+    ]
+   },
+   "gold": []
+  },
   {
    "town": "gloucester-ma",
    "name": "gloucester-ma 2026-09-02 Conservation Commission minutes",
@@ -7805,6 +7839,48 @@
   },
   {
    "town": "beverly-ma",
+   "name": "beverly-ma 2026-02-26 Board of Assessors minutes",
+   "kind": "minutes",
+   "title": "Board of Assessors Meeting",
+   "date": "2026-02-26",
+   "body": "Board of Assessors",
+   "sha256": "a0d02eeb51255c4da640ff20ce42a207fe97099461272ed38389562e3792e169",
+   "english": {
+    "headline": "Approved tax abatements for multiple properties, denied others, and approved exemption applications for Fiscal Year 2026.",
+    "summary": "The board accepted the minutes from the January 15, 2026 meeting. It voted to abate taxes on numerous properties for Fiscal Year 2026 and voted to deny abatements for a separate list of properties. The board also reviewed and approved new Statutory Exemption Applications and new Community Preservation Act Exemption Applications for Fiscal Year 2026.",
+    "decisions": [
+     "Accepted the minutes of the previous meeting held January 15, 2026.",
+     "Voted to abate Fiscal Year 2026 taxes on a list of properties, including $1,747.98 on 39 Central St, $1,081.00 on 9 Seward Ave, $951.28 on 81 Lothrop St, $2,263.74 on 20 Brimbal Hill Dr, $233.50 on 118 Hull St, $1,714.55 on 4 Nelson Ave, $11,485.27 on 108 Sohier Rd, $8,575.57 on 106 Sohier Rd, $1,435.57 on 86 Hale St, $412.94 on 9 Crescent Ave, $4,801.80 on 2 Bridle Path Ln, $341.60 on 45 Rantoul St Unit 301, $474.56 on 8 Peabody Ave, $216.20 on 31 Budleigh Ave, $360.65 on personal property at 900 Cummings Center Dr Ste 101T, $3,367.32 on 890 Hale St, $888.58 on 11 Quincy Park, $2,402.21 on 116-128 Rantoul St Unit 1, and $754.03 on 62 Putnam St.",
+     "Voted to deny Fiscal Year 2026 abatements for properties at 37 Haskell St, 31 Abbott St, 27 Ocean St, 114 Valley St, 7 Pickman Rd, 79 Rantoul St, 375 Rantoul St Unit 2, 66 Paine Ave, 50 Balch St, 75 Sam Fonzo Dr, 20 Prince St, 1 Curtis Pt, and 498 Rantoul St.",
+     "Reviewed and approved new Statutory Exemption Applications for Fiscal Year 2026.",
+     "Reviewed and approved new Community Preservation Act Exemption Applications for Fiscal Year 2026."
+    ]
+   },
+   "gold": [
+    {
+     "where": "headline",
+     "term": "abatement",
+     "es": "reducción de impuestos (abatement)"
+    },
+    {
+     "where": "summary",
+     "term": "abatement",
+     "es": "reducción de impuestos (abatement)"
+    },
+    {
+     "where": "decisions 2",
+     "term": "abatement",
+     "es": "reducción de impuestos (abatement)"
+    },
+    {
+     "where": "decisions 3",
+     "term": "abatement",
+     "es": "reducción de impuestos (abatement)"
+    }
+   ]
+  },
+  {
+   "town": "beverly-ma",
    "name": "beverly-ma 2026-09-14 City Council Budget/Management Analyst Screening Committee minutes",
    "kind": "minutes",
    "title": "City Council Budget/Management Analyst Screening Committee Meeting",
@@ -8148,6 +8224,48 @@
      "where": "items 8",
      "term": "special permit",
      "es": "permiso especial"
+    }
+   ]
+  },
+  {
+   "town": "manchester-nh",
+   "name": "manchester-nh 2026-05-05 Committee on Community Improvement minutes",
+   "kind": "minutes",
+   "title": "Committee on Community Improvement",
+   "date": "2026-05-05",
+   "body": "Committee on Community Improvement",
+   "sha256": "2dda4aa461d2e80c6d266bca356db12a99a55b50780f4b3e9b5db05a537e1eb0",
+   "english": {
+    "headline": "Approved multiple CIP budget transfers and extensions, and referred two street discontinuance petitions to road hearings.",
+    "summary": "The committee approved several budget authorizations and CIP project extensions for dental, public health, parks, library, economic development, and police grant programs. It voted to refer petitions to discontinue the Caron Street turn-around and a portion of North Church Street to road hearings, with the North Church Street matter also subject to terms being worked out between the petitioner and the Department of Public Works. It also approved and expedited a $22,800 budget transfer for the Healthy Food Access Strategic Plan, and voted to receive and file a request to reduce the Organization for Refugee and Immigrant Services' lease at 434 Lake Avenue.",
+    "decisions": [
+     "Approved acceptance and expenditure of $20,000 for CIP C410021626 School Based Dental Program - Medicaid.",
+     "Approved acceptance and expenditure of $943,894 for CIP C410022126 Public Health Preparedness.",
+     "Approved acceptance and expenditure of $32,000 for CIP C650050126 Parks Deferred Maintenance.",
+     "Approved extension of CIP 712424 Carpenter Library Interior Abatement & Painting to June 30, 2027.",
+     "Approved extension of CIP 810425 Facade Improvement Program to June 30, 2027.",
+     "Approved extensions for various CIP projects requested by the Public Health Director.",
+     "Approved extensions and closeouts for various CIP projects requested by the Chief Engineer.",
+     "Approved permission to apply for Bureau of Justice Assistance FY26 Public Safety and Mental Health Initiative Program funding.",
+     "Approved transfer of $45,000 from Salaries and Wages to Other category for CIP 411025 ARPA - MPD Bonuses/Hiring.",
+     "Approved extension of CIP 411624 Smart Policing Initiative to September 30, 2027.",
+     "Referred the petition to discontinue the Caron Street turn-around to a road hearing to be scheduled by the City Clerk.",
+     "Referred the petition to discontinue a portion of North Church Street to a road hearing to be scheduled by the City Clerk, subject to terms being agreed upon between the petitioner and the Department of Public Works.",
+     "Approved and expedited the transfer and expenditure of $22,800 for CIP 212122 ARPA - Healthy Food Access Strategic Plan & Implementation, sending the report to the Board of Mayor and Aldermen the same evening.",
+     "Voted to remove item 13 (Organization for Refugee and Immigrant Services lease reduction request) from the table.",
+     "Voted to receive and file the request to reduce the Organization for Refugee and Immigrant Services lease at 434 Lake Avenue from $2,023.50 to $1,423.50 per month from January to June 2026."
+    ]
+   },
+   "gold": [
+    {
+     "where": "summary",
+     "term": "receive and file",
+     "es": "recibir y archivar"
+    },
+    {
+     "where": "decisions 15",
+     "term": "receive and file",
+     "es": "recibir y archivar"
     }
    ]
   },
@@ -8797,11 +8915,6 @@
    "gold": [
     {
      "where": "headline",
-     "term": "abatement",
-     "es": "reducción de impuestos (abatement)"
-    },
-    {
-     "where": "summary",
      "term": "abatement",
      "es": "reducción de impuestos (abatement)"
     }
