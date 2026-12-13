@@ -1273,6 +1273,32 @@ def withheld_summaries(meetings: list[dict], withheld: list[dict]) -> set[tuple[
 LISTED_AHEAD_DAYS = 30
 
 
+def board_other_names(meetings: list[dict], boards) -> tuple[dict[str, set[str]], list[str]]:
+    """The other names (as slugs) each board's listings gave it that are no board's own, each under one board only,
+    so its /meetings/boards/<name>/ page sends readers to one board; and a line for each name two boards' listings gave.
+
+    Two boards' meetings can each list one name: their listings both use it, or a join folded a board into a meeting
+    of one board while another's listings already name it. The name goes to the board with the most meetings listing
+    it, then the one that listed it most recently, then the board whose slug sorts first, so a build picks the same
+    board from the same meetings whatever order they're read in."""
+    uses: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
+    for m in meetings:
+        # A name with no letters or digits in it slugs to "": it has no address of its own.
+        for name in {slugify(n) for n in m.get("body_names", [])} - set(boards) - {""}:
+            count, last = uses[name].get(m["body_slug"], (0, ""))
+            uses[name][m["body_slug"]] = (count + 1, max(last, m["date"]))
+    other_names: dict[str, set[str]] = defaultdict(set)
+    shared = []
+    for name, by_board in sorted(uses.items()):
+        top = max(by_board.values())
+        board = min(b for b, use in by_board.items() if use == top)
+        other_names[board].add(name)
+        if len(by_board) > 1:
+            shared.append(f"meetings of {len(by_board)} boards ({', '.join(sorted(by_board))}) name a board \"{name}\": "
+                          f"/meetings/boards/{name}/ sends readers to {board}'s page")
+    return other_names, shared
+
+
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
                   vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None,
@@ -1481,11 +1507,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
     # A board its listings name another way ("South Kingstown 250th Committee" and "250th Committee") is
     # one board, under its name as first recorded (pipeline/identity.py); the page another of its names
     # had sends readers to the board's.
-    other_names = defaultdict(set)
-    for m in meetings:
-        for name in m.get("body_names", []):
-            if slugify(name) not in boards:
-                other_names[m["body_slug"]].add(slugify(name))
+    other_names, shared = board_other_names(meetings, boards)
+    # Said in the build's log, not as a warning: a name two boards share stays shared in every build after.
+    if i18n.language() == "en":
+        for line in shared:
+            print(line)
     board_list = sorted(
         ({"slug": s, "name": ms[-1]["body"], "name_en": ms[-1]["body"], "url": ms[0]["body_url"],
           # A board with only meetings beyond that keeps its next one listed.
