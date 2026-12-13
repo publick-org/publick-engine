@@ -24,7 +24,8 @@ without a good update (published, with fresh data) in the last day or so, and
 those whose figure checks keep failing, or whose run counted many listings filed anew by their
 title or agenda item actions going wrong (filed_by_title(), agenda_actions()), or document libraries whose names
 aren't read, pages or folders not read, or boards failing (library_names()), or whose governing body matches no
-board in its listings (pipeline/governing_check.py), for the one daily alert, above
+board in its listings (pipeline/governing_check.py), or whose last address alerts send failed or is overdue
+(alerts_send_problem()), for the one daily alert, above
 which pipeline/alerts.py groups them by cause ("What broke"); alerts prints those causes, or with --json every one,
 new and worse marked. A run that only builds, as for a pull request, fails if
 any town does.
@@ -961,6 +962,10 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # towns' configs and run records.
         result["problems_since"] = alerts.since_map(town_alert_problems(root, name, result), previous.get("problems_since"),
                                                     result["finished_at"], result["last_good_at"])
+        # The town's last address alerts send, written after the run that made the record (ALERTS_SEND): kept until
+        # the next send replaces it, so a send that stops being made, or saved, shows as overdue.
+        if isinstance(previous.get(ALERTS_SEND), dict):
+            result[ALERTS_SEND] = previous[ALERTS_SEND]
         # The second bucket's steps are the run's report's alone (report()).
         write_atomic(record, json.dumps({k: v for k, v in result.items() if k != "mirror"}, indent=2) + "\n")
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
@@ -1577,6 +1582,45 @@ CORRECTIONS_LISTED = 3
 
 UNREAD_RECORD = "run record couldn't be read from the town data bucket"
 
+# A town's last address alerts send ([alerts] follow), in its run record: written there by the job that sends them
+# after its run (publick.org's workers/daily_aws.py alerts, for a town run on AWS), and kept by each later run's
+# record until the next send replaces it. {"at": when it was tried, "result": "sent", "nothing" (nothing new to
+# send) or "failed", "why": a short reason, "last_ok_at": the last send that didn't fail, "failed_since": the first
+# of the failures in a row, for one that failed}. A town run elsewhere has none, and nothing is said of it.
+ALERTS_SEND = "alerts_send"
+# Hours after a town's last send was tried before the daily alert says none has been: a day's runs start from 09:05
+# to 14:05 UTC and run up to 3 hours, so a daily send is never this far apart.
+ALERTS_SEND_HOURS = 48
+# How the daily alert's rows start a town's line about its address alerts.
+ALERTS_SEND_PREFIX = "address alerts: "
+
+
+def alerts_send_problem(record: dict, at: datetime, hours: float = ALERTS_SEND_HOURS) -> tuple[str, str | None] | None:
+    """What the daily alert says of a town's last address alerts send (ALERTS_SEND in its run record), and since when:
+    that it failed, and why, or that none was tried for `hours` (the send itself not run, or its result not saved).
+    None for a send that went, or a record without one."""
+    send = record.get(ALERTS_SEND)
+    if not isinstance(send, dict):
+        return None
+    tried = send.get("at") if isinstance(send.get("at"), str) else None
+    if send.get("result") == "failed":
+        why = str(send.get("why") or "no reason given")[:200].replace("|", "\\|")
+        since = send.get("failed_since") if isinstance(send.get("failed_since"), str) else tried
+        return f"{ALERTS_SEND_PREFIX}the last send failed ({why}), {tried or 'unknown'}", since
+    when = alerts.parse(tried)
+    if when is None or when < at - timedelta(hours=hours):
+        return f"{ALERTS_SEND_PREFIX}none sent since {tried or 'unknown'}", tried
+    return None
+
+
+def follows_alerts(root: Path, name: str) -> bool:
+    """Whether the town's config sends address alerts ([alerts] follow). A config that can't be read is taken to, so a
+    send that failed isn't hidden by it."""
+    try:
+        return bool((town_config(root, name).get("alerts") or {}).get("follow"))
+    except (SystemExit, OSError, ValueError, StopIteration):
+        return True
+
 
 def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> list[dict]:
     """Towns without a good update in the last `hours`, whose figure checks keep failing (not behind
@@ -1584,7 +1628,8 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     build didn't show ([[meetings.corrections]]: its summary made again, its listing changed), or whose last
     run counted something going wrong in its listings or agendas (filed_by_title_jumps(),
     agenda_action_problems()), or whose governing body matches no board its meetings are listed under
-    (governing_body()), with what their last run says went wrong."""
+    (governing_body()), or whose last address alerts send failed or is overdue (alerts_send_problem(): only for a town
+    that still follows them, whose config is read for it), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
     rows = []
     unread = unread_records(root)
@@ -1600,6 +1645,9 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         empty = no_meetings(root, name, record)
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
+        sending = alerts_send_problem(record, at)
+        if sending and not follows_alerts(root, name):
+            sending = None  # [alerts] follow taken out since: its last send says nothing now
         # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
         status = statuses.get(name, ...)
         unlaunched = not_launched_problems(name, record, at, status) if not launched(record) else []
@@ -1609,7 +1657,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if not launched(record) and not unlaunched and status is not ...:
             unlaunched = ["not launched"]  # kept in the bucket alone, its first fetches ended or failing
         if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections") and not watched and not governing):
+                and not empty and not record.get("corrections") and not watched and not governing and not sending):
             continue
         problems = [NO_MEETINGS] if empty else []
         problems += unlaunched
@@ -1624,7 +1672,11 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         problems += watched
         if governing:
             problems.append("governing body: " + governing.replace("|", "\\|"))
+        if sending:
+            problems.append(sending[0])
         row = {"folder": name, "last_good_at": last, "last_run_at": record.get("finished_at"), "problems": problems}
+        if sending and sending[1]:
+            row["alerts_send_since"] = sending[1]  # when its sends started failing, or the last was tried, to date it by
         if unlaunched and isinstance(status, dict) and status.get("at"):
             row["first_fetches_at"] = status["at"]  # when its first fetches' state was last written, to date it by
         rows.append(row)
@@ -1835,6 +1887,8 @@ LAUNCH_CAUSES = (("not launched", "not_launched", "Not launched"),
                  ("first fetches: their state", "first_fetches_unread", "First fetches"))
 LAUNCH_PREFIXES = tuple(start for start, _, _ in LAUNCH_CAUSES)
 LAUNCH_KEYS = {f"{kind}|{kind}" for _, kind, _ in LAUNCH_CAUSES}
+# The cause of a town's address alerts not sent (alerts_send_problem()).
+ALERTS_SEND_KEY = "alerts_send|alerts_send"
 
 
 def launch_problem(text: str) -> dict:
@@ -1871,6 +1925,8 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         if NO_MEETINGS in row["problems"]:
             problems.append(alerts.problem("no_meetings|no_meetings", "Meetings", "no_meetings", alerts.MEETINGS,
                                            NO_MEETINGS))
+        problems += [alerts.problem(ALERTS_SEND_KEY, "Address alerts", "alerts_send", alerts.MEETINGS, p)
+                     for p in row["problems"] if p.startswith(ALERTS_SEND_PREFIX)]
         if not problems:
             # Listed for no good update, with nothing in its record to say why.
             problems = [alerts.problem("no_good_update|no_good_update", "No good update", "no_good_update",
@@ -1879,7 +1935,8 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         # Without the record's problems_since (from before it), a problem keeping the town from a good update
         # started after its last one; any other, when, isn't known. Nor is it for those the run doesn't keep
         # (no run yet, no meetings).
-        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record", *LAUNCH_KEYS}
+        unkept = {"no_run|no_run", "no_meetings|no_meetings", "unread_record|unread_record", ALERTS_SEND_KEY,
+                  *LAUNCH_KEYS}
         dated = {p["key"] for p in problems if p["key"] not in unkept
                  and ("problems_since" in record or (p["not_good"] and record.get("last_good_at")))}
         good = alerts.parse(record.get("last_good_at"))
@@ -1891,6 +1948,11 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             if first_at and p["key"].startswith("first_fetches_"):
                 since[p["key"]] = first_at.isoformat(timespec="seconds")
                 dated.add(p["key"])
+        # A town's address alerts: since its sends started failing, or its last was tried, as its record says.
+        send_at = alerts.parse(row.get("alerts_send_since"))
+        if send_at and ALERTS_SEND_KEY in since:
+            since[ALERTS_SEND_KEY] = send_at.isoformat(timespec="seconds")
+            dated.add(ALERTS_SEND_KEY)
         towns.append({"folder": name, "problems": problems, "dated": dated,
                       "listed_after": (good + timedelta(hours=hours)).isoformat() if good else None,
                       "since": since})
