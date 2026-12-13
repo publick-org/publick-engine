@@ -167,7 +167,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="Upcoming meetings", annotations=read_only("Upcoming meetings"),
                  description="A town's meetings from today through the next `days` days (1 to 90, "
                              "14 if left out): board, date, time, place, remote link, agenda. agenda is null "
-                             f"when the town hasn't posted one yet. {STATUS_HELP} {town_help}")
+                             "when the town hasn't posted one yet. agenda_start_time, where given, is the start "
+                             "time the agenda's first page gives where it differs from the listing's start_time: "
+                             f"check the agenda. {STATUS_HELP} {town_help}")
     async def upcoming_meetings(
             town: TownArg = None,
             days: Annotated[int, about("How many days ahead of today to look: 1 to 90, 14 if left out.")] = 14,
