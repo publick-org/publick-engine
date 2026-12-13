@@ -1680,8 +1680,9 @@ def not_launched_problems(name: str, record: dict, at: datetime, status) -> list
     state, why = status.get("state"), str(status.get("why") or "").replace("|", "\\|")
     if state == "stopped":
         problems.append(f"first fetches stopped: {why}")
-    elif state == "done" and not problems:
-        problems.append("not launched")  # done, and not published (a run that didn't reach its publish)
+    elif state != "going" and not problems:
+        # Done and not published (a run that didn't reach its publish), or a state this doesn't know: said so.
+        problems.append("not launched" if state == "done" else f"not launched: first fetches {state!r}")
     elif state == "going":
         try:
             since = datetime.fromisoformat(status["at"])

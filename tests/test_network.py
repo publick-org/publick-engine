@@ -1887,8 +1887,10 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     assert causes["first_fetches_stuck|first_fetches_stuck"]["since"].startswith("2026-12-12T09:00:00")
     # A time with no zone is UTC: 08:00 on the 13th is stuck (over 24 hours before 12:00 UTC on the 14th) as UTC,
     # but wouldn't be as New York's local time (13:00 UTC).
+    import os
     import time
-    monkeypatch.setenv("TZ", "America/New_York")
+    tz = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
     time.tzset()
     try:
         s3.objects["salem-ma/first-fetches.json"] = json.dumps({"state": "going", "at": "2026-12-13T08:00:00",
@@ -1896,7 +1898,10 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
         rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
         assert rows["salem-ma"][0].startswith("first fetches stuck")
     finally:
-        monkeypatch.delenv("TZ")
+        if tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = tz
         time.tzset()
     # Brockton, going but its runs failing: listed, not launched, with its failed step.
     write_record(root, "brockton-ma", finished_at="2026-12-14T11:00:00+00:00", launched_at=None,
@@ -1914,6 +1919,10 @@ def test_the_daily_alert_says_why_a_town_isn_t_launched_and_where_its_first_fetc
     assert rows["salem-ma"][0].startswith("first fetches: their state couldn't be read")
     keys = {c["key"] for c in network.alert_causes(root, network.behind(root, 20, at), at)}
     assert {"first_fetches_not_started|first_fetches_not_started", "first_fetches_unread|first_fetches_unread"} <= keys
+    # A state this doesn't know is "not launched", named.
+    s3.objects["salem-ma/first-fetches.json"] = json.dumps({"state": "paused", "at": "2026-12-14T11:00:00+00:00"}).encode()
+    rows = {r["folder"]: r["problems"] for r in network.behind(root, 20, at)}
+    assert rows["salem-ma"] == ["not launched: first fetches 'paused'"]
 
 
 @pytest.mark.launch_gate
@@ -2125,9 +2134,24 @@ def test_a_bucket_town_that_lost_its_record_isn_t_run_but_one_whose_first_run_st
     town_data.push(store, data, "daily", "d")
     town_data.unlock(store, "daily", "d")
     assert "run.json" in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
-    # (A version kept is pulled back by the manifest's version id: lost means its versions too.)
+    # The current object deleted, its version kept: the pull gets it back by the manifest's version id, and it runs.
     del s3.objects["nashua-nh/data/run.json"]
+    assert next_run()["ok"] and calls and (data / "run.json").exists()
+    # Lost, versions too: not run, and nothing written.
+    s3.objects.pop("nashua-nh/data/run.json", None)
     s3.versions.pop("nashua-nh/data/run.json", None)
     result = next_run()
     assert not calls and not result["ok"] and result["steps"][0]["name"] == "Read run record"
     assert not (data / "run.json").exists()
+    # The push after it (the job's, whatever the run did) saves nothing, so the manifest still lists the record and
+    # the next day's pull and run find it lost again, rather than a town never started.
+    town_data.lock(store, "daily", "d")
+    with pytest.raises(town_data.TownDataError, match="has no run.json, which the store's daily manifest lists"):
+        town_data.push(store, data, "daily", "d")
+    town_data.unlock(store, "daily", "d")
+    assert "run.json" in json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    assert not next_run()["ok"] and not calls
+    # A mark from before "recorded" was kept says nothing is lost.
+    mark = town_data.read_mark(data)
+    town_data.write_mark(data, mark["manifests"], mark["unfinished"])
+    assert network.lost_record(root, "nashua-nh") is None

@@ -653,6 +653,12 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
     if not here and old:
         raise TownDataError(f"town data: {store.prefix}'s folder has none of the {writer} files the store has; "
                             f"nothing is saved over them")
+    # The run record, which the manifest lists, isn't in the folder: the store lost it (the pull couldn't get it), so
+    # the run was refused (pipeline/network.py's lost_record()). Saving now would take it off the manifest, and the
+    # town would read as never started: nothing is saved, so it stays refused until the record is restored.
+    if writer == "daily" and LAST in old and LAST not in here:
+        raise TownDataError(f"town data: {store.prefix}'s folder has no {LAST}, which the store's daily manifest "
+                            f"lists; nothing is saved over it (restore {LAST} from its earlier version)")
     others = [w for w in WRITERS if w != writer]
     other_files = {n: e for w in others for n, e in ((store.manifest(w)[0] or {}).get("files", {})).items()}
     stored = store.stored()
