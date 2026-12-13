@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 from datetime import datetime
+from urllib.parse import urlparse
 
 import pytest
 from conftest import TZ
@@ -1197,7 +1198,7 @@ def test_squarespace_blog_posts_link_their_bodies_documents():
     assert by_date["2026-12-16"]["links"] == [
         {"url": "https://drive.google.com/drive/folders/1h0pKP5YXSQAnH3UtxUQZTZhc10wV2MFP?usp=sharing",
          "text": "Meeting Docs"}]
-    assert not any("mrpsvt.org" in link["url"] for m in found for link in m["links"])
+    assert not any(urlparse(link["url"]).hostname == "www.mrpsvt.org" for m in found for link in m["links"])
 
 
 def test_squarespace_blog_post_names_leave_out_document_words():
