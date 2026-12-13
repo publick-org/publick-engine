@@ -10,7 +10,7 @@ from conftest import TZ
 from fakes import FakeResponse
 
 from pipeline import check_officials, network
-from pipeline.http import FetchError
+from pipeline.http import BROWSER_CHECK_KIND, BROWSER_CHECKS_ENV, BrowserCheck, FetchError, NetworkBlock
 
 NOW = datetime(2026, 11, 9, 7, 0, tzinfo=TZ)
 COUNCIL = "https://city.example/council"
@@ -255,3 +255,102 @@ def test_a_towns_run_record_keeps_its_officials_leads(tmp_path):
         {"name": "City Council", "url": COUNCIL, "members": ["A B", "C D"], "read": "page", "missing": ["C D"]}]}))
     assert network.officials_leads(data) == {"checked_at": "2026-11-09T07:00:00-05:00",
                                              "leads": [{"name": "City Council", "url": COUNCIL, "missing": ["C D"]}]}
+
+
+CHALLENGE_PAGE = """<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>
+<noscript>Enable JavaScript and cookies to continue</noscript>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></body></html>"""
+
+
+class BrowserAnswer:
+    """What a Playwright Response gives screen(): the browser's answer to the page's address."""
+
+    def __init__(self, status: int, text: str, headers: dict | None = None):
+        self.status, self.headers, self._text = status, headers or {}, text
+
+    def text(self):
+        return self._text
+
+
+def test_a_browser_check_in_the_browsers_answer_is_the_readers_browser_check(tmp_path, monkeypatch):
+    noted = tmp_path / "browser-checks"
+    monkeypatch.setenv(BROWSER_CHECKS_ENV, str(noted))
+    with pytest.raises(BrowserCheck) as e:
+        check_officials.screen(SCHOOL + "?page=1", BrowserAnswer(403, CHALLENGE_PAGE, {"cf-mitigated": "challenge"}))
+    assert e.value.kind == BROWSER_CHECK_KIND and not isinstance(e.value, NetworkBlock) and e.value.status == 403
+    assert str(e.value) == f"{SCHOOL}: answered with a browser check in a browser"
+    # Not the step's refusal: the host answered the reader, and its other pages are still read.
+    assert not noted.exists()
+
+
+def test_a_normal_answer_in_the_browser_is_read():
+    check_officials.screen(SCHOOL, BrowserAnswer(200, "<p>Just a moment, the members are below.</p>"))
+    check_officials.screen(SCHOOL, None)
+
+
+def test_a_browser_check_in_a_browser_is_held_for_a_week_and_the_last_read_kept(tmp_path):
+    client = Pages({COUNCIL: COUNCIL_PAGE, SCHOOL: '<div id="app"></div>'})
+    shown = check_officials.plain("School Committee: Riley Example, Casey Sample")
+    first = check_officials.run(town(), client, tmp_path, NOW, browser=lambda url, user_agent: shown)
+    opened = []
+
+    def checked(url, user_agent):
+        opened.append(url)
+        check_officials.screen(url, BrowserAnswer(403, CHALLENGE_PAGE, {"cf-mitigated": "challenge"}))
+
+    met = NOW + timedelta(days=7)
+    result = check_officials.run(town(), client, tmp_path, met, browser=checked)
+    school = result["bodies"][2]
+    assert school["error_kind"] == BROWSER_CHECK_KIND and "browser check" in school["error"]
+    assert school["held_until"] == (met + timedelta(days=check_officials.HOLD_DAYS)).isoformat()
+    assert school["missing"] == [] and school["read_at"] == first["checked_at"]
+    assert "error_kind" not in result["bodies"][0] and check_officials.leads(result) == []
+    # Tried again the next day, as a page that can't be read is: the browser isn't opened, the page still refused.
+    result = check_officials.run(town(), client, tmp_path, met + timedelta(days=1), browser=checked)
+    assert opened == [SCHOOL] and result["bodies"][2]["error_kind"] == BROWSER_CHECK_KIND
+    assert result["bodies"][2]["held_until"] == school["held_until"]
+    assert result["bodies"][2]["failing_since"] == met.isoformat()
+    # Once the hold ends, it's opened again.
+    result = check_officials.run(town(), client, tmp_path, met + timedelta(days=7), browser=lambda url, ua: shown)
+    assert "error" not in result["bodies"][2] and "held_until" not in result["bodies"][2]
+
+
+@pytest.fixture
+def site():
+    """A local site: /challenge answers as Cloudflare's browser check does, /members with the members."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            challenge = self.path.startswith("/challenge")
+            body = (CHALLENGE_PAGE if challenge else "<p>Riley Example, Casey Sample</p>").encode()
+            self.send_response(403 if challenge else 200)
+            if challenge:
+                self.send_header("cf-mitigated", "challenge")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_the_browser_stops_at_a_browser_check_and_reads_a_normal_page(site):
+    pytest.importorskip("playwright.sync_api")
+    try:
+        text = check_officials.rendered(site + "/members", "test")
+    except FetchError as e:
+        pytest.skip(f"no browser to run: {e}")
+    assert check_officials.named("Riley Example", text)
+    with pytest.raises(BrowserCheck) as e:
+        check_officials.rendered(site + "/challenge?x=1", "test")
+    assert e.value.kind == BROWSER_CHECK_KIND and e.value.status == 403
+    # The host and path, as the reader says one.
+    assert str(e.value).startswith("http://127.0.0.1/challenge: answered with a browser check")

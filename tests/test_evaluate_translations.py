@@ -214,6 +214,26 @@ def test_main_fails_when_a_threshold_is_missed(monkeypatch, tmp_path, capsys):
     assert run_main(monkeypatch, tmp_path, TOWNS_SET, "--only", TOWNS_SET["documents"][0]["name"]) == 0
 
 
+def test_a_rebuild_keeps_the_sets_thresholds_and_a_new_set_takes_the_defaults(monkeypatch, tmp_path):
+    import json
+    network = tmp_path / "network"
+    (network / "towns" / "a-ma" / "config").mkdir(parents=True)
+    (network / "towns" / "a-ma" / "data").mkdir()
+    (network / "towns" / "a-ma" / "config" / "a-ma.toml").write_text('[town]\nname = "A"\nstate_abbr = "MA"\n')
+    path = tmp_path / "translations.json"
+    monkeypatch.setattr(evaluate_translations, "SET", path)
+    # A new set: the code's defaults.
+    assert evaluate_translations.main(["build", str(network), "a-ma"]) == 0
+    assert json.loads(path.read_text(encoding="utf-8"))["thresholds"] == evaluate_translations.THRESHOLDS
+    # A rebuild: the thresholds the set was given, not the defaults.
+    measured = {"passed": 0.69, "stopped": 1}
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "thresholds": measured}))
+    assert evaluate_translations.main(["build", str(network), "a-ma"]) == 0
+    # A threshold the set doesn't give is the default's.
+    assert json.loads(path.read_text(encoding="utf-8"))["thresholds"] == {**measured, "gold_terms": 0.95}
+    assert evaluate_translations.THRESHOLDS["passed"] == 0.75
+
+
 def test_the_set_in_the_engine_covers_several_towns_and_states_with_gold_terms():
     import json
     the_set = json.loads(evaluate_translations.SET.read_text(encoding="utf-8"))

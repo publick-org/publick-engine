@@ -30,7 +30,7 @@ pipeline/evaluate.py's PRICES, its prices.
 The set holds, for each town, its board names in Spanish (from its [strings.es]: the board names
 the translator is given), its glossary ([[glossary]] and [terms]); the network's [summaries]
 table; the lowercase words of every town's summaries (translate.network_words(), the check's ordinary
-words); the thresholds;
+words); the thresholds, which a rebuild keeps from the set it replaces (THRESHOLDS for a new set);
 and the summaries, each with its town, its meeting's board, title, and date, and its gold terms.
 A town gives up to PER_TOWN summaries, those whose English uses a glossary term first.
 """
@@ -75,13 +75,14 @@ def gold_terms(english: dict, kind: str, terms: list[dict]) -> list[dict]:
     return out
 
 
-def build(network: Path, towns: list[str], per_town: int = PER_TOWN) -> dict:
+def build(network: Path, towns: list[str], per_town: int = PER_TOWN, thresholds: dict | None = None) -> dict:
     """The set, from a network repository's towns' folders (towns/<town>): for each, up to per_town of its
-    summaries, those that use a glossary term first, newest first, agendas and minutes in turn."""
+    summaries, those that use a glossary term first, newest first, agendas and minutes in turn.
+    thresholds: the set's own, measured, kept over THRESHOLDS (the set being rebuilt gives them)."""
     from pipeline.config import read_config
     the_set = {"about": f"English summaries of {len(towns)} towns as of {datetime.now(timezone.utc).date()}, with "
                         "the gold terms of their glossaries, for pipeline/evaluate_translations.py.",
-               "thresholds": THRESHOLDS, "summaries": {}, "words": [], "towns": {}, "documents": []}
+               "thresholds": {**THRESHOLDS, **(thresholds or {})}, "summaries": {}, "words": [], "towns": {}, "documents": []}
     for town in towns:
         data = network / "towns" / town / "data"
         config = read_config(next((network / "towns" / town / "config").glob("*.toml")), network)
@@ -353,7 +354,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", type=Path, help="also save every result here")
     args = parser.parse_args(argv)
     if args.command == "build":
-        SET.write_text(json.dumps(build(args.network, args.towns, args.per_town), indent=1, ensure_ascii=False) + "\n",
+        # A rebuild keeps the thresholds the set has: they were measured, and THRESHOLDS are only a new set's.
+        kept = json.loads(SET.read_text(encoding="utf-8")).get("thresholds") if SET.exists() else None
+        SET.write_text(json.dumps(build(args.network, args.towns, args.per_town, kept), indent=1, ensure_ascii=False) + "\n",
                        encoding="utf-8")
         print(f"Wrote {SET}")
         return 0

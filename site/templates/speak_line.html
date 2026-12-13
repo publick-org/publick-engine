@@ -27,6 +27,8 @@
   {% if deadline %} {{ deadline }}{% endif %}
   <br><a href="#take-part">{{ _("How to take part") }}</a>
 {% endset %}
-{#- A name cut short ends in "…", which the sentence's own full stop would follow. #}
-<p class="speak-line">{{ text | replace("….", "…") }}</p>
+{#- A name cut short ends in "…", which the sentence's own full stop would follow: after the name's closing tag
+    (name() wraps every name in a span), or right after it should a translation put the full stop inside. The tag is
+    passed as safe so that replace() matches it as markup, not as escaped text. #}
+<p class="speak-line">{{ text | replace("….", "…") | replace("…</span>." | safe, "…</span>" | safe) }}</p>
 {%- endmacro %}

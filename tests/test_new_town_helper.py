@@ -649,6 +649,14 @@ def test_a_platform_the_engine_reads_but_the_helper_does_not_set_up(tmp_path, ne
     assert code == 2 and "[meetings.dnn]" in town.stopped and "by hand" in town.stopped and "reader" not in town.stopped
 
 
+def test_a_revize_site_is_named_with_its_webspace_and_left_to_a_person(tmp_path, network):
+    home = ('<html><head><base href="https://www.beverlyma.gov/" /></head><body><script>RZ.webspace = "beverly";\n'
+            "RZ.protocolRelativeRevizeBaseUrl='//cms2.revize.com'</script></body></html>")
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "[revize_meetings]" in town.stopped and "by hand" in town.stopped
+    assert any(a.what == "Website" and "beverly, on cms2.revize.com" in a.answer for a in town.answers)
+
+
 def test_a_census_place_without_figures_is_left_to_a_person():
     # BLS lists Methuen under place 40675, which Census Reporter has no figures for (its own is "Methuen Town").
     town = new_town.NewTown("Methuen", "MA", "https://www.methuen.gov", today=TODAY)
