@@ -487,10 +487,16 @@ def test_first_starts_the_daily_writer_from_empty_only_when_the_store_has_none_o
     # Its recordings saved first: still the daily writer's first run.
     saved(store, s3, folder(tmp_path / "r", RECORDINGS), "recordings", "r")
     assert town_data.pull(store, tmp_path / "rec", "daily", store_only=True, first=True)["files"] == len(RECORDINGS)
-    # A daily manifest lost with its files left: --first doesn't start it over.
+    # Without --first, a store with none of its daily data says what's needed.
+    with pytest.raises(town_data.TownDataError, match="--first for a town's first run"):
+        town_data.pull(store, tmp_path / "plain", "daily", store_only=True)
+    # A daily manifest lost with its files left: --first doesn't start it over, and without it the refusal says why,
+    # not --first.
     s3.objects["nashua-nh/data/run.json"] = b"{}"
     with pytest.raises(town_data.TownDataError, match="the store has daily files"):
         town_data.pull(store, tmp_path / "lost", "daily", store_only=True, first=True)
+    with pytest.raises(town_data.TownDataError, match="the store has daily files"):
+        town_data.pull(store, tmp_path / "lost2", "daily", store_only=True)
     del s3.objects["nashua-nh/data/run.json"]
     # Nor once a snapshot was made, which only a daily push makes and nothing deletes.
     s3.objects["nashua-nh/snapshots/2026-10-01.tar.gz"] = b"tar"

@@ -436,14 +436,16 @@ def why_not_empty(store: Store, writer: str, listed: set[str], first: bool = Fal
     its daily runs saved its data, and whose daily manifest is gone, has lost it, and --first doesn't start it over.
     listed: the files the other writers' manifests list, which aren't this writer's though it would own them (a newer
     engine moved them)."""
-    if writer == "daily" and not first:
-        return "--first for a town's first run"
+    # What says the writer saved before, first: only a store with none of it is a town's first run, so only then is
+    # --first the answer.
     if writer == "daily" and snapshot_dates(store):
         return "it has snapshots, so its daily data was saved before"
     if store.deleted(store.key("manifests", f"{writer}.json")):
         return "its manifest was deleted"
     if any(owned(name, writer) and name not in listed for name in store.stored()):
         return f"the store has {writer} files"
+    if writer == "daily" and not first:
+        return "--first for a town's first run"
     return None
 
 
