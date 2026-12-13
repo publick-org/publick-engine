@@ -465,12 +465,11 @@ def test_a_retry_after_past_the_cap_stops_asking_the_host_for_the_rest_of_the_ru
     # Every other host is still asked.
     assert c.get("https://www.example.org/meetings").status_code == 200
     assert server.urls[-1] == "https://www.example.org/meetings"
-    # Reported as the step's other refusals are: the first met, the rest held.
+    # Reported as the step's other refusals are: the one met, and the first request not sent (once a host).
     assert refusals() == ["rate_limited https://slow.example.org/meetings",
-                          "held rate_limited https://slow.example.org/agenda.pdf",
                           "held rate_limited https://slow.example.org/agenda.pdf"]
     assert failures()[0] == f"rate_limited\t{status}\thttps://slow.example.org/meetings"
-    assert [http.parse_note(n)[0] for n in refusals()] == [http.RATE_LIMITED_KIND] * 3
+    assert [http.parse_note(n)[0] for n in refusals()] == [http.RATE_LIMITED_KIND] * 2
 
 
 def test_only_a_429_or_503_asking_past_the_cap_holds_the_host(monkeypatch):
@@ -489,7 +488,7 @@ def test_a_hold_past_the_cap_reaches_the_machines_other_processes_until_the_time
     second = town(tmp_path, ok)
     with pytest.raises(http.RateLimited) as e:
         second.get(LIST_URL)
-    assert second.session.urls == [] and e.value.status is None
+    assert second.session.urls == [] and e.value.status == 429
     # Nor does a process with no limiter share it: its own process keeps it, and other hosts are asked.
     http.PAST_CAP.clear()
     assert town(tmp_path, ok, limiter=False).get(ONE_URL).status_code == 200
@@ -500,4 +499,49 @@ def test_a_hold_past_the_cap_reaches_the_machines_other_processes_until_the_time
     assert third.get(ONE_URL).status_code == 200 and len(third.session.urls) == 1
     # A Retry-After far off is kept for the machine no longer than MAX_PAST_CAP.
     http.HostLimiter(tmp_path).hold_past_cap("far.example.org", 365 * 86400)
-    assert http.HostLimiter(tmp_path).held_past_cap("far.example.org") == clock[0] + http.MAX_PAST_CAP
+    assert http.HostLimiter(tmp_path).held_past_cap("far.example.org") == (clock[0] + http.MAX_PAST_CAP, None)
+
+
+def test_a_process_queued_for_the_host_before_the_hold_sends_nothing_either(tmp_path, clock):
+    """The hold is read again under the host's lock, as its turn is taken: one that was waiting for it when another
+    process was asked to keep away doesn't send its request."""
+    c = town(tmp_path, ok)
+    limiter = c.limiter
+    real = limiter.wait
+
+    def wait(host, *args):
+        # Another process is told to keep away while this one waits its turn.
+        limiter.hold_past_cap(host, 3600, 503)
+        return real(host, *args)
+    c.limiter = SimpleNamespace(wait=wait, held_past_cap=lambda host: None, robots=limiter.robots)
+    with pytest.raises(http.RateLimited) as e:
+        c.get(ONE_URL)
+    assert c.session.urls == [] and e.value.status == 503
+
+
+def test_the_host_held_is_the_one_that_answered_after_a_redirect(clock):
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(
+        status_code=429, headers={"Retry-After": "3600"}, text="", url="https://files.vendor.com/f.pdf"))
+    with pytest.raises(http.RateLimited):
+        c.get("https://www.town.gov/doc")
+    assert set(http.PAST_CAP) == {"files.vendor.com"}
+
+
+def test_a_lane_asking_past_the_cap_is_refused_and_the_rest_of_the_host_asked(tmp_path, clock):
+    c = town(tmp_path, lambda url: (429, {"Retry-After": "3600"}) if "/issues?" in url else (200, {}))
+    with pytest.raises(http.Refused) as e:
+        c.get(LIST_URL)
+    assert e.value.status == 429 and len(c.session.urls) == 1 and not http.PAST_CAP
+    assert c.get(ONE_URL).status_code == 200
+
+
+def test_an_api_that_reads_its_own_errors_is_not_held(clock):
+    http.PAST_CAP["api.example.org"] = (clock[0] + 3600, 429)
+    c = PoliteClient("test", delay=0)
+    c.session = SimpleNamespace(post=lambda url, json, timeout: SimpleNamespace(status_code=200, headers={}, text=""))
+    assert c.post("https://api.example.org/v1", {"q": 1}).status_code == 200
+
+
+def test_a_retry_after_of_other_digits_is_none():
+    assert http.asked_wait("\u00b2") is None and retry_after("\u00b2") is None

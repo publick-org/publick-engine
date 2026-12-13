@@ -189,5 +189,7 @@ def hosts_asked_anew():
     for longer than is waited (pipeline/http.py PAST_CAP) is asked as usual by the next."""
     from pipeline import http
     http.PAST_CAP.clear()
+    http.PAST_CAP_NOTED.clear()
     yield
     http.PAST_CAP.clear()
+    http.PAST_CAP_NOTED.clear()
