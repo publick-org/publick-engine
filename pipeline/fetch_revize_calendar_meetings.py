@@ -4,36 +4,39 @@ The calendar is one JSON request, every event the site's calendars have ever had
 takes no date range, so each run reads it whole, 2 to 4 MB, and keeps only the events it records.
 [revize_calendar_meetings] names the site (site_url), its webspace and server (as its pages name them), and
 the calendars of meetings: a list (["Official Meetings"]), or a table of each calendar's board (Quincy's
-"Planning" = "Planning Board"). An event's board is the longest of `bodies` its title names (the title
-before its time, "Licensing Board @6:00p.m."), else its calendar's board where `calendars` gives one; an
-event with neither isn't recorded, and the names such titles share are reported (unrecognized), so a person
-can add them to `bodies` or leave them out with exclude_pattern (a region's planning group, a school's).
+"Planning" = "Planning Board"). An event's name is its title without a time after it ("Licensing Board
+@6:00p.m."). Its board is the longest of the town's boards ([meetings] boards) or of `bodies` (names that
+differ from a board's) its name names, else its calendar's board where `calendars` gives one, if the name names
+no other body; an event with neither isn't recorded, and the names such events share are reported (unrecognized),
+so a person can add them to `bodies` or leave them out with exclude_pattern (a region's planning group, a school
+district's own meetings read from its own portal).
 
 Each run:
 - reads the calendar, and records each meeting from `since` to days_ahead (default 90) ahead, or updates it
   with what changed: its date, time, place, status ("Cancelled" in its title cancels it, "Special" makes it a
   special meeting), its Zoom link and other links. The time is the event's start, unless it's an all-day
   event; its end is the calendar's default length, not the meeting's, and isn't kept. An event that repeats
-  isn't read. An upcoming meeting whose event the calendar no longer has is marked as no longer listed (one
-  moved past days_ahead is still listed). A calendar with no events at all is an error; one whose calendars of
-  meetings have none, where the last run listed meetings in them (a calendar renamed), takes none for gone, and
-  the run warns;
-- saves each meeting's agenda and minutes that its event links, newest meeting first, until the run has
-  saved max_documents_per_run (default 60); the rest wait for the next run, which lists them again. The
-  agenda is the most revised its event links ("SECOND REVISED AGENDA" over "REVISED AGENDA" over
-  "AGENDA"), and of two copies of it, the one with a text layer: the accessible copy ("ADA AGENDA") is tried
-  first, and the other only where it has none. A document is known by its address, and saved as a new version
-  only when its content changed. A file that fails is tried on the next two runs, and one gone or of a kind that
-  isn't read isn't asked for again; three files failing one after another stop the run (pipeline/revize.py Saver). A cancelled meeting's agenda isn't saved. `minutes = false` leaves minutes
-  out.
+  isn't read, and is reported (repeating). An upcoming meeting whose event the calendar no longer has is marked
+  as no longer listed (one moved past days_ahead is still listed). A calendar with no events at all is an
+  error; calendars of meetings with none, where an earlier run listed meetings in them (a calendar renamed),
+  take none for gone until they have events again, and the run warns;
+- saves each meeting's agenda and minutes that its event links (pipeline/revize.py save_all()), newest meeting
+  first, until the run has saved max_documents_per_run (default 60); the rest wait for the next run, which lists
+  them again. The agenda is the most revised its event links ("SECOND REVISED AGENDA" over "REVISED AGENDA"
+  over "AGENDA"), and of two copies of it, the one with a text layer: the accessible copy ("ADA AGENDA") is tried
+  first, and the other only where it has none. What isn't saved is kept as the meeting's links. A calendar's
+  file has no upload time in its address, so an upcoming meeting's agenda is read again each day from a week
+  before it, and saved as a new version only where it changed. Three files failing one after another (the site
+  down) stop the run, its status saved first.
 
 The run keeps one copy of the calendar while it reads it: the response's bytes, then the events it records;
 the rest are dropped as they're read.
 
 Requests are spaced request_delay (default 2) seconds apart, across every process on the machine that reads
 the same host (pipeline/http.py HostLimiter); a file's redirect to Revize's file server waits its turn there
-too. A refusal (HTTP 401, 403, or 429 after the client's retries) or a browser check stops the run with an
-error: Publick never works around one.
+too. The reader names no vendor: each town's calendar is known by its own host; downloads take a turn at Revize's
+file servers (revize.FILES_GATE). A refusal (HTTP 401, 403, or 429 after the client's retries) or a browser check
+stops the run with an error: Publick never works around one.
 
 Usage:
     python -m pipeline.fetch_revize_calendar_meetings [--town fall-river]
@@ -68,7 +71,8 @@ def calendar_names(settings: dict) -> set[str]:
     return {c.strip().lower() for c in settings["calendars"]}
 
 
-def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict], dict, Counter]:
+def read_events(client, settings: dict, start: str, end: str, boards: list[str] | tuple = ()
+                ) -> tuple[list[dict], dict, Counter]:
     """The events of the calendars of meetings from start to end; what the calendar has ({"total": its events,
     "in_calendars": those in the calendars of meetings, "ids": their ids, whatever their date}); and the names of
     those whose board isn't known (by their title without dates and times). A calendar with no events at all is an
@@ -88,7 +92,7 @@ def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict
     if not items:
         raise FetchError(f"{url}: no events at all; are webspace and server the site's?")
     wanted, unknown = calendar_names(settings), Counter()
-    found = {"total": len(items), "in_calendars": 0, "ids": set()}
+    found = {"total": len(items), "in_calendars": 0, "ids": set(), "repeating": Counter()}
     events = []
     # Each item is read and dropped in turn: what's kept is the events recorded.
     while items:
@@ -106,8 +110,12 @@ def read_events(client, settings: dict, start: str, end: str) -> tuple[list[dict
         name = revize.event_name(event["title"])
         if revize.excluded(name, settings):
             continue
+        if item.get("rrule"):
+            # A series (its first occurrence's date, and a rule for the rest) isn't read as one meeting: reported.
+            found["repeating"][" ".join(dates.without_dates(parse_name(name)["title"]).split())] += 1
+            continue
         calendar = next((c for c in settings["calendars"] if c.strip().lower() == event["calendar"].strip().lower()), None)
-        event["body"] = revize.board_for(name, settings, calendar)
+        event["body"] = revize.board_for(name, settings, calendar, boards)
         if event["body"] is None:
             unknown[" ".join(dates.without_dates(parse_name(name)["title"]).split())] += 1
             continue
@@ -131,7 +139,7 @@ def record_event(store: dict, event: dict, settings: dict, stamp: str) -> tuple[
     fields = {"date": event["date"], "body": event["body"], "status": status, "special": found["special"],
               "title": title_for(event["body"], found["special"]), "posted_title": event["title"],
               "start_time": event["start_time"], "location": event["place"], "remote_url": event["remote_url"],
-              "links": event["links"], "listed": True}
+              "listed": True}
     fields.update(event["video"] or {})
     merge(meeting, fields, stamp, track=True)
     meeting["last_seen"] = stamp
@@ -144,7 +152,8 @@ def read(job: Run) -> dict:
     since = str(settings["since"])
     today = now.date().isoformat()
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
-    events, calendar, unknown = read_events(client, settings, since, until)
+    boards = job.config.get("meetings", {}).get("boards", [])
+    events, calendar, unknown = read_events(client, settings, since, until, boards)
 
     listed, created = set(), 0
     plans = []
@@ -154,9 +163,10 @@ def read(job: Run) -> dict:
         listed.add(meeting["id"])
         plans.append((meeting, event))
     # Upcoming meetings whose event is gone from the calendar: not one moved past days_ahead, which it still has.
-    # A calendar whose calendars of meetings have no events, where the last run listed some (renamed, or its
-    # events moved to another), takes none for gone: the run warns.
-    emptied = not calendar["in_calendars"] and bool(previous.get("meetings_listed"))
+    # Calendars of meetings with no events, where an earlier run listed meetings in them (renamed, or their events
+    # moved to another), take none for gone, on this run or the next, until they have events again: the run warns.
+    listed_before = previous.get("listed_before") or previous.get("meetings_listed") or 0
+    emptied = not calendar["in_calendars"] and bool(listed_before)
     for meeting in store.values():
         if (not emptied and meeting.get("source") == SOURCE and today <= meeting["date"] <= until
                 and meeting["id"] not in listed and meeting.get("event_id") not in calendar["ids"]
@@ -166,39 +176,45 @@ def read(job: Run) -> dict:
     errors, waiting = [], Waiting()
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60),
                          previous.get("failed_files"))
+
+    def status() -> dict:
+        return {
+            "updated_at": stamp,
+            "events_in_calendar": calendar["total"],
+            "events_in_calendars_of_meetings": calendar["in_calendars"],
+            "calendars_emptied": emptied,
+            **({"listed_before": listed_before} if emptied else {}),
+            "meetings_listed": len(listed),
+            "meetings_created": created,
+            "documents_added": saver.added,
+            "documents_changed": saver.changed,
+            "documents_failed": saver.failures,
+            "downloads": saver.downloads,
+            **waiting.status("documents"),
+            "requests": getattr(client, "request_count", None),
+            **new_names("unrecognized", unknown, previous),
+            # Series of events (rrule), by name: not read as meetings.
+            **new_names("repeating", calendar["repeating"], previous),
+            "errors": errors,
+            # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
+            "failed_files": saver.failed_files(),
+        }
+
     try:
         for meeting, event in sorted(plans, key=lambda p: (p[0]["date"], p[0]["id"]), reverse=True):
-            wanted = []
-            if meeting["status"] != "cancelled":
-                wanted.append(("agendas", revize.chosen_agenda(event["agendas"])))
-            if settings.get("minutes", True) and event["minutes"]:
-                wanted.append(("minutes", event["minutes"][-1:]))
-            for field, copies in wanted:
-                if copies and saver.save(meeting, field, copies, event["id"], errors) == "waiting":
-                    waiting.add(meeting["date"])
+            revize.save_all(saver, meeting, event, settings, event["id"], errors, waiting, today)
+    except revize.Stopped:
+        # The site seems down: what was read, and each file's tries, are kept for the next run; the step fails.
+        job.save_store()
+        from pipeline.files import save_json
+        from pipeline.meeting_store import meetings_dir
+        save_json(meetings_dir(job.data_dir) / READER.status_file, status())
+        raise
     except FetchError:
-        # A refusal, a browser check, or files failing one after another: the meetings read are kept; the run stops.
+        # A refusal or a browser check: the meetings read are kept; the run stops.
         job.save_store()
         raise
-
-    return {
-        "updated_at": stamp,
-        "events_in_calendar": calendar["total"],
-        "events_in_calendars_of_meetings": calendar["in_calendars"],
-        "calendars_emptied": emptied,
-        "meetings_listed": len(listed),
-        "meetings_created": created,
-        "documents_added": saver.added,
-        "documents_changed": saver.changed,
-        "documents_failed": saver.failures,
-        "downloads": saver.downloads,
-        **waiting.status("documents"),
-        "requests": getattr(client, "request_count", None),
-        **new_names("unrecognized", unknown, previous),
-        "errors": errors,
-        # Each file that failed and is still listed, with its tries: one at revize.TRIES isn't asked for again.
-        "failed_files": saver.failed_files(),
-    }
+    return status()
 
 
 def failure(e: FetchError) -> str:
@@ -207,13 +223,17 @@ def failure(e: FetchError) -> str:
 
 
 def warnings(status: dict) -> list[str]:
+    found = []
     if status["calendars_emptied"]:
-        return ["The calendars of meetings ([revize_calendar_meetings] calendars) have no events, where the last run "
-                "listed meetings in them: its meetings are kept as they were. Has a calendar been renamed?"]
-    return []
+        found.append("The calendars of meetings ([revize_calendar_meetings] calendars) have no events, where an earlier "
+                     "run listed meetings in them: its meetings are kept as they were. Has a calendar been renamed?")
+    found += [f"A series of events, not read as meetings: {name!r}" for name in status.get("new_repeating", [])]
+    return found
 
 
-READER = Reader("revize_calendar_meetings", "revize", "The city website's calendar", delay=2.0, timeout=90.0,
+# No vendor: each town's calendar is on its own address, known by its host; Revize's shared file servers are taken a
+# turn at as one (revize.FILES_GATE).
+READER = Reader("revize_calendar_meetings", None, "The city website's calendar", delay=2.0, timeout=90.0,
                 shared_pace=True, hidden=("failed_files",), unplaced=("new_unrecognized", "No listed board for {name!r}"),
                 warnings=warnings, failure=failure)
 

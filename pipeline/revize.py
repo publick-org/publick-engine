@@ -26,8 +26,11 @@ one of three ways, and the reader takes them from each:
   table classed agenda_list_table, under a collapsing heading for each year.
 A link is known by its label, else its cell's class: a revised or amended agenda, an agenda (or agenda
 packet), minutes, a video, or the row's detail page ("More...", agenda_detail_T<template>_R<record>.php).
-A file of any kind is kept (a Word .docx is saved as a PDF of its text, pipeline/wordfile.py); a link to a
-page that isn't a file is kept as one of the meeting's links. The links are relative to the page's
+A file is the agenda where its label is an agenda column's ("Agenda Packet", "Revised Agenda", "Amended"), or its
+label or file name says "agenda" and it isn't an addendum, attachment or part (link_kind()); a "Revised Site
+Plan" is a link. A Word .docx is saved as a PDF of its text (pipeline/wordfile.py); what isn't saved (another
+copy, an agenda revised since, a packet, a .doc) and a link to a page that isn't a file are kept as the meeting's
+links. The links are relative to the page's
 <base href> where it has one (every Revize page does: the site's root), not to the page's own address.
 
 The detail page ("More...") lists the row's documents again, and under "Additional Documents" the others
@@ -67,8 +70,9 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from pipeline import wordfile
 from pipeline.civicplus import is_zoom_link
 from pipeline.finalsite import recording
-from pipeline.http import BrowserCheck, FetchError
-from pipeline.meeting_names import find_board
+from pipeline import http
+from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError
+from pipeline.meeting_names import find_board, words
 from pipeline.meeting_store import add_document, pdf_has_text, save_document
 
 PAGES = "revize"
@@ -83,6 +87,8 @@ REFUSED = (401, 403, 429)
 # How many runs a file that fails is tried on, and how many failures one after another stop a run.
 TRIES = 3
 FAILURES_IN_A_ROW = 3
+# How many days ahead a meeting's file without ?t= is read again each run (Saver).
+RECHECK_DAYS = 7
 
 BASE = re.compile(r"""<base\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.I)
 SCRIPT = re.compile(r"<script\b.*?</script\b[^>]*>", re.S | re.I)
@@ -94,21 +100,36 @@ RECORD = re.compile(r"""<a\s+name=["']agendas_minutes_rz(\d+)["']""", re.I)
 LINK = re.compile(r"""<a\b([^>]*?)\bhref\s*=\s*["']([^"']+)["']([^>]*)>(.*?)</a>""", re.S | re.I)
 ROW_DATE = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?!\d)")
 DETAIL = re.compile(r"agenda_detail_T\d+_R\d+\.php", re.I)
-# A div of the column template: what it holds is said by its link's label alone.
-COLUMN = re.compile(r"""<div\s+class=["']col agenda-col["']\s*>(.*?)</div>""", re.S | re.I)
 # The classes of the classed-cell template's cells.
 CELL_KINDS = {"agenda_doc": "agenda", "packet_doc": "packet", "minutes_doc": "minutes", "video_url": "video"}
 # The files a link can be: anything else is a page, kept as a link.
 FILE = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|rtf|txt)$", re.I)
-REVISED = re.compile(r"\b(revised|amended|updated|corrected|addendum)\b", re.I)
+REVISED = re.compile(r"\b(revised|amended|updated|corrected)\b", re.I)
+# A column's own label for the agenda ("Agenda", "Agenda Packet", "Revised Agenda", "Amended"): a link labelled so is
+# the agenda wherever it is. Any other file is an agenda only if its label or file name says "agenda", and isn't one
+# of the papers that go with it (an addendum, an attachment, a part of a packet).
+COLUMN_LABEL = re.compile(r"(?:(?:revised|amended|updated|corrected)\s*)?(?:agenda)?\s*(?:packet)?", re.I)
+NOT_AGENDA = re.compile(r"\b(?:addend(?:um|a)|supplement(?:al)?|attachments?|exhibits?|part\s*\d+|backup)\b", re.I)
+# Minutes that aren't the meeting's own record: an executive session's, read in its place only when they're all there is.
+EXECUTIVE = re.compile(r"\bexecutive\s+session\b", re.I)
 # "SECOND REVISED AGENDA": how many times it was revised.
 ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
-# An accessible copy of an agenda: tried before another copy for a text layer.
+# An accessible copy of an agenda ("ADA AGENDA"): only the order its copies are tried in. Which is kept is the text
+# layer's to decide (Saver.save), so a town that names its copies otherwise loses nothing but a download.
 ACCESSIBLE = re.compile(r"\bADA\b")
-# The line of an event's place that isn't one.
-# The last line of a place: a town and its state, with or without a ZIP code.
-TOWN_LINE = re.compile(r"\w,\s*[A-Z]{2}\.?(\s+\d{5}(-\d{4})?)?$")
-NOT_PLACE = re.compile(r"subject to change|for more information|please visit|meeting end time", re.I)
+# The last line of a place as a US address ends it: a town and its state, with or without a ZIP code ("Fall River,
+# MA 02722", "Quincy MA 02169").
+TOWN_LINE = re.compile(r"\w,?\s+[A-Z]{2}\.?(\s+\d{5}(-\d{4})?)?$")
+# A line of a description that's a sentence, not a line of an address: words ending in a full stop, or a link's.
+SENTENCE = re.compile(r"(?:\S+\s+){3,}\S*[.!?]\W*$|https?://")
+# A time after an event's name: "Licensing Board @6:00p.m.", "Board of Library Trustees at 1:00 p.m.",
+# "Traffic Board - 4 PM".
+TIME_TAIL = re.compile(r"\s*(?:@.*|(?:\bat\b|[-–—,])?\s*\d{1,2}(?::\d{2})?\s*[ap]\.?\s?m\b\.?.*"
+                       r"|(?:\bat\b|[-–—,])?\s*\d{1,2}:\d{2}\b.*)$", re.I)
+# A meetings platform's vendor-gate key for Revize's file servers (cms*.revize.com), which every Revize site's files
+# redirect to: taken before a run's first download (http.vendor_gate()), so a network can limit how many towns
+# download from them at once, while each town's own pages are known by their own host.
+FILES_GATE = "revize-files"
 
 
 def site_of(page: str) -> dict | None:
@@ -120,13 +141,19 @@ def site_of(page: str) -> dict | None:
 
 
 def stop_if_refused(error: FetchError) -> None:
-    """Raise a refusal or a browser check again, to stop the run: never read around one."""
-    if isinstance(error, BrowserCheck) or error.status in REFUSED:
+    """Raise a refusal, a browser check, or a vendor's turn not given again, to stop the run: never read around one."""
+    if refused(error) or error.kind == VENDOR_BUSY_KIND:
         raise error
 
 
 def refused(error: FetchError) -> bool:
     return isinstance(error, BrowserCheck) or error.status in REFUSED
+
+
+def transient(error: FetchError) -> bool:
+    """Whether a failure says the site is down (no answer, a timeout, a server error), rather than that one address
+    is wrong (a 404): only these, one after another, stop a run."""
+    return error.kind in ("timeout", "connection") or (error.status or 0) >= 500
 
 
 def text(fragment: str) -> str:
@@ -192,8 +219,9 @@ def link_kind(label: str, url: str, cell_kind: str | None = None) -> str:
         return "link"
     if "minute" in words or (cell_kind == "minutes" and "agenda" not in words):
         return "minutes"
-    if "agenda" in words or "packet" in words or "amended" in words or "revised" in words or cell_kind in (
-            "agenda", "packet"):
+    named = f"{words} {file_name(url).lower()}"
+    if cell_kind in ("agenda", "packet") or (words.strip() and COLUMN_LABEL.fullmatch(words.strip())) or (
+            "agenda" in named and not NOT_AGENDA.search(named)):
         return "agenda"
     return "link"
 
@@ -249,14 +277,10 @@ def parse_rows(page: str, page_url: str) -> dict:
     return {"rows": rows, "undated": undated, "unanchored": unanchored}
 
 
-def add_link(row: dict, link: dict, cell_kind: str | None, attached: bool = False) -> None:
-    """Add a link to a row (or an event, or a detail page's findings) as what it is. An attached file (`attached`:
-    a detail page's, an event's) is an agenda only if its label or file name says "agenda": a "Revised Site Plan"
-    attached to a meeting isn't its agenda."""
+def add_link(row: dict, link: dict, cell_kind: str | None) -> None:
+    """Add a link to a row (or an event, or a detail page's findings) as what it is (link_kind())."""
     kind = link_kind(link["text"], link["url"], cell_kind)
     label = link["text"]
-    if kind == "agenda" and attached and "agenda" not in f"{label} {file_name(link['url'])}".lower():
-        kind = "link"
     if kind == "detail":
         row["detail"] = row["detail"] or link["url"]
     elif kind == "video":
@@ -284,7 +308,7 @@ def parse_detail(page: str, page_url: str) -> dict:
     section = page[start.end():]
     end = re.search(r"</main>|<section\b|<footer\b", section, re.I)
     for link in links(section[:end.start()] if end else section, base):
-        add_link(found, {**link, "text": link["text"] or file_name(link["url"])}, None, attached=True)
+        add_link(found, {**link, "text": link["text"] or file_name(link["url"])}, None)
     return found
 
 
@@ -311,6 +335,24 @@ def chosen_agenda(agendas: list[dict]) -> list[dict]:
     return [a for a in (accessible, other) if a]
 
 
+def chosen_minutes(minutes: list[dict]) -> list[dict]:
+    """The minutes to save: the last listed that are the meeting's own, not an executive session's (those only where
+    they're all there is)."""
+    own = [m for m in minutes if not EXECUTIVE.search(f"{m['text']} {file_name(m['url'])}")]
+    return (own or minutes)[-1:]
+
+
+def not_chosen(row: dict, saved_urls: set[str]) -> list[dict]:
+    """A row's or event's agendas and minutes not saved (another copy, an agenda revised since, a packet, a file that
+    can't be read, a cancelled meeting's agenda), and its other links: all kept as the meeting's links."""
+    found, seen = [], set(saved_urls)
+    for link in row["agendas"] + row["minutes"] + row["links"]:
+        if link["url"] not in seen:
+            seen.add(link["url"])
+            found.append({"url": link["url"], "text": link["text"] or file_name(link["url"])})
+    return found
+
+
 # ---- The calendar ------------------------------------------------------------------------
 
 def calendar_url(settings: dict) -> str:
@@ -333,7 +375,7 @@ def event_place(event: dict) -> str | None:
     desc = LINK.sub("\n", unquote(event.get("desc") or ""))
     desc = re.sub(r"<br\s*/?>|</p>|</div>|</h\d>", "\n", desc, flags=re.I)
     lines = [text(line).strip(" *") for line in desc.split("\n")]
-    lines = [line for line in lines if line and not NOT_PLACE.search(line)]
+    lines = [line for line in lines if line and not SENTENCE.search(line)]
     end = next((i for i, line in enumerate(lines) if TOWN_LINE.search(line)), None)
     if end is None or any(len(line) > 80 for line in lines[:end + 1]):
         return None
@@ -341,14 +383,15 @@ def event_place(event: dict) -> str | None:
 
 
 def event_name(title: str) -> str:
-    """An event's title without the time after "@": "Licensing Board @6:00p.m." -> "Licensing Board"."""
-    return re.split(r"\s*@", title, maxsplit=1)[0].strip() or title.strip()
+    """An event's title without a time after it (TIME_TAIL): "Licensing Board @6:00p.m." -> "Licensing Board"."""
+    return TIME_TAIL.sub("", title).strip() or title.strip()
 
 
 def parse_event(item: dict, site_url: str) -> dict | None:
-    """An event as the calendar gives it, or None for one that repeats or has no date."""
+    """An event as the calendar gives it, or None for one with no date. An event that repeats (rrule) is its
+    series' first occurrence: the reader reports it rather than read it."""
     start = str(item.get("start") or "")
-    if item.get("rrule") or not re.match(r"\d{4}-\d{2}-\d{2}", start):
+    if not re.match(r"\d{4}-\d{2}-\d{2}", start):
         return None
     timed = not item.get("allDay") and re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", start)
     found = event_links(item.get("desc"), site_url)
@@ -360,18 +403,24 @@ def parse_event(item: dict, site_url: str) -> dict | None:
     event["remote_url"] = remote[0] if remote else None
     for link in found:
         if link["url"] not in remote:
-            add_link(event, {**link, "text": link["text"] or file_name(link["url"])}, None, attached=True)
+            add_link(event, {**link, "text": link["text"] or file_name(link["url"])}, None)
     return event if event["id"] else None
 
 
-def board_for(name: str, settings: dict, calendar: str | None = None) -> str | None:
-    """A meeting's board: the longest of `bodies` its name names, else its calendar's board, if `calendars`
-    gives one."""
-    found = find_board(name, [], settings.get("bodies", {}))
+def board_for(name: str, settings: dict, calendar: str | None = None, boards: list[str] | tuple = ()) -> str | None:
+    """A meeting's board: the longest of the town's boards ([meetings] boards) or of `bodies` (the names that differ
+    from a board's) its name names; else its calendar's board, where `calendars` gives one, if the name names no
+    other body ("Planning Board Meeting" on the Planning calendar, not "Bicycle Commission Meeting" on it)."""
+    found = find_board(name, list(boards), settings.get("bodies", {}))
     if found:
         return found
     calendars = settings.get("calendars")
-    return calendars.get(calendar) if isinstance(calendars, dict) and calendar else None
+    board = calendars.get(calendar) if isinstance(calendars, dict) and calendar else None
+    if board is None:
+        return None
+    from pipeline.fetch_meetings import BOARD_WORD
+    named = set(words(name).split())
+    return board if set(words(board).split()) <= named or not BOARD_WORD.search(name) else None
 
 
 def excluded(name: str, settings: dict) -> bool:
@@ -383,13 +432,18 @@ def excluded(name: str, settings: dict) -> bool:
 
 class Saver:
     """Saves meetings' agendas and minutes from the site's files, counting what it saved. A document is known by
-    its address (a Revize file's carries ?t=<when it was uploaded>, so a file replaced has a new one).
+    its address: a Revize file's carries ?t=<when it was uploaded>, so a file replaced has a new one. A file whose
+    address has none (a calendar's) is downloaded again each run while its meeting is RECHECK_DAYS away or less, so
+    a corrected agenda put in its place is saved; it's a new version only where its content changed.
 
     A file that fails is tried on the next runs, up to TRIES in all, and one that can't be read (a file of a kind
     that isn't read, Unreadable; or one gone, HTTP 404 or 410) isn't tried again: `failed` keeps each address's
     tries, from the last run's status (failed_files) to the next's. A failure counts toward the run's limit, as a
-    save does. FAILURES_IN_A_ROW failures one after another (the file server down) stop the run with an error,
-    rather than spend its hours on retries: the step fails, and the next run tries them again."""
+    save does. FAILURES_IN_A_ROW failures that say the site is down (transient()), one after another, stop the run
+    with an error (Stopped), rather than spend its hours on retries.
+
+    Before its first download, the run takes its turn at Revize's file servers (FILES_GATE), where a network limits
+    how many towns download from them at once (pipeline/http.py VendorGate)."""
 
     def __init__(self, client, storage, source: str, stamp: str, limit: int, failed: dict | None = None):
         self.client, self.storage, self.source, self.stamp, self.limit = client, storage, source, stamp, limit
@@ -397,6 +451,7 @@ class Saver:
         self.failed = dict(failed or {})
         # The addresses asked about this run: the status keeps only their tries.
         self.seen: set[str] = set()
+        self.gated = False
 
     @property
     def saved(self) -> int:
@@ -410,10 +465,12 @@ class Saver:
         """The tries of each file that failed and is still listed, for the status file."""
         return {url: tries for url, tries in self.failed.items() if url in self.seen}
 
-    @staticmethod
-    def up_to_date(meeting: dict, field: str, copies: list[dict]) -> bool:
+    def given_up(self, url: str) -> bool:
+        return self.failed.get(url, 0) >= TRIES
+
+    def up_to_date(self, meeting: dict, field: str, copies: list[dict]) -> bool:
         """Whether the meeting's latest document of `field` is one of these copies, and, if it has no text layer,
-        every copy was tried."""
+        every other copy was tried or given up on."""
         saved = meeting.get(field) or []
         if not saved or not copies:
             return not copies
@@ -422,24 +479,34 @@ class Saver:
         if latest.get("source_url") not in urls:
             return False
         tried = set(latest.get("copies_tried") or [latest["source_url"]])
-        return latest.get("has_text") is not False or urls <= tried
+        return latest.get("has_text") is not False or all(u in tried or self.given_up(u) for u in urls)
 
     def fetch(self, url: str) -> tuple[bytes, str | None]:
+        if not self.gated:
+            self.gated = True
+            if gate := http.vendor_gate():
+                gate.enter(FILES_GATE)
         self.downloads += 1
         return wordfile.as_pdf(self.client.get(url).content, url)
 
-    def save(self, meeting: dict, field: str, copies: list[dict], record_id: str, errors: list) -> str:
+    def save(self, meeting: dict, field: str, copies: list[dict], record_id: str, errors: list,
+             recheck: bool = False) -> str:
         """Save one of a document's copies, the first with a text layer (else the first read), unless it's the
-        meeting's latest already. Returns "saved", "same", "waiting" (the run has saved its most), "failed", or
-        "given up" (every copy has failed its tries)."""
+        meeting's latest already (or, with recheck, read again to see). Returns "saved", "same", "waiting" (the run
+        has saved its most), "failed", or "given up" (every copy has failed its tries)."""
         self.seen.update(c["url"] for c in copies)
-        if self.up_to_date(meeting, field, copies):
+        current = self.up_to_date(meeting, field, copies)
+        if current and not recheck:
             return "same"
-        copies = [c for c in copies if self.failed.get(c["url"], 0) < TRIES]
+        copies = [c for c in copies if not self.given_up(c["url"])]
         if not copies:
-            return "given up"
+            return "same" if current else "given up"
         if self.full:
-            return "waiting"
+            return "same" if current else "waiting"
+        if current:
+            # Read again: the copy saved, alone.
+            latest = meeting[field][-1]["source_url"]
+            copies = [c for c in copies if c["url"] == latest] or copies[:1]
         kept, tried = None, []
         for copy in copies:
             try:
@@ -450,9 +517,9 @@ class Saver:
                 gone = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
                 self.failed[copy["url"]] = TRIES if gone else self.failed.get(copy["url"], 0) + 1
                 self.failures += 1
-                self.in_a_row += 0 if gone else 1
+                self.in_a_row = self.in_a_row + 1 if transient(e) else 0
                 if self.in_a_row >= FAILURES_IN_A_ROW:
-                    raise FetchError(f"{FAILURES_IN_A_ROW} files failed one after another, the last {e}") from None
+                    raise Stopped(f"{FAILURES_IN_A_ROW} files failed one after another, the last {e}") from None
                 continue
             self.in_a_row = 0
             self.failed.pop(copy["url"], None)
@@ -465,13 +532,16 @@ class Saver:
         if kept is None:
             return "failed"
         copy, content, converted = kept
+        saved = meeting.get(field) or []
+        latest = saved[-1] if saved else None
+        if latest and current:
+            tried = sorted(set(tried) | set(latest.get("copies_tried") or []))
         record = {"title": copy["text"] or file_name(copy["url"]), "source_url": copy["url"],
                   "original_filename": file_name(copy["url"]), **({"converted_from": converted} if converted else {}),
                   "copies_tried": tried}
-        saved = meeting.get(field) or []
-        latest = saved[-1] if saved else None
         if wordfile.unchanged(latest, content, converted, self.storage, field):
-            # The same file at a new address (uploaded again): remember the address, so it isn't read again.
+            # The same file at a new address (uploaded again), or read again unchanged: remember the address, so
+            # it isn't read again.
             latest.update(source_url=copy["url"], copies_tried=tried)
             return "same"
         sha = hashlib.sha256(content).hexdigest()
@@ -482,6 +552,47 @@ class Saver:
         else:
             self.added += 1
         return "saved"
+
+
+class Stopped(FetchError):
+    """A run stopped because the site seems down (FAILURES_IN_A_ROW failures one after another): the reader saves
+    its status and its meetings before it raises, so the next run knows each file's tries."""
+
+
+def recheck(meeting: dict, field: str, today: str) -> bool:
+    """Whether a meeting's latest document of `field`, saved from an address without ?t= (a calendar's file, which
+    a corrected one can take the place of), is read again this run: its meeting is today or up to RECHECK_DAYS
+    ahead, and it wasn't read today."""
+    saved = meeting.get(field) or []
+    if not saved or uploaded(saved[-1].get("source_url", "")):
+        return False
+    ahead = (date.fromisoformat(meeting["date"]) - date.fromisoformat(today)).days
+    return 0 <= ahead <= RECHECK_DAYS and meeting.get(f"{field}_checked") != today
+
+
+def save_all(saver: Saver, meeting: dict, row: dict, settings: dict, record_id: str, errors: list, waiting,
+             today: str) -> None:
+    """Save a row's or event's agenda (not a cancelled meeting's) and minutes to its meeting, and keep what isn't
+    saved as the meeting's links."""
+    from pipeline.meeting_store import merge
+    wanted = []
+    if meeting["status"] != "cancelled":
+        wanted.append(("agendas", chosen_agenda(row["agendas"])))
+    if settings.get("minutes", True):
+        wanted.append(("minutes", chosen_minutes(row["minutes"])))
+    for field, copies in wanted:
+        if not copies:
+            continue
+        again = recheck(meeting, field, today)
+        outcome = saver.save(meeting, field, copies, record_id, errors, recheck=again)
+        latest = (meeting.get(field) or [{}])[-1]
+        if outcome in ("same", "saved") and latest.get("source_url") and not uploaded(latest["source_url"]):
+            # Read today, or found unchanged: read again tomorrow, not later today.
+            meeting[f"{field}_checked"] = today
+        if outcome == "waiting":
+            waiting.add(meeting["date"])
+    saved = {d["source_url"] for field in ("agendas", "minutes") for d in (meeting.get(field) or [])[-1:]}
+    merge(meeting, {"links": not_chosen(row, saved)}, saver.stamp, track=True)
 
 
 # ---- The town's config -------------------------------------------------------------------
@@ -559,7 +670,8 @@ def check_calendar(config: dict) -> None:
         raise SystemExit(f'{where}: calendars must list the calendars of meetings, like ["Official Meetings"], or map '
                          'each to its board, like "Planning" = "Planning Board".')
     if "bodies" in settings:
-        _names(settings["bodies"], where, "bodies", '"Licensing Board" = "Licensing Board"')
-    elif not isinstance(calendars, dict):
-        raise SystemExit(f"{where} needs bodies, the boards whose events are meetings, by a name their titles use, "
-                         'like "Licensing Board" = "Licensing Board", unless calendars maps each calendar to its board.')
+        _names(settings["bodies"], where, "bodies", '"Committee on Finance" = "City Council Committee on Finance"')
+    elif not isinstance(calendars, dict) and not config.get("meetings", {}).get("boards"):
+        raise SystemExit(f"{where} needs the boards whose events are meetings: [meetings] boards, the town's boards as "
+                         "their titles name them; bodies, for names that differ (\"Committee on Finance\" = \"City "
+                         "Council Committee on Finance\"); or calendars mapping each calendar to its board.")
