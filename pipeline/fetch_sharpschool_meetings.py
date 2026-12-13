@@ -31,7 +31,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from pipeline import identity, meeting_reader, sharpschool, wordfile
+from pipeline import contentitems, identity, meeting_reader, sharpschool, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -68,22 +68,22 @@ def new_meeting(store: dict, found: dict, settings: dict, stamp: str) -> dict:
 def read_library(client, settings: dict) -> list[dict]:
     """Every item in the library's top folder and its folders of years from `since` on."""
     page = client.get(settings["page_url"]).text
-    found = sharpschool.library(page)
+    found = contentitems.library(page)
     if not found:
         raise FetchError(f"{settings['page_url']}: no document library on the page")
     folder, library_settings = found
-    url = sharpschool.service_url(settings["page_url"])
+    url = contentitems.service_url(settings["page_url"])
 
     def folder_items(folder_id) -> list[dict]:
         try:
-            answer = client.post_json(url, sharpschool.request_body(str(folder_id), library_settings)).json()
+            answer = client.post_json(url, contentitems.request_body(str(folder_id), library_settings)).json()
         except ValueError as e:
             raise FetchError(f"{url}: not JSON ({e})") from None
-        return sharpschool.items(answer)
+        return contentitems.items(answer)
 
     top = folder_items(folder)
     every = list(top)
-    for year in sharpschool.year_folders(top, str(settings["since"])):
+    for year in contentitems.year_folders(top, str(settings["since"])):
         every += folder_items(year["ItemId"])
     return every
 

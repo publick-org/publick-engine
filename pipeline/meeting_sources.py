@@ -3,7 +3,7 @@
 A town's city calendar, Agenda Center, CivicClerk, Legistar, PrimeGov and file lists are read by
 pipeline/fetch_meetings.py from [meetings]. The sources here are the others: a school district's
 website or portal, the state's Open Meetings portal, a city's events calendar or website (ProudCity's,
-or a WordPress site's The Events Calendar), a town's Laserfiche repository, a calendar feed, or a page
+or a WordPress site's The Events Calendar), a town's Laserfiche repository, a city's CivicLive website, a calendar feed, or a page
 of the year's dates. Each is a [<source>_meetings] table, and each meeting it lists carries its `source`.
 
 This list is the one place a source is named. The daily update's steps (pipeline/update.py), the
@@ -135,6 +135,9 @@ SOURCES = (
     MeetingSource("laserfiche", N_("city's records portal"), "Fetch the town's Laserfiche documents",
                   "pipeline.fetch_laserfiche_meetings", "pipeline.laserfiche", school=False,
                   platform="Laserfiche", hosts_site=False),
+    MeetingSource("civiclive", N_("city's website"), "Fetch the city's CivicLive meetings",
+                  "pipeline.fetch_civiclive_meetings", "pipeline.civiclive", page_key="index_url", school=False,
+                  platform="CivicLive"),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
                   "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
                   platform="SharpSchool"),

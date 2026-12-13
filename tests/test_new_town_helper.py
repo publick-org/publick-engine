@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
+from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -378,7 +378,8 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
             'vendor.css" rel="stylesheet"></head><body><img src="https://cityoflynn.hosted2.civiclive.com/'
             'UserFiles/Servers/Server_109726/Image/logo.svg"></body></html>')
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
-    assert code == 2 and "its meetings on CivicLive" in town.stopped
+    # The engine reads it ([civiclive_meetings]); the helper doesn't set it up.
+    assert code == 2 and "a CivicLive website ([civiclive_meetings]" in town.stopped and "by hand" in town.stopped
     # The report shows the homepage answered, and what it was.
     assert [(a.what, a.answer) for a in town.answers if a.what == "Homepage"] == [
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]
@@ -398,7 +399,7 @@ def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
 def test_helper_does_not_take_a_link_to_a_civiclive_site_for_the_citys():
     # A link to another body's site on CivicLive (a school district) isn't the city's own files.
     page = '<a href="https://lynnschools.civiclive.com/">Schools</a>'
-    assert not re.search(new_town.OTHER_PLATFORMS["CivicLive"], page, re.I)
+    assert not re.search(civiclive.MARK, page, re.I)
 
 
 def test_helper_stops_at_a_diligent_portal_to_set_up_by_hand(tmp_path, network):

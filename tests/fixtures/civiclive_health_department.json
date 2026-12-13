@@ -1,0 +1,306 @@
+{
+ "top": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "2019",
+     "Title": "2019",
+     "Type": "content_folder",
+     "ItemId": 140741,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1691253010000)/",
+     "ModifiedDate": "/Date(1691253010000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 11
+    },
+    {
+     "Name": "2020",
+     "Title": "2020",
+     "Type": "content_folder",
+     "ItemId": 140714,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1691252533000)/",
+     "ModifiedDate": "/Date(1691252533000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 12
+    },
+    {
+     "Name": "2021",
+     "Title": "2021",
+     "Type": "content_folder",
+     "ItemId": 140690,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1691252105000)/",
+     "ModifiedDate": "/Date(1691252105000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 11
+    },
+    {
+     "Name": "2022",
+     "Title": "2022",
+     "Type": "content_folder",
+     "ItemId": 140665,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1691251642000)/",
+     "ModifiedDate": "/Date(1691251642000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 12
+    },
+    {
+     "Name": "2023",
+     "Title": "2023",
+     "Type": "content_folder",
+     "ItemId": 140654,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1691250996000)/",
+     "ModifiedDate": "/Date(1703624836000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 7
+    },
+    {
+     "Name": "2024",
+     "Title": "2024",
+     "Type": "content_folder",
+     "ItemId": 175966,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1703624846000)/",
+     "ModifiedDate": "/Date(1735244281000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 12
+    },
+    {
+     "Name": "2025",
+     "Title": "2025",
+     "Type": "content_folder",
+     "ItemId": 275070,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1735244289000)/",
+     "ModifiedDate": "/Date(1735244289000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 14
+    },
+    {
+     "Name": "2026",
+     "Title": "2026",
+     "Type": "content_folder",
+     "ItemId": 315264,
+     "ParentId": 140653,
+     "Extension": "",
+     "CreationDate": "/Date(1771968665000)/",
+     "ModifiedDate": "/Date(1771968665000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 2
+    }
+   ]
+  }
+ },
+ "2026": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "Agendas",
+     "Title": "Agendas",
+     "Type": "content_folder",
+     "ItemId": 315265,
+     "ParentId": 315264,
+     "Extension": "",
+     "CreationDate": "/Date(1771968675000)/",
+     "ModifiedDate": "/Date(1771968675000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 9
+    },
+    {
+     "Name": "MINUTES 2026",
+     "Title": "MINUTES 2026",
+     "Type": "content_folder",
+     "ItemId": 316315,
+     "ParentId": 315264,
+     "Extension": "",
+     "CreationDate": "/Date(1773075458000)/",
+     "ModifiedDate": "/Date(1773075458000)/",
+     "DownloadLink": null,
+     "ChildrenCount": 4
+    }
+   ]
+  }
+ },
+ "2026/Agendas": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "Amended Board of Health - Meeting Notice May 5, 2026",
+     "Title": "Amended Board of Health - Meeting Notice May 5, 2026",
+     "Type": "content_item",
+     "ItemId": 320999,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1777931006000)/",
+     "ModifiedDate": "/Date(1777931006000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=5%2bUEABwa",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice July 7, 2026",
+     "Title": "Board of Health - Meeting Notice July 7, 2026",
+     "Type": "content_item",
+     "ItemId": 326418,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1782925363000)/",
+     "ModifiedDate": "/Date(1782925363000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=EvsEAOkE",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice June 2, 2026",
+     "Title": "Board of Health - Meeting Notice June 2, 2026",
+     "Type": "content_item",
+     "ItemId": 323439,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1779850544000)/",
+     "ModifiedDate": "/Date(1779850544000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=b%2b8EAJQQ",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice March 3, 2026",
+     "Title": "Board of Health - Meeting Notice March 3, 2026",
+     "Type": "content_item",
+     "ItemId": 315266,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1771968685000)/",
+     "ModifiedDate": "/Date(1771968685000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=gs8EAHkw",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice May 5, 2026",
+     "Title": "Board of Health - Meeting Notice May 5, 2026",
+     "Type": "content_item",
+     "ItemId": 320763,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1777502511000)/",
+     "ModifiedDate": "/Date(1777502511000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=%2b%2bQEAAAb",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice Novemeber 17, 2026",
+     "Title": "Board of Health - Meeting Notice Novemeber 17, 2026",
+     "Type": "content_item",
+     "ItemId": 339816,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1794512846000)/",
+     "ModifiedDate": "/Date(1794512846000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=aC8FAJLQ",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health - Meeting Notice September 8, 2026",
+     "Title": "Board of Health - Meeting Notice September 8, 2026",
+     "Type": "content_item",
+     "ItemId": 334140,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1788314751000)/",
+     "ModifiedDate": "/Date(1788314752000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=PBkFAMbm",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "Board of Health October 6, 2026",
+     "Title": "Board of Health October 6, 2026",
+     "Type": "content_item",
+     "ItemId": 336852,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1790808328000)/",
+     "ModifiedDate": "/Date(1790808328000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=1CMFAC7c",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "BOH Agenda July 7, 2026",
+     "Title": "BOH Agenda July 7, 2026",
+     "Type": "content_item",
+     "ItemId": 326410,
+     "ParentId": 315265,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1782877535000)/",
+     "ModifiedDate": "/Date(1782877535000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=CvsEAPEE",
+     "ChildrenCount": 0
+    }
+   ]
+  }
+ },
+ "2026/MINUTES 2026": {
+  "d": {
+   "__type": "ContentResponse",
+   "DataObject": [
+    {
+     "Name": "03 03 26 BOH Minutes",
+     "Title": "03 03 26 BOH Minutes",
+     "Type": "content_item",
+     "ItemId": 319354,
+     "ParentId": 316315,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1776277997000)/",
+     "ModifiedDate": "/Date(1776277997000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=et8EAIEg",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "04 14 26 BOH Minutes",
+     "Title": "04 14 26 BOH Minutes",
+     "Type": "content_item",
+     "ItemId": 321381,
+     "ParentId": 316315,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1778105783000)/",
+     "ModifiedDate": "/Date(1778105783000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=ZecEAJ4Y",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "07 07 26 BOH Minutes",
+     "Title": "07 07 26 BOH Minutes",
+     "Type": "content_item",
+     "ItemId": 334594,
+     "ParentId": 316315,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1788996377000)/",
+     "ModifiedDate": "/Date(1788996377000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=AhsFAPjk",
+     "ChildrenCount": 0
+    },
+    {
+     "Name": "10092026 BOH Minutes",
+     "Title": "10092026 BOH Minutes",
+     "Type": "content_item",
+     "ItemId": 316316,
+     "ParentId": 316315,
+     "Extension": "pdf",
+     "CreationDate": "/Date(1773075477000)/",
+     "ModifiedDate": "/Date(1773075477000)/",
+     "DownloadLink": "https://www.lynnma.gov/common/pages/GetFile.ashx?key=nNMEAGcs",
+     "ChildrenCount": 0
+    }
+   ]
+  }
+ }
+}
