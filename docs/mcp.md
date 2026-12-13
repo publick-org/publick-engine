@@ -33,8 +33,10 @@ own listing (the export's `listed: false`, which its page flags) is marked `remo
 A meeting's `status` in `upcoming_meetings`, `search_meetings` and `get_meeting` is the export's, except
 that a `scheduled` meeting on or before the town's today becomes:
 
-- `held` where the record shows it took place: its minutes (saved, or linked by the town) or a recording
-  of it (transcribed, or matched to it). An agenda doesn't count: it's posted before the meeting.
+- `held` where the record shows it took place: its minutes (saved, or linked by the town where no copy is
+  saved) or a recording of it (transcribed, or matched to it with a length). A saved file the summary found
+  isn't minutes (`is_minutes: false`, such as a notice filed as minutes), a matched stream with no length
+  (one yet to run, or that never ran), and an agenda, posted before the meeting, don't count.
 - `past` once its day has ended with neither posted yet. Minutes are often posted weeks later, so `past`
   doesn't say the meeting wasn't held.
 

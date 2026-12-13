@@ -41,9 +41,9 @@ def read_only(title: str) -> ToolAnnotations:
 
 
 # A meeting's status, as upcoming_meetings, search_meetings and get_meeting give it (meetings_query._status()).
-STATUS_HELP = ("status: scheduled; held, for a past meeting whose minutes or recording are posted; past, for one whose "
-               "day has ended in the town with neither posted yet; or cancelled, postponed or rescheduled, as the "
-               "town lists it.")
+STATUS_HELP = ("status: scheduled; held, for a meeting today or earlier whose minutes or recording are posted; past, "
+               "for one whose day has ended in the town with neither posted yet (which doesn't say it wasn't held); "
+               "or cancelled, postponed or rescheduled, as the town lists it.")
 
 
 INSTRUCTIONS = """\
@@ -52,8 +52,8 @@ Answers about the public meetings of {coverage}, from the agendas and minutes ea
 plain-language summary written by a language model and labeled as one, where a copy is saved (a document \
 with no saved copy is labeled so, and has no summary); the town's document is the \
 official record. A meeting marked removed_from_town_listing is one the town took off its own listing, \
-so it may not take place. A meeting whose day has passed is held where its minutes or a recording are \
-posted, and past where neither is yet, which doesn't say it wasn't held. Towns are named \
+so it may not take place. A meeting today or earlier is held where its minutes or a recording are posted; \
+one whose day has ended with neither posted yet is past, which doesn't say it wasn't held. Towns are named \
 as their sites name them (gloucester-ma, worcester-ma, bristol-ct); list_towns gives them, by state \
 with state=ma. Dates are YYYY-MM-DD.
 

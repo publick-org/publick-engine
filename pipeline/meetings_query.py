@@ -561,20 +561,27 @@ def _about(export: dict) -> dict:
 
 
 def _held(m: dict) -> bool:
-    """Whether the record shows a meeting took place: its minutes (saved, or linked by the town) or a recording of it
-    (transcribed, or matched to it). An agenda doesn't: it's posted before the meeting."""
-    return bool(m.get("minutes") or m.get("minutes_url") or m.get("recording") or m.get("recordings"))
+    """Whether the record shows a meeting took place: its minutes (saved, or linked by the town where none is saved), or
+    a recording of it, transcribed or matched to it with a length. Not a saved file the summary found wasn't minutes
+    (is_minutes false: an agenda or a notice filed as minutes), a matched stream with no length (one yet to run, or
+    that never did), or an agenda, which is posted before the meeting."""
+    minutes = m.get("minutes")
+    if minutes and minutes.get("is_minutes") is not False:
+        return True
+    if not minutes and m.get("minutes_url"):
+        return True
+    return bool(m.get("recording") or any(r.get("seconds") for r in m.get("recordings") or []))
 
 
 def _status(m: dict, today: date) -> str | None:
     """A meeting's status as of the town's today: "held" for a "scheduled" meeting on or before today whose record shows
     it took place (_held()); "past" for one whose day has ended without that; else the export's own."""
-    status, day = m.get("status"), m.get("date") or ""
-    if status != "scheduled" or not day or day > today.isoformat():
+    status, day = m.get("status"), m.get("date")
+    if status != "scheduled" or not isinstance(day, str) or not day or day[:10] > today.isoformat():
         return status
     if _held(m):
         return HELD
-    return PAST if day < today.isoformat() else status
+    return PAST if day[:10] < today.isoformat() else status
 
 
 def _brief(m: dict, today: date) -> dict:
