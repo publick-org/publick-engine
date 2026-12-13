@@ -10,6 +10,11 @@ Defense v2 (urldefense.proofpoint.com/v2/url?u=<address, "%" written "-" and
 is read from the wrapper's own parameter; the wrapper itself is never
 requested. Hamden's CivicClerk portal links a Police Commission recording
 through Barracuda's.
+
+Google Docs' viewer (docs.google.com/gview?url=<address>, or /viewer) wraps a
+document to show it in a frame: a Granicus site's agenda and minutes links
+redirect to it (pipeline/granicus.py). It's read back the same way, and the
+viewer is never asked for the document.
 """
 
 from __future__ import annotations
@@ -23,6 +28,9 @@ from urllib.parse import parse_qs, unquote, urlsplit
 BARRACUDA = re.compile(r"(?:[\w-]+\.)*linkprotect\.cudasvc\.com", re.I)
 # Safe Links, and its government cloud's.
 SAFE_LINKS = re.compile(r"(?:[\w-]+\.)*safelinks\.protection\.(?:outlook\.com|office365\.us)", re.I)
+# Google Docs' viewer of a document at another address; its /viewer path is the older name of /gview.
+GOOGLE_VIEWER = re.compile(r"docs\.google\.com", re.I)
+GOOGLE_VIEWER_PATHS = ("/gview", "/viewer")
 PROOFPOINT_V2 = re.compile(r"urldefense\.(?:proofpoint\.com|us)", re.I)
 # URL Defense v3, and its government service's (urldefense.us).
 PROOFPOINT_V3 = re.compile(r"https?://urldefense(?:\.proofpoint)?\.(?:com|us)/v3/__(?P<url>.+?)__(?:;(?P<chars>[^!]*))?!",
@@ -79,6 +87,8 @@ def unwrap_once(url: str) -> str | None:
     if BARRACUDA.fullmatch(host):
         return _query(url, "a")
     if SAFE_LINKS.fullmatch(host):
+        return _query(url, "url")
+    if GOOGLE_VIEWER.fullmatch(host) and parts.path.rstrip("/") in GOOGLE_VIEWER_PATHS:
         return _query(url, "url")
     if PROOFPOINT_V2.fullmatch(host) and parts.path.startswith("/v2/"):
         u = _query(url, "u")
