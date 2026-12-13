@@ -107,12 +107,21 @@ def test_support_link_only_when_the_network_sets_one(tmp_path, page_files, data_
         text = page.read_text()
         if 'class="footer-links"' in text and not page.is_relative_to(site / "es"):
             assert link in text, page
-    footer = lambda text: text[text.index('class="footer-links"'):]
-    assert f'<li>{a}Apoye a Publick<span class="visually-hidden">' in footer((site / "es" / "index.html").read_text())
+    for page in (site / "es").rglob("*.html"):
+        text = page.read_text()
+        if 'class="footer-links"' in text:
+            assert f'<li>{a}Apoye a Publick<span class="visually-hidden">' in text, page
     about = (site / "about" / "index.html").read_text()
     assert f'<p>{a}Support Publick<span class="visually-hidden"> (opens in new tab)</span></a>.</p>' in about[:about.index('class="footer-links"')]
     spanish = (site / "es" / "about" / "index.html").read_text()
     assert f'<p>{a}Apoye a Publick<span class="visually-hidden">' in spanish
+    # An empty value, or only spaces, is no link.
+    town["site"]["support_url"] = "  "
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: town)
+        build_site.build("gloucester", tmp_path / "blank", data_dir=data_dir, now=BUILT_AT)
+    assert not any("Support Publick" in p.read_text() or "Apoye a" in p.read_text()
+                   for p in (tmp_path / "blank").rglob("*.html"))
 
 
 def test_share_image(site_dir, config):
