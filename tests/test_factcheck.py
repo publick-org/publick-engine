@@ -375,7 +375,11 @@ def test_an_item_held_under_privilege_is_continued():
                                                        "Held Under Privilege - Petty November"), doc=wrapped)["problems"]]
     for line in ("Held Under Privilege - Petty And", "Held Under Privilege - Petty and", "Held Under Privilege - petty"):
         assert not factcheck.HELD_LINE.fullmatch(line), line
-    assert factcheck.HELD_LINE.fullmatch("Held Under Privilege – Mero-Carlson")
+    for line in ("Held Under Privilege – Mero-Carlson", "Held Under Privilege – Martinez", "Held Under Privilege - Mayor Petty",
+                 "Held Under Privilege - Novak", "Held Under Privilege - Augustine"):
+        assert factcheck.HELD_LINE.fullmatch(line), line
+    for line in ("Held Under Privilege - Petty Nov.", "Held Under Privilege - Petty Sept", "Held Under Privilege - May"):
+        assert not factcheck.HELD_LINE.fullmatch(line), line
     # A hold noted with its date is an earlier meeting's, not this one's.
     earlier = ("Request City Manager conduct an equity audit of all city departments every five (5) years. "
                "(Held Under Privilege - Mero-Carlson \nDecember 10, 2024 and Tabled - Nguyen January 7, 2025)\n")
