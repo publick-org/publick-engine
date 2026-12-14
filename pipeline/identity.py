@@ -241,11 +241,13 @@ def says_only_joint(x: Listing) -> bool:
     return not rest & BODY_KINDS
 
 
-def unnamed_joint(listings: list[Listing]) -> None:
+def unnamed_joint(listings: list[Listing]) -> list[tuple[Listing, str]]:
     """Give each listing that says only that it's a joint meeting (says_only_joint), of one board, the boards of the
     one joint meeting that day the town's listings name with its board (two or more boards'), where a time both give
     agrees; where they name none, or two, or its time is another's, it stays its board's. listings: every listing the
-    store has, read before any is changed, so it's the same whichever was found first."""
+    store has, read before any is changed, so it's the same whichever was found first. Returns each listing given
+    another board, with the board it had (for update()'s log)."""
+    moved = []
     joints: dict[tuple[str, str], dict[str, set]] = defaultdict(lambda: defaultdict(set))
     for x in listings:
         if len(x.boards) > 1:
@@ -258,9 +260,11 @@ def unnamed_joint(listings: list[Listing]) -> None:
         board, times = next(iter(found.items()))
         if x.time and x.time not in times and times - {None}:
             continue
+        moved.append((x, x.board))
         x.board, x.boards = board, board.split(" + ")
         # Its "joint" is said by its boards now, as a joint listing's is (listing_kind).
         x.kind = x.kind - {"joint"}
+    return moved
 
 
 def listing_kind(m: dict, board_words: set[str] | None = None) -> frozenset[str]:
@@ -662,7 +666,7 @@ def known_boards(store: dict, town: str) -> dict[str, str]:
 
 
 def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,
-           items=None) -> dict:
+           items=None, joint_moves: list | None = None) -> dict:
     """The identities of every listing in the store: those kept in ledger, with every other listing
     placed by the rules above. ledger None is a town whose meetings were published before identities
     were kept: each meeting identified now keeps the address its first recorded listing had. times:
@@ -679,7 +683,10 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
     for m in store.values():
         names.setdefault(board_key(m["body"], town), set()).add(m["body"])
     listing = {i: Listing(m, known, town, (times or {}).get(i)) for i, m in store.items()}
-    unnamed_joint(list(listing.values()))
+    moved_joint = unnamed_joint(list(listing.values()))
+    if joint_moves is not None:
+        # (listing id, date, the board it had, the joint meeting's board)
+        joint_moves[:] = [(x.id, x.date, before, x.board) for x, before in moved_joint]
     meetings: dict[str, dict] = {}
     placed: dict[str, str] = {}
     # Kept meetings every listing of which has moved to another board (join_moved), and the board each was kept for
@@ -1074,19 +1081,40 @@ def update(data_dir: Path, store: dict, town: str, previous: dict | None = None,
     has found to be one ([[meetings.joins]], join()), joined once the new listings are placed, so each
     joined meeting's board is the one its listings now give."""
     ledger = load(data_dir)
+    kept = json.loads(json.dumps(ledger)) if ledger else None
     times = agenda_times({**(previous or {}), **store}, data_dir)
     items = AgendaItems(with_ids({**(previous or {}), **store}), data_dir)
     if ledger is None:
         ledger = assign(previous or {}, None, town, times, items)
-    ledger = assign(store, ledger, town, times, items)
+    moves: list = []
+    ledger = assign(store, ledger, town, times, items, joint_moves=moves)
     before = json.dumps(ledger, sort_keys=True)
     for problem in join(ledger, joins or []):
         print(f"::warning::{problem}")
     if json.dumps(ledger, sort_keys=True) != before:
         # Placed again, as the next run would, so a join is kept as it'll stay (its listings in order).
-        ledger = assign(store, ledger, town, times, items)
+        ledger = assign(store, ledger, town, times, items, joint_moves=moves)
+    log_joint_moves(kept, ledger, town, moves)
     save(data_dir, ledger)
     return ledger
+
+
+def log_joint_moves(kept: dict | None, ledger: dict, town: str, moves: list) -> None:
+    """A line in the run's log for each listing that says only that it's a joint meeting (unnamed_joint) and is now
+    the joint meeting's, where the identities kept before this run didn't have it under that board: on the first run
+    with the rule, every such listing; after, only those new to it. Each names the town, the day, the listing, its
+    board and the joint meeting's, and the meeting's address. moves: the run's last assign()'s joint_moves."""
+    held = {i: (mid, e) for mid, e in ledger["meetings"].items() for i in e["listings"]}
+    before = {i: e for e in (kept or {}).get("meetings", {}).values() for i in e["listings"]}
+    for listing_id, day, board, joint in moves:
+        mid, entry = held.get(listing_id, (None, {}))
+        if joint not in {entry.get("board"), *entry.get("also_boards", [])}:
+            continue
+        was = before.get(listing_id)
+        if was and joint in {was["board"], *was.get("also_boards", [])}:
+            continue
+        print(f"Identity: {town} {day}: {listing_id}, a joint meeting posted under {board}, is the joint meeting of "
+              f"{joint} at {mid}")
 
 
 def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,

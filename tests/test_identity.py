@@ -1344,3 +1344,18 @@ def test_a_repost_of_the_joint_meeting_goes_with_it_whatever_the_order(repost):
     for batches in ([[*records, again]], [[*records[:2], again, records[-1]], records[2:5]]):
         _, ledger = arrive(*batches)
         assert sorted(JOINT + ["revize-705"]) in groups(ledger), batches
+
+
+def test_the_run_logs_each_listing_moved_to_a_joint_meeting_once(tmp_path, capsys):
+    """The daily run's identity pass names each listing the rule makes a joint meeting's, on the run it first
+    happens, so it can be checked across towns; the next run, already kept so, says nothing."""
+    records = fall_river_december_8()
+    (tmp_path / "meetings").mkdir()
+    identity.update(tmp_path, store_of(*records[:2], records[-1]), "Fall River")
+    assert "Identity:" not in capsys.readouterr().out
+    identity.update(tmp_path, store_of(*records), "Fall River")
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("Identity:")]
+    assert lines == ["Identity: Fall River 2026-12-08: revize-704, a joint meeting posted under city council, is the "
+                     "joint meeting of city council + school committee at 2026-12-08-city-council"]
+    identity.update(tmp_path, store_of(*records), "Fall River")
+    assert "Identity:" not in capsys.readouterr().out
