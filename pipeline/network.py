@@ -416,10 +416,7 @@ def stored_records(root: Path) -> dict[str, dict]:
         """The files the town's last refused pull named (town_data.REFUSED: it stays until that writer's next pull
         isn't refused), if it has one. One that can't be read is warned of, as the town's alone."""
         try:
-            body = store.get(store.key(town_data.REFUSED))
-            found = json.loads(body) if body else None
-            if isinstance(found, dict) and isinstance(found.get("newer"), list) and found["newer"]:
-                return [str(n) for n in found["newer"]]
+            return town_data.refused_files(store)
         except unreadable as e:
             unrefused.append(name)
             why.setdefault(name, reason(e))
