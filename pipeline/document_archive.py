@@ -68,6 +68,14 @@ speech-to-text reading of the recording, not the record: the minutes are, once p
 At the end of a run, the town's search file is built from the manifests (pipeline/fulltext_index.py): every listed
 document's text in one SQLite full-text index, at archive/search/fulltext.sqlite.gz.
 
+An Agenda Center agenda that's only a list of its items' files, or blank, is kept as its packet, which has the files,
+where the packet has more pages (pipeline/agendacenter.py agenda_packet(): one more request), as the daily run keeps
+it; its entry's source_url is the packet's address, and "cover_checked" says the agenda was looked at. A packet the site
+can't give now is a failed try, and the last try keeps the agenda as it is. An Agenda Center agenda archived without
+"cover_checked" (before packets were kept) is looked at once, from the archive's own copy (no request to the town), up
+to max_texts_per_run a run: one that's a list of files or blank is downloaded again, as its packet; any other is
+marked checked.
+
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
 kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
 
@@ -108,7 +116,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+from pipeline import (agendacenter, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
                       meeting_sources, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
@@ -236,6 +244,10 @@ class ArchiveStore:
     def write_manifest(self, year: str, manifest: dict) -> None:
         body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(MANIFESTS, f"{year}.json", body, cache_control=MANIFEST_CACHE)
+
+    def read_pdf(self, path: str) -> bytes:
+        """A file the archive saved (pdf/<sha256>.pdf, as its manifest names it), read with the archive's keys."""
+        return self.storage.get(FOLDER, path)
 
     def put_pdf(self, sha: str, content: bytes) -> str:
         self.storage.put(f"{FOLDER}/pdf", f"{sha}.pdf", content)
@@ -645,6 +657,18 @@ def fetch_file(client, url: str) -> bytes:
     raise FetchError(f"{url}: Google answered with a page, not the file")
 
 
+def packet_wanted(item: dict, url: str, converted: str | None) -> bool:
+    """Whether an agenda downloaded from url is one whose packet may be the agenda (agendacenter.agenda_packet())."""
+    return item["kind"] == "agenda" and not converted and agendacenter.is_agenda_file(url)
+
+
+def cover_unchecked(item: dict, doc: dict) -> bool:
+    """Whether an archived Agenda Center agenda was saved before its packet was looked for, and is the archive's own
+    copy (not the town's file, held)."""
+    return (not doc.get("cover_checked") and bool(doc.get("pdf"))
+            and packet_wanted(item, file_link(item["url"]), doc.get("converted_from")))
+
+
 def linked_only(config: dict, url: str) -> bool:
     """Whether a link's file is one the town's reader doesn't download, so neither does the archive: a Laserfiche
     viewer's, where the town's [laserfiche_meetings] says download = false."""
@@ -725,6 +749,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     listed = [w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store, since, today)
               if w["key"] not in keys]
     both = sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True)
+    max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
+    covers = check_covers(archive, both, by_url, failed_entry, max_texts, deadline)
     found = [w for w in both if w["key"] not in by_url]
     remaining = [w for w in found if not linked_only(config, w["url"])]
     given_up = sum(1 for w in remaining if (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES)
@@ -735,9 +761,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "no_text": 0, "linked_only": len(found) - len(remaining),
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
-              "read": 0, "read_failures": 0}
-    max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
-    errors, changed, written = list(took_down["errors"]), set(took_down["changed"]), set()
+              "read": 0, "read_failures": 0, "packets": 0, "covers_checked": covers["checked"],
+              "covers_found": covers["found"]}
+    errors, changed, written = list(took_down["errors"]), set(took_down["changed"]) | covers["changed"], set()
+    errors += covers["errors"]
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
     # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
     refused_hosts, unreachable_hosts = set(), set()
@@ -943,6 +970,14 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 else:
                     url = file_link(item["url"])
                     content, converted = wordfile.as_pdf(fetch_file(client, url), url)
+                    if packet_wanted(item, url, converted):
+                        # Its last try keeps the agenda as it is, where the packet can't be had.
+                        last = (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES - 1
+                        packet = agendacenter.agenda_packet(client, content, url, last_chance=last)
+                        if packet:
+                            content, record["source_url"] = packet[1], packet[2]
+                            counts["packets"] += 1
+                        record["cover_checked"] = True
             except FetchError as e:
                 if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
                     # The host refused the reader: not asked again this run, and the link isn't charged a try.
@@ -1045,6 +1080,34 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "listed": sum(1 for w in listed if w["key"] not in by_url),
             "listing_complete": (listing or {}).get("complete") if listing else None,
             "errors": errors}
+
+
+def check_covers(archive: ArchiveStore, items: list[dict], by_url: dict, failed_entry, limit: int,
+                 deadline: float | None) -> dict:
+    """Look at the Agenda Center agendas archived before their packets were looked for (cover_unchecked()), from the
+    archive's own copy, up to limit a run: one that's only a list of its files or blank (agendacenter.cover(), blank())
+    is taken out of by_url, so the run downloads it again and keeps its packet; any other is marked cover_checked.
+    One whose downloads were given up is left as it is. {"checked", "found", "changed": the years marked, "errors"}."""
+    out = {"checked": 0, "found": 0, "changed": set(), "errors": []}
+    for item in items:
+        doc = by_url.get(item["key"])
+        if not doc or not cover_unchecked(item, doc) or (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES:
+            continue
+        if out["checked"] >= limit or (deadline is not None and clock() > deadline):
+            break
+        out["checked"] += 1
+        try:
+            pdf = pdftext.Pdf(archive.read_pdf(doc["pdf"]), name=item["url"])
+        except FetchError as e:
+            out["errors"].append(str(e))
+            continue
+        if agendacenter.cover(pdftext.plain_text(pdf)) or agendacenter.blank(pdf):
+            out["found"] += 1
+            del by_url[item["key"]]
+        else:
+            doc["cover_checked"] = True
+            out["changed"].add(item["meeting"]["date"][:4])
+    return out
 
 
 def take_down(archive: ArchiveStore, config: dict, withheld: set[str], now: datetime) -> dict:

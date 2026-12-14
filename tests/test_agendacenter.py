@@ -632,6 +632,46 @@ def test_a_builder_agenda_of_only_headings_and_files_is_a_cover(text, is_cover):
     assert agendacenter.cover(text) is is_cover
 
 
+# Augusta's City Council's of December 10, 2026: a builder agenda whose PDF is a page with nothing on it.
+BLANK = (FIXTURES / "agendacenter_builder_blank.pdf").read_bytes()
+
+
+def scan_of(words: str) -> bytes:
+    """A page that's an image of its words, as a scanner makes it."""
+    import io
+
+    from fpdf import FPDF
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (850, 1100), "white")
+    ImageDraw.Draw(image).text((60, 60), words, fill="black")
+    png = io.BytesIO()
+    image.save(png, "PNG")
+    pdf = FPDF(format="letter")
+    pdf.add_page()
+    pdf.image(io.BytesIO(png.getvalue()), x=0, y=0, w=pdf.w, h=pdf.h)
+    return bytes(pdf.output())
+
+
+@pytest.mark.parametrize("content, is_blank", [
+    (BLANK, True),
+    (pdf_of(""), True),
+    (COVER, False),
+    (PACKET, False),
+    # A scan has no text layer, but it's an image of the agenda.
+    (scan_of("CITY COUNCIL AGENDA 1. Call to order"), False),
+    (b"%PDF-1.4 not a pdf", False),
+])
+def test_a_pdf_with_nothing_on_it_is_blank(content, is_blank):
+    assert agendacenter.blank(agendacenter.pdftext.Pdf(content)) is is_blank
+
+
+def test_is_agenda_file():
+    assert agendacenter.is_agenda_file(COVER_URL) and agendacenter.is_agenda_file(PACKET_URL)
+    assert not agendacenter.is_agenda_file("https://www.augustamaine.gov/AgendaCenter/ViewFile/Minutes/_12032026-146")
+    assert not agendacenter.is_agenda_file("https://city.example/agendas/AgendaCenter.pdf")
+
+
 def test_packet_url():
     assert agendacenter.packet_url(COVER_URL) == PACKET_URL
     assert agendacenter.packet_url(COVER_URL + "?html=true") == PACKET_URL
@@ -693,6 +733,18 @@ def test_an_agenda_that_only_lists_its_files_is_saved_as_its_packet():
     assert meeting["agendas"][-1]["id"] == "146" and meeting["agendas"][-1]["source_url"] == PACKET_URL
 
 
+def test_a_blank_builder_agenda_is_saved_as_its_packet():
+    client = Packets(BLANK)
+    meeting, store = save_agenda(client)
+    assert client.urls == [COVER_URL, PACKET_URL]
+    assert store.files == {"agendas/146.pdf": PACKET} and meeting["agendas"][-1]["source_url"] == PACKET_URL
+
+
+def test_a_blank_agenda_whose_packet_is_no_longer_is_kept():
+    meeting, store = save_agenda(Packets(BLANK, packet=BLANK + b"\n% the packet\n"))
+    assert store.files == {"agendas/146.pdf": BLANK}
+
+
 def test_an_agenda_with_its_text_is_saved_as_it_is():
     agenda = pdf_of("CITY COUNCIL AGENDA\n1. Call to order\n2. Public hearing on the budget\nDocuments:\n"
                     "BUDGET AGENDA.PDF\n3. Adjourn")
@@ -723,14 +775,14 @@ def test_by_the_meeting_an_agenda_whose_packet_cant_be_had_is_saved_as_it_is(err
     files is kept rather than nothing."""
     meeting, store = save_agenda(Packets(COVER, error=error), date="2026-12-01")
     assert store.files == {"agendas/146.pdf": COVER} and meeting["agendas"][-1]["source_url"] == COVER_URL
-    assert "couldn't be had by the meeting" in capsys.readouterr().out
+    assert "couldn't be had by its last try" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("client, said", [
     # The city turned packets off: a page answers.
     (Packets(COVER, packet=b"<!DOCTYPE html><html><body>Not found</body></html>"), "isn't a PDF"),
     (Packets(COVER, error=fetch_meetings.FetchError("HTTP 404", 404)), "was refused"),
-    (Packets(COVER, headers={"Content-Length": str(fetch_meetings.MAX_PACKET_BYTES + 1)}), "is larger than"),
+    (Packets(COVER, headers={"Content-Length": str(agendacenter.MAX_PACKET_BYTES + 1)}), "is larger than"),
 ])
 def test_a_packet_that_wont_do_leaves_the_agenda_as_it_is(client, said, capsys):
     meeting, store = save_agenda(client)
@@ -740,7 +792,7 @@ def test_a_packet_that_wont_do_leaves_the_agenda_as_it_is(client, said, capsys):
 
 def test_a_packet_past_the_limit_isnt_read_further(monkeypatch):
     """With no Content-Length, reading stops once the limit is passed."""
-    monkeypatch.setattr(fetch_meetings, "MAX_PACKET_BYTES", 1000)
+    monkeypatch.setattr(agendacenter, "MAX_PACKET_BYTES", 1000)
     client = Packets(COVER)
     meeting, store = save_agenda(client)
     assert store.files == {"agendas/146.pdf": COVER} and client.answers[0].closed
