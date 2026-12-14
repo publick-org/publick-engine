@@ -41,21 +41,24 @@ def notices(settings=None) -> dict[str, dict]:
 
 
 class FakeSite:
-    """boston.gov's JSON:API as saved: the listing (every saved notice, or `listed`, most recently changed first,
-    `per_page` to a page), notices by id, and their files (any PDF)."""
+    """boston.gov's JSON:API as saved: the listing (every saved notice, or `listed`, the least recently changed first,
+    from a changed time, `per_page` to a page), notices by id (failing with `fail_ids`), and their files (any PDF)."""
 
-    def __init__(self, listed=None, per_page=50, gone=(), changed=None):
+    def __init__(self, listed=None, per_page=50, gone=(), changed=None, fail_ids=False):
         self.data = copy.deepcopy(nodes())
         for nid, when in (changed or {}).items():
             self.data[nid]["attributes"]["changed"] = when
         self.listed = list(listed) if listed is not None else list(self.data)
-        self.per_page, self.gone = per_page, set(gone)
+        self.per_page, self.gone, self.fail_ids = per_page, set(gone), fail_ids
         self.pdf = (FIXTURES / "legistar_minutes.pdf").read_bytes()
         self.urls, self.request_count = [], 0
 
     def answer(self, found: list[dict], nxt: str | None = None) -> FakeResponse:
         doc = {"data": found, "included": SAVED["included"], "links": {"next": {"href": nxt}} if nxt else {}}
         return FakeResponse(json.dumps(doc).encode())
+
+    def listings(self) -> list[dict]:
+        return [params for url, params in self.urls if params is None or "filter[since][condition][path]" in params]
 
     def get(self, url, params=None, headers=None):
         self.urls.append((url, params))
@@ -65,17 +68,24 @@ class FakeSite:
         assert url.startswith(f"{SITE}/jsonapi/node/public_notice"), url
         query = params if params is not None else {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
         if "filter[nids][condition][path]" in query:
+            if self.fail_ids:
+                raise FetchError(f"{url}: timed out")
             asked = [v for k, v in query.items() if k.startswith("filter[nids][condition][value]")]
             return self.answer([self.data[n] for n in asked if n in self.data and n not in self.gone])
+        assert query["sort"] == "changed,drupal_internal__nid"
         since = query["filter[since][condition][value]"]
+        changed_from = int(query.get("filter[changed][condition][value]", 0))
         live = sorted((self.data[n] for n in self.listed if n not in self.gone
-                       and self.data[n]["attributes"]["field_public_notice_date"]["value"][:10] >= since),
-                      key=lambda n: n["attributes"]["changed"], reverse=True)
+                       and self.data[n]["attributes"]["field_public_notice_date"]["value"][:10] >= since
+                       and drupal.changed_at(self.data[n]["attributes"]) >= changed_from),
+                      key=lambda n: (n["attributes"]["changed"], n["attributes"]["drupal_internal__nid"]))
         offset = int(query.get("page[offset]", 0))
         page = live[offset:offset + self.per_page]
-        more = offset + self.per_page < len(live)
-        nxt = f"{SITE}/jsonapi/node/public_notice?filter%5Bsince%5D%5Bcondition%5D%5Bvalue%5D={since}" \
-              f"&page%5Boffset%5D={offset + self.per_page}" if more else None
+        nxt = None
+        if offset + self.per_page < len(live):
+            nxt = (f"{SITE}/jsonapi/node/public_notice?sort=changed%2Cdrupal_internal__nid"
+                   f"&filter%5Bsince%5D%5Bcondition%5D%5Bpath%5D=x&filter%5Bsince%5D%5Bcondition%5D%5Bvalue%5D={since}"
+                   f"&filter%5Bchanged%5D%5Bcondition%5D%5Bvalue%5D={changed_from}&page%5Boffset%5D={offset + self.per_page}")
         return self.answer(page, nxt)
 
 
@@ -232,28 +242,89 @@ def test_a_notice_with_no_board_is_reported_and_taken_in_once_named(tmp_path, co
 
 def test_agendas_past_the_runs_limit_wait_for_the_next_run(tmp_path, config):
     config["drupal_meetings"]["max_documents_per_run"] = 1
-    status = fetch_drupal_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    status = fetch_drupal_meetings.run(config, FakeSite(changed=OLD), tmp_path, now=NOW)
     # The meetings are all recorded; only their agendas wait, the newest meeting's saved first. A cancelled
     # meeting's has nothing to wait for.
     assert len(load(tmp_path)) == 4 and status["documents_added"] == 1
     assert set(status["to_read"]) == {COUNCIL, ZBA}
     assert [m["notice_id"] for m in load(tmp_path).values() if m.get("agendas")] == [SOUTH_END]
-    site = FakeSite(listed=[])
+    site = FakeSite(changed=OLD)
     config["drupal_meetings"]["max_documents_per_run"] = 60
-    status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(hours=6))
-    assert status["documents_added"] == 2 and status["to_read"] == {} and status["notices_read_again"] == 2
+    status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(days=5))
+    assert status["documents_added"] == 2 and status["to_read"] == {}
 
 
-def test_a_later_run_lists_only_what_changed_and_stops_there(tmp_path, config):
-    before = {nid: "2026-12-01T12:00:00+00:00" for nid in nodes()}
-    fetch_drupal_meetings.run(config, FakeSite(changed=before), tmp_path, now=NOW)
-    later = NOW + timedelta(days=3)
-    site = FakeSite(per_page=1, changed={**before, ZBA: "2026-12-16T15:00:00+00:00"})
-    status = fetch_drupal_meetings.run(config, site, tmp_path, now=later)
-    # The changed notice is first; the next, changed before the last run less two days, ends the listing.
-    listing = [u for u, params in site.urls if "nids" not in json.dumps(params)]
-    assert len(listing) == 2 and status["notices_listed"] == 1
-    assert status["documents_added"] == 0 and status["documents_changed"] == 0
+# Each saved notice last changed five days after the one before it (by node id), so a two-day margin takes in one.
+OLD = {nid: f"2026-11-{10 + 5 * i}T12:00:00+00:00" for i, nid in enumerate(sorted(nodes()))}
+
+
+def test_a_later_run_lists_from_the_last_change_seen_less_two_days(tmp_path, config):
+    fetch_drupal_meetings.run(config, FakeSite(changed=OLD), tmp_path, now=NOW)
+    assert status_of(tmp_path)["cursor"] == drupal.changed_at({"changed": max(OLD.values())})
+    site = FakeSite(changed={**OLD, ZBA: "2026-12-16T15:00:00+00:00"})
+    status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(days=3))
+    [params] = site.listings()
+    assert int(params["filter[changed][condition][value]"]) == drupal.changed_at({"changed": max(OLD.values())}) - 2 * 86400
+    # The last-changed notice comes again in the margin, unchanged: passed over. The changed one is read.
+    assert status["notices_listed"] == 2 and status["notices_unchanged"] == 1
+    assert status["cursor"] == drupal.changed_at({"changed": "2026-12-16T15:00:00+00:00"})
+
+
+def test_a_listing_longer_than_a_run_goes_on_where_it_stopped(tmp_path, config, monkeypatch):
+    monkeypatch.setattr(fetch_drupal_meetings, "LISTING_PAGES", 2)
+    status = fetch_drupal_meetings.run(config, FakeSite(per_page=1, changed=OLD), tmp_path, now=NOW)
+    assert status["listing_complete"] is False and status["notices_listed"] == 2 and len(load(tmp_path)) == 2
+    site = FakeSite(per_page=1, changed=OLD)
+    status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(hours=1))
+    # From the last notice read, exactly (not less the margin): it comes again, then the next.
+    assert int(site.listings()[0]["filter[changed][condition][value]"]) == drupal.changed_at({"changed": OLD[sorted(OLD)[1]]})
+    assert status["listing_complete"] is False and len(load(tmp_path)) == 3
+    status = fetch_drupal_meetings.run(config, FakeSite(per_page=1, changed=OLD), tmp_path, now=NOW + timedelta(hours=2))
+    assert status["listing_complete"] is True and len(load(tmp_path)) == 4
+
+
+def test_a_failed_request_by_id_leaves_its_notices_waiting(tmp_path, config):
+    config["drupal_meetings"]["max_documents_per_run"] = 1
+    fetch_drupal_meetings.run(config, FakeSite(changed=OLD), tmp_path, now=NOW)
+    waiting = set(status_of(tmp_path)["to_read"])
+    assert waiting
+    status = fetch_drupal_meetings.run(config, FakeSite(changed=OLD, fail_ids=True), tmp_path, now=NOW + timedelta(hours=6))
+    assert set(status["to_read"]) == waiting and any("timed out" in e for e in status["errors"])
+    config["drupal_meetings"]["max_documents_per_run"] = 60
+    status = fetch_drupal_meetings.run(config, FakeSite(changed=OLD), tmp_path, now=NOW + timedelta(hours=12))
+    assert status["to_read"] == {} and status["documents_added"] == len(waiting)
+
+
+def test_a_failing_file_is_tried_a_few_runs_then_the_typed_agenda_is_taken(tmp_path, config):
+    class Failing(FakeSite):
+        def get(self, url, params=None, headers=None):
+            if "/sites/default/files/" in url:
+                self.urls.append((url, params))
+                raise FetchError(f"{url}: HTTP 500", 500)
+            return super().get(url, params, headers)
+    for hour in range(fetch_drupal_meetings.FILE_TRIES):
+        # The latest changed, so each run lists it again in its margin.
+        site = Failing(changed={**OLD, ZBA: "2026-11-30T12:00:00+00:00"})
+        status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(hours=6 * hour))
+        assert status["notices_listed"] >= 1 and (hour == fetch_drupal_meetings.FILE_TRIES - 1 or ZBA in status["to_read"])
+    zba = next(m for m in load(tmp_path).values() if m["notice_id"] == ZBA)
+    # Its listing in the margin doesn't start its count again; on the last try its typed agenda is taken.
+    assert zba["agendas"][-1]["converted_from"] == "html" and ZBA not in status["to_read"]
+
+
+def test_one_notice_that_cant_be_read_doesnt_stop_the_rest(tmp_path, config):
+    site = FakeSite()
+    site.data[ZBA]["relationships"]["field_links"]["data"] = "not a list of references"
+    status = fetch_drupal_meetings.run(config, site, tmp_path, now=NOW)
+    assert len(load(tmp_path)) == 3 and any("16690681" in e for e in status["errors"])
+
+
+def test_a_date_with_no_time_gives_no_start_time():
+    renamed = copy.deepcopy(SAVED)
+    for node in renamed["data"]:
+        node["attributes"]["field_public_notice_date"] = {"value": "2026-12-15", "end_value": None}
+    found = {n["nid"]: n for n in drupal.parse_listing(renamed, SETTINGS, TZ)}
+    assert (found[ZBA]["date"], found[ZBA]["start_time"]) == ("2026-12-15", None)
 
 
 def test_a_revised_posting_is_a_new_version(tmp_path, config):

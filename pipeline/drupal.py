@@ -73,7 +73,7 @@ FIELDS = {
 # Which of a notice's files is its agenda, by its title (the last of them, as a revised posting is added after
 # the first), and which is never one.
 AGENDA_FILES = r"posting|agenda"
-NOT_AGENDA = re.compile(r"cancel", re.I)
+NOT_AGENDA = re.compile(r"cancel|postpone", re.I)
 # The kinds of file saved as an agenda: a PDF, or a Word file (saved as a PDF of its text, pipeline/wordfile.py).
 DOCUMENT_TYPES = ("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 # A docket's number in a title ("Hearing on Docket #1236", "on Dockets #1236 and #1544"), left out of the name a
@@ -109,13 +109,19 @@ def includes(settings: dict) -> str:
     return ",".join([f["topics"], f["files"], f"{f['files']}.{f['file']}", f["departments"], f["neighborhoods"]])
 
 
-def listing_params(settings: dict, since: str) -> dict:
-    """The listing's query: every notice of a meeting from `since` on, the most recently changed first, with what
-    each refers to."""
+def listing_params(settings: dict, since: str, changed_from: int | None = None) -> dict:
+    """The listing's query: the notices of meetings from `since` on changed at or after `changed_from` (a Unix time:
+    JSON:API compares a node's `changed` with a number, and ignores a date written out), or all of them, the least
+    recently changed first and then by node id, so that paging by offset neither skips nor repeats one changed in
+    the same second as another, with what each refers to."""
     path = f"{fields(settings)['date']}.value"
-    return {"sort": "-changed", "page[limit]": PAGE_SIZE, "include": includes(settings),
-            "filter[since][condition][path]": path, "filter[since][condition][operator]": ">=",
-            "filter[since][condition][value]": since}
+    params = {"sort": "changed,drupal_internal__nid", "page[limit]": PAGE_SIZE, "include": includes(settings),
+              "filter[since][condition][path]": path, "filter[since][condition][operator]": ">=",
+              "filter[since][condition][value]": since}
+    if changed_from is not None:
+        params.update({"filter[changed][condition][path]": "changed", "filter[changed][condition][operator]": ">=",
+                       "filter[changed][condition][value]": str(changed_from)})
+    return params
 
 
 def by_id_params(settings: dict, nids: list[str], full: bool = True) -> dict:
@@ -138,9 +144,9 @@ def next_page(doc: dict) -> str | None:
     return found.get("href") if isinstance(found, dict) else found or None
 
 
-def changed(node: dict) -> datetime:
-    """When a node was last changed, as an aware time."""
-    return datetime.fromisoformat(node["attributes"]["changed"].replace("Z", "+00:00"))
+def changed_at(notice: dict) -> int:
+    """When a notice was last changed, as a Unix time."""
+    return int(datetime.fromisoformat(str(notice["changed"]).replace("Z", "+00:00")).timestamp())
 
 
 # ---- A notice -----------------------------------------------------------------------------
@@ -190,7 +196,10 @@ def parse_notice(node: dict, included: dict, settings: dict, tz: ZoneInfo) -> di
     site = settings["site_url"].rstrip("/") + "/"
     nid = str(a.get("drupal_internal__nid") or node["id"])
     alias = (a.get("path") or {}).get("alias")
-    start, end = _when(a.get(f["date"]), tz)
+    raw = a.get(f["date"])
+    start, end = _when(raw, tz)
+    # A date with no time of day ("2026-12-15") gives the meeting no start time.
+    timed = "T" in str(raw.get("value") if isinstance(raw, dict) else raw)
 
     def entities(name):
         return [included[key] for key in ((r["type"], r["id"]) for r in _refs(node, name)) if key in included]
@@ -216,14 +225,17 @@ def parse_notice(node: dict, included: dict, settings: dict, tz: ZoneInfo) -> di
                       "url": url, "file": attrs.get("filename") or unquote(urlsplit(url).path.rsplit("/", 1)[-1]),
                       "type": attrs.get("filemime")})
     agenda = agenda_file(files, settings)
+    if not a.get("changed"):
+        raise ValueError("no changed time")
+    datetime.fromisoformat(str(a["changed"]).replace("Z", "+00:00"))
     return {
         "nid": nid,
         "url": urljoin(site, alias.lstrip("/")) if alias else f"{site}node/{nid}",
         "title": " ".join(wordpress.rendered(a.get("title") or "").split()),
         "changed": a.get("changed"),
         "date": start.date().isoformat() if start else None,
-        "start_time": start.strftime("%H:%M") if start else None,
-        "end_time": end.strftime("%H:%M") if end and start and end.date() == start.date() else None,
+        "start_time": start.strftime("%H:%M") if start and timed else None,
+        "end_time": end.strftime("%H:%M") if end and start and timed and end.date() == start.date() else None,
         "cancelled": bool(a.get(f["cancelled"])),
         "location": _place(a.get(f["address"])),
         "departments": [e["attributes"].get("name") for e in entities(f["departments"]) if e["attributes"].get("name")],
@@ -236,11 +248,20 @@ def parse_notice(node: dict, included: dict, settings: dict, tz: ZoneInfo) -> di
     }
 
 
-def parse_listing(doc: dict, settings: dict, tz: ZoneInfo) -> list[dict]:
-    """A JSON:API answer's notices (parse_notice)."""
-    included = {(e["type"], e["id"]): e for e in doc.get("included") or []}
+def parse_listing(doc: dict, settings: dict, tz: ZoneInfo, errors: list | None = None) -> list[dict]:
+    """A JSON:API answer's notices (parse_notice). A notice that can't be read (a field of an unexpected shape) is
+    left out and reported in `errors`, so one notice never stops the rest."""
+    included = {(e["type"], e["id"]): e for e in doc.get("included") or [] if isinstance(e, dict) and "id" in e}
     data = doc.get("data") or []
-    return [parse_notice(node, included, settings, tz) for node in (data if isinstance(data, list) else [data])]
+    found = []
+    for node in data if isinstance(data, list) else [data]:
+        try:
+            found.append(parse_notice(node, included, settings, tz))
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            nid = (node.get("attributes") or {}).get("drupal_internal__nid") if isinstance(node, dict) else None
+            if errors is not None:
+                errors.append(f"{api_url(settings)}: notice {nid or '?'} couldn't be read ({e!r})")
+    return found
 
 
 def agenda_file(files: list[dict], settings: dict) -> dict | None:
