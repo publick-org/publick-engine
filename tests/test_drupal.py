@@ -182,6 +182,76 @@ def test_the_board_is_the_titles_else_the_departments():
     assert drupal.meeting_info(found[ZBA], {**SETTINGS, "exclude_pattern": "Zoning"}) is None
 
 
+COMMITTEES = {
+    "Government Operations": "City Council Committee on Government Operations",
+    "Arts, Culture": "City Council Committee on Arts, Culture, Entertainment, Tourism, and Special Events",
+    "Public Safety and Criminal Justice": "City Council Committee on Public Safety and Criminal Justice",
+    "Planning, Development": "City Council Committee on Planning, Development, and Transportation",
+    "Post-Audit": "City Council Committee on Post-Audit",
+    "Ways and Means": "City Council Committee on Ways and Means",
+    "Ways and Means and Government Operations": "City Council Committee on Ways and Means and Government Operations",
+}
+
+
+BOSTON_JOINT = r"\bjoint\b|\bcommittees\b"
+
+
+def notice(title, departments=()):
+    return {"title": title, "departments": list(departments), "cancelled": False}
+
+
+@pytest.mark.parametrize("title, boards", [
+    # Boston's joint hearings, as posted.
+    ("City Council Committees on Government Operations and Arts, Culture, Entertainment, Tourism and Special Events "
+     "Joint Hearing on Dockets #1236 and #1544", ["Arts, Culture, Entertainment, Tourism, and Special Events",
+                                                  "Government Operations"]),
+    ("City Council Committees on Public Safety and Criminal Justice and Government Operations Hearing on Dockets "
+     "#1708-09 and #1796", ["Government Operations", "Public Safety and Criminal Justice"]),
+    ("City Council Committees on Planning, Development, and Transportation and Post-Audit Joint Hearing on Dockets "
+     "#0199 and #0205", ["Planning, Development, and Transportation", "Post-Audit"]),
+])
+def test_a_joint_hearing_is_the_joint_meeting_of_the_committees_it_names(title, boards):
+    found = drupal.meeting_info(notice(title), {**SETTINGS, "bodies": COMMITTEES, "joint_pattern": BOSTON_JOINT})
+    names = [f"City Council Committee on {b}" for b in boards]
+    assert found == {"body": f"Joint {names[0]} and {names[1]}", "status": "scheduled", "special": False}
+
+
+def test_a_committees_name_inside_another_committees_is_that_committee():
+    """'Government Operations' is in 'Ways and Means and Government Operations', a committee of its own."""
+    title = "City Council Committee on Ways and Means and Government Operations Hearing on Docket #0412"
+    assert drupal.meeting_info(notice(title), {**SETTINGS, "bodies": COMMITTEES})["body"] == COMMITTEES[
+        "Ways and Means and Government Operations"]
+
+
+def test_a_title_not_saying_it_is_joint_is_one_boards_however_many_it_names():
+    title = "City Council Committees on Public Safety and Criminal Justice and Government Operations Hearing"
+    settings = {**SETTINGS, "bodies": COMMITTEES}
+    # By default "joint" says it: this title is the longest name found's, as any title is.
+    assert drupal.meeting_info(notice(title), settings)["body"] == COMMITTEES["Public Safety and Criminal Justice"]
+    assert drupal.meeting_info(notice(title), {**settings, "joint_pattern": BOSTON_JOINT})["body"].startswith("Joint ")
+
+
+def test_a_board_whose_name_is_in_a_committees_is_not_a_second_board():
+    """"City Council" inside "City Council Committee on Government Operations" is the committee's name."""
+    settings = {**SETTINGS, "bodies": {**COMMITTEES, "City Council": "City Council"}, "joint_pattern": BOSTON_JOINT}
+    joint = "City Council Committees on Public Safety and Criminal Justice and Government Operations Hearing"
+    assert drupal.meeting_info(notice(joint), settings)["body"] == (
+        "Joint City Council Committee on Government Operations and City Council Committee on Public Safety and "
+        "Criminal Justice")
+    one = "City Council Committee on Government Operations Joint Hearing with Boston Public Schools"
+    assert drupal.meeting_info(notice(one), settings)["body"] == COMMITTEES["Government Operations"]
+    assert drupal.joint_unnamed(one, settings) and not drupal.joint_unnamed(joint, settings)
+
+
+@pytest.mark.parametrize("title, special", [
+    ("City Council Committee on Arts, Culture, Entertainment, Tourism and Special Events Hearing", False),
+    ("Special Meeting of the Zoning Board of Appeal", True),
+])
+def test_special_is_what_the_title_says_beside_its_boards_names(title, special):
+    assert drupal.meeting_info(notice(title), {**SETTINGS, "bodies": {**SETTINGS["bodies"], **COMMITTEES}})[
+        "special"] is special
+
+
 def test_another_sites_field_names_are_read():
     renamed = json.loads(json.dumps(SAVED).replace('"field_public_notice_date"', '"field_meeting_date"'))
     settings = {**SETTINGS, "fields": {"date": "field_meeting_date"}}
@@ -196,6 +266,8 @@ def test_another_sites_field_names_are_read():
     ({"bodies": {}, "departments": {}}, "needs bodies, departments, or both"),
     ({"fields": {"when": "field_date"}}, "fields may only name"),
     ({"exclude_pattern": "("}, "exclude_pattern isn't a regular expression"),
+    ({"joint_pattern": "["}, "joint_pattern isn't a regular expression"),
+    ({"joint_pattern": " "}, "joint_pattern can't be empty"),
     ({"content_type": "Public Notice"}, "content_type must be"),
     ({"max_documents_per_run": 0}, "max_documents_per_run must be"),
 ])
@@ -238,6 +310,31 @@ def test_a_notice_with_no_board_is_reported_and_taken_in_once_named(tmp_path, co
     assert {m["notice_id"]: m["body"] for m in load(tmp_path).values()}[SOUTH_END] == \
         "South End Landmark District Commission"
     assert status_of(tmp_path)["skipped"] == {} and status_of(tmp_path)["new_unrecognized"] == []
+
+
+def test_a_joint_hearing_naming_a_committee_not_in_bodies_is_reported_and_renamed_once_named(tmp_path, config):
+    joint = ("City Council Committees on Government Operations and Arts, Culture, Entertainment, Tourism and Special "
+             "Events Joint Hearing on Dockets #1236 and #1544")
+    config["drupal_meetings"]["bodies"] = {"Arts, Culture": COMMITTEES["Arts, Culture"]}
+    site = FakeSite()
+    site.data[HEARING]["attributes"]["title"] = joint
+    fetch_drupal_meetings.run(config, site, tmp_path, now=NOW)
+    assert {m["notice_id"]: m["body"] for m in load(tmp_path).values()}[HEARING] == COMMITTEES["Arts, Culture"]
+    assert status_of(tmp_path)["joint_unnamed"] == [drupal.name_of(joint)]
+    # Government Operations added the next day: read again by its id, though its notice hasn't changed.
+    config["drupal_meetings"]["bodies"]["Government Operations"] = COMMITTEES["Government Operations"]
+    site = FakeSite(listed=[])
+    site.data[HEARING]["attributes"]["title"] = joint
+    fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(days=1))
+    assert {m["notice_id"]: m["body"] for m in load(tmp_path).values()}[HEARING] == (
+        f"Joint {COMMITTEES['Arts, Culture']} and {COMMITTEES['Government Operations']}")
+    assert status_of(tmp_path)["joint_unnamed"] == []
+    # And not again the day after.
+    site = FakeSite(listed=[])
+    fetch_drupal_meetings.run(config, site, tmp_path, now=NOW + timedelta(days=2))
+    asked = [v for _, p in site.urls if "filter[nids][condition][path]" in (p or {})
+             for k, v in p.items() if k.startswith("filter[nids][condition][value]")]
+    assert HEARING not in asked, asked
 
 
 def test_agendas_past_the_runs_limit_wait_for_the_next_run(tmp_path, config):
