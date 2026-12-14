@@ -13,14 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 from pathlib import Path
 
 from pypdf import PdfReader
 
-from pipeline import identity, pdftext
-from pipeline.files import save_json
+from pipeline import data_format, identity, pdftext
 
 # Fields whose changes are recorded in a meeting's history.
 TRACKED_FIELDS = ("title", "date", "start_time", "location_name", "address", "status", "listed")
@@ -34,17 +32,14 @@ def meetings_dir(data_dir: Path) -> Path:
 
 
 def load_store(data_dir: Path) -> dict:
-    path = meetings_dir(data_dir) / "meetings.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+    return data_format.load("meetings", meetings_dir(data_dir) / "meetings.json", {})
 
 
 def save_store(data_dir: Path, store: dict, config: dict) -> None:
     """Save the meetings, and the meeting each new listing is (pipeline/identity.py): every step that
     records meetings saves them this way, so a listing is placed once, the day it's first recorded."""
     previous = load_store(data_dir) if identity.load(data_dir) is None else None
-    save_json(meetings_dir(data_dir) / "meetings.json", store)
+    data_format.save("meetings", meetings_dir(data_dir) / "meetings.json", store)
     identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous,
                     config.get("meetings", {}).get("joins", []))
 

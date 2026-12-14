@@ -101,7 +101,7 @@ from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
 
-from pipeline import cost_log, factcheck, fetch_addresses, glossary, listings, moments, pdftext, row_line, transcribe, translate, votes
+from pipeline import cost_log, data_format, factcheck, fetch_addresses, glossary, listings, moments, pdftext, row_line, transcribe, translate, votes
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import write_atomic
@@ -576,7 +576,7 @@ class Records:
         """The saved record, or None; raises what reading its file raises (not kept: asked again, it's read again)."""
         if sha256 not in self.found:
             path = self.path(sha256)
-            self.found[sha256] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+            self.found[sha256] = data_format.load("summary", path)
         return self.found[sha256]
 
     def exists(self, sha256: str) -> bool:
@@ -588,9 +588,9 @@ class Records:
     def save(self, sha256: str, record: dict) -> None:
         """Save a document's record, without any cost or token counts an older one carried: the folder is
         public, and the cost log has each request's (cost_log.without_costs()). It's kept as it reads back."""
-        text = json.dumps(cost_log.without_costs(record), indent=2, ensure_ascii=False) + "\n"
+        text = data_format.dumps("summary", cost_log.without_costs(record))
         write_atomic(self.path(sha256), text)
-        self.found[sha256] = json.loads(text)
+        self.found[sha256] = data_format.parse("summary", text)
         # An agenda's start time can change which meeting a listing is.
         self._meetings = None
 

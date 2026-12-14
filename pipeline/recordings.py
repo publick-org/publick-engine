@@ -69,13 +69,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pipeline import dates
-from pipeline.files import write_atomic
+from pipeline import data_format, dates
 
 FILE = "recordings.json"
 STATUS_FILE = "recordings_status.json"
@@ -648,8 +646,7 @@ def path(data_dir: Path) -> Path:
 
 
 def load(data_dir: Path) -> dict:
-    p = path(data_dir)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    return data_format.load("recordings", path(data_dir), {})
 
 
 def save(data_dir: Path, store: dict) -> None:
@@ -658,7 +655,7 @@ def save(data_dir: Path, store: dict) -> None:
     for recording in store.values():
         if isinstance(recording.get("transcript"), dict):
             recording["transcript"].pop("usage", None)
-    write_atomic(path(data_dir), json.dumps(dict(sorted(store.items())), indent=2, ensure_ascii=False) + "\n")
+    data_format.save("recordings", path(data_dir), store)
 
 
 # A recording that failed to be read or transcribed this many times is left (pipeline/fetch_recordings.py).
