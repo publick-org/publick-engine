@@ -323,6 +323,21 @@ def due(listing: dict | None, since: str, now: datetime, config: dict | None = N
     return any(step_due(steps.get(name), now) for name in names)
 
 
+def refresh(listing: dict | None, config: dict) -> dict | None:
+    """The listing as the town's readers stand now, when that differs from it, else None: its steps for readers no
+    longer in the town's config dropped, and complete worked out again from the rest, as list_documents() gives them.
+    A pass that isn't due (due()) leaves the listing as the last pass wrote it, so a reader taken out of the config
+    after it failed would keep complete false until the next pass, which may be weeks off or never."""
+    if not listing or not isinstance(listing.get("steps"), dict):
+        return None
+    names = [s.name for s in sources(config)]
+    steps = {n: listing["steps"][n] for n in names if n in listing["steps"]}
+    complete = all((steps.get(n) or {}).get("ok") for n in names)
+    if steps == listing["steps"] and complete == listing.get("complete"):
+        return None
+    return {**listing, "steps": steps, "complete": complete}
+
+
 def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, store: dict, since: str,
                    now: datetime, earlier: dict | None = None, timeout: float | None = None,
                    skip_vendors: tuple[str, ...] = (), held: dict | None = None,

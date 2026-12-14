@@ -1020,6 +1020,15 @@ def test_a_revize_sites_boards_pages_and_calendars_are_found(tmp_path, network):
         "meetings/revize_calendar_status.json", "meetings/revize_status.json"]
 
 
+def test_the_helpers_states_are_the_packages():
+    # Each state with a package in pipeline/states/, with its name and FIPS code from there.
+    from pipeline import states
+    assert set(new_town.STATES) == set(states.PACKAGES)
+    assert {code: (s.name, s.fips) for code, s in new_town.STATES.items()} == {
+        "CT": ("Connecticut", "09"), "MA": ("Massachusetts", "25"), "ME": ("Maine", "23"),
+        "NH": ("New Hampshire", "33"), "RI": ("Rhode Island", "44"), "VT": ("Vermont", "50")}
+
+
 # ---- The school district's website ---------------------------------------------------------
 
 SCHOOLS = "https://www.methuen.k12.ma.us/"

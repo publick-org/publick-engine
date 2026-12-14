@@ -36,7 +36,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import digest, i18n, summarize
+from pipeline import digest, i18n, summarize, translate
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import write_atomic
 
@@ -377,7 +377,7 @@ def run(config: dict, data_dir: Path, client, now: datetime) -> str:
     try:
         response = client.messages.create(**request(model, config["town"]["name"],
                                                      issue["send_at"].strftime("%A, %B %-d, at %-I:%M %p"), cands, effort))
-        usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+        usage = translate.usage_of(response)
         log.request(response, "digest", summarize.cost(usage, chosen), model=model, usage=usage,
                     issue=issue["monday"])
     finally:

@@ -76,8 +76,8 @@ def test_a_summary_streams_through_the_real_sdk():
 
     recorder = evaluate.Recorder(client(answer))
     made, usage = summarize.summarize_pdf(recorder, MODEL, "minutes", b"%PDF minutes", "Planning Board", "2026-11-02", "high")
-    assert made == MINUTES and usage == {"input_tokens": 1200, "output_tokens": 400}
-    # The evaluation's record of it reads the same message, with what was read from the cache.
+    # Its usage, and the evaluation's record of it, read the same message, with what was read from the cache.
+    assert made == MINUTES and usage == {"input_tokens": 1200, "output_tokens": 400, "cache_read_input_tokens": 300}
     [record] = recorder.requests
     assert record["usage"] == {"input_tokens": 1200, "output_tokens": 400, "cache_read_input_tokens": 300}
     assert record["stop_reason"] == "end_turn" and record["effort"] == "high"
