@@ -104,6 +104,32 @@ def test_only_named_steps_run(fake_steps):
         update.run("gloucester", only=("Fetch nothing",))
 
 
+def test_named_steps_busy_again_run_no_follow_on_steps(fake_steps, monkeypatch):
+    """A put-off run of a step and the summary steps after it: when the step finds its vendor busy again, the
+    summary steps aren't run (nothing new to summarize, and no share of the allowance spent)."""
+    from pipeline.http import VENDOR_BUSY_KIND
+    real = update.run_step
+    ran = []
+
+    def run_step(source, *args, **kwargs):
+        ran.append(source.name)
+        if source.name == "Fetch Open Meetings portal meetings":
+            return {"name": source.name, "ok": False, "required": False, "error": "busy", "seconds": 0,
+                    "error_kind": VENDOR_BUSY_KIND}
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(update, "run_step", run_step)
+    named = ("Fetch Open Meetings portal meetings", "Summarize agendas", "Write digest subject")
+    result = update.run("gloucester", only=named)
+    assert ran == ["Fetch Open Meetings portal meetings"]
+    assert [s.get("skipped") for s in result["steps"][1:]] == ["nothing fetched: its vendor was busy"] * 2
+    # Fetched this time: the summary steps run.
+    ran.clear()
+    monkeypatch.setattr(update, "run_step", lambda source, *a, **k: ran.append(source.name) or real(source, *a, **k))
+    update.run("gloucester", only=named)
+    assert ran == list(named)
+
+
 def test_failing_source_does_not_stop_the_rest(fake_steps):
     fake_steps["Fetch meetings"] = "fail"
     result = update.run("gloucester")

@@ -873,11 +873,17 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
+# Steps that only make something of what a run's other steps fetched (its summaries, the digest's subject): a run of
+# named steps that has them is busy again when every other step it ran found its vendor busy.
+FOLLOW_ON_STEPS = ("Summarize agendas", "Write digest subject")
+
+
 def all_busy(steps: list[dict], only_steps: tuple[str, ...]) -> bool:
-    """Whether every step a run of named steps ran (its own update report's steps) found its vendor's turns all
-    taken (vendor_busy)."""
-    ran = [s for s in steps if s["name"] in only_steps]
-    return bool(ran) and len(ran) == len(set(only_steps)) and all(s.get("error_kind") == "vendor_busy" for s in ran)
+    """Whether every step a run of named steps ran (its own update report's steps), but those FOLLOW_ON_STEPS,
+    found its vendor's turns all taken (vendor_busy)."""
+    named = set(only_steps) - set(FOLLOW_ON_STEPS)
+    ran = [s for s in steps if s["name"] in named]
+    return bool(ran) and len(ran) == len(named) and all(s.get("error_kind") == "vendor_busy" for s in ran)
 
 
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,

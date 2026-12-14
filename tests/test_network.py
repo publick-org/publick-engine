@@ -2533,3 +2533,12 @@ def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(
     assert "**Data format**: saved by a newer engine than this one, which refuses to run on it" in text
     assert "| salem-ma | " in text and named in text
     assert "1 towns' refused pulls couldn't be read from the town data bucket" in capsys.readouterr().err
+
+
+def test_busy_again_leaves_out_the_steps_that_follow_on():
+    busy = {"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}
+    summarized = {"name": "Summarize agendas", "ok": True}
+    named = ("Fetch Open Meetings portal meetings", "Summarize agendas", "Write digest subject")
+    assert network.all_busy([busy, summarized, {"name": "Write digest subject", "ok": True}], named)
+    assert not network.all_busy([{**busy, "ok": True, "error_kind": None}, summarized], named)
+    assert not network.all_busy([summarized], ("Summarize agendas",))
