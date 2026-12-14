@@ -82,7 +82,7 @@ ANSWERED_ENV = "PUBLICK_ANSWERED_HOSTS"
 FAILED_SOURCES_ENV = "PUBLICK_FAILED_SOURCES"
 
 # A source's kind of error when it still lists meetings but its documents can no longer be read: links it can't
-# read, or none at all where its own history says there would be (pipeline/meetingdocs.py documents_missing()).
+# read, or none at all where its own history says there would be (pipeline/documents_missing.py).
 DOCUMENTS_MISSING = "documents_missing"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves

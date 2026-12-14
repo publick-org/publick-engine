@@ -72,6 +72,36 @@ def test_called_off_unlisted_and_upcoming_meetings_dont_count():
     assert quiet_stretch(history + quiet + others + [meeting("2026-12-07", False)], TODAY)["meetings"] == 4
 
 
+def test_postponed_meetings_and_records_without_a_day_dont_count():
+    history = weekly("2026-06-01", 20)
+    quiet = weekly("2026-11-02", 3, documented=False)
+    odd = [meeting("2026-11-25", False, status="postponed"), meeting("2026-11-26", False, status="rescheduled"),
+           {**meeting("2026-11-27", False), "date": "someday"}, {**meeting("2026-11-28", False), "date": None}]
+    assert quiet_stretch(history + quiet + odd, TODAY) is None
+
+
+def test_each_board_is_judged_by_its_own_rate():
+    # A council that always posts, in recess; committees that seldom post keep meeting.
+    council = weekly("2026-03-02", 20)
+    committee = weekly("2026-03-04", 20, documented=False, body="Trails Committee")[:15] + weekly(
+        "2026-07-15", 5, body="Trails Committee")
+    late = weekly("2026-11-04", 5, documented=False, body="Trails Committee")
+    assert quiet_stretch(council + committee + late, TODAY) is None
+    # The council's own meetings with none are another matter.
+    assert quiet_stretch(council + committee + weekly("2026-11-02", 5, documented=False), TODAY)
+    # A new board is judged near the source's rate: a few meetings with none is too few, many aren't.
+    assert quiet_stretch(council + weekly("2026-11-25", 2, documented=False, body="New Task Force"), TODAY) is None
+    assert quiet_stretch(council + weekly("2026-10-07", 10, documented=False, body="New Task Force"), TODAY)
+
+
+def test_documents_in_another_listing_count():
+    history = weekly("2026-06-01", 20)
+    quiet = weekly("2026-10-26", 6, documented=False)
+    portal = {documents_missing.board_day(m) for m in quiet}
+    assert quiet_stretch(history + quiet, TODAY)
+    assert quiet_stretch(history + quiet, TODAY, portal) is None
+
+
 def test_meetings_listed_before_the_source_saved_documents_dont_lower_its_rate():
     # A listing that reaches back a year before its first saved document: those meetings never had one read.
     backfill = weekly("2026-01-05", 30, documented=False)
@@ -119,6 +149,17 @@ def test_a_reader_whose_documents_stop_fails_with_its_own_kind(tmp_path, monkeyp
         capsys.readouterr().out)
 
 
+def test_a_record_it_cant_judge_never_costs_the_run(tmp_path, monkeypatch, capsys):
+    def broken(*a):
+        raise ValueError("odd record")
+    monkeypatch.setattr(documents_missing, "quiet_stretch", broken)
+    status = meeting_reader.run(READER, reads(weekly("2026-06-01", 3)), CONFIG, None, tmp_path, NOW)
+    assert "documents_missing" not in status and len(load_store(tmp_path)) == 3
+    assert "Couldn't judge" in capsys.readouterr().out
+    c = Calendar("CivicClerk", lambda *a: [], lambda m: True)
+    assert fetch_meetings.quiet_calendars([c], {"x": meeting("2026-12-01")}, TODAY) == {}
+
+
 def test_a_reader_that_judges_its_own_listing_isnt_judged_again(tmp_path):
     quiet = weekly("2026-06-01", 20) + weekly("2026-10-26", 6, documented=False)
     own = Reader("example_meetings", "example", "The example portal", judges_documents=True)
@@ -139,7 +180,7 @@ def test_each_city_calendar_is_judged_by_its_own_meetings(tmp_path, monkeypatch)
     noted = tmp_path / "failed"
     monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
     quiet = weekly("2026-06-01", 20, source="civicclerk") + weekly("2026-10-26", 6, documented=False, source="civicclerk")
-    fine = weekly("2026-06-01", 26, source="legistar")
+    fine = weekly("2026-06-01", 26, source="legistar", body="City Council")
     dated = weekly("2026-06-01", 26, documented=False, source="schedule")
     store = {m["id"]: m for m in quiet + fine + dated}
 

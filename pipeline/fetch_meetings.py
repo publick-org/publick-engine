@@ -1285,10 +1285,16 @@ def quiet_calendars(read: list[Calendar], store: dict, today: str) -> dict[str, 
     (http.note_failed_source()). One whose source only dates meetings (meeting_sources.DATES_ONLY: a calendar feed, a
     page of dates, a recording) isn't judged."""
     found = {}
+    elsewhere = documents_missing.documented_days(store)
     for calendar in read:
         if meeting_sources.source_of_table(calendar.table or "") in meeting_sources.DATES_ONLY:
             continue
-        missing = documents_missing.quiet_stretch([m for m in store.values() if calendar.owns(m)], today)
+        try:
+            missing = documents_missing.quiet_stretch([m for m in store.values() if calendar.owns(m)], today,
+                                                      elsewhere)
+        except Exception as e:  # a record it can't judge never costs the run what it read
+            print(f"::warning::Couldn't judge whether {calendar.name}'s documents have stopped: {e!r}")
+            continue
         if missing:
             found[calendar.name] = missing
             note_failed_source(calendar.table or "", calendar.name, kind=DOCUMENTS_MISSING)

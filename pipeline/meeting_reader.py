@@ -97,7 +97,11 @@ def run(reader: Reader, read: Callable[[Run], dict], config: dict, client, data_
               load_store(data_dir), previous_status(data_dir, reader.status_file))
     status = read(job)
     if not reader.judges_documents and "documents_missing" not in status:
-        missing = quiet(reader, job.store, job.now.date().isoformat())
+        try:
+            missing = quiet(reader, job.store, job.now.date().isoformat())
+        except Exception as e:  # a record it can't judge never costs the run what it read
+            print(f"::warning::Couldn't judge whether {reader.table}'s documents have stopped: {e!r}")
+            missing = None
         if missing:
             status["documents_missing"] = missing
     job.save_store()
@@ -112,7 +116,8 @@ def quiet(reader: Reader, store: dict, today: str) -> dict | None:
     if source is not None and not source.documents:
         return None
     name = meeting_sources.source_of_table(reader.table)
-    return documents_missing.quiet_stretch([m for m in store.values() if m.get("source") == name], today)
+    return documents_missing.quiet_stretch([m for m in store.values() if m.get("source") == name], today,
+                                           documents_missing.documented_days(store))
 
 
 def previous_status(data_dir: Path, status_file: str) -> dict:
@@ -173,7 +178,8 @@ def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | N
         print(f"::warning::{error}")
     failed = reader.checks(config, status)
     if not reader.judges_documents and status.get("documents_missing"):
-        note_failed_source(reader.table, config[reader.table].get("source_name", ""), kind=DOCUMENTS_MISSING)
+        note_failed_source(reader.table, config[reader.table].get("source_name") or reader.table,
+                           kind=DOCUMENTS_MISSING)
         print(f"::error::{reader.unreadable}: {documents_missing.describe(status['documents_missing'])}")
         return 1
     return failed

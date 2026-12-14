@@ -9,14 +9,17 @@ little (r low) needs a long quiet stretch; one that posts for every meeting, a f
 
 Two forms of the rule:
 
-- documents_missing(): a reader that sees its listing's document links before it saves anything (Somerville's
-  events page, pipeline/fetch_meetingdocs_meetings.py) judges the listing's past events directly.
+- documents_missing(): a reader that sees its listing's document links before it saves anything (a city's events
+  page, pipeline/fetch_meetingdocs_meetings.py) judges the listing's past events directly.
 - quiet_stretch(): every other source is judged by its meetings as the store has them once its run is done
   (pipeline/meeting_reader.py for each platform's reader, pipeline/fetch_meetings.py for each of the city's
   calendars). Documents come after a meeting as well as before it (minutes weeks later, an agenda saved on a later
   run), so a meeting's chance of having one by now is the source's rate times the share of its documented meetings
   whose first document had come by that age (document_lag()): a source that posts only minutes, a month late,
-  isn't reported for its last month of meetings.
+  isn't reported for its last month of meetings. Each meeting is weighed by its own board's rate, not the source's
+  (a council that always posts in recess while committees that seldom do keep meeting), and one whose board has
+  documents for that day in another of the town's listings (elsewhere) counts as documented: a calendar that stops
+  linking a board's documents because the board now posts them on a portal of its own hasn't broken.
 
 A source with fewer than MIN_HISTORY past meetings to judge by is never reported (a new source, or one that lists
 little), nor is one whose history has no document at all (a source that only dates meetings).
@@ -45,10 +48,16 @@ MIN_HISTORY = 10
 HISTORY_DAYS = 365
 
 # A meeting's documents, as the store records them: saved copies, or links its listing gives.
-DOCUMENT_FIELDS = ("agendas", "minutes", "agenda_url", "minutes_url")
+DOCUMENT_FIELDS = ("agendas", "minutes", "agenda_url", "minutes_url", "documents_url")
 # The saved copies, whose fetched_at says when each was first had.
 SAVED_FIELDS = ("agendas", "minutes")
 CANCELLED = re.compile(r"cancel", re.I)
+# The statuses of a meeting that didn't take place on its day.
+NOT_HELD = ("cancelled", "postponed", "rescheduled")
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# How many meetings at the source's rate a board's own rate starts from: a board with little history of its own (a
+# new committee, or one that seldom meets) is judged near the source's rate, one with a long one by its own.
+BOARD_PRIOR = 3
 
 
 def documents_missing(events: list[dict], history: list[dict], today: str) -> dict | None:
@@ -80,11 +89,23 @@ def has_document(meeting: dict) -> bool:
 
 
 def held(meeting: dict, today: str) -> bool:
-    """A past meeting the source still lists that took place, as far as the store knows: not one called off (its
-    status, or its posted title), nor an upcoming one the source took off its listing before its day."""
-    title = meeting.get("posted_title") or meeting.get("title") or ""
-    return (bool(meeting.get("date")) and meeting["date"] < today and meeting.get("status", "scheduled") != "cancelled"
+    """A past meeting the source still lists that took place, as far as the store knows: not one called off or
+    moved (its status, or its posted title), nor an upcoming one the source took off its listing before its day.
+    A record without a day it can read is left out."""
+    title = str(meeting.get("posted_title") or meeting.get("title") or "")
+    day = meeting.get("date")
+    return (isinstance(day, str) and bool(DAY.fullmatch(day[:10])) and day < today
+            and meeting.get("status", "scheduled") not in NOT_HELD
             and meeting.get("listed", True) is not False and not CANCELLED.search(title))
+
+
+def board_day(meeting: dict) -> tuple[str, str]:
+    return str(meeting.get("body") or "").casefold(), str(meeting.get("date") or "")[:10]
+
+
+def documented_days(store: dict) -> set[tuple[str, str]]:
+    """The boards and days the town has a document for, in any of its listings: quiet_stretch()'s elsewhere."""
+    return {board_day(m) for m in store.values() if isinstance(m, dict) and has_document(m)}
 
 
 def listed_on(meeting: dict) -> date:
@@ -94,7 +115,7 @@ def listed_on(meeting: dict) -> date:
     seen = str(meeting.get("first_seen") or "")[:10]
     try:
         return max(day, date.fromisoformat(seen)) if seen else day
-    except ValueError:
+    except (TypeError, ValueError):
         return day
 
 
@@ -108,7 +129,7 @@ def document_lag(meeting: dict) -> int:
         return 0
     try:
         return max(0, (date.fromisoformat(min(saved)) - listed_on(meeting)).days)
-    except ValueError:
+    except (TypeError, ValueError):
         return 0
 
 
@@ -117,24 +138,30 @@ def first_saved(meetings: list[dict]) -> str | None:
     reaches back further than its documents are read (a reader's `since`), so they have none, whatever its rate."""
     saved = [str(d.get("fetched_at") or "")[:10] for m in meetings for f in SAVED_FIELDS for d in m.get(f) or []
              if isinstance(d, dict)]
-    return min((s for s in saved if s), default=None)
+    return min((s for s in saved if DAY.fullmatch(s)), default=None)
 
 
-def quiet_stretch(meetings: list[dict], today: str) -> dict | None:
+def quiet_stretch(meetings: list[dict], today: str, elsewhere: set[tuple[str, str]] = frozenset()) -> dict | None:
     """Whether a source's documents have gone missing, from its meetings as the store has them: its newest past,
     held meetings (held()) have no document, in a row, where its history makes that less likely than
     QUIET_CHANCE by chance.
 
     The history is its held meetings before the stretch, back HISTORY_DAYS and no further than its first saved
-    document (first_saved()): at least MIN_HISTORY of them, or None. Its rate r is the share with a document, counted as if one more had none, so a short history never
-    reads as certain. A stretch meeting listed a days ago would have had a document by now with chance
-    r * (the share of the history's documented meetings whose first came within a days, document_lag()); the
-    chance none of them has one is the product of the rest. Reported from MISSING_MIN_EVENTS meetings on. Else
+    document (first_saved()): at least MIN_HISTORY of them, or None. A rate is the share with a document, counted
+    as if one more had none, so a short history never reads as certain: the source's, r, and each board's, from
+    its own meetings in the history and BOARD_PRIOR more at r. A stretch meeting listed
+    a days ago would have had a document by now with chance (its board's rate) * (the share of the history's
+    documented meetings whose first came within a days, document_lag()); the chance none of them has one is the
+    product of the rest. A meeting whose board has a document for its day in another listing (elsewhere:
+    documented_days()) counts as documented. Reported from MISSING_MIN_EVENTS meetings on. Else
     {"meetings": n in the stretch, "since": the first's date, "rate": r, "chance": the product}."""
+    def documented(m: dict) -> bool:
+        return has_document(m) or board_day(m) in elsewhere
+
     past = sorted((m for m in meetings if held(m, today)), key=lambda m: m["date"], reverse=True)
     stretch = []
     for m in past:
-        if has_document(m):
+        if documented(m):
             break
         stretch.append(m)
     if len(stretch) < MISSING_MIN_EVENTS:
@@ -145,16 +172,23 @@ def quiet_stretch(meetings: list[dict], today: str) -> dict | None:
     history = [m for m in past[len(stretch):] if m["date"] >= oldest]
     if len(history) < MIN_HISTORY:
         return None
-    documented = [m for m in history if has_document(m)]
-    rate = len(documented) / (len(history) + 1)
+    with_documents = [m for m in history if documented(m)]
+    rate = len(with_documents) / (len(history) + 1)
     if rate <= 0:
         return None
-    lags = sorted(document_lag(m) for m in documented)
+    boards: dict[str, list[int]] = {}
+    for m in history:
+        counts = boards.setdefault(board_day(m)[0], [0, 0])
+        counts[0] += documented(m)
+        counts[1] += 1
+    lags = sorted(document_lag(m) for m in with_documents)
     day = date.fromisoformat(today)
     chance = 1.0
     for m in stretch:
+        posted, listed = boards.get(board_day(m)[0], [0, 0])
+        board_rate = (posted + BOARD_PRIOR * rate) / (listed + BOARD_PRIOR + 1)
         age = (day - listed_on(m)).days
-        chance *= 1 - rate * sum(1 for lag in lags if lag <= age) / len(lags)
+        chance *= 1 - board_rate * sum(1 for lag in lags if lag <= age) / len(lags)
     if chance >= QUIET_CHANCE:
         return None
     return {"meetings": len(stretch), "since": first, "rate": round(rate, 2), "chance": round(chance, 4)}
