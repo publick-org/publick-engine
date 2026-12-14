@@ -98,6 +98,20 @@ def test_without_a_platform_a_source_is_grouped_by_its_reader(tmp_path):
     assert found[0]["subject"] == "school district's website ([page_meetings] reader)"
 
 
+def test_a_citys_own_page_reader_is_named_as_the_citys_website(tmp_path):
+    """A city's own [page_meetings] (school = false) is named as the city's website, and grouped apart from the
+    school districts' readers that are named otherwise."""
+    for n in range(2):
+        host = f"district{n}.org"
+        town(tmp_path, f"page{n}-ma", PAGE.format(host=host, extra=""), behind_record(
+            [browser_check("Fetch school board documents", f"https://www.{host}/school-committee/meetings")]))
+    town(tmp_path, "city-ma", PAGE.format(host="city.gov", extra="school = false\n"), behind_record(
+        [browser_check("Fetch school board documents", "https://www.city.gov/school-committee/meetings")]))
+    found = {c["key"]: c for c in causes(tmp_path)}
+    assert found["reader:page_meetings:city|browser_check"]["subject"] == "city's website ([page_meetings] reader)"
+    assert found["reader:page_meetings|browser_check"]["town_count"] == 2
+
+
 def test_a_host_two_steps_read_counts_once_for_its_reader(tmp_path):
     """A district's page and its schedule on one host, both refused: the page's reader and the schedule's (read
     by the city's step) are a cause each, and the officials check refused there is the page's."""

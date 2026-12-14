@@ -119,6 +119,14 @@ def combine(records: list[dict], why: str, listing_of=lambda m: m.get("source", 
     out["remote_url"] = next((url for m in placed if (url := remote_links.cleaned(m.get("remote_url")))), None)
     for field in ("documents_url", "agenda_url", "minutes_url", "notice_url"):
         out[field] = next((m[field] for m in newest[::-1] if m.get(field)), None)
+    # The recording a listing links (a board's page's hearing video), where the first listing links none: with its
+    # start, from the same listing.
+    if not out.get("video_id"):
+        video = next((m for m in newest[::-1] if m.get("video_id")), None)
+        if video:
+            out["video_id"] = video["video_id"]
+            if video.get("video_start"):
+                out["video_start"] = video["video_start"]
     rank = {m["id"]: i for i, m in enumerate(newest)}
     for field in ("agendas", "minutes"):
         docs, seen = [], set()

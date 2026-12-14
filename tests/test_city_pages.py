@@ -213,6 +213,8 @@ def test_a_run_reads_each_boards_page_and_its_minutes_join_the_citys_notice(conf
     assert {x["source"] for x in meeting["listings"]} == {"drupal", "page"}
     back_bay = shown["drupal-16627002"]
     assert back_bay["minutes"] == page_meetings[("Back Bay Architectural Commission", "2026-01-14")]["minutes"]
+    # The hearing's video, which only the page links, is the meeting's recording.
+    assert back_bay["video_id"] == "sUl1NzBqlf0" and meeting["video_id"] == "2NU54_qiXz4"
     # The board's other meetings, from its page alone, are meetings of their own.
     assert not any(m["id"] in moved for m in saved.values() if m["source"] == "page" and m["date"] != "2026-11-17"
                    and m["body"] == "Zoning Board of Appeal")

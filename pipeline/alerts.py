@@ -191,12 +191,21 @@ def platform(config: dict, table: str, seen: dict | None = None) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def reader(table: str) -> str:
-    """How a line names a source table's reader when its platform isn't known."""
+def reader(table: str, config: dict | None = None) -> str:
+    """How a line names a source table's reader when its platform isn't known: by where it lists meetings, for the
+    town's table (a city's own [page_meetings], school = false, is the "city's website", not a school district's)."""
     if table.startswith("meetings."):
         return f"[{table}] reader"
     source = meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(table))
-    return f"{source.listing} ([{table}] reader)" if source else f"[{table}]"
+    return f"{source.listing_in((config or {}).get(table))} ([{table}] reader)" if source else f"[{table}]"
+
+
+def reader_key(table: str, config: dict | None = None) -> str:
+    """The key a table's reader is grouped by across towns: a city's own table's apart from a school district's,
+    since the line names them differently."""
+    source = meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(table))
+    city = source is not None and source.school and not source.is_school((config or {}).get(table))
+    return f"reader:{table}" + (":city" if city else "")
 
 
 def subject(config: dict, tables: list[str], step: str, seen: dict | None = None) -> tuple[str, str]:
@@ -206,7 +215,7 @@ def subject(config: dict, tables: list[str], step: str, seen: dict | None = None
         name = names.pop()
         return f"platform:{name.lower()}", name
     if len(tables) == 1:
-        return f"reader:{tables[0]}", reader(tables[0])
+        return reader_key(tables[0], config), reader(tables[0], config)
     return f"step:{step}", step
 
 
