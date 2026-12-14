@@ -833,7 +833,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     del entries[key]
                     changed.add(year)
         todo_held = [h for h in current if not done(h)]
-        reads, in_a_row, host_down = 0, 0, False
+        # The archive's copies read for check_covers() are reads of this run's cap too.
+        reads, in_a_row, host_down = covers["checked"], 0, False
         for i, held in enumerate(todo_held):
             if unsaved >= HELD_SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
                 save()
@@ -973,8 +974,16 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     if packet_wanted(item, url, converted):
                         # Its last try keeps the agenda as it is, where the packet can't be had.
                         last = (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES - 1
-                        packet = agendacenter.agenda_packet(client, content, url, last_chance=last)
+                        try:
+                            packet = agendacenter.agenda_packet(client, content, url, last_chance=last)
+                        except FetchError as e:
+                            if isinstance(e, BrowserCheck) or e.kind not in ("timeout", "connection"):
+                                raise
+                            # The host gave the agenda: a packet slow to be made costs its link a try, and the host's
+                            # other links are still asked this run.
+                            raise FetchError(str(e), e.status) from e
                         if packet:
+                            downloads += 1
                             content, record["source_url"] = packet[1], packet[2]
                             counts["packets"] += 1
                         record["cover_checked"] = True
@@ -1086,27 +1095,35 @@ def check_covers(archive: ArchiveStore, items: list[dict], by_url: dict, failed_
                  deadline: float | None) -> dict:
     """Look at the Agenda Center agendas archived before their packets were looked for (cover_unchecked()), from the
     archive's own copy, up to limit a run: one that's only a list of its files or blank (agendacenter.cover(), blank())
-    is taken out of by_url, so the run downloads it again and keeps its packet; any other is marked cover_checked.
-    One whose downloads were given up is left as it is. {"checked", "found", "changed": the years marked, "errors"}."""
+    is marked packet_due and taken out of by_url, so the run (or a later one, without reading it again) downloads it
+    again and keeps its packet; so is one whose copy can't be read; any other is marked cover_checked. One whose
+    downloads were given up is left as it is. {"checked", "found", "changed": the years marked, "errors"}."""
     out = {"checked": 0, "found": 0, "changed": set(), "errors": []}
     for item in items:
         doc = by_url.get(item["key"])
         if not doc or not cover_unchecked(item, doc) or (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES:
             continue
+        if doc.get("packet_due"):
+            # Found earlier, and not downloaded again yet (the run's cap, a host that refused the reader): downloaded
+            # again without being read again.
+            del by_url[item["key"]]
+            continue
         if out["checked"] >= limit or (deadline is not None and clock() > deadline):
-            break
+            continue
         out["checked"] += 1
         try:
             pdf = pdftext.Pdf(archive.read_pdf(doc["pdf"]), name=item["url"])
-        except FetchError as e:
-            out["errors"].append(str(e))
-            continue
-        if agendacenter.cover(pdftext.plain_text(pdf)) or agendacenter.blank(pdf):
+            due = agendacenter.cover(pdftext.plain_text(pdf)) or agendacenter.blank(pdf)
+        except Exception as e:  # the archive's copy can't be read (FetchError, a local file missing): downloaded again
+            out["errors"].append(f"{doc['pdf']}: {type(e).__name__}: {e}")
+            due = True
+        if due:
             out["found"] += 1
+            doc["packet_due"] = True
             del by_url[item["key"]]
         else:
             doc["cover_checked"] = True
-            out["changed"].add(item["meeting"]["date"][:4])
+        out["changed"].add(item["meeting"]["date"][:4])
     return out
 
 

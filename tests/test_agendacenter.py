@@ -669,12 +669,14 @@ def test_a_pdf_with_nothing_on_it_is_blank(content, is_blank):
 def test_is_agenda_file():
     assert agendacenter.is_agenda_file(COVER_URL) and agendacenter.is_agenda_file(PACKET_URL)
     assert not agendacenter.is_agenda_file("https://www.augustamaine.gov/AgendaCenter/ViewFile/Minutes/_12032026-146")
+    assert agendacenter.is_agenda_file(COVER_URL.lower()) and agendacenter.is_agenda_file(COVER_URL + "#page=1")
     assert not agendacenter.is_agenda_file("https://city.example/agendas/AgendaCenter.pdf")
 
 
 def test_packet_url():
     assert agendacenter.packet_url(COVER_URL) == PACKET_URL
     assert agendacenter.packet_url(COVER_URL + "?html=true") == PACKET_URL
+    assert agendacenter.packet_url(COVER_URL + "#page=1") == PACKET_URL
 
 
 class Saves:

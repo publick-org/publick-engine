@@ -1532,10 +1532,10 @@ class Packets(Client):
         return Streamed(response.content) if stream else response
 
 
-def run_packets(files, store, tmp_path, now=NOW, **settings):
+def run_packets(files, store, tmp_path, now=NOW, max_documents=200, **settings):
     storage = documents.open_documents(town(**settings), tmp_path)
     client = Packets(files)
-    summary = archive.run(town(**settings), client, store, archive.ArchiveStore(storage), now, 200)
+    summary = archive.run(town(**settings), client, store, archive.ArchiveStore(storage), now, max_documents)
     return summary, client
 
 
@@ -1637,3 +1637,37 @@ def test_lists_of_files_archived_before_are_looked_at_up_to_the_runs_cap(tmp_pat
     summary, client = run_packets({}, store, tmp_path, now=days(1), max_texts_per_run=2)
     assert summary["covers_checked"] == 2 and client.asked == []
     assert sum(1 for d in bucket.manifest("2026")["documents"].values() if d.get("cover_checked")) == 2
+
+
+def test_a_list_of_files_found_and_not_downloaded_yet_isnt_read_again(tmp_path, bucket):
+    store = store_of(agenda_center_meeting())
+    archived_as_it_is({COVER_URL: COVER}, store, tmp_path)
+    without_cover_checked(bucket)
+    # The run's cap leaves it: it's marked, and the next run downloads it without reading the archive's copy again.
+    summary, client = run_packets({}, store, tmp_path, now=days(1), max_documents=0)
+    assert summary["covers_found"] == 1 and client.asked == []
+    assert bucket.manifest("2026")["documents"][f"1|agenda|{COVER_URL}"]["packet_due"] is True
+    storage = documents.open_documents(town(), tmp_path)
+    client = Packets({COVER_URL: COVER, PACKET_URL: PACKET})
+    summary = archive.run(town(), client, store, archive.ArchiveStore(storage), days(2), 200)
+    assert summary["covers_checked"] == 0 and summary["packets"] == 1
+    record = bucket.manifest("2026")["documents"][f"1|agenda|{COVER_URL}"]
+    assert record["sha256"] == archive.sha256(PACKET) and "packet_due" not in record
+
+
+def test_an_archived_copy_that_cant_be_read_is_downloaded_again(tmp_path, bucket):
+    store = store_of(agenda_center_meeting())
+    archived_as_it_is({COVER_URL: COVER}, store, tmp_path)
+    without_cover_checked(bucket)
+    del bucket.objects[f"{PREFIX}/archive/pdf/{archive.sha256(COVER)}.pdf"]
+    summary, client = run_packets({COVER_URL: COVER, PACKET_URL: PACKET}, store, tmp_path, now=days(1))
+    assert client.asked == [COVER_URL, PACKET_URL] and summary["packets"] == 1
+
+
+def test_a_packet_that_times_out_doesnt_stop_the_hosts_other_links(tmp_path, bucket):
+    other = COVER_URL.replace("_12032026-146", "_11052026-141")
+    store = store_of(agenda_center_meeting(), meeting("2", "2026-11-05", agenda_url=other))
+    files = {COVER_URL: COVER, PACKET_URL: FetchError("timed out", None, "timeout"), other: AGENDA}
+    summary, client = run_packets(files, store, tmp_path)
+    assert client.asked == [COVER_URL, PACKET_URL, other]
+    assert summary["failed"] == 1 and summary["archived"] == 1 and summary["unreachable"] == 0

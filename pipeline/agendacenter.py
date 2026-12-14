@@ -106,11 +106,11 @@ def cover(text: str) -> bool:
 
 def packet_url(agenda_url: str) -> str:
     """The packet of an Agenda Center agenda: its headings, then every file attached to its items, in one PDF."""
-    return agenda_url.split("?", 1)[0] + "?packet=true"
+    return re.split(r"[?#]", agenda_url, maxsplit=1)[0] + "?packet=true"
 
 
 # An Agenda Center agenda's address, whose packet is packet_url()'s.
-AGENDA_FILE = re.compile(r"/AgendaCenter/ViewFile/Agenda/_\d{8}-\d+(?:\?|$)")
+AGENDA_FILE = re.compile(r"/AgendaCenter/ViewFile/Agenda/_\d{8}-\d+/?(?:[?#]|$)", re.I)
 
 
 def is_agenda_file(url: str) -> bool:
