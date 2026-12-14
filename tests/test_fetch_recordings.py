@@ -1009,6 +1009,13 @@ def test_near_a_listed_board_needs_two_words_of_its_own_name():
     near = recordings.near_a_listed_board
     # One word, or the town's name, or a kind of body, isn't enough.
     assert near("Brockton High School Football vs New Bedford 10-15-26", "2026-10-15", meetings, "Brockton") is None
+    # Two words, but a program that says more than the board's name.
+    assert near("Brockton High School Football vs New Bedford 10-16-26", "2026-10-16", meetings, "Brockton") is None
+    # Numbers and single letters ("Mayor's") aren't a name's words.
+    other = listed_meetings(("r", "Route 15 Corridor Committee", "2026-10-15"),
+                            ("m", "Mayor's Commission on the Arts", "2026-10-15"))
+    assert near("Corridor Cleanup 10/15/2026", "2026-10-15", other) is None
+    assert near("Children's Art Festival 10/15/2026", "2026-10-15", other) is None
     assert near("GOV Budget Review June 11 2026", "2026-10-15", meetings) == "Budget Review Committee"
     # Not on another day, nor a cancelled meeting's.
     assert near("GOV Budget Review June 11 2026", "2026-10-16", meetings) is None

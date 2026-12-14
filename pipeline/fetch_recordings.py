@@ -120,12 +120,11 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                     # committee titled by a name it no longer has), so a person sees it; a channel's other programs
                     # aren't.
                     title = item.get("title", "")
-                    near = recordings.near_a_listed_board(title, item["date"], meetings, town)
                     if recordings.names_a_body(title) or (
                             recording_meetings.TABLE in config and recordings.mentions_town_meeting(title, town)):
                         counts["unmatched"].append(f"{item.get('title')} ({item['id']}): no board listed that day "
                                                    "is named in its title")
-                    elif near:
+                    elif near := recordings.near_a_listed_board(title, item["date"], meetings, town):
                         counts["unmatched"].append(f"{item.get('title')} ({item['id']}): no board listed that day "
                                                    f"is named in its title; it has words of the {near}'s name")
                     continue
