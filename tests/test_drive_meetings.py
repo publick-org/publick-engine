@@ -1,7 +1,7 @@
 """School Committee agendas and minutes from the school district's Google Drive."""
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -511,10 +511,13 @@ def test_page_url_is_needed_unless_read_by_board():
         meeting_sources.check(config)
     config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", "body_folders": {"Board": ["a", "b"]}}
     meeting_sources.check(config)
-    for empty in ({}, {"Board": []}, {"Board": [""]}):
+    # A table read by board that names no board's folder would be read as the committees' folders, partway through
+    # the run: it stops as the config is loaded, page_url or not.
+    for empty in ({}, {"Board": []}, {"Board": [""]}, "abc"):
         config["drive_meetings"]["body_folders"] = empty
-        with pytest.raises(SystemExit, match="needs page_url"):
-            meeting_sources.check(config)
+        for page in ({}, {"page_url": "https://example.org/"}):
+            with pytest.raises(SystemExit, match="body_folders names each board's folder"):
+                meeting_sources.check({**config, "drive_meetings": {**config["drive_meetings"], **page}})
     config["drive_meetings"]["body_folders"] = {"Board": ["a", "b"]}
     assert "https://drive.google.com/drive/folders/a" in [s["url"] for s in meeting_sources.posted_by(config)]
 
@@ -558,17 +561,25 @@ def test_a_folder_for_each_meeting_needs_neither_page_url_nor_posted_on(tmp_path
     store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
     docs = [d for m in store.values() for kind in ("agendas", "minutes") for d in m.get(kind, [])]
     assert docs and {d["posted_on"] for d in docs} == {"the School Committee's Google Drive"}
+    # Each meeting links the meetings' folder.
+    assert {m["source_url"] for m in store.values()} == {folder}
     # A table that names it keeps its own.
     assert fetch_drive_meetings.posted_on(LEWISTON) == "the School Committee's Google Drive"
     assert fetch_drive_meetings.posted_on({"source_name": "Example", "body_folders": {}}) == "Google Drive"
+    # Only a folder a meeting names one board for every document.
+    assert fetch_drive_meetings.posted_on({"body": "School Committee", "body_folders": {"A": "a"}}) == "Google Drive"
 
 
 @pytest.mark.parametrize("table, message", [
     ({"since": "2026-01-01", "body_folders": {"Board": "a"}}, "needs source_name"),
     ({"source_name": "Example", "body_folders": {"Board": "a"}}, "needs since"),
+    # An unquoted date in TOML is a date, not the text every reader compares.
+    ({"source_name": "Example", "since": date(2026, 1, 1), "body_folders": {"Board": "a"}}, "a quoted date"),
     ({"source_name": "Example", "since": "2026-01-01", "meetings_folder": "root"}, "meetings_folder needs body"),
     ({"source_name": "Example", "since": "2026-01-01", "page_url": "https://example.org/", "agendas_folder": "a",
       "minutes_folder": "m"}, "it has no bodies"),
+    ({"source_name": "Example", "since": "2026-01-01", "page_url": "https://example.org/", "minutes_folder": "m",
+      "bodies": {"A": "A"}}, "it has no agendas_folder"),
     ({"source_name": "Example", "since": "2026-01-01", "page_url": "https://example.org/"},
      "needs meetings_folder .with body., body_folders, or agendas_folder"),
 ])

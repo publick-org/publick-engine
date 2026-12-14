@@ -388,6 +388,15 @@ def find_meeting(store: dict, body: str, day: str, variant: str) -> dict | None:
                  if m["date"] == day and slugify(m["body"]) == slugify(body) and m.get("variant", "") == variant), None)
 
 
+def meetings_folder_page(settings: dict) -> str | None:
+    """A folder a meeting's table (meetings_folder): the folder's page, with its resource key, or None."""
+    folder = settings.get("meetings_folder")
+    if not (isinstance(folder, str) and folder):
+        return None
+    key = settings.get("resource_key")
+    return f"https://drive.google.com/drive/folders/{folder}" + (f"?resourcekey={key}" if key else "")
+
+
 def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: dict, stamp: str,
                 source_url: str | None = None) -> dict:
     title = f"{body}: {info['variant']}" if info["variant"] else body
@@ -395,7 +404,8 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
         "id": meeting_id,
         "source": "drive",
         "source_url": source_url or settings.get("page_url") or (
-            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder") else ""),
+            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder")
+            else meetings_folder_page(settings) or ""),
         "source_name": settings["source_name"],
         "first_seen": stamp,
         "last_seen": stamp,
@@ -420,7 +430,8 @@ def posted_on(settings: dict) -> str:
     names its board), else Google Drive."""
     if settings.get("posted_on"):
         return settings["posted_on"]
-    return f"the {settings['body']}'s Google Drive" if settings.get("body") else "Google Drive"
+    return f"the {settings['body']}'s Google Drive" if settings.get("meetings_folder") and settings.get("body") \
+        else "Google Drive"
 
 
 def download_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[bytes, dict]:

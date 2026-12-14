@@ -30,7 +30,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -39,7 +39,9 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.i18n import _, month_year, plain_date
 
 
-def last_update(data_dir: Path, source: dict) -> datetime | None:
+def last_update(data_dir: Path, source: dict, tz: ZoneInfo | None = None) -> datetime | None:
+    """When a source's file says it was last updated. A time written without its zone is read in the town's (tz),
+    as the readers that left it out wrote it, so it can't stop the build comparing it with an aware time."""
     path = data_dir / source["file"]
     if not path.exists():
         return None
@@ -47,8 +49,7 @@ def last_update(data_dir: Path, source: dict) -> datetime | None:
     if not stamp:
         return None
     updated = datetime.fromisoformat(stamp)
-    # A time written without its zone is read as UTC, so a reader that leaves it out can't stop the build.
-    return updated if updated.tzinfo else updated.replace(tzinfo=timezone.utc)
+    return updated if updated.tzinfo else updated.replace(tzinfo=tz or ZoneInfo("UTC"))
 
 
 def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: float, records=None) -> list[str]:
@@ -89,7 +90,7 @@ def check(config: dict, data_dir: Path, now: datetime | None = None, records=Non
     # A config row for a file a rhythm covers (from before rhythms) is left out: the rhythm's row replaces it.
     covered = {r.file for r in figures}
     for source in (s for s in fresh["sources"] if s["file"] not in covered):
-        updated = last_update(data_dir, source)
+        updated = last_update(data_dir, source, ZoneInfo(config["site"]["timezone"]))
         age = (now - updated).total_seconds() / 86400 if updated else None
         rows.append({"label": source["label"], "file": source["file"], "updated_at": updated.isoformat() if updated else None,
                      "max_days": source["max_days"], "stale": age is None or age > source["max_days"]})

@@ -300,13 +300,22 @@ def check_drive(drive: dict, where: str) -> None:
     the folders, from when, and one of its layouts, with what that layout reads. The page linked as who posts the
     meetings: only a table read by board (body_folders) or a folder a meeting (meetings_folder) may leave it out, for
     that folder."""
-    for key in ("source_name", "since"):
-        if not (isinstance(drive.get(key), str) and drive[key].strip()):
-            raise SystemExit(f"{where} needs {key}.")
+    if not (isinstance(drive.get("source_name"), str) and drive["source_name"].strip()):
+        raise SystemExit(f"{where} needs source_name, who posts the folders.")
+    if not (isinstance(drive.get("since"), str) and drive["since"].strip()):
+        raise SystemExit(f"{where} needs since, a quoted date (since = \"2026-01-01\").")
+    boards = drive.get("body_folders")
     if drive.get("meetings_folder"):
         if not (isinstance(drive.get("body"), str) and drive["body"].strip()):
             raise SystemExit(f"{where}: meetings_folder needs body, the board whose meetings the folder holds.")
-    elif "body_folders" not in drive:
+    elif boards is not None:
+        # Read only where it names a board's folder (fetch_drive_meetings.read), each a folder's id or a list of them.
+        if not (isinstance(boards, dict) and boards and all(
+                (isinstance(f, str) and f) or (isinstance(f, list) and f and all(isinstance(x, str) and x for x in f))
+                for f in boards.values())):
+            raise SystemExit(f"{where}: body_folders names each board's folder, by its id or a list of ids "
+                             "(\"Finance Committee\" = \"<folder id>\").")
+    else:
         missing = [k for k in ("agendas_folder", "minutes_folder", "bodies") if not drive.get(k)]
         if missing:
             raise SystemExit(f"{where} needs meetings_folder (with body), body_folders, or agendas_folder, "
@@ -321,10 +330,9 @@ def _first_board_folder(table: dict) -> str | None:
     """A [drive_meetings] table without a page_url, read by board (body_folders) or a folder a meeting
     (meetings_folder): its first board's first folder, or its meetings' folder, the folder its meetings link
     (pipeline/fetch_drive_meetings.py)."""
-    if isinstance(table.get("meetings_folder"), str) and table["meetings_folder"]:
-        key = table.get("resource_key")
-        return f"https://drive.google.com/drive/folders/{table['meetings_folder']}" + (
-            f"?resourcekey={key}" if key else "")
+    from pipeline.fetch_drive_meetings import meetings_folder_page
+    if (page := meetings_folder_page(table)):
+        return page
     boards = table.get("body_folders")
     folders = next(iter(boards.values()), None) if isinstance(boards, dict) else None
     first = folders if isinstance(folders, str) else next(iter(folders), None) if isinstance(folders, list) else None

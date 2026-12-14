@@ -80,10 +80,12 @@ def local(value: str) -> str:
 
 
 def zoned(value: str | None, tz: ZoneInfo) -> str | None:
-    """A time a previous run saved, with the town's offset if it was saved without one."""
-    if not value or datetime.fromisoformat(value).tzinfo:
-        return value
-    return ckan.when(value, tz)
+    """A time a previous run saved, with the town's offset if it was saved without one; None if it doesn't read."""
+    try:
+        aware = bool(value) and datetime.fromisoformat(value).tzinfo is not None
+    except (TypeError, ValueError):
+        return None
+    return value if not value or aware else ckan.when(value, tz)
 
 
 def batches(ids: list[str], chars: int = LOOKUP_CHARS):

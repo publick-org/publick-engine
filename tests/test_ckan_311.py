@@ -507,3 +507,6 @@ def test_a_portal_time_saved_without_its_zone_is_kept_with_the_towns_offset(conf
     path.write_text(json.dumps({**saved, "portal_updated_at": "2026-12-14T11:26:33"}))
     summary = fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW, max_pages=0)
     assert not summary["caught_up"] and summary["portal_updated_at"] == "2026-12-14T11:26:33-05:00"
+    # One that doesn't read as a time is dropped, not a stop.
+    path.write_text(json.dumps({**saved, "portal_updated_at": "yesterday"}))
+    assert fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW, max_pages=0)["portal_updated_at"] is None
