@@ -14,6 +14,8 @@
 // the words and street types the file gives.
 (function () {
   "use strict";
+  // A name from a file, quoted for a selector.
+  function cssEscape(name) { return window.CSS && CSS.escape ? CSS.escape(name) : String(name).replace(/["\\]/g, "\\$&"); }
   var root = document.getElementById("address");
   if (!root || !window.fetch) return;
   var form = document.getElementById("address-form");
@@ -203,7 +205,7 @@
     var names = (districts || []).map(function (d) { return t("district", { district: d }); });
     if (names.length === 1) {
       say(t("in_district", { district: names[0] }));
-      var district = document.querySelector('.district-list > li[data-district="' + districts[0] + '"]');
+      var district = document.querySelector('.district-list > li[data-district="' + cssEscape(districts[0]) + '"]');
       var theirs = district && district.querySelector("ul, p");
       if (theirs) result.appendChild(theirs.cloneNode(true));
     } else if (names.length) {

@@ -13,6 +13,8 @@
 // wards are always listed on the page too, so the map is an extra.
 (function () {
   "use strict";
+  // A name from a file, quoted for a selector.
+  function cssEscape(name) { return window.CSS && CSS.escape ? CSS.escape(name) : String(name).replace(/["\\]/g, "\\$&"); }
   var node = document.getElementById("ward-map");
   if (!node || !window.L || !window.fetch) return;
   var result = document.getElementById("ward-result");
@@ -153,7 +155,7 @@
       var line = document.createElement("p");
       line.textContent = t("in_district", { district: district.district });
       result.appendChild(line);
-      var card = document.querySelector('.district-list > li[data-district="' + district.district + '"]');
+      var card = document.querySelector('.district-list > li[data-district="' + cssEscape(district.district) + '"]');
       var theirs = card && card.querySelector("ul, p");
       if (theirs) result.appendChild(theirs.cloneNode(true));
     }

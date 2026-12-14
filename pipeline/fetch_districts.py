@@ -62,6 +62,10 @@ ARCGIS_LAYER = re.compile(r"^https://[^?#]+/(?:FeatureServer|MapServer)/\d+/?$")
 KEYS = {"url", "property", "publisher", "year", "page"}
 # Coordinates to about 10 cm, as the ward files are.
 PLACES = 6
+# A layer's features asked for a page at a time, this many a page; a layer that hasn't finished after MAX_PAGES
+# pages (a layer that ignores resultOffset and repeats its first page) is an error, not a loop.
+PAGE_SIZE = 1000
+MAX_PAGES = 100
 
 
 def settings(config: dict) -> dict | None:
@@ -88,7 +92,7 @@ def check(config: dict) -> None:
         raise SystemExit(f"{where}: url must be an https:// address.")
     if not isinstance(table["property"], str):
         raise SystemExit(f'{where}: property must be the name of a feature property, like "DISTRICT".')
-    if not (isinstance(table["year"], int) and 1900 < table["year"] < 2200):
+    if isinstance(table["year"], bool) or not (isinstance(table["year"], int) and 1900 < table["year"] < 2200):
         raise SystemExit(f"{where}: year must be the year the districts were drawn, like 2023.")
     if table.get("page") and not str(table["page"]).startswith("https://"):
         raise SystemExit(f"{where}: page must be an https:// address.")
@@ -99,15 +103,11 @@ def check(config: dict) -> None:
 
 def path(data_dir: Path, config: dict) -> Path | None:
     """The town's district file, or None for a town without districts, or before it is first fetched (the
-    page is then built without them, as with a section's data before its first fetch)."""
+    page is then built without them, as with a section's data before its first fetch; officials.load warns)."""
     if settings(config) is None:
         return None
     found = data_dir / FILE
-    if not found.exists():
-        print(f"::warning::The district file {found} is missing; the Officials page has no council districts "
-              "until pipeline.fetch_districts runs.")
-        return None
-    return found
+    return found if found.exists() else None
 
 
 def names(data_dir: Path, config: dict) -> set[str]:
@@ -125,10 +125,11 @@ def districts_sha(found: Path) -> str:
 
 
 def query_url(url: str, prop: str, offset: int = 0) -> str:
-    """An ArcGIS layer's features as GeoJSON, in longitude and latitude, from offset on."""
+    """An ArcGIS layer's features as GeoJSON, in longitude and latitude, PAGE_SIZE from offset on, in a
+    stable order (by the property, then the layer's object id), so pages neither repeat nor skip a feature."""
     return url.rstrip("/") + "/query?" + urlencode({
         "where": "1=1", "outFields": prop, "returnGeometry": "true", "outSR": 4326, "f": "geojson",
-        "resultOffset": offset})
+        "orderByFields": prop, "resultOffset": offset, "resultRecordCount": PAGE_SIZE})
 
 
 def download(client, url: str, prop: str) -> list[dict]:
@@ -137,15 +138,20 @@ def download(client, url: str, prop: str) -> list[dict]:
     if not ARCGIS_LAYER.match(url):
         return features_of(client.get(url).json(), url)
     found: list[dict] = []
-    while True:
+    last = None
+    for _ in range(MAX_PAGES):
         page = client.get(query_url(url, prop, len(found))).json()
         if "error" in page:
             raise FetchError(f"{url}: the layer answered with an error: {page['error'].get('message', page['error'])}")
         more = features_of(page, url)
+        if more and more == last:
+            raise FetchError(f"{url}: the layer gave the same page again; it may not page its results")
         found += more
+        last = more
         # ArcGIS says a page isn't the last with exceededTransferLimit (in GeoJSON, under properties).
         if not more or not (page.get("properties") or {}).get("exceededTransferLimit", page.get("exceededTransferLimit")):
             return found
+    raise FetchError(f"{url}: the layer had more than {MAX_PAGES} pages of districts")
 
 
 def features_of(data, url: str) -> list[dict]:
@@ -197,8 +203,9 @@ def collection(features: list[dict], prop: str, url: str) -> dict:
                     "geometry": {"type": geometry["type"], "coordinates": coordinates}})
     if not out:
         raise ValueError(f"{url} has no districts")
-    out.sort(key=lambda f: district_key(f["properties"]["district"]))
-    return {"type": "FeatureCollection", "source": url, "features": out}
+    # By district, then by shape: a district in several features keeps one order whatever order the source gives.
+    out.sort(key=lambda f: (district_key(f["properties"]["district"]), json.dumps(f["geometry"]["coordinates"])))
+    return {"type": "FeatureCollection", "source": url, "property": prop, "features": out}
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None, force: bool = False) -> dict:
@@ -208,10 +215,20 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
     now = now or datetime.now(ZoneInfo(config["site"]["timezone"]))
     found = data_dir / FILE
     saved = json.loads(found.read_text(encoding="utf-8")) if found.exists() else None
-    same_source = saved is not None and saved.get("source") == table["url"]
+    same_source = (saved is not None and saved.get("source") == table["url"]
+                   and saved.get("property") == table["property"])
     if same_source and not force and now - datetime.fromisoformat(saved["checked_at"]) < timedelta(days=CHECK_DAYS):
         return {"skipped": f"checked {saved['checked_at'][:10]}"}
     data = collection(download(client, table["url"], table["property"]), table["property"], table["url"])
+    # Districts the members' seats name, and the new file hasn't (the source renamed or renumbered them): the
+    # file is kept as it was, rather than stop every build of the town until its config names them again.
+    names = {f["properties"]["district"] for f in data["features"]}
+    seats = {str(m["district"]) for body in config["officials"].get("bodies", [])
+             for m in body.get("members", []) + (body.get("incoming") or {}).get("members", []) if "district" in m}
+    if missing := sorted(seats - names, key=district_key):
+        raise ValueError(f"{table['url']} has no district {', '.join(missing)}, which members' seats in "
+                         f"config/{config['slug']}.toml name (it has {', '.join(sorted(names, key=district_key))}); "
+                         f"{FILE} is kept as it was")
     changed = not same_source or saved["features"] != data["features"]
     data["checked_at"] = now.isoformat(timespec="seconds")
     data["updated_at"] = data["checked_at"] if changed else saved.get("updated_at", data["checked_at"])

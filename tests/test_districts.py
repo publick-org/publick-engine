@@ -163,6 +163,7 @@ def test_a_layers_error_is_a_fetch_error(tmp_path):
     ({"url": TEST_LAYER, "publisher": "City of Example", "year": 2023}, "needs property"),
     ({"url": "http://example.org/d.geojson", "property": "NAME", "publisher": "X", "year": 2023}, "https://"),
     ({"url": TEST_LAYER, "property": "NAME", "publisher": "X", "year": "2023"}, "year must be"),
+    ({"url": TEST_LAYER, "property": "NAME", "publisher": "X", "year": True}, "year must be"),
     ({"url": TEST_LAYER, "property": "NAME", "publisher": "X", "year": 2023, "file": "x"}, "unknown file"),
 ])
 def test_config_is_checked(config, table, error):
@@ -309,3 +310,39 @@ def test_page_names_the_district(town, tmp_path, monkeypatch):
     about = (out / "about" / "index.html").read_text()
     assert '<strong>Council district maps:</strong> <a href="https://example.org/districts"' in about
     assert "City of Example<span" in about and "</a>, 2023 boundaries." in about
+
+
+class RepeatingLayer(FakeArcGIS):
+    """A layer that ignores resultOffset: every page is its first, said not to be the last."""
+
+    def get(self, url):
+        self.urls.append(url)
+        return FakeJSONResponse({**self.collection, "features": self.collection["features"][:2],
+                                 "properties": {"exceededTransferLimit": True}})
+
+
+def test_a_layer_that_repeats_its_first_page_is_an_error(tmp_path):
+    config = districts_config(load_config("gloucester"), BOSTON_LAYER, "DISTRICT")
+    client = RepeatingLayer(BOSTON)
+    with pytest.raises(FetchError, match="same page again"):
+        fd.run(config, client, tmp_path, now=FETCHED_AT)
+    assert len(client.urls) == 2 and not (tmp_path / fd.FILE).exists()
+
+
+def test_districts_the_seats_name_must_stay(tmp_path):
+    """A source that renames its districts keeps the saved file, rather than stop the town's builds."""
+    config = council_by_district(districts_config(load_config("gloucester")))
+    fd.run(config, FakeArcGIS(HALVES), tmp_path, now=FETCHED_AT)
+    renamed = copy.deepcopy(HALVES)
+    renamed["features"][0]["properties"]["NAME"] = "District A"
+    with pytest.raises(ValueError, match="has no district A, which members' seats"):
+        fd.run(config, FakeArcGIS(renamed), tmp_path, now=FETCHED_AT + timedelta(days=31), force=True)
+    assert fd.names(tmp_path, config) == {"A", "B"}
+
+
+def test_a_new_property_is_read_at_once(tmp_path):
+    config = districts_config(load_config("gloucester"))
+    fd.run(config, FakeArcGIS(HALVES), tmp_path, now=FETCHED_AT)
+    relabeled = {**HALVES, "features": [{**f, "properties": {"LABEL": f["properties"]["NAME"]}} for f in HALVES["features"]]}
+    config["officials"]["districts"]["property"] = "LABEL"
+    assert fd.run(config, FakeArcGIS(relabeled), tmp_path, now=FETCHED_AT + timedelta(days=1))["districts"] == ["A", "B"]

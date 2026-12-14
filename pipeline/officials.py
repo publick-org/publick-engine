@@ -112,6 +112,9 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
         raise SystemExit(f'[officials] checked in {where} must be the date the list was last checked, like "2026-10-01".') from None
     wards = sorted(ward_names(data_dir, config), key=ward_key)
     districts = sorted(fetch_districts.names(data_dir, config), key=ward_key)
+    if fetch_districts.settings(config) is not None and not districts:
+        print(f"::warning::The district file {data_dir / fetch_districts.FILE} is missing; the Officials page has no "
+              "council districts until pipeline.fetch_districts runs.")
     boards = boards or {}
     today = today or date.today()  # noqa: DTZ011 (the site's build gives its day; the translation check, the runner's)
     bodies, by_ward, by_district, citywide = [], defaultdict(list), defaultdict(list), []
