@@ -75,8 +75,11 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import TEMP_SUFFIX, write_atomic
 
 MODES = ("both", "store")
-# Under the town's prefix: the last pull refused for data in a newer format (refuse_newer()).
+# Under the town's prefix: the last pull refused for data in a newer format (refuse_newer()), kept by the writers
+# whose runs may write there. The recordings run may write only its own files: its refusal isn't kept, nor ended by it.
+# The daily pull reads the recordings manifest too, so the same newer file refuses it, and it keeps the refusal.
 REFUSED = "refused.json"
+REFUSAL_WRITERS = ("daily", "publish")
 WRITERS = ("daily", "recordings", "publish")
 RECORDINGS_FILES = ("meetings/recordings.json", "meetings/recordings_status.json")
 PUBLISH_FILES = ("published.json",)  # pipeline/network.py's PUBLISHED_RECORD
@@ -503,7 +506,8 @@ def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None
     newer = [f"{w} manifest: {data_format.newer_text(*n)}" for w, *n in found]
     body = {"at": stamp(at or now()), "writer": writer, "newer": newer}
     try:
-        store.put(store.key(REFUSED), (json.dumps(body, indent=1) + "\n").encode(), "application/json")
+        if writer in REFUSAL_WRITERS:
+            store.put(store.key(REFUSED), (json.dumps(body, indent=1) + "\n").encode(), "application/json")
     except TownDataError as e:
         print(f"::warning::{e}: the daily alert won't say why {store.prefix} isn't run.")
     raise TownDataError(f"town data: {store.prefix}'s data was saved by a newer engine than this one, which isn't "
@@ -512,7 +516,10 @@ def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None
 
 def clear_refusal(store: Store, writer: str) -> None:
     """End the writer's last refusal (REFUSED), if it has one: this pull of it wasn't refused. Another writer's is
-    left for that writer's next pull to end. One that can't be read or deleted is a warning, and stays listed."""
+    left for that writer's next pull to end. One that can't be read or deleted is a warning, and stays listed. The
+    recordings writer keeps none (REFUSAL_WRITERS), so it reads none."""
+    if writer not in REFUSAL_WRITERS:
+        return
     try:
         body = store.get(store.key(REFUSED))
         if body and json.loads(body).get("writer") == writer:

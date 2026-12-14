@@ -970,9 +970,32 @@ def test_an_engine_rolled_back_onto_data_a_newer_one_saved_is_refused_at_its_pul
     s3.broken.add(("put", "nashua-nh/refused.json"))
     with pytest.raises(town_data.TownDataError, match="saved by a newer engine"):
         town_data.pull(store, fresh, "daily", store_only=True)
-    # Every writer of the town is refused: the recordings run too.
+    # Every writer of the town is refused: the recordings run too, which may write only its own files, so it neither
+    # keeps a refusal nor reads one.
+    s3.broken.clear()
+    s3.objects.pop("nashua-nh/refused.json", None)
+    puts, gets = len(s3.puts), len(s3.gets)
     with pytest.raises(town_data.TownDataError):
         town_data.pull(store, fresh, "recordings", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.gets[gets:] and len(s3.puts) == puts
+    assert "nashua-nh/refused.json" not in s3.objects
+
+
+def test_a_newer_recordings_file_is_kept_as_refused_by_the_daily_pull(store, s3, tmp_path, monkeypatch):
+    """The recordings run keeps no refusal, but the daily pull reads its manifest too: the same file refuses it, and
+    it keeps the refusal for the daily alert."""
+    known = data_format.CURRENT["recordings"]
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    with monkeypatch.context() as newer:
+        newer.setitem(data_format.CURRENT, "recordings", known + 1)
+        saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "recordings", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.objects
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert json.loads(s3.objects["nashua-nh/refused.json"])["newer"] == [
+        f"recordings manifest: meetings/recordings.json is in format {known + 1}, newer than this engine's {known}"]
 
 
 def test_the_command_fails_a_refused_town_with_its_reason(store, s3, tmp_path, monkeypatch, capsys):
