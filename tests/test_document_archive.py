@@ -1488,6 +1488,32 @@ def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, buck
     assert given["timeout"] == pytest.approx(3600 * share)
 
 
+def test_a_listing_whose_failed_reader_left_the_config_is_complete_without_a_pass(tmp_path, bucket, monkeypatch,
+                                                                                  capsys):
+    config = town(since="2025-01-01")
+    monkeypatch.setattr(archive, "load_config", lambda name: config)
+    names = [s.name for s in archive.archive_listing.sources(config)]
+    at = datetime.now(ZoneInfo(config["site"]["timezone"])).isoformat()
+    earlier = {"format": archive.archive_listing.FORMAT, "version": archive.archive_listing.VERSION,
+               "listed_from": "2025-01-01", "complete": False, "links": [],
+               "steps": {**{n: {"ok": True, "at": at} for n in names},
+                         "A reader taken out": {"ok": False, "error": "refused", "at": at}}}
+    archive.ArchiveStore(documents.open_documents(config, tmp_path)).write_listing(earlier)
+
+    def list_documents(*args, **kwargs):
+        raise AssertionError("no pass is due")
+    monkeypatch.setattr(archive.archive_listing, "list_documents", list_documents)
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text("{}")
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    assert archive.main() == 0
+    out = "\n" + capsys.readouterr().out
+    summary, _ = json.JSONDecoder().raw_decode(out[out.index("\n{\n") + 1:])
+    assert summary["listing_complete"] is True
+    kept = archive.ArchiveStore(documents.open_documents(config, tmp_path)).read_listing()
+    assert kept["complete"] is True and set(kept["steps"]) == set(names)
+
+
 def test_an_archived_pdf_whose_reading_fails_is_noted_on_its_record_and_counted(monkeypatch):
     monkeypatch.setattr(archive, "ocr_available", lambda: False)
     monkeypatch.setattr(pdftext, "_warned", pdftext.WARNINGS_MAX)  # no warning printed: the record keeps it

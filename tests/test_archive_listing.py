@@ -304,6 +304,30 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
     assert listing.due(failed, "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS), config)
 
 
+def test_a_listing_is_refreshed_when_a_reader_leaves_the_config():
+    config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
+    website = "Fetch the city website's meetings"
+    ok = {"ok": True, "at": NOW.isoformat()}
+    failed = {"ok": False, "error": "refused", "at": NOW.isoformat()}
+    earlier = {"listed_from": "2025-01-01", "complete": False, "links": [],
+               "steps": {"Fetch meetings": ok, "Fetch minutes": ok, website: failed}}
+    assert listing.refresh(earlier, config) is None                     # as the readers stand: nothing to change
+    # The website's reader taken out: its step goes and the listing is complete, though no pass is due.
+    del config["proudcity_meetings"]
+    assert not listing.due(earlier, "2025-01-01", NOW, config)
+    refreshed = listing.refresh(earlier, config)
+    assert refreshed == {**earlier, "complete": True, "steps": {"Fetch meetings": ok, "Fetch minutes": ok}}
+    assert listing.refresh(refreshed, config) is None
+    assert earlier["steps"][website] == failed                          # the listing read isn't changed
+    # Another reader still failing keeps it incomplete; its step stays.
+    failing = {**earlier, "steps": {"Fetch meetings": ok, "Fetch minutes": failed, website: failed}}
+    assert listing.refresh(failing, config) == {**failing, "steps": {"Fetch meetings": ok, "Fetch minutes": failed}}
+    # A reader added since (no step yet) leaves it incomplete: its pass is due.
+    added = {**config, "proudcity_meetings": {"site_url": "https://city.example"}}
+    assert listing.refresh(refreshed, added) == {**refreshed, "complete": False}
+    assert listing.refresh(None, config) is None and listing.refresh({"steps": []}, config) is None
+
+
 def test_the_step_runner_needs_the_pass_and_runs_the_readers_main(monkeypatch):
     monkeypatch.delenv(http.LISTING_ENV, raising=False)
     with pytest.raises(SystemExit, match=http.LISTING_ENV):

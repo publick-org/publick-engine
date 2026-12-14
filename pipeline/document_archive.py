@@ -1156,6 +1156,14 @@ def main() -> int:
                 if not step["ok"]:
                     print(f"::warning::Listing {config['slug']}: {name}: {step.get('error')}", flush=True)
             archive.write_listing(listing)
+        elif (refreshed := archive_listing.refresh(listing, config)) is not None:
+            # A reader taken out of the town's config (or put back) since the last pass: its step goes, and whether
+            # the listing is complete is worked out again from the readers the config has now.
+            listing = refreshed
+            try:
+                archive.write_listing(listing)
+            except FetchError as e:  # the night's downloads go on; the next run refreshes it again
+                print(f"::warning::{config['slug']}: the archive's listing couldn't be refreshed: {e}", flush=True)
         try:
             site = site_meetings(*held_meetings(args.data, config))
         except Exception as e:  # the town's data as the site reads it couldn't be: its records as they are
