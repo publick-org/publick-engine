@@ -90,11 +90,11 @@ def town_today(config: dict) -> date:
     """Today where the town is ([site] timezone, which every town has from the network's defaults), so a run in
     the evening doesn't count that evening's meetings as held; UTC's without one."""
     timezone = config.get("site", {}).get("timezone")
-    return datetime.now(ZoneInfo(timezone)).date() if timezone else date.today()
+    return datetime.now(ZoneInfo(timezone)).date() if timezone else date.today()  # noqa: DTZ011 (a town with no zone)
 
 
 def agenda_coverage(data_dir: Path, town: str = "", today: date | None = None) -> dict:
-    today = today or date.today()
+    today = today or date.today()  # noqa: DTZ011 (town_record() gives the town's day)
     since = (today - timedelta(days=WINDOW_DAYS)).isoformat()
     meetings, _ = listings.read(data_dir, town=town)
     held = [m for m in meetings.values()

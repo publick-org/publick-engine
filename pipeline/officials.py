@@ -104,10 +104,10 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
     try:
         checked = date.fromisoformat(str(table["checked"]))
     except (KeyError, ValueError):
-        raise SystemExit(f'[officials] checked in {where} must be the date the list was last checked, like "2026-10-01".')
+        raise SystemExit(f'[officials] checked in {where} must be the date the list was last checked, like "2026-10-01".') from None
     wards = sorted(ward_names(data_dir, config), key=ward_key)
     boards = boards or {}
-    today = today or date.today()
+    today = today or date.today()  # noqa: DTZ011 (the site's build gives its day; the translation check, the runner's)
     bodies, by_ward, citywide = [], defaultdict(list), []
     for body in table["bodies"]:
         unknown = set(body) - BODY_FIELDS
@@ -199,7 +199,7 @@ def incoming(body: dict, where: str) -> dict | None:
         day = date.fromisoformat(str(coming["takes_office"]))
     except (KeyError, ValueError):
         raise SystemExit(f"takes_office for the {body['name']}'s incoming members in {where} must be the day they "
-                         f'take office, like "2026-12-07".')
+                         f'take office, like "2026-12-07".') from None
     return {"takes_office": day, "members": coming["members"]}
 
 
@@ -244,7 +244,7 @@ def review(config: dict, today: date) -> dict | None:
         election = date.fromisoformat(str(table["next_election"]))
     except ValueError:
         raise SystemExit(f'[officials] next_election in {where} must be the date of the town\'s next municipal election, '
-                         f'like "2027-11-02".')
+                         f'like "2027-11-02".') from None
     checked = date.fromisoformat(str(table["checked"]))
     unrecorded = checked < election and today >= election + timedelta(days=RESULTS_DAYS)
     seated = max((coming["takes_office"] for body in table.get("bodies", []) if (coming := incoming(body, where))

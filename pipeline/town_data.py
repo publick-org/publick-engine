@@ -514,6 +514,17 @@ def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None
                         f"run on it ({'; '.join(newer)})")
 
 
+def refused_files(store: Store) -> list[str] | None:
+    """The files the town's last refused pull named (REFUSED, each with both formats), if it has one: None for no
+    refusal, or one that names none. One that can't be read raises: TownDataError from the bucket, ValueError for a
+    body that isn't JSON."""
+    body = store.get(store.key(REFUSED))
+    found = json.loads(body) if body else None
+    if isinstance(found, dict) and isinstance(found.get("newer"), list) and found["newer"]:
+        return [str(n) for n in found["newer"]]
+    return None
+
+
 def clear_refusal(store: Store, writer: str) -> None:
     """End the writer's last refusal (REFUSED), if it has one: this pull of it wasn't refused. Another writer's is
     left for that writer's next pull to end. One that can't be read or deleted is a warning, and stays listed. The

@@ -353,7 +353,7 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             and isinstance(earlier.get("links"), list))
     steps = dict(earlier["steps"]) if same else {}
     found = {w["key"]: w for w in earlier["links"] if isinstance(w, dict) and "key" in w} if same else {}
-    started = datetime.now().timestamp()
+    started = datetime.now().timestamp()  # noqa: DTZ005 (a duration: no day of any town's)
     with tempfile.TemporaryDirectory() as folder:
         scratch = scratch_copy(config_dir, data_dir, Path(folder))
         env = {**update.dry_run_env(config_dir.parent, scratch), LISTING_ENV: since}
@@ -378,7 +378,7 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                 continue
             earlier_step = steps.get(source.name) or {}
             carried = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
-            left = None if timeout is None else timeout - (datetime.now().timestamp() - started)
+            left = None if timeout is None else timeout - (datetime.now().timestamp() - started)  # noqa: DTZ005 (a duration)
             if left is not None and left < MIN_STEP_SECONDS:
                 steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **carried,
                                       "error": "not run: the pass's time was up"}
@@ -412,7 +412,7 @@ def step_main(argv: list[str]) -> int:
     if not since:
         raise SystemExit(f"{LISTING_ENV} isn't set: a listing step runs inside the archive's listing pass.")
     module, *rest = argv
-    open_constants(since, date.today())
+    open_constants(since, date.today())  # noqa: DTZ011 (a window's width, with a month to spare)
     sys.argv = [module, *rest]
     return importlib.import_module(module).main()
 
