@@ -535,6 +535,28 @@ def joined(name: str, first: str, second: str) -> bool:
     return bool(JOINED.search(low[one.end():two.start()]))
 
 
+# A body of its own, never another's committee, though its name says committee: a school district's.
+SCHOOL_BODY = re.compile(r"\bschool\b|\bboard\s+of\s+education\b", re.I)
+
+
+def own_committee(name: str, first: str, second: str, second_board: str) -> bool:
+    """Whether a name naming two boards is the second's meeting, as the first's committee: the second is a committee
+    (not a school district's), and only a comma or a spaced dash parts them ("City Council, Finance Committee", "City
+    Council - Finance Committee"); not "and", "&", "/", "with", or "Joint" in the name, which make a joint meeting."""
+    if re.search(r"\bjoint\b", name, re.I) or not COMMITTEE.search(f"{second} {second_board}"):
+        return False
+    if SCHOOL_BODY.search(f"{second} {second_board}"):
+        return False
+    low = name.lower().replace("&", " and ")
+
+    def place(key: str):
+        return re.search(r"(?<![a-z0-9])" + r"[\W_]+".join(map(re.escape, words(key).split())) + r"(?![a-z0-9])", low)
+    one, two = place(first), place(second)
+    if not one or not two or one.end() > two.start():
+        return False
+    return bool(re.fullmatch(r"\s*,\s*|\s+[-–—]+\s+", low[one.end():two.start()]))
+
+
 def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str] | None:
     """The board a name names, as find_board() finds it (the longest of the boards or aliases named), but a joint
     meeting's (two boards named) is the first named's: (its board, the name matched)."""
@@ -552,6 +574,10 @@ def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str
     # "Committee on Finance" = "City Council Committee on Finance"): that's the committee's meeting.
     if (len({target for _, target, _ in whole}) > 1 and joined(name, whole[0][2], whole[1][2])
             and words(whole[0][1]) not in words(whole[1][1])):
+        if own_committee(name, whole[0][2], whole[1][2], whole[1][1]):
+            # "City Council, Finance Committee", where "Finance Committee" is a board of its own: the committee's.
+            _, target, key = whole[1]
+            return target, key
         _, target, key = whole[0]
         return target, key
     _, target, key = max(found, key=lambda f: (len(f[0]), f[1]))
@@ -843,7 +869,7 @@ INDEX_LABEL = re.compile(r"agendas?\s*(?:&|and|\+|,|/)?\s*minutes|public\s+meeti
 # The same, by its address ("council_agendas___minutes/index.php", "agendas_minutes.php").
 INDEX_PATH = re.compile(r"agendas?[_\-]+(?:and[_\-]+)?minutes", re.I)
 # Words that name the list, not the board: taken out of a label or heading ("Select Board Agendas & Minutes").
-LIST_WORDS = re.compile(r"\b(?:agendas?\s*(?:&|and|\+|,|/)?\s*minutes|meeting\s+agendas?|agendas?)\b", re.I)
+LIST_WORDS = re.compile(r"\b(?:agendas?\s*(?:&|and|\+|,|/)?\s*minutes|meeting\s+agendas?|agendas?|minutes)\b", re.I)
 # A label that names no board once those words are out ("Agendas & Minutes", "click here", "More...").
 NO_NAME = re.compile(r"^(?:click\s+here|here|more|public\s+meetings?|meetings?|home|links?|related\s+pages)?$", re.I)
 # Where a page's own text is: its post, else its <main>, else its entry (which holds the breadcrumbs too).
@@ -860,19 +886,27 @@ def has_module(page: str) -> bool:
     return bool(MODULE.search(page))
 
 
+def host(url: str) -> str:
+    """A page's host, without "www.": a site links itself under either."""
+    found = urlsplit(url).netloc.lower()
+    return found[4:] if found.startswith("www.") else found
+
+
 def same_site(url: str, site_url: str) -> bool:
-    return urlsplit(url).netloc.lower() == urlsplit(site_url).netloc.lower()
+    return host(url) == host(site_url)
 
 
 def site_page(url: str, site_url: str) -> str | None:
-    """A link's page on the site, without its #anchor or query, or None for a file, another site's page, or the
-    platform's own (a sign-in)."""
+    """A link's page on the site, at the site's own address (site_url's scheme and host, whichever the link has),
+    without its #anchor, or None for a file, another site's page, or the platform's own (a sign-in)."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not same_site(url, site_url) or is_file(url):
         return None
-    if "/revize/" in parts.path.lower() or not (parts.path.endswith((".php", "/")) or parts.path == ""):
+    path = parts.path.lower()
+    if "/revize/" in path or not (path.endswith((".php", "/")) or path == ""):
         return None
-    return f"https://{parts.netloc}{parts.path or '/'}"
+    site = urlsplit(site_url)
+    return f"{site.scheme}://{site.netloc}{parts.path or '/'}" + (f"?{parts.query}" if parts.query else "")
 
 
 def content_links(page: str, page_url: str, site_url: str) -> list[dict]:
@@ -953,7 +987,11 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
     page is, looked at once and kept in `known` ({url: {"kind": "board", "index" or "other", "name", "label",
     "checked", "seen"}}, updated in place), so a later call reads only the lists and the pages new to them. A page
     that isn't a board's is looked at again OTHER_RECHECK_DAYS on; at most `limit` pages are looked at a call, the
-    rest on the next. fetch(url) gives a page's text, or None for one that couldn't be read.
+    rest on the next. fetch(url, listed) gives a page's text, or None for one that couldn't be read; listed is whether
+    the page is a list (read each time) or a linked page looked at once. A linked page that answers for good that it
+    can't be read (fetch gives "": gone, refused) is kept as one that isn't a board's, looked at again a month on, so
+    a broken link costs a request a month; one that may answer later (None: a timeout, a server error) is looked at
+    again on the next call. A list linked from a list, read again, counts toward `limit` too.
 
     Returns {"boards": {url: name} (in the order the lists link them), "waiting": pages not looked at yet,
     "complete": whether every list was read}. Where a list couldn't be read, the boards known from earlier calls
@@ -966,7 +1004,12 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
     while queue:
         url, depth, page = queue.pop(0)
         if page is None:
-            page = fetch(url)
+            if depth and looked >= limit:
+                waiting += 1
+                complete = False
+                continue
+            looked += depth > 0
+            page = fetch(url, True)
         if page is None:
             complete = False
             continue
@@ -988,10 +1031,11 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
                 waiting += 1
                 continue
             looked += 1
-            found = fetch(link["url"])
+            found = fetch(link["url"], False)
             if found is None:
                 continue
-            kind = ("board" if has_module(found) else "index" if is_index(link["url"], link["text"]) else "other")
+            kind = ("other" if not found else "board" if has_module(found)
+                    else "index" if is_index(link["url"], link["text"]) else "other")
             known[link["url"]] = {"kind": kind, "name": board_name(found, link["url"], link["text"]) if kind == "board" else None,
                                   "label": link["text"], "checked": today, "seen": today}
             if kind == "index" and depth < INDEX_DEPTH:

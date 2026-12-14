@@ -401,8 +401,9 @@ def find_platform(town: NewTown, client) -> None:
                    "(ADDING-A-TOWN.md, step 1).")
 
 
-# The most of a Revize site's pages looked at for its boards' pages (revize.find_boards()): Quincy's lists link about 70.
-REVIZE_PAGES = 200
+# The most of a Revize site's pages the helper looks at for its boards' pages (revize.find_boards()), a bound on its
+# requests, not a count of boards: what's left is reported, and the reader's runs look at it (index).
+REVIZE_PAGES = 300
 
 
 def find_revize(town: NewTown, client, page: str, page_url: str, found: dict) -> None:
@@ -418,14 +419,14 @@ def find_revize(town: NewTown, client, page: str, page_url: str, found: dict) ->
     base = town.site["base_url"]
     pages: dict[str, str | None] = {}
 
-    def fetch(url: str) -> str | None:
+    def fetch(url: str, listed: bool = True) -> str | None:
         if url not in pages:
             response = try_get(client, url)
             pages[url] = response.text if response is not None else None
         return pages[url]
 
     boards: dict[str, str] = {}
-    indexes, known = [], {}
+    indexes, known, waiting = [], {}, 0
     for link in revize.index_links(page, page_url, base):
         listed = fetch(link["url"])
         if listed is None:
@@ -435,11 +436,15 @@ def find_revize(town: NewTown, client, page: str, page_url: str, found: dict) ->
             continue
         before = set(boards)
         result = revize.find_boards(fetch, [link["url"]], base, known, town.today.isoformat(),
-                                    REVIZE_PAGES - len(pages))
+                                    max(0, REVIZE_PAGES - len(pages)))
+        waiting += result["waiting"]
         for url, name in result["boards"].items():
             boards.setdefault(url, name)
         if set(boards) - before:
             indexes.append(link["url"])
+    if waiting:
+        town.note(1, f"{waiting} pages the site's lists of boards link weren't looked at (the helper looks at "
+                  f"{REVIZE_PAGES}): the reader's runs look at them, and read any board's page among them (index).")
     if boards:
         named: dict[str, str] = {}
         for url, name in boards.items():

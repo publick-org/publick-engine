@@ -100,7 +100,9 @@ def read_index(job: Run, state: dict, errors: list, tries: revize.Tries, known: 
     """The boards' pages the site's lists (`index`) link that the config doesn't name: {board: page}, each named as the
     list or the page names it (revize.find_boards()), and kept under that name from then on. A page in skip_pages
     isn't read, nor a page whose name is a board's in `boards` (reported). A list's page fails as a board's does
-    (revize.Tries, and three one after another that say the site is down stop the run)."""
+    (revize.Tries, and three one after another that say the site is down stop the run). A page a list links fails
+    alone: a refusal, a browser check or an error there is noted, never stops the run, and the page isn't asked for
+    again for a month (revize.find_boards())."""
     settings = job.settings
     indexes = pages_of(settings, "index")
     if not indexes:
@@ -108,7 +110,14 @@ def read_index(job: Run, state: dict, errors: list, tries: revize.Tries, known: 
     today = job.now.date().isoformat()
     streak = revize.Streak("lists' and boards' pages", tries)
 
-    def fetch(url: str) -> str | None:
+    def fetch(url: str, listed: bool) -> str | None:
+        if url not in indexes:
+            try:
+                return job.client.get(url).text
+            except FetchError as e:
+                errors.append(f"{url}, linked from the site's list of boards: {e}")
+                # Gone or refused: not asked again for a month; a failure that may pass: asked again next run.
+                return None if revize.transient(e) and not revize.refused(e) else ""
         tries.seen(url)
         if tries.given_up(url):
             if url in indexes:
@@ -222,7 +231,7 @@ def read(job: Run) -> dict:
     errors += tries.notes
     known = revize.known_pages(previous.get("index_pages"), errors)
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60), tries)
-    state.update(boards=board_pages(settings), found={}, index_waiting=0, twice=0)
+    state.update(boards=board_pages(settings), found={}, index_waiting=0, twice=0, known=known)
 
     def status() -> dict:
         # What's kept of the detail pages: those of rows still listed, and of pages not read this run.
@@ -408,10 +417,16 @@ def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries, before:
             # A page with no agendas and minutes list at all: a wrong address in the config. (A page with the list and
             # no rows yet is a board that hasn't posted any: Quincy has several.)
             state["pages"][body]["never_listed"] = True
+            if body in state["found"]:
+                # A found page that no longer carries the module: not a board's page now, and looked at again later.
+                url_entry = state["known"].get(url)
+                if url_entry:
+                    url_entry.update(kind="other", checked=job.now.date().isoformat())
         state["read_pages"].add(url)
         for row in listed:
-            if row["record"] in records:
-                # A row an earlier page listed (a page of every board's rows): that page's board's.
+            if row["record"] in records and body in state["found"]:
+                # A row an earlier page listed, on a page found on the site's lists (a page of every board's rows):
+                # the earlier page's. A page the config names records its rows as it always has.
                 state["twice"] += 1
                 continue
             records.add(row["record"])
@@ -507,7 +522,8 @@ def checks(config: dict, status: dict) -> int:
             note_failed_source(READER.table, name, kind="reader_error")
             print(f"::error::{body}: {url} has listed no meetings for {page['emptied_runs']} runs, where it listed some "
                   "before: has the page's template changed?")
-        elif page.get("never_listed"):
+        elif page.get("never_listed") and body not in found:
+            # (A page found on the lists that lost its list is dropped on the next run, not alerted.)
             note_failed_source(READER.table, name, kind="reader_error")
             print(f"::error::{body}: {url} has no agendas and minutes list: is it the board's page ([revize_meetings] boards)?")
         else:
