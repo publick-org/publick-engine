@@ -210,11 +210,30 @@ def folder_kind(name: str) -> str | None:
     return None if minutes == agendas else "minutes" if minutes else "agenda"
 
 
+# A folder named for a kind of document and nothing else, but a year: "Agendas", "Minutes", "2026 Agendas".
+KIND_FOLDER_NAME = re.compile(r"\W*(?:(?:19|20)\d\d\W*)?(?:agendas?|minutes)\W*(?:(?:19|20)\d\d\W*)?", re.I)
+
+
 def kind_folders(page: str, page_url: str) -> list[str]:
-    """An Apptegy document folder's folders named for one kind of document (folder_kind: "Agendas",
-    "Minutes"), in the order listed: inside a school year's folder, its board's agendas and minutes."""
+    """An Apptegy document folder's folders named for a kind of document and nothing else ("Agendas",
+    "Minutes"), in the order listed: inside a school year's folder, its board's agendas and minutes. A
+    folder that names anything more ("Policy Subcommittee Minutes") is another board's, and isn't read."""
     return [urljoin(page_url, str(item["url"])) for item in sorted(folder(page) or [], key=position)
-            if item.get("url") and item.get("folder_name") and folder_kind(str(item["folder_name"]))]
+            if item.get("url") and KIND_FOLDER_NAME.fullmatch(str(item.get("folder_name") or ""))]
+
+
+# Words a file named by its date can add that say which version it is, not what it is.
+VERSION_WORDS = {"revised", "amended", "updated", "corrected", "special", "regular", "meeting", "emergency"}
+
+
+def named_by_date(name: str) -> bool:
+    """Whether a file's name is its meeting's date, alone ("November 9, 2026") or with words that say which
+    version or meeting it is ("November 9, 2026 - Revised", "November 9, 2026 Special Meeting", "November 9,
+    2026 (2)"): a name that says nothing of what the file is."""
+    if len(dates.find_dates(name)) != 1:
+        return False
+    rest = re.findall(r"[^\W_]+", dates.without_dates(name).lower())
+    return all(word in VERSION_WORDS or word.isdigit() and len(word) <= 2 for word in rest)
 
 
 def position(item: dict) -> int:
@@ -231,12 +250,12 @@ KIND_LABELS = {"agenda": "Agenda", "minutes": "Minutes"}
 def folder_links(items: list[dict], wanted, kind: str | None = None) -> str:
     """A folder's files that wanted(label) keeps (a reader's agendas and minutes) as a list of links,
     labelled with their names, newest first where the folder lists them oldest first, by position. In a
-    folder of one kind of document (kind, folder_kind()), a file named by its date alone ("November 9,
-    2026") is labelled with that kind too ("November 9, 2026 Agenda"); a file whose name says anything
-    else is read by its name. Its other files (memos, handouts) are left out."""
+    folder of one kind of document (kind, folder_kind()), a file named by its date (named_by_date():
+    "November 9, 2026", "November 9, 2026 - Revised") is labelled with that kind too ("November 9, 2026
+    Agenda"); a file whose name says anything else is read by its name. Its other files (memos, handouts) are left out."""
     def label(item: dict) -> str:
         name = str(item["file_name"])
-        return f"{name} {KIND_LABELS[kind]}" if kind in KIND_LABELS and dates.only_a_date(name) else name
+        return f"{name} {KIND_LABELS[kind]}" if kind in KIND_LABELS and named_by_date(name) else name
 
     files = sorted(((item, label(item)) for item in items if item.get("file_name") and item.get("url")),
                    key=lambda f: position(f[0]), reverse=True)
@@ -245,7 +264,7 @@ def folder_links(items: list[dict], wanted, kind: str | None = None) -> str:
 
 
 # A folder of years' name: a year or a school year, and nothing else ("2026", "2026-2027", "2025-26").
-YEAR_NAME = re.compile(r"\s*(?:19|20)\d\d(?:\s*[-\u2013/]\s*(?:\d{4}|\d{2}))?\s*")
+YEAR_NAME = re.compile(r"\s*(?:19|20)\d\d(?:\s*[-\u2013\u2014/]\s*(?:\d{4}|\d{2}))?\s*")
 
 
 def year_folders(page: str, page_url: str, since: str) -> list[str]:

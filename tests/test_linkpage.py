@@ -1073,7 +1073,9 @@ SUTTON_PAGES = {
     SUTTON_2027: nuxt_page("28258242", [
         sutton_folder("Agendas", SUTTON_AGENDAS, 1), sutton_folder("Minutes", SUTTON_MINUTES, 2),
         sutton_folder("School Committee Packets", SUTTON_PACKETS, 3),
-        sutton_folder("Budget & Finance Subcommittee", SUTTON_BUDGET, 4)], name="2026-2027"),
+        sutton_folder("Budget & Finance Subcommittee", SUTTON_BUDGET, 4),
+        # A folder that names a board besides its kind is that board's, not the School Committee's.
+        sutton_folder("Policy Subcommittee Minutes", f"{SUTTON}/2026-2027/policy-minutes/30546936", 5)], name="2026-2027"),
     # The year before holds its agendas, minutes and packets in one folder, named for both, which isn't read.
     SUTTON_2026: nuxt_page("23839554", [
         sutton_folder("Agenda, Minutes & School Committee Packets", f"{SUTTON}/2025-2026/agenda/23839555", 1),
@@ -1081,7 +1083,8 @@ SUTTON_PAGES = {
     # Newest first, as Sutton lists them; a handout filed with them says what it is, and isn't an agenda.
     SUTTON_AGENDAS: nuxt_page("28258243", [
         sutton_file("October 26, 2026", "01---Agenda-10-26-26", 1), sutton_file("October 5, 2026", "01---Agenda-10-05-26", 2),
-        sutton_file("Budget Presentation October 5, 2026", "Budget", 3), sutton_file("June 1, 2026", "01---Agenda-06-01-26", 4)],
+        sutton_file("Budget Presentation October 5, 2026", "Budget", 3), sutton_file("June 1, 2026", "01---Agenda-06-01-26", 4),
+        sutton_file("June 1, 2026 - Revised", "01---Agenda-06-01-26-Revised", 0)],
         name="Agendas"),
     SUTTON_MINUTES: nuxt_page("28258245", [sutton_file("October 5, 2026", "Minutes-10-05-26", 1)], name="Minutes"),
 }
@@ -1109,7 +1112,9 @@ def test_an_apptegy_years_folders_of_agendas_and_minutes():
 def test_a_file_named_by_its_date_alone_is_the_kind_its_folder_says():
     links = linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_AGENDAS], {}))
     # The handout's name says what it is, and it isn't an agenda.
-    assert [label for _, label in links] == ["June 1, 2026 Agenda", "October 5, 2026 Agenda", "October 26, 2026 Agenda"]
+    # A date with a version's word ("Revised") is still named by its date.
+    assert [label for _, label in links] == ["June 1, 2026 Agenda", "October 5, 2026 Agenda", "October 26, 2026 Agenda",
+                                             "June 1, 2026 - Revised Agenda"]
     assert [label for _, label in linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_MINUTES], {}))] == [
         "October 5, 2026 Minutes"]
     # A folder that doesn't say what it holds gives its files no kind: a date alone isn't read.
