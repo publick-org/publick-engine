@@ -409,6 +409,34 @@ def test_a_folder_for_each_board(tmp_path):
     assert again["documents_added"] == 0 and again["meetings_created"] == 0
 
 
-def test_a_folders_year():
-    assert [fetch_drive_meetings.folder_year(n) for n in ("2025", "2025-26", "2025-2026 School Year", "Past Agendas")] == [
-        2025, 2026, 2026, None]
+def test_an_agendas_and_a_minutes_folder_of_years(tmp_path):
+    """Londonderry School District's School Board (SAU 12), as listed 2026-12-14: an agendas folder and a minutes
+    folder, each a folder per calendar year ("2026 Agendas"), each year's files named date first. Read with
+    body_folders, the board's two folders: only the years from since on are opened."""
+    drive = MadeUpDrive({
+        "agendas": [("a25", "2025 Agendas", True), ("a26", "2026 Agendas", True), ("a27", "2027 Agendas", True)],
+        "minutes": [("m25", "2025 Minutes", True), ("m26", "2026 Minutes", True)],
+        "a25": [("x1", "12-16-2025 School Board Agenda.pdf")],
+        "m25": [("x2", "12-16-2025 Minutes.pdf")],
+        "a26": [("a1", "10-06-2026 School Board Agenda.pdf"), ("a2", "9-15-2026 School Board Agenda.pdf"),
+                ("a3", "2-17-2026 Non-Public Meeting.pdf"), ("a4", "12-3-2026 School Board Agenda.pdf")],
+        # A year's folder can hold a file of another year, misnamed or misfiled: its own date is read.
+        "m26": [("m1", "10-06-2026 Minutes.pdf"), ("m2", "9-15-2026 Minutes.pdf"), ("m3", "2-17-2025 Minutes.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {
+        "source_name": "Londonderry School District", "posted_on": "the district's Google Drive folders",
+        "since": "2026-07-01", "body_folders": {"School Board": ["agendas", "minutes"]}}
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=datetime(2026, 12, 14, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = sorted((m["body"], m["date"], kind, d["original_filename"]) for m in store.values()
+                  for kind in ("agendas", "minutes") for d in m.get(kind, []))
+    assert docs == [
+        ("School Board", "2026-09-15", "agendas", "9-15-2026 School Board Agenda.pdf"),
+        ("School Board", "2026-09-15", "minutes", "9-15-2026 Minutes.pdf"),
+        ("School Board", "2026-10-06", "agendas", "10-06-2026 School Board Agenda.pdf"),
+        ("School Board", "2026-10-06", "minutes", "10-06-2026 Minutes.pdf"),
+        ("School Board", "2026-12-03", "agendas", "12-3-2026 School Board Agenda.pdf")]
+    # The years before since's aren't opened.
+    assert not any(f"id={old}" in url for old in ("a25", "m25") for url in drive.urls)
+    assert status["left_out"] == ["2-17-2026 Non-Public Meeting.pdf"]

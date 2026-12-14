@@ -23,6 +23,9 @@ day"), and a date that doesn't exist ("2/30/2026", "13/1/26"), which is passed o
   find_date(text)     the first date, or None
   without_dates(text) the text with its dates taken out ("Planning Board Meeting, December 17,
                       2026" -> "Planning Board Meeting, ")
+  folder_year(name)   the year a folder of years is named for: a calendar year ("2026",
+                      "2026 Agendas") or a school year by the year it ends ("2026-2027",
+                      "2025-26 School Year": 2027 and 2026), or None
 
 A date with no year ("December 17", or "to 10-14" after a status word) is read by find_dates and
 find_date only given `near`, the day it's written about (a page's date, or today): its year is
@@ -307,3 +310,21 @@ def without_dates(text: str | None, *, yearless: bool = False, short_dashed_year
             start = LEAD_IN.search(text, 0, start).start()
             text = text[:start] + " " + text[end:]
     return text
+
+
+# A year in a folder's name ("2026", "2026 Agendas"), or a school year ("2025-2026", "2025-26", "2025/2026").
+FOLDER_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?:\s*[-–—/]\s*(\d{4}|\d{2}))?(?!\d)")
+
+
+def folder_year(name: str | None) -> int | None:
+    """The year a folder of years is named for, its latest: a calendar year ("2026", "2026 Agendas") is that
+    year, and a school year or a run of years ("2026-2027", "2025-26 School Year", "2024-2026") the year it
+    ends, so a reader keeping the years from a date on keeps every folder that reaches that date's year.
+    None for a name without one."""
+    years = []
+    for found in FOLDER_YEAR.finditer(str(name or "")):
+        first, second = int(found.group(1)), found.group(2)
+        last = first if not second else int(second) if len(second) == 4 else first // 100 * 100 + int(second)
+        # "2026-03" (a year and a month) or "2025-2019" doesn't end before it starts.
+        years.append(max(first, last))
+    return max(years) if years else None

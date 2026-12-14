@@ -44,6 +44,16 @@ says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
 left out and listed. Its date is the first in its name, anywhere in it. A file
 in two boards' folders is the first's.
 
+The same setting reads a board's agendas folder and minutes folder, each a
+folder per year (Londonderry School District's School Board: "2026 Agendas",
+"2026 Minutes", holding "10-06-2026 School Board Agenda.pdf" and "9-15-2026
+Minutes.pdf"): a year is a calendar year or a school year ("2026-2027", by the
+year it ends), read as every reader of folders of years reads it
+(dates.folder_year). Each folder is read as one board's: a district that files
+several boards' agendas in one folder, without the board's name in the file
+names, can't be read this way. A schedule posted as a PDF isn't read, so a
+board read this way has its meetings listed as their agendas are posted.
+
   [drive_meetings]
   source_name = "South Portland School Department"
   posted_on = "the committees' Google Drive folders"
@@ -92,8 +102,6 @@ NOT_THE_AGENDA = re.compile(r"\b(?:personnel|cover|executive session)\b", re.I)
 MINUTES = re.compile(r"\bminutes\b", re.I)
 # "Call meeting to order on or about 5:30 pm", "called to order at 6:00 p.m."
 CALL_TO_ORDER = re.compile(r"\border\b\W+(?:\w+\W+){0,4}?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\b", re.I)
-# A year in a folder's name ("2025", "2025-2026 School Year", "2025-26"), the school year's by its last.
-YEAR = re.compile(r"\b((?:19|20)\d\d)(?:\s*[-–/]\s*(\d{2}|\d{4}))?\b")
 # Folders inside a board's folder read (body_folders): by kind, then year, then month or meeting.
 BODY_FOLDER_DEPTH = 4
 KIND = re.compile(r"\b(?P<minutes>minutes)\b|\b(?P<agendas>agenda)\b", re.I)
@@ -211,13 +219,6 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
     return files
 
 
-def folder_year(name: str) -> int | None:
-    """The last year a folder's name gives: "2025-26" is 2026, "2025-2026 School Year" 2026."""
-    years = [int(m[2]) if m[2] and len(m[2]) == 4 else int(m[1][:2] + m[2]) if m[2] else int(m[1])
-             for m in YEAR.finditer(name)]
-    return max(years) if years else None
-
-
 def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
     (BODY_FOLDER_DEPTH); a folder its name dates before since (its years, or its date) is passed over."""
@@ -226,7 +227,7 @@ def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[lis
         if not entry["folder"]:
             files.append(entry)
             continue
-        year, day = folder_year(entry["name"]), find_date(entry["name"])
+        year, day = dates.folder_year(entry["name"]), find_date(entry["name"])
         if (year and year < int(since[:4])) or (day and day < since):
             continue
         if depth + 1 >= BODY_FOLDER_DEPTH:
