@@ -1326,3 +1326,20 @@ def test_a_group_renamed_keeps_its_meetings(config, tmp_path):
     status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
     assert status["meetings_created"] == 0 and set(load(tmp_path)) == before
     assert load(tmp_path)["civiclive-2026-05-13-assessors-library-board-of-trustees"]["listed"]
+
+
+def test_a_library_kept_before_groups_were_read_is_read_again_for_them(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    before = load(tmp_path)
+    # A status from before groups were read: its libraries have no "groups".
+    path = tmp_path / "meetings" / "civiclive_status.json"
+    old = json.loads(path.read_text())
+    for library in old["libraries"].values():
+        library.pop("groups", None)
+    path.write_text(json.dumps(old))
+    answers = grouped_library(folder_answers(), {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}})
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=14))
+    after = load(tmp_path)
+    # The next day, not a week on; and the meetings there were are as they were.
+    assert status["meetings_created"] == 1 and "civiclive-2026-05-13-assessors-library-board-of-trustees" in after
+    assert all(after[i]["slug"] == m["slug"] and after[i].get("agendas") == m.get("agendas") for i, m in before.items())

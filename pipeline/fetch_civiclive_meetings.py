@@ -208,7 +208,8 @@ def kept_for(board_url: str) -> timedelta:
 
 
 def fresh(library: dict | None, board_url: str, now: datetime) -> bool:
-    if not library or not library.get("read_at") or "years" not in library:
+    if not library or not library.get("read_at") or "years" not in library or "groups" not in library:
+        # A library kept before its groups were read (civiclive.group_board) is read again once, for them.
         return False
     try:
         read = datetime.fromisoformat(library["read_at"])
