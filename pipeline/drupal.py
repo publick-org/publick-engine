@@ -73,10 +73,10 @@ FIELDS = {
 # Which of a notice's files is its agenda, by its title (the last of them, as a revised posting is added after
 # the first), and which is never one.
 AGENDA_FILES = r"posting|agenda"
-# A title that may name more than one board ([drupal_meetings] joint_pattern): "City Council Committees on
-# Government Operations and Arts, Culture, ... Joint Hearing". A title without it is one board's, whatever else
-# it names.
-JOINT = r"\bjoint\b|\bcommittees\b"
+# A title that may name more than one board ([drupal_meetings] joint_pattern): "Joint Hearing". A title without
+# it is one board's, whatever else it names. A city whose joint hearings say only "Committees on A and B" sets its
+# own.
+JOINT = r"\bjoint\b"
 NOT_AGENDA = re.compile(r"cancel|postpone", re.I)
 # The kinds of file saved as an agenda: a PDF, or a Word file (saved as a PDF of its text, pipeline/wordfile.py).
 DOCUMENT_TYPES = ("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -301,11 +301,15 @@ def excluded(title: str, settings: dict) -> bool:
 
 def boards_named(text: str, bodies: dict[str, str]) -> list[str]:
     """Every board a title names ([drupal_meetings.bodies]), in the order it names them; a name found inside a
-    longer one found ("Government Operations" in "Ways and Means and Government Operations") is the longer one's."""
+    longer one found ("Government Operations" in "Ways and Means and Government Operations") is the longer one's,
+    and so is a board whose name is in another's found."""
     text = words(text)
     found = [(text.index(words(k)), words(k), target) for k, target in bodies.items() if words(k) in text]
     found = [(at, k, t) for at, k, t in found if not any(k != o and k in o for _, o, _ in found)]
-    return list(dict.fromkeys(t for _, _, t in sorted(found)))
+    boards = list(dict.fromkeys(t for _, _, t in sorted(found)))
+    # "City Council" inside "City Council Committee on Government Operations" is the committee's name, not a
+    # second board (as identity.joint_boards).
+    return [b for b in boards if not any(b != o and words(b) in words(o) for o in boards)]
 
 
 def joint_name(boards: list[str]) -> str:
@@ -314,13 +318,25 @@ def joint_name(boards: list[str]) -> str:
     return "Joint " + ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def says_joint(title: str, settings: dict) -> bool:
+    """Whether a title says it may name more than one board (joint_pattern)."""
+    return bool(re.search(settings.get("joint_pattern", JOINT), title, re.I))
+
+
+def joint_unnamed(title: str, settings: dict) -> bool:
+    """Whether a title says it's joint but names fewer than two boards of bodies: a committee to add to bodies, or a
+    joint meeting with a body the town doesn't follow."""
+    return says_joint(title, settings) and len(boards_named(DOCKETS.sub(" ", dates.without_dates(title)),
+                                                            settings.get("bodies", {}))) < 2
+
+
 def board_for(title: str, departments: list[str], settings: dict) -> str | None:
     """The board a notice is of: the one its title names ([drupal_meetings.bodies], the longest found), or, where
     the title says it may name more than one (joint_pattern) and names two or more, their joint meeting
     (joint_name); else the first of its departments [drupal_meetings.departments] maps to one."""
     text = DOCKETS.sub(" ", dates.without_dates(title))
     bodies = settings.get("bodies", {})
-    if re.search(settings.get("joint_pattern", JOINT), text, re.I):
+    if says_joint(text, settings):
         found = boards_named(text, bodies)
         if len(found) > 1:
             return joint_name(found)
@@ -391,6 +407,8 @@ def check(config: dict) -> None:
                              '"Zoning Board of Appeal".')
     if not settings.get("bodies") and not settings.get("departments"):
         raise SystemExit(f"{where} needs bodies, departments, or both: the board each notice is of.")
+    if "joint_pattern" in settings and not str(settings["joint_pattern"]).strip():
+        raise SystemExit(f"{where}: joint_pattern can't be empty: it would make every title joint.")
     for key in ("exclude_pattern", "agenda_files", "joint_pattern"):
         if key in settings:
             try:
