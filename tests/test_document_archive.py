@@ -1490,10 +1490,29 @@ def test_a_link_that_redirects_to_a_sign_in_is_unavailable_and_not_tried_again(t
     assert client.asked == [] and summary["unavailable"] == 1 and summary["given_up"] == 0
 
 
-def test_a_page_asking_for_a_password_at_the_files_own_address_is_unavailable(tmp_path, bucket):
+def test_a_redirect_to_a_page_asking_for_a_password_is_unavailable(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    client = Redirecting({"https://city.example/members/a1": LOGIN_PAGE},
+                         {"https://city.example/a1": "https://city.example/members/a1"})
+    summary = run_with(client, store, tmp_path)
+    assert summary["unavailable"] == 1 and summary["failed"] == 0
+
+
+def test_a_page_with_a_login_form_at_the_files_own_address_is_a_failed_try(tmp_path, bucket):
+    # A site's template can carry a login form on every page, its 404 page's too: only a redirect says sign in.
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     summary, _ = run(town(), {"https://city.example/a1": LOGIN_PAGE}, store, tmp_path)
-    assert summary["unavailable"] == 1 and summary["failed"] == 0
+    assert summary["unavailable"] == 0 and summary["failed"] == 1
+
+
+def test_an_unavailable_link_is_asked_again_after_its_recheck_days(tmp_path, bucket):
+    where = "https://city.example/Account/Login?ReturnUrl=a1"
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run_with(Redirecting({where: LOGIN_PAGE}, {"https://city.example/a1": where}), store, tmp_path)
+    summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path,
+                          now=days(archive.UNAVAILABLE_RECHECK_DAYS))
+    assert client.asked == ["https://city.example/a1"] and summary["archived"] == 1 and summary["unavailable"] == 0
+    assert bucket.manifest("2026")["failed"] == {}
 
 
 @pytest.mark.parametrize("where", ["https://city.example/DocumentCenter/View/12/Login-Ordinance",

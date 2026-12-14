@@ -71,9 +71,9 @@ document's text in one SQLite full-text index, at archive/search/fulltext.sqlite
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it, and so are an
 older Word file (.doc) and an email saved as a file (.eml) (pipeline/oldfiles.py). A file of a kind that isn't read
 (an image, a spreadsheet, an encrypted .doc) is "unsupported": not tried again, and not counted as failed. A link
-that answers with a sign-in page (a redirect to a login address, or a page asking for a password: not_public()) is
-"unavailable": the file isn't public, so it isn't tried again either, and isn't failed. Anything else that isn't a PDF
-is a failed try. The summary gives how many links are left unsupported and unavailable, and "held_reasons": why each
+that redirects to a sign-in page (an address naming a login, or a page asking for a password: not_public()) is
+"unavailable": the file isn't public, so it isn't failed, and is asked again only UNAVAILABLE_RECHECK_DAYS after.
+Anything else that isn't a PDF is a failed try. The summary gives how many links are left unsupported and unavailable, and "held_reasons": why each
 file downloaded this run was one the town's data already holds (held_reason()), a count for each reason.
 
 The manifests are read with the bucket's keys, from the bucket itself: a town without [storage], or a run without
@@ -161,6 +161,8 @@ class NotPublic(FetchError):
 # A failed entry's reason, for a link not tried again that isn't a failure: a file of a kind that isn't read, or one
 # that isn't public. An entry without one failed MAX_TRIES times ("given_up").
 UNSUPPORTED, UNAVAILABLE = "unsupported", "unavailable"
+# A link left unavailable is asked again after this many days: a file may be made public, or posted, since.
+UNAVAILABLE_RECHECK_DAYS = 30
 # The error wordfile.Unreadable gave a file of another kind before a .doc or an .eml was read (oldfiles.py): such an
 # entry, given up without a reason, is tried once more.
 OLD_UNREADABLE = "a file of a kind that isn't read"
@@ -605,10 +607,16 @@ def _text_of(pdf: pdftext.Pdf, laid_out: str | None) -> tuple[str | None, str | 
 
 
 def retry_due(failed: dict | None, now: datetime) -> bool:
-    """Whether a link that failed (its manifest's "failed" entry) is tried again now. One left as unsupported or
-    unavailable isn't; one given up as a file of another kind before a .doc or an .eml was read is, once."""
+    """Whether a link that failed (its manifest's "failed" entry) is tried again now. One left as unsupported isn't;
+    one left as unavailable is, UNAVAILABLE_RECHECK_DAYS after; one given up as a file of another kind before a .doc
+    or an .eml was read is, once."""
     if not failed:
         return True
+    if failed.get("reason") == UNAVAILABLE:
+        try:
+            return (now - datetime.fromisoformat(failed.get("at") or "")).days >= UNAVAILABLE_RECHECK_DAYS
+        except ValueError:
+            return True
     if failed.get("tries", 0) >= MAX_TRIES:
         return not failed.get("reason") and OLD_UNREADABLE in (failed.get("error") or "")
     try:
@@ -663,22 +671,21 @@ def is_page(content: bytes) -> bool:
     return content[:256].lstrip()[:1] == b"<"
 
 
-# A sign-in address's path: a whole part of it that names a login (login, logon, signin, sign-in, sso, saml, oauth,
-# a CivicPlus site's MyAccount; login.aspx too), as a site redirects a reader without access to a file.
-SIGN_IN_PATH = re.compile(r"(?i)(?:^|/)(?:log-?in|log-?on|sign-?in|sso|saml2?|oauth2?|myaccount|authenticate)"
+# A sign-in address's path: a whole part of it that names a login (login, logon, signin, sign-in, sso, saml, oauth;
+# login.aspx too), as a site redirects a reader without access to a file.
+SIGN_IN_PATH = re.compile(r"(?i)(?:^|/)(?:log-?in|log-?on|sign-?in|sso|saml2?|oauth2?|authenticate)"
                           r"(?:$|/|\.\w+$)")
 PASSWORD_INPUT = re.compile(rb"<input\b[^>]*\btype\s*=\s*[\"']?password\b", re.I)
 
 
 def not_public(url: str, where: str, content: bytes) -> bool:
     """Whether a link's answer (content, from where, after any redirects) is a sign-in page instead of its file: a
-    page that asks for a password, or one a redirect took to an address whose path names a login (SIGN_IN_PATH).
-    A file's own bytes (a PDF, a Word file) never are."""
-    if not is_page(content):
+    page a redirect took it to, at an address whose path names a login (SIGN_IN_PATH) or asking for a password. A page
+    at the link's own address isn't (a site's template can carry a login form on every page, a 404's too), and a
+    file's own bytes (a PDF, a Word file) never are."""
+    if where == url or not is_page(content):
         return False
-    if PASSWORD_INPUT.search(content[:262144]):
-        return True
-    return where != url and bool(SIGN_IN_PATH.search(urlsplit(where).path or ""))
+    return bool(SIGN_IN_PATH.search(urlsplit(where).path or "")) or bool(PASSWORD_INPUT.search(content[:262144]))
 
 
 def fetch_file(client, url: str) -> bytes:
@@ -1094,7 +1101,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         manifests[year] = new_manifest(town, year)
         changed.add(year)
     save()
-    left = [w for w in remaining if w["key"] not in by_url and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES]
+    # Links still wanted: not given up, or due again (an earlier run's unreadable file, an unavailable one rechecked).
+    left = [w for w in remaining if w["key"] not in by_url and ((failed_entry(w) or {}).get("tries", 0) < MAX_TRIES
+                                                                 or retry_due(failed_entry(w), now))]
     # Links not archived and not tried again that aren't failures: a file of a kind that isn't read, or one that
     # isn't public.
     reasons = [(failed_entry(w) or {}).get("reason") for w in remaining if w["key"] not in by_url]

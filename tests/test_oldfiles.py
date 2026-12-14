@@ -166,3 +166,27 @@ def test_a_pdf_or_a_docx_is_as_wordfile_gives_it():
     assert oldfiles.as_pdf(pdf, "https://town.example/a") == (pdf, None)
     with pytest.raises(wordfile.Unreadable):
         oldfiles.as_pdf(b"\x89PNG\r\n", "https://town.example/a")
+
+
+def test_a_negative_prc_size_is_unreadable_not_a_hang():
+    doc = word97([("Agenda\r", True)])
+    at = doc.index(b"\x01\x02\x00\x00\x00\x02")
+    broken = doc[:at] + b"\x01\xfd\xff" + doc[at + 3:]
+    with pytest.raises(wordfile.Unreadable, match="negative"):
+        oldfiles.as_pdf(broken, "https://town.example/a")
+
+
+def test_a_difat_chain_that_loops_is_unreadable_not_a_hang():
+    doc = bytearray(AGENDA_DOC)
+    # A DIFAT whose one sector points to itself, and a header that says there are four billion of them.
+    loop = len(doc) // SECTOR - 1
+    doc += struct.pack(f"<{SECTOR // 4 - 1}I", *([FREE] * (SECTOR // 4 - 1))) + struct.pack("<I", loop)
+    struct.pack_into("<II", doc, 0x44, loop, 0xFFFFFFFF)
+    with pytest.raises(wordfile.Unreadable, match="loop"):
+        oldfiles.as_pdf(bytes(doc), "https://town.example/a")
+
+
+def test_field_codes_are_left_out_in_linear_time():
+    assert oldfiles.without_field_codes("a\x13 PAGE \x14b\x15c\x13 X \x13 Y \x15\x14d\x15") == "abcd"
+    many = "\x13\x14" * 200_000 + "x" * 200_000
+    assert oldfiles.without_field_codes(many) == "x" * 200_000

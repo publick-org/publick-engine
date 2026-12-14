@@ -44,9 +44,9 @@ class Broken(ValueError):
     """A Compound File, or a .doc in one, whose structure doesn't hold together."""
 
 
-def compound_streams(content: bytes) -> dict[str, bytes]:
-    """The streams of a Compound File, by name (the root storage's and its storages', by their own names), whatever
-    their size. Raises Broken for a file whose header, tables or directory can't be followed."""
+def compound_streams(content: bytes, wanted: tuple[str, ...]) -> dict[str, bytes]:
+    """The streams of a Compound File named in wanted, by name (the first entry of each name), whatever their size.
+    Raises Broken for a file whose header, tables or directory can't be followed."""
     if not content.startswith(OLE_MAGIC) or len(content) < 512:
         raise Broken("not a Compound File")
     sector_shift, mini_shift = struct.unpack_from("<HH", content, 0x1E)
@@ -63,11 +63,15 @@ def compound_streams(content: bytes) -> dict[str, bytes]:
         return content[start:start + size]
 
     fat_sectors = [s for s in struct.unpack_from("<109I", content, 0x4C) if s not in (FREE, END_OF_CHAIN)]
-    next_difat, seen = first_difat, 0
-    while next_difat not in (FREE, END_OF_CHAIN) and seen < difat_count:
+    # The DIFAT's chain, at most as many sectors as the file has, and never one twice (a loop).
+    next_difat, seen = first_difat, set()
+    while next_difat not in (FREE, END_OF_CHAIN) and len(seen) < difat_count:
+        if next_difat in seen or len(seen) > len(content) // size:
+            raise Broken("the DIFAT's chain runs round in a loop")
+        seen.add(next_difat)
         entries = struct.unpack(f"<{size // 4}I", sector(next_difat))
         fat_sectors += [s for s in entries[:-1] if s not in (FREE, END_OF_CHAIN)]
-        next_difat, seen = entries[-1], seen + 1
+        next_difat = entries[-1]
     fat = []
     for s in fat_sectors[:fat_count]:
         fat += struct.unpack(f"<{size // 4}I", sector(s))
@@ -100,7 +104,7 @@ def compound_streams(content: bytes) -> dict[str, bytes]:
         mini_fat += struct.unpack(f"<{size // 4}I", sector(s))
     streams = {}
     for name, kind, start, length in entries[1:]:
-        if kind != 2 or name in streams:
+        if kind != 2 or name in streams or name not in wanted:
             continue
         if length < cutoff:
             data = b"".join(mini_stream[s * mini_size:(s + 1) * mini_size] for s in chain(start, mini_fat))
@@ -116,7 +120,7 @@ def doc_text(content: bytes) -> str:
     """The main document's text of a Word 97-2003 .doc, its characters as Word keeps them (paragraph marks "\\r",
     cell and row marks "\\x07", field marks "\\x13", "\\x14", "\\x15"). Raises Broken for any other file, or one that
     can't be read: encrypted, from Word 95 or before, or with a piece table that doesn't hold together."""
-    streams = compound_streams(content)
+    streams = compound_streams(content, ("WordDocument", "0Table", "1Table"))
     word = streams.get("WordDocument")
     if word is None or len(word) < 0x22:
         raise Broken("a Compound File without a WordDocument stream (not a Word file)")
@@ -146,7 +150,10 @@ def doc_text(content: bytes) -> str:
     # The Clx: any Prc (0x01, a 2-byte size, its bytes), then the Pcdt (0x02, a 4-byte size, the PlcPcd).
     i = 0
     while i < len(clx) and clx[i] == 0x01:
-        i += 3 + struct.unpack_from("<h", clx, i + 1)[0]
+        grpprl = struct.unpack_from("<h", clx, i + 1)[0]
+        if grpprl < 0:
+            raise Broken("a Word file's piece table has a Prc of negative size")
+        i += 3 + grpprl
     if i + 5 > len(clx) or clx[i] != 0x02:
         raise Broken("a Word file's piece table can't be found")
     plc = clx[i + 5:i + 5 + struct.unpack_from("<I", clx, i + 1)[0]]
@@ -180,15 +187,19 @@ NOT_TEXT = str.maketrans({"\x01": None, "\x05": None, "\x08": None, "\x1f": None
 def without_field_codes(text: str) -> str:
     """Word's fields as their results: a field's code (from its \\x13 to its \\x14, or to its \\x15 where it has no
     result) left out, nested fields too."""
-    out, depth_code = [], []
+    # Each open field, whether it's still in its code; and how many of them are.
+    out, fields, in_code = [], [], 0
     for c in text:
         if c == "\x13":
-            depth_code.append(True)
-        elif c == "\x14" and depth_code:
-            depth_code[-1] = False
-        elif c == "\x15" and depth_code:
-            depth_code.pop()
-        elif not any(depth_code):
+            fields.append(True)
+            in_code += 1
+        elif c == "\x14" and fields:
+            if fields[-1]:
+                fields[-1] = False
+                in_code -= 1
+        elif c == "\x15" and fields:
+            in_code -= fields.pop()
+        elif not in_code:
             out.append(c)
     return "".join(out)
 
