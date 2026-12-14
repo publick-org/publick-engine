@@ -314,6 +314,13 @@ jobs:
         continue-on-error: true
         run: python -m pipeline.fetch_place --town "$TOWN"
 
+      # Council districts beside the wards, from the boundary file the config names: monthly at most,
+      # before the address ranges, which give each address its district too.
+      - name: Fetch council districts
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_districts --town "$TOWN"
+
       # The Officials page's address box: the Census Bureau's address ranges, each given its ward,
       # made again when a new year is published or the ward file changes.
       - name: Fetch address ranges

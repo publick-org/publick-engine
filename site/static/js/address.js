@@ -1,7 +1,9 @@
 // The Officials page's address box: the ward a street address is in, and who
 // represents it. Where the town's ward file names voting precincts, each range
 // in one ward also has its precinct (r[4]), and the box names it with the ward:
-// "Ward 3, Precinct 2".
+// "Ward 3, Precinct 2". A town with council districts beside its wards has each
+// range's district after its precinct (r[5]; the precinct null where there's none
+// to name), and the box names the district and its members with the ward's.
 //
 // The address never leaves the browser. It's looked up in the town's list of
 // house number ranges, each already given its ward when the site was built
@@ -12,6 +14,8 @@
 // the words and street types the file gives.
 (function () {
   "use strict";
+  // A name from a file, quoted for a selector.
+  function cssEscape(name) { return window.CSS && CSS.escape ? CSS.escape(name) : String(name).replace(/["\\]/g, "\\$&"); }
   var root = document.getElementById("address");
   if (!root || !window.fetch) return;
   var form = document.getElementById("address-form");
@@ -153,9 +157,17 @@
   // The precincts ranges in one ward are in, as pipeline/fetch_addresses.py's place_of() finds
   // them: none unless every range has its precinct (a range near a ward line has none).
   function precinctsOf(rows) {
-    if (wardsOf(rows).length !== 1 || rows.some(function (r) { return r.length < 5; })) return [];
+    if (wardsOf(rows).length !== 1 || rows.some(function (r) { return r.length < 5 || r[4] === null; })) return [];
     var seen = {};
     rows.forEach(function (r) { [].concat(r[4]).forEach(function (p) { seen[p] = true; }); });
+    return sorted(seen);
+  }
+
+  // The council districts the ranges are in, as pipeline/fetch_addresses.py's districts_of() finds them:
+  // none in a file made without districts, or where the town has none.
+  function districtsOf(rows) {
+    var seen = {};
+    rows.forEach(function (r) { if (r.length > 5) [].concat(r[5]).forEach(function (d) { seen[d] = true; }); });
     return sorted(seen);
   }
 
@@ -183,11 +195,23 @@
 
   function say(text) { result.appendChild(el("p", text)); }
 
-  // Who represents a ward, from the ward list on the page, and the members elected citywide.
-  function card(ward) {
+  // Who represents a ward, from the ward list on the page; the council district's members, from the
+  // district list, where the address is in one district, or the districts it could be in, with street
+  // (no house number) when it runs through several; and the members elected citywide.
+  function card(ward, districts, street) {
     var item = document.querySelector('.ward-list > li[data-ward="' + ward + '"]');
     var members = item && item.querySelector("ul, p");
     if (members) result.appendChild(members.cloneNode(true));
+    var names = (districts || []).map(function (d) { return t("district", { district: d }); });
+    if (names.length === 1) {
+      say(t("in_district", { district: names[0] }));
+      var district = document.querySelector('.district-list > li[data-district="' + cssEscape(districts[0]) + '"]');
+      var theirs = district && district.querySelector("ul, p");
+      if (theirs) result.appendChild(theirs.cloneNode(true));
+    } else if (names.length) {
+      say(street ? t("street_districts", { street: street, districts: joined(names) })
+                 : t("near_district", { districts: joined(names, "or") }));
+    }
     var citywide = document.getElementById("citywide-members");
     if (citywide && citywide.content.querySelector("li")) {
       say(t("citywide"));
@@ -238,7 +262,7 @@
       var all = wardsOf(rows);
       if (all.length === 1) {
         say(t("street_one", { street: found.name, area: place(all[0], rows) }));
-        card(all[0]);
+        card(all[0], districtsOf(rows), found.name);
       } else {
         say(t("street_many", { street: found.name, areas: list(all) }));
       }
@@ -252,10 +276,10 @@
       say(t("near_precinct", { address: address, area: area(hits[0]), precincts: joined(precincts.map(function (p) {
         return t("precinct", { ward: p });
       }), "or") }));
-      card(hits[0]);
+      card(hits[0], districtsOf(here));
     } else if (hits.length === 1) {
       say(t("found", { address: address, area: place(hits[0], here) }));
-      card(hits[0]);
+      card(hits[0], districtsOf(here));
     } else if (hits.length) {
       say(t("near_line", { address: address, areas: list(hits) }));
       mapLink(hits[0]);

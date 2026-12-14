@@ -385,6 +385,9 @@ def load_config(town: str) -> dict:
     # And a 311 source's.
     socrata.check(config)
     ckan.check(config)
+    # And the council districts beside a town's wards.
+    from pipeline import fetch_districts
+    fetch_districts.check(config)
     from pipeline.http import LISTING_ENV
     if os.environ.get(LISTING_ENV):
         # A step of the document archive's listing pass: the readers' windows opened back to the archive's since

@@ -38,6 +38,14 @@ it was made with, and the build leaves the box out until the two match again
 (pipeline/build_site.py). A file made before ranges had precincts is made again
 too, for a town whose ward file names them; until then the box names wards only.
 
+A town with council districts beside its wards ([officials.districts],
+pipeline/fetch_districts.py) has each side placed by its district too, so a
+district line splits a range as a ward line does, and each range has its
+district after its precinct: [first, last, parity, ward, precinct, district],
+the precinct null where there's none to name, and the district a list near a
+district line. The file records the districts it was made with (districts_sha)
+and is made again, and left out of the page until then, when they change.
+
 The files are read here without a GIS library: a shapefile's lines and its
 table are simple, fixed formats (read_shapefile). A county's file is 1 to 8 MB,
 downloaded once a run for every town in it (DOWNLOADS, in the system's
@@ -65,7 +73,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from pipeline import officials
+from pipeline import fetch_districts, officials
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
 from pipeline.geo import PrecinctLookup
@@ -257,24 +265,31 @@ def place_side(side: Side, ward_at, first: int, last: int, parity: int) -> list[
     return [tuple(r) for r in runs]
 
 
-def ward_finder(wards_path: Path, precincts: bool = False):
+def ward_finder(wards_path: Path, precincts: bool = False, districts_path: Path | None = None):
     """ward_at((longitude, latitude)) -> the ward's name, or None outside every ward; with precincts,
-    the ward's and the precinct's names, (ward, precinct)."""
+    the ward's and the precinct's names, (ward, precinct). With a district file, that and the council
+    district's name, (ward, district), the district None outside every district."""
     lookup = PrecinctLookup(wards_path)
+    districts = PrecinctLookup(districts_path) if districts_path else None
 
     def ward_at(point):
         found = lookup.find(point[1], point[0])
         if not found:
             return None
-        return (str(found["ward"]), str(found.get("precinct") or "")) if precincts else str(found["ward"])
+        ward = (str(found["ward"]), str(found.get("precinct") or "")) if precincts else str(found["ward"])
+        if districts is None:
+            return ward
+        district = districts.find(point[1], point[0])
+        return ward, (district["district"] if district else None)
     return ward_at, lookup
 
 
-def ranges(records, wards_path: Path, precincts: bool = False) -> dict[str, dict]:
+def ranges(records, wards_path: Path, precincts: bool = False, districts_path: Path | None = None) -> dict[str, dict]:
     """Every street in the wards, by key: its name as the Census Bureau writes it, and its ranges
     [low, high, parity (0 both, 1 odd, 2 even), ward (a name, or a list of two near a crossing)],
-    with precincts, each range in one ward followed by its precinct (a name, or a list near a line)."""
-    ward_at, lookup = ward_finder(wards_path, precincts)
+    with precincts, each range in one ward followed by its precinct (a name, or a list near a line),
+    and with a district file, by its precinct (or null) and its council district (a name, or a list)."""
+    ward_at, lookup = ward_finder(wards_path, precincts, districts_path)
     x0 = min(b[0] for _, b in lookup.features) - 0.003
     y0 = min(b[1] for _, b in lookup.features) - 0.003
     x1 = max(b[2] for _, b in lookup.features) + 0.003
@@ -298,16 +313,19 @@ def ranges(records, wards_path: Path, precincts: bool = False) -> dict[str, dict
             code = PARITY.get(row.get(parity) or "B", 0)
             for low, high, places in place_side(side, ward_at, int(first), int(last), code):
                 if places:
-                    found[key].append((code, low, high, *placed(places, precincts)))
+                    found[key].append((code, low, high, *placed(places, precincts, districts_path is not None)))
                     names[key][name] += 1
     return {key: {"name": max(names[key], key=lambda n: (names[key][n], n)), "ranges": join(found[key])}
             for key in sorted(found)}
 
 
-def placed(places: frozenset, precincts: bool) -> tuple[frozenset, frozenset | None]:
+def placed(places: frozenset, precincts: bool, districts: bool = False) -> tuple:
     """A run's wards, and its precincts where the file names them and the run is in one ward
     (None otherwise: near a ward line, the ward is what's in question, and a feature with no
-    precinct has none to name)."""
+    precinct has none to name). With districts, then its council districts (None outside every one)."""
+    if districts:
+        named = frozenset(d for _, d in places if d)
+        return (*placed(frozenset(p for p, _ in places), precincts), named or None)
     if not precincts:
         return places, None
     wards = frozenset(w for w, _ in places)
@@ -322,12 +340,18 @@ def one_or_list(names) -> str | list[str]:
 
 
 def join(found: list[tuple]) -> list[list]:
-    """A street's ranges, sorted, with neighbors of the same side, ward and precinct joined across
-    a small gap. Each found range is (parity, low, high, wards), and with precincts, then its
-    precincts (None near a ward line)."""
+    """A street's ranges, sorted, with neighbors of the same side, ward, precinct and district joined
+    across a small gap. Each found range is (parity, low, high, wards), and with precincts, then its
+    precincts (None near a ward line), and with districts, then its districts (None outside them)."""
     out: list[list] = []
     for code, low, high, wards, *more in sorted(found, key=lambda r: (r[0], r[1], r[2])):
-        place = [one_or_list(wards)] + ([one_or_list(more[0])] if more and more[0] is not None else [])
+        precinct = more[0] if more else None
+        district = more[1] if len(more) > 1 else None
+        place = [one_or_list(wards)]
+        if district:
+            place += [one_or_list(precinct) if precinct is not None else None, one_or_list(district)]
+        elif precinct is not None:
+            place.append(one_or_list(precinct))
         last = out[-1] if out else None
         if last and last[2] == code and last[3:] == place and low <= last[1] + JOIN_GAP:
             last[1] = max(last[1], high)
@@ -398,9 +422,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     wards_sha = file_hash(wards_path)
     precincts = officials.has_precincts(json.loads(wards_path.read_text(encoding="utf-8"))["features"], config)
-    # A file made before ranges had precincts is made again for a town whose ward file names them.
+    districts_path = fetch_districts.path(data_dir, config)
+    districts_sha = fetch_districts.districts_sha(districts_path) if districts_path else None
+    # A file made before ranges had precincts is made again for a town whose ward file names them; one made
+    # with other council districts, or without the town's, is made again too.
     same_wards = (saved is not None and saved.get("wards_sha") == wards_sha
-                  and saved.get("precincts", False) == precincts)
+                  and saved.get("precincts", False) == precincts and saved.get("districts_sha") == districts_sha)
     if same_wards and not force:
         checked = datetime.fromisoformat(saved["checked_at"])
         if saved["year"] >= now.year or now - checked < timedelta(days=CHECK_DAYS):
@@ -414,11 +441,12 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
         write_atomic(path, json.dumps(saved, ensure_ascii=False, separators=(",", ":")) + "\n")
         return {"skipped": f"{saved['year']}'s address ranges are still the newest"}
     records = [r for county in counties for r in read_shapefile(download(client, year, county))]
-    streets = ranges(records, wards_path, precincts)
+    streets = ranges(records, wards_path, precincts, districts_path)
     data = {
         "year": year, "counties": counties,
         "source_urls": [ADDRFEAT_URL.format(year=year, county=c) for c in counties],
         "wards_file": wards_path.name, "wards_sha": wards_sha, "precincts": precincts,
+        **({"districts_sha": districts_sha} if districts_sha else {}),
         "updated_at": now.isoformat(timespec="seconds"), "checked_at": now.isoformat(timespec="seconds"),
         "streets": {s["name"]: s["ranges"] for s in streets.values()},
     }
@@ -441,6 +469,11 @@ def load(data_dir: Path, config: dict) -> dict | None:
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("wards_sha") != file_hash(wards_path):
         print(f"::warning::{path} was made with another ward file than {wards_path.name}; "
+              "the Officials page has no address box until pipeline.fetch_addresses runs again.")
+        return None
+    districts_path = fetch_districts.path(data_dir, config)
+    if data.get("districts_sha") != (fetch_districts.districts_sha(districts_path) if districts_path else None):
+        print(f"::warning::{path} was made with other council districts than {fetch_districts.FILE}'s; "
               "the Officials page has no address box until pipeline.fetch_addresses runs again.")
         return None
     return data
@@ -539,7 +572,7 @@ def find(data: dict, text: str, places: tuple[str, ...] = (), keys: dict | None 
     number, key = parse(text, places)
     name, matches = street_for(keys or {street_key(n): n for n in data["streets"]}, key)
     if name is None:
-        return {"street": None, "wards": [], "precincts": [], "how": "choose" if matches else "none",
+        return {"street": None, "wards": [], "precincts": [], "districts": [], "how": "choose" if matches else "none",
                 "matches": matches}
     street = data["streets"][name]
     if number is None:
@@ -548,18 +581,27 @@ def find(data: dict, text: str, places: tuple[str, ...] = (), keys: dict | None 
         rows = [r for r in street if r[0] <= number <= r[1] and r[2] in (0, 2 - number % 2)]
         rows, how = (rows, "number") if rows else (street, "no number")
     wards, precincts = place_of(rows)
-    return {"street": name, "wards": wards, "precincts": precincts, "how": how, "matches": []}
+    return {"street": name, "wards": wards, "precincts": precincts, "districts": districts_of(rows), "how": how,
+            "matches": []}
+
+
+def names_in(value) -> list[str]:
+    return [value] if isinstance(value, str) else value
 
 
 def place_of(rows: list[list]) -> tuple[list[str], list[str]]:
     """The wards some ranges are in, and their precincts when they're all in one ward and each
     range has its precinct (a file made with precincts; a range near a ward line has none)."""
-    def names(value):
-        return [value] if isinstance(value, str) else value
-    wards = sorted({w for r in rows for w in names(r[3])}, key=officials.ward_key)
-    if len(wards) != 1 or not all(len(r) > 4 for r in rows):
+    wards = sorted({w for r in rows for w in names_in(r[3])}, key=officials.ward_key)
+    if len(wards) != 1 or not all(len(r) > 4 and r[4] is not None for r in rows):
         return wards, []
-    return wards, sorted({p for r in rows for p in names(r[4])}, key=officials.ward_key)
+    return wards, sorted({p for r in rows for p in names_in(r[4])}, key=officials.ward_key)
+
+
+def districts_of(rows: list[list]) -> list[str]:
+    """The council districts some ranges are in (a file made with districts; a range outside every
+    district has none)."""
+    return sorted({d for r in rows if len(r) > 5 for d in names_in(r[5])}, key=officials.ward_key)
 
 
 def main() -> int:

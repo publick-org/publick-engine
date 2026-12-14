@@ -239,6 +239,12 @@ def has_agenda(notice: dict, meeting: dict) -> bool:
     return meeting["status"] != "cancelled" and bool(notice["agenda_file"] or drupal.agenda_text(notice))
 
 
+def recorded_notices(store: dict, keep_from: str) -> list[dict]:
+    """The meetings recorded from notices, from keep_from on."""
+    return [m for m in store.values() if m.get("source") == drupal.SOURCE and m.get("notice_id")
+            and (m.get("date") or "") >= keep_from and m.get("posted_title")]
+
+
 def read(job: Run) -> dict:
     client, now, stamp, store, previous = job.client, job.now, job.stamp, job.store, job.previous
     settings, tz = job.settings, now.tzinfo
@@ -271,7 +277,11 @@ def read(job: Run) -> dict:
                      key=lambda k: reading_order({"date": to_read[k].get("date") or ""}, today), reverse=True)
     taken = [k for k, v in skipped.items() if k not in listed_ids and not drupal.excluded(v["title"], settings)
              and drupal.board_for(v["title"], v.get("departments", []), settings)]
-    again = sorted(set(waiting[:limit]) | set(taken))
+    # And meetings recorded whose title the config now gives another board: a committee added to bodies that a
+    # joint hearing named.
+    renamed = [m["notice_id"] for m in recorded_notices(store, keep_from) if m["notice_id"] not in listed_ids
+               and drupal.board_for(m["posted_title"], [], settings) not in (None, m.get("body"))]
+    again = sorted(set(waiting[:limit]) | set(taken) | set(renamed))
     found, answered = by_ids(client, settings, again, tz, errors)
     for nid in answered - {n["nid"] for n in found}:
         # Unpublished or deleted: its meeting, if upcoming, is marked by mark_gone().
@@ -296,7 +306,7 @@ def read(job: Run) -> dict:
         if pending and pending.get("changed") != notice["changed"]:
             pending.pop("tries", None)   # changed since: its files are tried afresh
         if (meeting is not None and meeting.get("notice_changed") == notice["changed"] and pending is None
-                and meeting.get("listed", True)):
+                and meeting.get("listed", True) and meeting.get("body") == info["body"]):
             unchanged += 1   # listed again in the margin, and done with when it was last read
             continue
         meeting, new = record(store, notice, info, settings, stamp)
@@ -344,6 +354,10 @@ def read(job: Run) -> dict:
         # Notices with no board: add their titles, or words in them, to [drupal_meetings.bodies], or their
         # department to [drupal_meetings.departments], if they're a board's.
         **new_names("unrecognized", {drupal.name_of(v["title"]) for v in skipped.values()}, previous),
+        # Titles that say they're joint but name fewer than two boards of bodies: a committee to add to
+        # [drupal_meetings.bodies], if the town follows it.
+        **new_names("joint_unnamed", {drupal.name_of(m["posted_title"]) for m in recorded_notices(store, keep_from)
+                                      if drupal.joint_unnamed(m["posted_title"], settings)}, previous),
         "errors": errors,
         "to_read": to_read,
         "skipped": skipped,

@@ -1558,6 +1558,17 @@ msgstr ""
 "<strong>Viene de una reunión anterior:</strong> un punto que, según la agenda, se pasó a esta "
 "reunión."
 
+#. %(publisher)s is who publishes the council district map, such as "City of Boston"; %(year)s is the
+#. year the districts were drawn.
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>Council district maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s "
+"boundaries."
+msgstr ""
+"<strong>Mapas de distritos del Concejo:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites "
+"de %(year)s."
+
 #: site/pages/about/index.html
 #, python-format
 msgid "<strong>District maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
@@ -3331,6 +3342,19 @@ msgstr "Costo por estudiante"
 msgid "Couldn't copy the link"
 msgstr "No se pudo copiar el enlace"
 
+#: site/pages/officials/index.html
+#, python-format
+msgid "Council District %(district)s"
+msgstr "Distrito del Concejo %(district)s"
+
+#. the address box's messages about council districts, drawn apart from the wards; keep each {name} as
+#. it is. {district} is a council district, such as "Council District 3", and {districts} several, such
+#. as "Council District 3 or Council District 4"; {street} is a street, such as "Main St".
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "Council District {district}"
+msgstr "Distrito del Concejo {district}"
+
 #: pipeline/common_strings.py
 msgid "Council President"
 msgstr "Presidente del Concejo"
@@ -3338,6 +3362,19 @@ msgstr "Presidente del Concejo"
 #: pipeline/common_strings.py
 msgid "Council Vice President"
 msgstr "Vicepresidente del Concejo"
+
+#: site/pages/officials/index.html
+msgid "Council districts"
+msgstr "Distritos del Concejo"
+
+#: site/pages/officials/index.html
+msgid ""
+"Council districts are drawn apart from the wards, so a ward can be in more than one district. The"
+" address box and the map above name your district with your ward."
+msgstr ""
+"Los distritos del Concejo se trazan aparte de los distritos de la ciudad, así que un distrito "
+"puede estar en más de un distrito del Concejo. El buscador de direcciones y el mapa de arriba "
+"indican su distrito del Concejo junto con su distrito."
 
 #: pipeline/common_strings.py
 msgid "Council on Aging"
@@ -5067,10 +5104,30 @@ msgstr ""
 msgid "It was adopted on <time datetime=\"%(iso)s\">%(when)s</time>."
 msgstr "Se aprobó el <time datetime=\"%(iso)s\">%(when)s</time>."
 
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid ""
+"It's close to the line between {districts}, so its council district could be either. Check it on "
+"the map."
+msgstr ""
+"Está cerca del límite entre {districts}, así que su distrito del Concejo podría ser cualquiera de"
+" los dos. Revíselo en el mapa."
+
 #: site/templates/meeting.html
 #, python-format
 msgid "It's held online only: %(place)s."
 msgstr "Se realiza solo en línea: %(place)s."
+
+#. the map's message for a point's council district; keep {district} as it is.
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "It's in Council District {district}."
+msgstr "Está en el Distrito del Concejo {district}."
+
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "It's in {district}."
+msgstr "Está en el {district}."
 
 #: site/templates/moved.html
 #, python-format
@@ -6274,6 +6331,10 @@ msgstr "Ninguna solicitud de los últimos %(days)s días está abierta."
 #: site/pages/officials/index.html
 msgid "No seat is elected by this district alone."
 msgstr "Ningún puesto se elige solo por este distrito."
+
+#: site/pages/officials/index.html
+msgid "No seat is elected by this district."
+msgstr "Ningún puesto se elige por este distrito del Concejo."
 
 #: site/pages/officials/index.html
 msgid "No seat is elected by this precinct alone."
@@ -11662,6 +11723,13 @@ msgstr "{street} no está en la lista de direcciones. ¿Quiso decir una de estas
 #, python-brace-format
 msgid "{street} runs through {areas}. Add your house number to find yours."
 msgstr "{street} pasa por {areas}. Agregue el número de su casa para encontrar el suyo."
+
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "{street} runs through {districts}. Add your house number to find your council district."
+msgstr ""
+"{street} pasa por {districts}. Agregue el número de su casa para encontrar su distrito del "
+"Concejo."
 
 #: site/pages/streets/index.html
 #, python-brace-format

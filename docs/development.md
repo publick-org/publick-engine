@@ -123,9 +123,12 @@ pipeline/                   Python package
   fetch_labor.py            Unemployment rate (BLS LAUS) -> data/labor/
   fetch_place.py            Whether the town is a city or a town by law (Census TIGERweb) -> data/place.json, once;
                             the site's wording says "the city" or "the town" to match (i18n.py)
+  fetch_districts.py        Council districts beside the wards, from the boundary file [officials.districts] names (an
+                            ArcGIS layer or a GeoJSON file) -> data/districts.geojson; asked again monthly
   fetch_addresses.py        The Officials page's address box: the Census Bureau's address ranges (TIGER/Line ADDRFEAT) for
                             the counties the town's wards are in, each range given its ward -> data/addresses.json;
-                            made again when the Census Bureau publishes a new year, or the ward file changes
+                            made again when the Census Bureau publishes a new year, or the ward file
+                            (or the district file) changes
   fetch_permits.py          Building and demolition permits (city Data Hub) -> data/permits/
   fetch_housing.py          Housing (Census, plus the state's own figures: Massachusetts's SHI and parcels) -> data/housing/
   documents.py              Where agenda and minutes PDFs live: the town's bucket, or data/meetings/
