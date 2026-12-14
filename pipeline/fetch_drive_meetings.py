@@ -35,10 +35,14 @@ order on or about 5:30 pm") when its text says so.
 Others keep a folder per board, holding its agendas and minutes together (South
 Portland's Board of Education committees, with `body_folders`, each board's
 folder by its id, or several): loose, or in folders inside it ("Past Agendas",
-"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it before
-`since` (its years, or its date: "Meeting 9.8.25") isn't read, so a run's
-requests don't grow with the years; one deeper than BODY_FOLDER_DEPTH is
-listed, not read. A file is an agenda or minutes by its name, the word written
+"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it from
+`since` on is read. Of those whose names date them before `since` (their
+years, or their date: "Meeting 9.8.25"), the newest are read too, since a
+district can keep filing in last year's folder, and the next older ones only
+while those held a file dated from `since` on, at most OLDER_READ of them; of
+these only the files dated from `since` on are taken. The folders before
+`since` read don't grow with the years. A folder deeper than BODY_FOLDER_DEPTH
+is listed, not read. A file is an agenda or minutes by its name, the word written
 first where it has both ("Agenda incl Approval of Minutes"); one whose name
 says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
 left out and listed. Its date is the first in its name, anywhere in it. A file
@@ -53,6 +57,8 @@ year it ends), read as every reader of folders of years reads it
 several boards' agendas in one folder, without the board's name in the file
 names, can't be read this way. A schedule posted as a PDF isn't read, so a
 board read this way has its meetings listed as their agendas are posted.
+Read this way, page_url may be left out: the board's first folder is then
+linked as who posts its meetings. The other layouts need page_url.
 
   [drive_meetings]
   source_name = "South Portland School Department"
@@ -104,6 +110,8 @@ MINUTES = re.compile(r"\bminutes\b", re.I)
 CALL_TO_ORDER = re.compile(r"\border\b\W+(?:\w+\W+){0,4}?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\b", re.I)
 # Folders inside a board's folder read (body_folders): by kind, then year, then month or meeting.
 BODY_FOLDER_DEPTH = 4
+# How many dates of folders named before since a board's folder read reads at most, newest first, each level.
+OLDER_READ = 2
 KIND = re.compile(r"\b(?P<minutes>minutes)\b|\b(?P<agendas>agenda)\b", re.I)
 # A packet's place in the folder ("00 ", "03a "), left out when telling copies of one document apart.
 PACKET_NUMBER = re.compile(r"^\d+[a-z]?\s+", re.I)
@@ -219,22 +227,50 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
     return files
 
 
-def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[list[dict], list[str]]:
+def file_day(name: str) -> str | None:
+    """A board's file's date, the first in its name; underscores for spaces
+    ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces."""
+    return find_date(name.replace("_", " "))
+
+
+def named_before(name: str, since: str) -> str | None:
+    """The last day a folder's name says it can cover ("2025" -> 2025-12-31, "Meeting 9.8.25" -> 2025-09-08),
+    where that is before since; None for a folder named from since on, or not dated by its name."""
+    year, day = dates.folder_year(name), find_date(name)
+    if day and day < since:
+        return day
+    if year and year < int(since[:4]):
+        return f"{year}-12-31"
+    return None
+
+
+def board_files(client, folder_id: str, since: str, depth: int = 0,
+                old: bool = False) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
-    (BODY_FOLDER_DEPTH); a folder its name dates before since (its years, or its date) is passed over."""
-    files, deep = [], []
+    (BODY_FOLDER_DEPTH). Of the folders their names date before since (their years, or their date), the newest
+    are read (each folder that newest date names), and the next older ones only while those before held a
+    file dated from since on, at most OLDER_READ dates of them: which are read goes by the dates of the files in
+    them. From a folder named before since (old), only the files dated from since on are given, and nothing in
+    it is listed as too deep: what it holds from before since isn't the run's to report."""
+    files, deep, older = [], [], {}
     for entry in list_folder(client.get(folder_url(folder_id)).text):
         if not entry["folder"]:
-            files.append(entry)
-            continue
-        year, day = dates.folder_year(entry["name"]), find_date(entry["name"])
-        if (year and year < int(since[:4])) or (day and day < since):
-            continue
-        if depth + 1 >= BODY_FOLDER_DEPTH:
-            deep.append(entry["name"])
-            continue
-        more, too_deep = board_files(client, entry["id"], since, depth + 1)
-        files, deep = files + more, deep + too_deep
+            if not old or ((day := file_day(entry["name"])) and day >= since):
+                files.append(entry)
+        elif depth + 1 >= BODY_FOLDER_DEPTH:
+            # A folder too deep to read is listed, unless its name dates it before since.
+            if not old and not named_before(entry["name"], since):
+                deep.append(entry["name"])
+        elif last := named_before(entry["name"], since):
+            older.setdefault(last, []).append(entry)
+        else:
+            more, too_deep = board_files(client, entry["id"], since, depth + 1, old)
+            files, deep = files + more, deep + too_deep
+    for last in sorted(older, reverse=True)[:OLDER_READ]:
+        found = [f for entry in older[last] for f in board_files(client, entry["id"], since, depth + 1, True)[0]]
+        files += found
+        if not found:
+            break
     return files, deep
 
 
@@ -255,7 +291,7 @@ def body_folder_documents(client, settings: dict, since: str) -> dict:
                 # Underscores for spaces ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces.
                 name = file["name"].replace("_", " ")
                 kind = KIND.search(name)
-                day = find_date(name)
+                day = file_day(file["name"])
                 if LEFT_OUT.search(name) or not kind:
                     left_out.append(file["name"])
                 elif day is None:
