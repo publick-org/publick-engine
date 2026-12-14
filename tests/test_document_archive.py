@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from test_oldfiles import AGENDA_DOC, EML
 from test_wordfile import MINUTES
 
 from pipeline import document_archive as archive
@@ -223,6 +224,21 @@ def test_a_file_the_town_holds_is_listed_not_uploaded(tmp_path, bucket):
     assert not any("/archive/pdf/" in k for k in bucket.objects)
     record = bucket.manifest("2026")["documents"]["1|agenda|https://city.example/a1"]
     assert record["held"] == "agendas/77.pdf" and "pdf" not in record
+    assert record["held_reason"] == "other_meeting" and summary["held_reasons"] == {"other_meeting": 1}
+
+
+def test_the_summary_counts_why_each_file_was_one_the_town_holds(tmp_path, bucket):
+    agenda = {"id": "77", "file": "77.pdf", "sha256": archive.sha256(AGENDA)}
+    minutes = {"id": "78", "file": "78.pdf", "sha256": archive.sha256(OTHER)}
+    store = store_of(
+        # Its minutes link gives its own agenda.
+        meeting("1", "2026-03-02", agendas=[agenda], minutes_url="https://city.example/m1"),
+        # Its agenda link gives another meeting's minutes.
+        meeting("2", "2026-03-09", agenda_url="https://city.example/a2"),
+        meeting("3", "2026-03-16", minutes=[minutes]))
+    summary, _ = run(town(), {"https://city.example/m1": AGENDA, "https://city.example/a2": OTHER}, store, tmp_path)
+    assert summary["held"] == 2
+    assert summary["held_reasons"] == {"other_meeting_other_kind": 1, "own_other_kind": 1}
 
 
 def test_the_same_file_for_two_meetings_is_uploaded_once(tmp_path, bucket):
@@ -290,10 +306,41 @@ def test_a_link_that_works_later_is_archived_and_no_longer_failed(tmp_path, buck
 
 
 def test_a_file_of_a_kind_that_isnt_read_isnt_tried_again(tmp_path, bucket):
-    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a.doc"))
-    run(town(), {"https://city.example/a.doc": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 an old Word file"}, store, tmp_path)
-    assert bucket.manifest("2026")["failed"]["1|agenda|https://city.example/a.doc"]["tries"] == archive.MAX_TRIES
-    summary, client = run(town(), {}, store, tmp_path)
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a.xls"))
+    summary, _ = run(town(), {"https://city.example/a.xls": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 an Excel file"},
+                     store, tmp_path)
+    failed = bucket.manifest("2026")["failed"]["1|agenda|https://city.example/a.xls"]
+    assert failed["tries"] == archive.MAX_TRIES and failed["reason"] == "unsupported"
+    # Not a failure: unsupported, and the town is done.
+    assert summary["failed"] == 0 and summary["unsupported"] == 1 and summary["errors"] == [] and summary["done"]
+    summary, client = run(town(), {}, store, tmp_path, now=days(5))
+    assert client.asked == [] and summary["unsupported"] == 1 and summary["given_up"] == 0
+
+
+@pytest.mark.parametrize("content, kind, words", [(AGENDA_DOC, "doc", "BOARD OF SELECTMEN"),
+                                                  (EML, "eml", "Call to order")])
+def test_an_old_word_file_or_an_email_is_kept_as_a_pdf_of_its_text(tmp_path, bucket, content, kind, words):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a"))
+    summary, _ = run(town(), {"https://city.example/a": content}, store, tmp_path)
+    record = bucket.manifest("2026")["documents"]["1|agenda|https://city.example/a"]
+    assert summary["archived"] == 1 and record["converted_from"] == kind
+    assert words in bucket.objects[f"{PREFIX}/archive/{record['text']}"]["body"].decode()
+
+
+def test_a_file_given_up_as_unreadable_before_doc_was_read_is_tried_once_more(tmp_path, bucket):
+    key = "1|agenda|https://city.example/a"
+    old = {"tries": archive.MAX_TRIES, "at": NOW.isoformat(), "meeting": "1", "kind": "agenda",
+           "error": "https://city.example/a: a file of a kind that isn't read (not a PDF or a Word .docx file)"}
+    manifest = {**archive.new_manifest("gloucester", "2026"), "failed": {key: old}}
+    bucket.objects[f"{PREFIX}/archive/manifests/2026.json"] = {"body": json.dumps(manifest).encode()}
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a"))
+    summary, client = run(town(), {"https://city.example/a": AGENDA_DOC}, store, tmp_path)
+    assert client.asked == ["https://city.example/a"] and summary["archived"] == 1 and summary["given_up"] == 0
+    # One that's still a file of a kind that isn't read is left as unsupported, and not asked again.
+    bucket.objects[f"{PREFIX}/archive/manifests/2026.json"] = {"body": json.dumps(manifest).encode()}
+    summary, client = run(town(), {"https://city.example/a": b"\x89PNG\r\n"}, store, tmp_path)
+    assert summary["unsupported"] == 1 and bucket.manifest("2026")["failed"][key]["reason"] == "unsupported"
+    summary, client = run(town(), {}, store, tmp_path, now=days(5))
     assert client.asked == []
 
 
@@ -1415,8 +1462,67 @@ def test_a_file_that_isnt_public_says_so(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url=DRIVE_VIEW))
     client = Redirecting({sign_in: b"<html>Sign in - Google Accounts</html>"}, {DRIVE_FILE: sign_in})
     summary = run_with(client, store, tmp_path)
-    assert summary["failed"] == 1
-    assert "not public" in bucket.manifest("2026")["failed"][f"1|agenda|{DRIVE_VIEW}"]["error"]
+    assert summary["failed"] == 0 and summary["unavailable"] == 1
+    failed = bucket.manifest("2026")["failed"][f"1|agenda|{DRIVE_VIEW}"]
+    assert "not public" in failed["error"] and failed["reason"] == "unavailable"
+
+
+LOGIN_PAGE = (b'<html><form method="post"><input id="Input_Email" name="Input.Email" type="email">'
+              b'<input autocomplete="current-password" type="password" name="Input.Password"></form></html>')
+
+
+@pytest.mark.parametrize("where, page", [
+    # A redirect to a sign-in service's login, its page asking for a password.
+    ("https://auth.vendor.example/Identity/Account/Login?ReturnUrl=x", LOGIN_PAGE),
+    # A redirect to the site's own sign-in address, whatever its page says.
+    ("https://city.example/Admin/SignIn?https=on", b"<html><p>Please wait</p></html>"),
+    ("https://city.example/login.aspx?from=a1", b"<html>Members</html>"),
+])
+def test_a_link_that_redirects_to_a_sign_in_is_unavailable_and_not_tried_again(tmp_path, bucket, where, page):
+    store = store_of(meeting("1", "2026-03-02", minutes_url="https://city.example/a1"))
+    client = Redirecting({where: page}, {"https://city.example/a1": where})
+    summary = run_with(client, store, tmp_path)
+    assert summary["failed"] == 0 and summary["unavailable"] == 1 and summary["errors"] == [] and summary["done"]
+    assert bucket.manifest("2026")["failed"]["1|minutes|https://city.example/a1"]["reason"] == "unavailable"
+    client = Redirecting({where: page}, {"https://city.example/a1": where})
+    storage = documents.open_documents(town(), tmp_path)
+    summary = archive.run(town(), client, store, archive.ArchiveStore(storage), days(5), 200, None)
+    assert client.asked == [] and summary["unavailable"] == 1 and summary["given_up"] == 0
+
+
+def test_a_redirect_to_a_page_asking_for_a_password_is_unavailable(tmp_path, bucket):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    client = Redirecting({"https://city.example/members/a1": LOGIN_PAGE},
+                         {"https://city.example/a1": "https://city.example/members/a1"})
+    summary = run_with(client, store, tmp_path)
+    assert summary["unavailable"] == 1 and summary["failed"] == 0
+
+
+def test_a_page_with_a_login_form_at_the_files_own_address_is_a_failed_try(tmp_path, bucket):
+    # A site's template can carry a login form on every page, its 404 page's too: only a redirect says sign in.
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    summary, _ = run(town(), {"https://city.example/a1": LOGIN_PAGE}, store, tmp_path)
+    assert summary["unavailable"] == 0 and summary["failed"] == 1
+
+
+def test_an_unavailable_link_is_asked_again_after_its_recheck_days(tmp_path, bucket):
+    where = "https://city.example/Account/Login?ReturnUrl=a1"
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run_with(Redirecting({where: LOGIN_PAGE}, {"https://city.example/a1": where}), store, tmp_path)
+    summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path,
+                          now=days(archive.UNAVAILABLE_RECHECK_DAYS))
+    assert client.asked == ["https://city.example/a1"] and summary["archived"] == 1 and summary["unavailable"] == 0
+    assert bucket.manifest("2026")["failed"] == {}
+
+
+@pytest.mark.parametrize("where", ["https://city.example/DocumentCenter/View/12/Login-Ordinance",
+                                   "https://city.example/catalog/item", "https://city.example/a1"])
+def test_a_redirect_to_another_page_isnt_taken_for_a_sign_in(tmp_path, bucket, where):
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    client = Redirecting({where: b"<html><a href='/login'>Log in</a> Not found</html>"},
+                         {"https://city.example/a1": where})
+    summary = run_with(client, store, tmp_path)
+    assert summary["failed"] == 1 and summary["unavailable"] == 0
 
 
 def test_another_google_page_says_it_was_a_page(tmp_path, bucket):
