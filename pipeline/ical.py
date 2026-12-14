@@ -32,19 +32,25 @@ Stamford Board of Representatives' "Agenda", a PDF, replaced by "Minutes" and "V
 meeting is held). A link is the agenda when its name says agenda, the minutes when it says
 minutes, and neither when it says both or names a recording, a transcript or a video
 (Winooski's calendar attaches its meetings' Google Meet recordings and transcripts), or isn't a
-file that can be saved (finalsite.is_document: a PDF, a Google Doc or a Drive file).
+file that can be saved (is_file: a PDF, a Google Doc or a Drive file, not a Sheet or an image).
+A name with a date that isn't the event's is another meeting's ("Minutes of 11-12-2026 for
+approval"), and a file meetings of two boards link is neither's (shared_across_boards: Beverly's
+calendar links one subcommittee's agenda from another's event the same night); both are left
+out, and counted in the run's status. A repeating event's own attachments are the series', so
+its meetings have none but a meeting changed from the rule, which has its own.
 """
 
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dateutil.rrule import rrulestr
 
-from pipeline import finalsite
+from pipeline import dates, finalsite
 from pipeline.civicplus import clean_text, status_of, without_status
 from pipeline.meeting_names import abbreviated, abbreviations, find_board, name_words, singular, words
 
@@ -159,8 +165,10 @@ def parse_events(content: str, until: date | None = None, tz: tzinfo | None = No
             if instant(moment) in left_out or (event["uid"], instant(moment)) in changed:
                 continue
             day, time = local(moment, tz)
+            # A repeating event's attachments and links are the whole series' (one agenda Doc kept up to date, or
+            # the first meeting's): none is one meeting's. A meeting changed from the rule has its own.
             events.append({**event, "uid": f"{event['uid']}#{day.replace('-', '')}", "date": day, "start_time": time,
-                           "recurring": True})
+                           "recurring": True, "links": []})
     events += changed.values()
     return events
 
@@ -169,13 +177,23 @@ def parse_events(content: str, until: date | None = None, tz: tzinfo | None = No
 # Recording") and its address.
 ATTACH_LINE = re.compile(r'^ATTACH((?:;[^=;:]+=(?:"[^"]*"|[^;:"]*))*):(.+)$', re.I | re.M)
 ATTACH_PARAM = re.compile(r';([^=;:]+)=("[^"]*"|[^;:"]*)')
-# A link in an event's description: <a href="...">its name</a>.
-ANCHOR = re.compile(r"""<a\s[^>]*?href\s*=\s*["']\s*([^"'\s]+)\s*["'][^>]*>(.*?)</a\s*>""", re.I | re.S)
-AGENDA = re.compile(r"\bagendas?\b", re.I)
-MINUTES = re.compile(r"\bminutes\b", re.I)
+# A link in an event's description: <a href="...">its name</a> (href itself, not data-href).
+ANCHOR = re.compile(r"""<a\s(?:[^>]*?\s)?href\s*=\s*["']\s*([^"'\s]+)\s*["'][^>]*>(.*?)</a\s*>""", re.I | re.S)
+# A document's kind in its name: the word, alone or run together with others in a file's name
+# ("SB_Agenda_2026-12-16.pdf", "121626Agenda.pdf", "Board_Minutes_Nov.pdf").
+AGENDA = re.compile(r"(?<![a-z])agendas?(?![a-z])", re.I)
+MINUTES = re.compile(r"(?<![a-z])minutes(?![a-z])", re.I)
 # A link that's none of a meeting's documents, whatever else its name says.
-NOT_A_DOCUMENT = re.compile(r"\b(?:recordings?|transcripts?|videos?)\b", re.I)
+NOT_A_DOCUMENT = re.compile(r"(?<![a-z])(?:recordings?|transcripts?|videos?)(?![a-z])", re.I)
 GOOGLE_DOC_TYPE = "application/vnd.google-apps.document"
+# Google's own kinds of file (a Sheet, a Slides deck, a Form), which a Drive download doesn't give as a file.
+GOOGLE_NATIVE = "application/vnd.google-apps."
+# Words a link's name can have beside its kind, its date and its board's or event's name, and still be just the
+# agenda or the minutes ("2026 11 18 Agenda", "12-16-2026 MRPS School Board Meeting Agenda").
+PLAIN_WORDS = {"agenda", "agendas", "minutes", "meeting", "meetings", "the", "of", "for", "and", "draft", "final",
+               "approved", "revised", "amended", "pdf", "docx", "doc"}
+# Why a link was left out (rejected), as the run's status counts them.
+OTHER_DATE, OTHER_BOARDS, NOT_A_FILE = "other_date", "other_boards", "not_a_file"
 
 
 def attachments(block: str) -> list[dict]:
@@ -188,36 +206,84 @@ def attachments(block: str) -> list[dict]:
         url = value.strip()
         if not re.match(r"https?://", url):
             continue
+        kind = params.get("FMTTYPE", "").lower()
         key = finalsite.file_key(url)
-        if params.get("FMTTYPE", "").lower() == GOOGLE_DOC_TYPE and key and not finalsite.is_google_doc(url):
+        if kind == GOOGLE_DOC_TYPE and key and not finalsite.is_google_doc(url):
             url = f"https://docs.google.com/document/d/{key}/edit"
-        found.append({"url": url, "name": params.get("FILENAME", ""), "type": params.get("FMTTYPE", "").lower()})
+        found.append({"url": url, "name": params.get("FILENAME", ""), "type": kind})
     return found
 
 
 def description_links(description: str) -> list[dict]:
     """The links in an event's description (HTML, as Google Calendar keeps it), as {"url", "name" (its text)}."""
-    return [{"url": url, "name": clean_text(re.sub(r"<[^>]+>", " ", text)), "type": ""}
-            for url, text in ANCHOR.findall(description) if re.match(r"https?://", url)]
+    return [{"url": html.unescape(url), "name": clean_text(html.unescape(re.sub(r"<[^>]+>", " ", text))), "type": ""}
+            for url, text in ANCHOR.findall(description) if re.match(r"https?://", html.unescape(url))]
 
 
-def event_documents(event: dict) -> dict:
-    """The agenda and minutes an event links (module docstring), as the meeting's agenda_url and agenda_id (for
-    fetch_meetings.fetch_agenda) and minutes_url; only those it links, so a link the calendar takes down later (an
-    agenda replaced by the minutes) leaves what the meeting has."""
-    found = {}
+def link_key(url: str) -> str:
+    """What a link names, for telling one file from another: its Doc's or Drive file's id, else its address."""
+    return finalsite.file_key(url) or url
+
+
+def is_file(link: dict) -> bool:
+    """Whether a link is a file that can be saved: a PDF, a Google Doc or a Drive file (finalsite.is_document), not
+    an image, a video or a sound, nor one of Google's own kinds but a Doc (a Sheet or Slides doesn't download)."""
+    kind = link["type"]
+    if kind.startswith(("image/", "video/", "audio/")) or (kind.startswith(GOOGLE_NATIVE) and kind != GOOGLE_DOC_TYPE):
+        return False
+    return finalsite.is_document(link["url"])
+
+
+def plain(name: str, own_words: set[str]) -> bool:
+    """Whether a link's name is just its kind, with a date, its board's or event's words, or PLAIN_WORDS."""
+    rest = set(words(re.sub(r"\d+", " ", name)).split()) - PLAIN_WORDS - own_words
+    return not rest
+
+
+def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, str]]]:
+    """The agenda and minutes an event links (module docstring), as the meeting's agenda_url and minutes_url, and
+    the links left out that named one, as (why, name): a name with a date that isn't the event's (OTHER_DATE: the
+    last meeting's minutes, "Minutes of 11-12-2026 for approval"), or a link that's no file (NOT_A_FILE). Of two
+    links of a kind, the one whose name is just its kind (plain) is taken over one that says more ("Agenda Item 4
+    - Budget backup"). Only what the event links is given, so a link the calendar takes down later (an agenda
+    replaced by the minutes) leaves what the meeting has."""
+    found, rejected = {}, []
+    own = set(words(f"{event.get('title', '')} {body}").split())
     for kind, pattern, other in (("agenda", AGENDA, MINUTES), ("minutes", MINUTES, AGENDA)):
-        link = next((x for x in event.get("links", [])
-                     if pattern.search(x["name"]) and not other.search(x["name"])
-                     and not NOT_A_DOCUMENT.search(x["name"])
-                     and not x["type"].startswith(("image/", "video/", "audio/"))
-                     and finalsite.is_document(x["url"])), None)
-        if link:
-            found[f"{kind}_url"] = link["url"]
-            if kind == "agenda":
-                key = finalsite.file_key(link["url"]) or hashlib.sha256(link["url"].encode()).hexdigest()[:16]
-                found["agenda_id"] = f"{SOURCE}-{key}"
-    return found
+        candidates = []
+        for x in event.get("links", []):
+            if not pattern.search(x["name"]) or other.search(x["name"]) or NOT_A_DOCUMENT.search(x["name"]):
+                continue
+            if not is_file(x):
+                rejected.append((NOT_A_FILE, x["name"]))
+                continue
+            named = {d.day.isoformat() for d in dates.find_dates(x["name"])}
+            if named and event["date"] not in named:
+                rejected.append((OTHER_DATE, x["name"]))
+                continue
+            candidates.append((not plain(x["name"], own), len(candidates), x))
+        if candidates:
+            found[f"{kind}_url"] = min(candidates, key=lambda c: c[:2])[2]["url"]
+    return found, rejected
+
+
+def shared_across_boards(meetings: list[dict]) -> set[str]:
+    """The files (link_key) that meetings of more than one board link as their documents: a calendar that links one
+    board's agenda from another's event (Beverly's, a Curriculum Subcommittee agenda on the Finance and Facilities
+    Subcommittee's meeting of the same night) can't say which board's it is, so it's neither's."""
+    boards: dict[str, set[str]] = {}
+    for m in meetings:
+        for field in ("agenda_url", "minutes_url"):
+            if m.get(field):
+                boards.setdefault(link_key(m[field]), set()).add(m["body"])
+    return {key for key, found in boards.items() if len(found) > 1}
+
+
+def agenda_id(meeting_id: str, url: str) -> str:
+    """The id an agenda a meeting's event links is saved under (fetch_meetings.fetch_agenda): its meeting's and its
+    link's, so one file linked from several meetings (a Doc kept up to date for every meeting) is saved for each,
+    never over another meeting's copy."""
+    return f"{meeting_id}-{hashlib.sha256(link_key(url).encode()).hexdigest()[:12]}"
 
 
 # A UID that's a number, alone or with more numbers, a host or a date after it: Beverly's (Edlio)
@@ -314,6 +380,7 @@ def to_meeting(event: dict, bodies: dict, board: str | None = None, committees: 
     body = body_for(event["title"], bodies, board, committees)
     if not body:
         return None
+    documents, rejected = event_documents(event, body)
     title = clean_text(event["title"])
     special = " special " in words(without_status(title)).replace(words(body), " ")
     return {
@@ -329,7 +396,8 @@ def to_meeting(event: dict, bodies: dict, board: str | None = None, committees: 
         "location_name": event["location"],
         "status": "cancelled" if event["cancelled"] else status_of(title),
         "special": special,
-        **event_documents(event),
+        **documents,
+        **({"rejected_links": rejected} if rejected else {}),
     }
 
 

@@ -10,6 +10,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import build_site, fetch_meetings, ical, identity
+from pipeline.http import FetchError
 from pipeline.meeting_store import load_store
 
 FEED = (FIXTURES / "ical_district.ics").read_text(encoding="utf-8")
@@ -31,7 +32,7 @@ def test_events():
                        "title": "Regular School Committee Meeting-BMS Library", "location": "",
                        "url": "https://www.beverlyschools.org/apps/events/54210334/", "cancelled": False}
     # Its description links its Zoom meeting, which is no document.
-    assert len(links) == 1 and ical.event_documents({"links": links}) == {}
+    assert len(links) == 1 and ical.event_documents({"links": links, "date": "2026-10-14"}) == ({}, [])
     holiday = next(e for e in events if e["title"].startswith("No School-Columbus"))
     assert holiday["start_time"] is None
 
@@ -450,13 +451,12 @@ STAMFORD = {"board": "Board of Representatives", "committees": ["Board of Repres
 def documents(event: list[str], board: str = "School Board", committees: list[str] = (), bodies=None) -> dict:
     found = ical.parse_events(feed(event), tz=TZ)
     meeting = ical.to_meeting(found[0], bodies or {}, board, committees)
-    return {k: v for k, v in meeting.items() if k in ("agenda_url", "agenda_id", "minutes_url")}
+    return {k: v for k, v in meeting.items() if k in ("agenda_url", "minutes_url", "rejected_links")}
 
 
 def test_an_attached_google_doc_is_the_agenda():
     # Attached by its Drive address, it's linked and saved as the Doc it is (exported as a PDF).
-    assert documents(MONTPELIER) == {"agenda_url": f"https://docs.google.com/document/d/{DOC_ID}/edit",
-                                     "agenda_id": f"ical-{DOC_ID}"}
+    assert documents(MONTPELIER) == {"agenda_url": f"https://docs.google.com/document/d/{DOC_ID}/edit"}
 
 
 def test_a_recording_a_transcript_an_image_or_a_meeting_link_is_no_document():
@@ -469,42 +469,121 @@ def test_a_recording_a_transcript_an_image_or_a_meeting_link_is_no_document():
     assert documents(SOMERVILLE, "School Committee", ["School Committee Finance and Facilities Subcommittee"]) == {}
 
 
+def test_a_google_sheet_or_slides_is_no_document():
+    sheet = [line.replace("vnd.google-apps.document", "vnd.google-apps.spreadsheet") for line in MONTPELIER]
+    assert documents(sheet) == {"rejected_links": [("not_a_file", "12-16-2026 MRPS School Board Meeting Agenda")]}
+
+
 def test_a_drive_file_linked_in_the_description_is_the_agenda():
     assert documents(BEVERLY, "School Committee", ["School Committee Curriculum, Instruction and Student Life "
                                                    "Subcommittee"]) == {
-        "agenda_url": "https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view?usp=sharing",
-        "agenda_id": "ical-1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy"}
+        "agenda_url": "https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view?usp=sharing"}
+
+
+def test_a_links_address_is_unescaped():
+    # As Beverly's feed writes it: "&amp;" in the address.
+    linked = steering('<a href="https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view?usp=drive_li'
+                      'nk&amp;ouid=104">Agenda</a>')
+    assert documents(linked, **STAMFORD)["agenda_url"] == ("https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrn"
+                                                           "ibFN7yy/view?usp=drive_link&ouid=104")
+
+
+def test_a_data_href_is_no_link():
+    assert documents(steering(f'<a data-href="{STEERING_PDF}" href="#">Agenda</a>'), **STAMFORD) == {}
 
 
 def test_a_pdf_linked_as_the_agenda_then_the_minutes():
-    agenda = documents(STEERING_AGENDA, **STAMFORD)
-    assert agenda["agenda_url"] == STEERING_PDF and agenda["agenda_id"].startswith("ical-")
+    assert documents(STEERING_AGENDA, **STAMFORD) == {"agenda_url": STEERING_PDF}
     # Once the meeting is held, the link is the minutes, and the video is no document.
     assert documents(STEERING_HELD, **STAMFORD) == {"minutes_url": STEERING_MINUTES}
 
 
-@pytest.mark.parametrize("name", ["Agenda & Minutes", "Agenda (recording)", "Schedule", ""])
+@pytest.mark.parametrize("name, kind", [("SB_Agenda_2026-12-14.pdf", "agenda_url"), ("121426Agenda.pdf", "agenda_url"),
+                                        ("Board_Minutes_Dec.pdf", "minutes_url"), ("AGENDAS", "agenda_url")])
+def test_a_kind_run_together_in_a_files_name(name, kind):
+    assert documents(steering(f'<a href="{STEERING_PDF}">{name}</a>'), **STAMFORD) == {kind: STEERING_PDF}
+
+
+@pytest.mark.parametrize("name", ["Agenda & Minutes", "Agenda (recording)", "Schedule", "", "Agendaitem"])
 def test_a_link_named_for_both_or_neither_is_no_document(name):
     assert documents(steering(f'<a href="{STEERING_PDF}">{name}</a>'), **STAMFORD) == {}
 
 
 def test_a_link_to_a_page_is_no_document():
-    assert documents(steering('<a href="https://www.boardofreps.org/steering-agendas-minutes.aspx">Agenda</a>'),
-                     **STAMFORD) == {}
+    found = documents(steering('<a href="https://www.boardofreps.org/steering-agendas-minutes.aspx">Agenda</a>'),
+                      **STAMFORD)
+    assert found == {"rejected_links": [("not_a_file", "Agenda")]}
+
+
+def test_a_link_dated_for_another_meeting_is_left_out():
+    # The last meeting's minutes, linked for approval, aren't this meeting's; nor an agenda of another day.
+    linked = steering(f'<a href="{STEERING_MINUTES}">Minutes of 11-09-2026 for approval</a> '
+                      f'<a href="{STEERING_PDF}">2026 12 14 Agenda</a>')
+    assert documents(linked, **STAMFORD) == {"agenda_url": STEERING_PDF, "rejected_links": [
+        ("other_date", "Minutes of 11-09-2026 for approval")]}
+    assert documents(MONTPELIER[:3] + [MONTPELIER[3].replace("12-16-2026", "12-02-2026")]) == {
+        "rejected_links": [("other_date", "12-02-2026 MRPS School Board Meeting Agenda")]}
+
+
+def test_a_link_named_just_for_its_kind_is_taken_over_one_that_says_more():
+    backup = "https://boardofreps.org/Data/Sites/43/userfiles/committees/steering/notices/2026/item4.pdf"
+    linked = steering(f'<a href="{backup}">Agenda Item 4 - Budget backup.pdf</a> '
+                      f'<a href="{STEERING_PDF}">BOR Steering Committee Agenda 12/14/2026</a>')
+    assert documents(linked, **STAMFORD) == {"agenda_url": STEERING_PDF}
+
+
+def test_a_repeating_events_attachment_is_no_meetings_own():
+    # One agenda Doc attached to a series: its meetings have none, but one changed from the rule has its own.
+    series = ["DTSTART;TZID=America/New_York:20261007T183000", "RRULE:FREQ=WEEKLY;COUNT=3",
+              "UID:4ta1qc0v8k2l3m4n5o6p7q8r9s@google.com", "SUMMARY:MRPS School Board Meeting",
+              f"ATTACH;FILENAME=School Board Agenda;FMTTYPE=application/vnd.google-apps.document:https://drive.goog"
+              f"le.com/open?id={DOC_ID}"]
+    changed = ["DTSTART;TZID=America/New_York:20261014T183000", "UID:4ta1qc0v8k2l3m4n5o6p7q8r9s@google.com",
+               "RECURRENCE-ID;TZID=America/New_York:20261014T183000", "SUMMARY:MRPS School Board Meeting",
+               f"ATTACH;FILENAME=10-14-2026 Agenda;FMTTYPE=application/pdf:{STEERING_PDF}"]
+    found = sorted((ical.to_meeting(e, {}, "School Board") for e in ical.parse_events(feed(series, changed), tz=TZ)),
+                   key=lambda m: m["date"])
+    assert [(m["date"], m.get("agenda_url")) for m in found] == [
+        ("2026-10-07", None), ("2026-10-14", STEERING_PDF), ("2026-10-21", None)]
+
+
+def test_a_file_two_boards_meetings_link_is_neithers():
+    # Beverly's calendar of September 23, 2026: the Curriculum Subcommittee's agenda linked from the Finance and
+    # Facilities Subcommittee's event too.
+    drive = "https://drive.google.com/file/d/1Gd18OFeiLBf4CIJnAi7UgnjiT5nCk5h0/view?usp=sharing"
+    curriculum, finance = ([f"DTSTART;TZID=America/New_York:20260923T{time}", f"UID:{uid}@www.beverlyschools.org",
+                            f"SUMMARY:{title}", f'DESCRIPTION:<a href="{drive}">2026 09 23 Agenda</a>']
+                           for time, uid, title in (("180000", "55000001", "Curriculum\\, Instruction & Student Life Meeting"),
+                                                    ("190000", "55000002", "Finance & Facilities Meeting")))
+    committees = ["School Committee Curriculum, Instruction and Student Life Subcommittee",
+                  "School Committee Finance and Facilities Subcommittee"]
+    meetings = [ical.to_meeting(e, {}, "School Committee", committees)
+                for e in ical.parse_events(feed(curriculum, finance), tz=TZ)]
+    assert ical.shared_across_boards(meetings) == {"1Gd18OFeiLBf4CIJnAi7UgnjiT5nCk5h0"}
 
 
 PDF = (FIXTURES / "finalsite_doc.pdf").read_bytes()
+SIGN_IN = "https://accounts.google.com/v3/signin/identifier?continue=https://docs.google.com/document/d/x"
 
 
 class FeedAndFiles:
-    """Serves a feed, and any document as the same PDF."""
+    """Serves a feed, and any document as the same PDF; a Google address in `private` as Google does a file that
+    isn't shared: a 401, or a redirect to its sign-in page."""
 
-    def __init__(self, text: str):
-        self.text, self.urls = text, []
+    def __init__(self, text: str, private: dict | None = None):
+        self.text, self.urls, self.private = text, [], private or {}
 
     def get(self, url):
         self.urls.append(url)
-        return FakeResponse(self.text.encode() if url == ICAL_URL else PDF)
+        if url == ICAL_URL:
+            return FakeResponse(self.text.encode())
+        if self.private.get(url) == 401:
+            raise FetchError(f"{url}: HTTP 401", status=401)
+        if self.private.get(url) == "sign-in":
+            response = FakeResponse(b"<html><form><input type=password></form></html>")
+            response.url = SIGN_IN
+            return response
+        return FakeResponse(PDF)
 
 
 @pytest.fixture
@@ -515,16 +594,18 @@ def stamford(beverly):
     return beverly
 
 
+def at(day: int):
+    return datetime(2026, 12, day, 7, 0, tzinfo=TZ)
+
+
 def test_an_upcoming_meetings_agenda_is_saved_and_kept_when_its_link_is_gone(stamford, tmp_path):
-    before = datetime(2026, 12, 12, 7, 0, tzinfo=TZ)
     client = FeedAndFiles(feed(STEERING_AGENDA))
-    status = fetch_meetings.run(stamford, client, tmp_path, now=before)
+    status = fetch_meetings.run(stamford, client, tmp_path, now=at(12))
     assert status["errors"] == [] and STEERING_PDF in client.urls
     meeting = next(iter(load_store(tmp_path).values()))
     assert meeting["agenda_url"] == STEERING_PDF and len(meeting["agendas"]) == 1
     # After the meeting the calendar links its minutes instead: the meeting keeps its agenda, and is still listed.
-    status = fetch_meetings.run(stamford, FeedAndFiles(feed(STEERING_HELD)), tmp_path, now=datetime(2026, 12, 16, 7, 0,
-                                                                                                   tzinfo=TZ))
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(STEERING_HELD)), tmp_path, now=at(16))
     assert status["errors"] == [] and status["failed_calendars"] == []
     meeting = next(iter(load_store(tmp_path).values()))
     assert (meeting["agenda_url"], meeting["minutes_url"], meeting["listed"]) == (STEERING_PDF, STEERING_MINUTES, True)
@@ -534,13 +615,62 @@ def test_an_upcoming_meetings_agenda_is_saved_and_kept_when_its_link_is_gone(sta
 def test_an_attached_doc_is_saved_as_its_pdf(stamford, tmp_path):
     stamford["ical_meetings"].update(board="School Board", committees=[])
     client = FeedAndFiles(feed(MONTPELIER))
-    fetch_meetings.run(stamford, client, tmp_path, now=datetime(2026, 12, 12, 7, 0, tzinfo=TZ))
+    fetch_meetings.run(stamford, client, tmp_path, now=at(12))
     assert f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf" in client.urls
     assert len(next(iter(load_store(tmp_path).values()))["agendas"]) == 1
 
 
+def test_one_file_linked_by_several_meetings_is_saved_for_each(stamford, tmp_path):
+    # A Doc kept up to date for every meeting, linked from each: each meeting's copy is its own file.
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    days = [MONTPELIER[:1] + [f"UID:m{d}@google.com", MONTPELIER[2], MONTPELIER[3].replace("12-16-2026 ", "")]
+            for d in (16, 17)]
+    days[1][0] = days[1][0].replace("20261216", "20261217")
+    fetch_meetings.run(stamford, FeedAndFiles(feed(*days)), tmp_path, now=at(12))
+    saved = [a["id"] for m in load_store(tmp_path).values() for a in m["agendas"]]
+    assert len(saved) == 2 and len(set(saved)) == 2
+
+
+def test_a_saved_agenda_is_asked_for_again_only_in_the_days_before(stamford, tmp_path):
+    fetch_meetings.run(stamford, FeedAndFiles(feed(STEERING_AGENDA)), tmp_path, now=datetime(2026, 11, 30, 7, 0,
+                                                                                               tzinfo=TZ))
+    later = FeedAndFiles(feed(STEERING_AGENDA))
+    fetch_meetings.run(stamford, later, tmp_path, now=datetime(2026, 12, 1, 7, 0, tzinfo=TZ))
+    assert later.urls == [ICAL_URL]
+    due = FeedAndFiles(feed(STEERING_AGENDA))
+    fetch_meetings.run(stamford, due, tmp_path, now=at(10))
+    assert STEERING_PDF in due.urls
+
+
+def test_a_cancelled_meetings_agenda_isnt_asked_for(stamford, tmp_path):
+    cancelled = STEERING_AGENDA + ["STATUS:CANCELLED"]
+    client = FeedAndFiles(feed(cancelled))
+    fetch_meetings.run(stamford, client, tmp_path, now=at(12))
+    assert client.urls == [ICAL_URL]
+
+
+@pytest.mark.parametrize("answer", [401, "sign-in"])
+def test_a_file_that_isnt_public_isnt_linked_or_asked_for_again(stamford, tmp_path, answer):
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER), {export: answer}), tmp_path, now=at(12))
+    assert status["errors"] == []
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert not meeting.get("agenda_url") and not meeting.get("agendas")
+    again = FeedAndFiles(feed(MONTPELIER), {export: answer})
+    fetch_meetings.run(stamford, again, tmp_path, now=at(13))
+    assert again.urls == [ICAL_URL] and not next(iter(load_store(tmp_path).values())).get("agenda_url")
+
+
+def test_links_left_out_are_counted_in_the_status(stamford, tmp_path):
+    linked = steering(f'<a href="{STEERING_MINUTES}">Minutes of 11-09-2026 for approval</a>')
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(linked)), tmp_path, now=at(12))
+    assert status["calendars"]["Stamford Board of Representatives"]["rejected_links"] == {
+        "other_date": ["Minutes of 11-09-2026 for approval"]}
+
+
 def test_a_past_meetings_agenda_is_left_to_the_archive(stamford, tmp_path):
     client = FeedAndFiles(feed(STEERING_AGENDA))
-    fetch_meetings.run(stamford, client, tmp_path, now=datetime(2026, 12, 15, 7, 0, tzinfo=TZ))
+    fetch_meetings.run(stamford, client, tmp_path, now=at(15))
     meeting = next(iter(load_store(tmp_path).values()))
     assert meeting["agenda_url"] == STEERING_PDF and "agendas" not in meeting and client.urls == [ICAL_URL]
