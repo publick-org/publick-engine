@@ -9,7 +9,7 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
-from pipeline import civicclerk, fetch_meetings, fetch_recordings, listings, recordings, transcribe, youtube
+from pipeline import civicclerk, drupal, fetch_meetings, fetch_recordings, listings, recordings, transcribe, youtube
 from pipeline.config import load_config
 
 NOW = datetime(2026, 10, 29, 6, 0, tzinfo=TZ)
@@ -1529,3 +1529,206 @@ def test_committee_on_is_left_out_only_where_the_name_says_on():
                                  recordings.words("Ordinances and Legislation"), bare=True) == 2
     # "Board of Health" isn't read as "Health".
     assert recordings.name_score("Board of Health", recordings.words("Health Meeting"), bare=True) is None
+
+
+# ---- Boston's council committees: joint hearings, a subject after a colon, two hearings one day -----------------
+
+GO = "City Council Committee on Government Operations"
+ARTS = "City Council Committee on Arts, Culture, Entertainment, Tourism, and Special Events"
+PSCJ = "City Council Committee on Public Safety and Criminal Justice"
+PHHR = "City Council Committee on Public Health, Homelessness, and Recovery"
+PDT = "City Council Committee on Planning, Development, and Transportation"
+AUDIT = "City Council Committee on Post Audit"
+WAYS = "City Council Committee on Ways and Means"
+
+
+def council_committees(day, *rows):
+    """Boston's committees as its notices list them (drupal_meetings: a joint hearing's board is drupal.joint_name()),
+    the City Council itself listed on another day, so that a committee's name less the council's is its own."""
+    return listed_meetings(("council", "City Council", "2026-01-07"),
+                           *[(id_, body, extra.get("date", day), {k: v for k, v in extra.items() if k != "date"})
+                             for id_, body, extra in rows])
+
+
+@pytest.mark.parametrize("title, day, joint", [
+    ("Government Operations and Arts, Culture, Entertainment, Tourism, and Special Events on Dec. 8, 2026",
+     "2026-12-08", [ARTS, GO]),
+    ("Public Safety & Criminal Justice, and Government Operations Joint Hearing on November 10, 2026",
+     "2026-11-10", [GO, PSCJ]),
+    ("Post-Audit and Planning, Development, & Transportation Joint Hearing on March 16, 2026", "2026-03-16", [PDT, AUDIT]),
+    ("Public Safety & Criminal Justice and Public Health, Homelessness, & Recovery on November 18, 2025",
+     "2025-11-18", [PHHR, PSCJ]),
+])
+def test_a_joint_hearings_title_naming_each_committee_is_the_joint_hearings(title, day, joint):
+    name = drupal.joint_name(joint)
+    # Each committee also meets alone that day, or another day.
+    meetings = council_committees(day, ("j", name, {}), ("a", joint[0], {}), ("b", joint[1], {}),
+                                  ("c", GO, {"date": "2026-01-05"}), ("d", PSCJ, {"date": "2026-01-05"}))
+    assert recordings.board_from_listings(title, day, meetings, "Boston") == name
+    assert recordings.match({"board": name, "date": day, "title": title}, meetings) == ("j", "matched")
+
+
+@pytest.mark.parametrize("title", [
+    "Joint Hearing: Public Safety & Criminal Justice and Government Operations on November 10, 2026",
+    "Joint Hearing - Public Safety & Criminal Justice and Government Operations on November 10, 2026",
+])
+def test_a_joint_hearings_title_may_start_with_joint(title):
+    name = drupal.joint_name([GO, PSCJ])
+    meetings = council_committees("2026-11-10", ("j", name, {}), ("c", GO, {"date": "2026-01-05"}),
+                                  ("d", PSCJ, {"date": "2026-01-05"}))
+    assert recordings.board_from_listings(title, "2026-11-10", meetings, "Boston") == name
+
+
+def test_a_joint_hearing_is_named_only_by_all_its_committees_and_nothing_else():
+    day = "2026-11-10"
+    name = drupal.joint_name([GO, PSCJ])
+    meetings = council_committees(day, ("j", name, {}), ("p", PHHR, {"date": "2026-01-05"}))
+    for title in (
+            # One committee alone: not the joint hearing (nor the committee, not listed that day).
+            "Government Operations on November 10, 2026",
+            # Something else besides.
+            "Public Safety & Criminal Justice, Government Operations and Public Health on November 10, 2026",
+            "Public Safety & Criminal Justice and Government Operations Budget Review on November 10, 2026",
+            # Another kind of body.
+            "Public Safety & Criminal Justice and Government Operations with the School Committee on November 10, 2026"):
+        assert recordings.board_from_listings(title, day, meetings, "Boston") is None, title
+    # Not on another day.
+    assert recordings.board_from_listings("Public Safety & Criminal Justice and Government Operations on November 11, 2026",
+                                          "2026-11-11", meetings, "Boston") is None
+
+
+def test_a_joint_boards_members_are_the_listed_bodies_its_name_is_made_of():
+    bodies = [recordings.words(b) for b in ("City Council", GO, PSCJ, drupal.joint_name([GO, PSCJ]))]
+    assert recordings.members(drupal.joint_name([GO, PSCJ]), bodies) == [recordings.words(GO), recordings.words(PSCJ)]
+    # A committee listed under its board's name isn't a joint board, though its board and a body of its name are listed.
+    school = [recordings.words(b) for b in ("Board of Education", "Finance Committee", "Board of Education Finance Committee")]
+    assert recordings.members("Board of Education Finance Committee", school) is None
+    # A name with words of its own besides its members isn't a joint board's.
+    assert recordings.members("City Council Committee on Government Operations Working Group", bodies) is None
+    assert recordings.members(GO, bodies) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Ways & Means FY27 Budget: BPS Academics and Outreach on April 17, 2026",
+    "Ways & Means Hearing FY27 Budget: BPS Academics and Outreach on April 17, 2026",
+    "Ways and Means FY27 Budget: BPS Academics and Outreach on April 17, 2026",
+    "Ways & Means: BPS Academics and Outreach on April 17, 2026",
+])
+def test_a_committees_name_before_a_colon_and_its_subject_after(title):
+    day = "2026-04-17"
+    meetings = council_committees(day, ("w", WAYS, {"posted_title": (
+        "City Council Committee on Ways and Means Hearing on Dockets #0733-0740, FY27 Budget: BPS Academics and Outreach")}))
+    assert recordings.board_from_listings(title, day, meetings, "Boston") == WAYS
+    assert recordings.match({"board": WAYS, "date": day, "title": title}, meetings) == ("w", "matched")
+
+
+def test_post_audits_subject_after_a_colon():
+    day = "2026-11-12"
+    meetings = council_committees(day, ("p", AUDIT, {"posted_title": (
+        "City Council Committee on Post Audit: Government Accountability, Transparency, and Accessibility Hearing on "
+        "Docket #1716")}))
+    title = "Post-Audit: Government Accountability, Transparency and Accessibility on November 12, 2026"
+    assert recordings.board_from_listings(title, day, meetings, "Boston") == AUDIT
+    # Only where the listing says something the title says besides the board's name.
+    meetings["p"]["posted_title"] = "City Council Committee on Post Audit Hearing on Docket #1716"
+    assert recordings.board_from_listings(title, day, meetings, "Boston") is None
+
+
+@pytest.mark.parametrize("title, board", [
+    ("School Spotlight: Hamilton Elementary Holiday Concert 11/10/26", "School Committee"),
+    ("School Lunch Menu: November 11/10/26", "School Committee"),
+    ("Planning for Climate Resilience: Community Forum 11/10/26", "Planning Board"),
+    ("Conservation Corner: Spring Planting Tips 11/10/26", "Conservation Commission"),
+    ("Finance 101: Understanding Your Tax Bill 11/10/26", "Finance Committee"),
+])
+def test_a_program_titled_with_a_boards_short_name_and_a_colon_isnt_its_meeting(title, board):
+    """A board named bare before a colon is the title's only where its listing that day says something the title
+    says: a channel's other programs, titled so, aren't its meetings."""
+    meetings = listed_meetings(("a", board, "2026-11-10", {"title": f"{board} Meeting"}))
+    assert recordings.board_from_listings(title, "2026-11-10", meetings, "Gloucester") is None, title
+
+
+@pytest.mark.parametrize("title", [
+    # A joint meeting after the colon.
+    "Ways & Means: Joint Hearing with Government Operations on April 17, 2026",
+    # Another kind of body, or another body joined, before it.
+    "Ways & Means Subcommittee: BPS on April 17, 2026",
+    "Ways & Means and Government Operations FY27: BPS on April 17, 2026",
+    # The name not first.
+    "FY27 Ways & Means: BPS on April 17, 2026",
+    # A colon only in a clock time.
+    "Ways & Means FY27 Budget BPS on April 17, 2026 at 10:00am",
+])
+def test_whats_before_a_colon_is_a_committees_name_only_where_nothing_else_names_a_body(title):
+    day = "2026-04-17"
+    meetings = council_committees(day, ("w", WAYS, {}), ("s", "School Committee", {"date": "2026-01-05"}))
+    assert recordings.board_from_listings(title, day, meetings, "Boston") is None, title
+
+
+def ways_and_means_hearings(*rows):
+    """Two hearings of Boston's Committee on Ways and Means one day, as its notices give them."""
+    prefix = "City Council Committee on Ways and Means Hearing on Dockets #0733-0740, FY27 Budget: "
+    return {m["id"]: m for m in (meeting(id_, WAYS, day, start_time=start, title=WAYS, posted_title=prefix + subject)
+                                 for id_, day, start, subject in rows)}
+
+
+@pytest.mark.parametrize("title, expected", [
+    ("Ways & Means FY27 Budget: BPHC on May 21, 2026 at 10:00am", "morning"),
+    ("Ways and Means FY27 Budget: BPHC on May 21, 2026 at 3:00pm", "afternoon"),
+    ("Ways and Means FY27 Budget: BPHC on May 21, 2026 at 3 p.m.", "afternoon"),
+    # No time, or one no hearing starts at, and the same subject: either's.
+    ("Ways & Means FY27 Budget: BPHC on May 21, 2026", None),
+    ("Ways & Means FY27 Budget: BPHC on May 21, 2026 at 2:00pm", None),
+])
+def test_two_hearings_one_day_are_told_apart_by_the_time_a_title_gives(title, expected):
+    meetings = ways_and_means_hearings(("morning", "2026-05-21", "10:00", "Boston Public Health Commission"),
+                                       ("afternoon", "2026-05-21", "15:00", "Boston Public Health Commission"))
+    assert recordings.match({"board": WAYS, "date": "2026-05-21", "title": title}, meetings)[0] == expected
+
+
+@pytest.mark.parametrize("title, expected", [
+    # The video says 3:00pm, the notice 14:00: the hearing whose subject is the title's.
+    ("Ways & Means FY27 Budget: Elections on May 14, 2026 at 3:00pm", "elections"),
+    ("Ways & Means Hearing FY27 Budget: Age Strong, VETS, Returning Citizens on May 14, 2026", "age-strong"),
+    # Words both hearings' titles say: either's.
+    ("Ways & Means FY27 Budget on May 14, 2026", None),
+    # A word neither says.
+    ("Ways & Means FY27 Budget: Elections and Libraries on May 14, 2026", None),
+])
+def test_two_hearings_one_day_are_told_apart_by_the_subject_only_one_says(title, expected):
+    meetings = ways_and_means_hearings(
+        ("age-strong", "2026-05-14", "10:00", "Age Strong, VETS, Office of Human Services (Office of Returning Citizens)"),
+        ("elections", "2026-05-14", "14:00", "Election Department"))
+    assert recordings.match({"board": WAYS, "date": "2026-05-14", "title": title}, meetings)[0] == expected
+
+
+@pytest.mark.parametrize("title", [
+    # A span, or a time the meeting doesn't start at.
+    "Ways & Means on May 27, 2026 10am-2pm",
+    "Ways & Means on May 27, 2026 10 to 2pm",
+    "Ways & Means on May 27, 2026, after 2:00pm",
+])
+def test_a_time_that_isnt_a_start_tells_no_hearing_apart(title):
+    meetings = ways_and_means_hearings(("morning", "2026-05-27", "10:00", "Docket #1030"),
+                                       ("afternoon", "2026-05-27", "14:00", "Docket #1031"))
+    assert recordings.match({"board": WAYS, "date": "2026-05-27", "title": title}, meetings)[0] is None
+
+
+def test_a_time_or_subject_is_read_only_among_meetings_of_the_kind_the_title_gives():
+    meetings = {m["id"]: m for m in [
+        meeting("s1", "City Council", "2026-11-10", special=True, start_time="18:00", title="City Council Special Meeting"),
+        meeting("s2", "City Council", "2026-11-10", special=True, start_time="18:30", title="City Council Special Meeting"),
+        meeting("r", "City Council", "2026-11-10", start_time="19:00", title="City Council Budget Workshop")]}
+    for title in ("Special City Council Meeting 7:00 PM 11/10/26", "Special City Council Meeting - Budget 11/10/26"):
+        assert recordings.match({"board": "City Council", "date": "2026-11-10", "title": title}, meetings)[0] is None, title
+    assert recordings.match({"board": "City Council", "date": "2026-11-10",
+                             "title": "Special City Council Meeting 6:30 PM 11/10/26"}, meetings)[0] == "s2"
+
+
+def test_clock_times():
+    assert recordings.clock_times("Ways & Means on May 27, 2026 at 2:00pm") == {"14:00"}
+    assert recordings.clock_times("Committee 12/10/26 *4pm*") == {"16:00"}
+    assert recordings.clock_times("Meeting @ 5:30PM") == {"17:30"}
+    assert recordings.clock_times("at 12:15 p.m. and 12 am") == {"12:15", "00:00"}
+    assert recordings.clock_times("Session 10:00") == set()
+    assert recordings.clock_times("Room 3 Main Street") == set()
