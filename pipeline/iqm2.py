@@ -61,7 +61,16 @@ DOCUMENTS = {"agenda": "agenda_url", "minutes": "minutes_url"}
 # board's own name ("Council Meeting" of the City Council): those are the board's own meetings.
 COMMITTEE_WORD = re.compile(r"\b(?:committee|sub-?committee|commission|task force)\b", re.I)
 BODY_END = re.compile(r"\b(?:council|board|authority)$", re.I)
-MEETING_START = re.compile(r"^(?:regular|special|emergency|annual|adjourned|continued|organizational|joint)\s+", re.I)
+MEETING_START = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|continued|organizational|joint)\s+)+",
+                           re.I)
+# A Type's last words naming the kind of meeting ("Meeting", "Special Meeting"), left out of a committee's name.
+MEETING_END = re.compile(r"(?:\s+(?:regular|special|emergency|annual|joint))*\s+meeting$", re.I)
+# The words for an occasion of a committee's meeting, left out of its name: not "Joint", "Annual" (bodies of
+# their own, or part of their names).
+OCCASION_START = re.compile(r"^(?:(?:regular|special|emergency)\s+)+", re.I)
+# A committee's own name, after a first word naming the kind of meeting ("Committee on Education" of "Special
+# Committee on Education"): the whole Type is its name.
+NAMED_COMMITTEE = re.compile(r"(?:committee|sub-?committee|commission|task force)\b", re.I)
 BARE_BODY = re.compile(r"(?:committee|sub-?committee|commission|task force|council|board|authority)", re.I)
 # The links a row may have besides its agenda and minutes, which aren't read: not reported as unknown.
 KNOWN_LINKS = {"agenda packet", "minutes packet", "video", "audio/video", "audio"}
@@ -163,14 +172,27 @@ def row_count(page: str) -> int:
     return len(ROW.findall(page))
 
 
-def unread_ids(page: str, host: str) -> list[str]:
-    """The portal's ids of the rows on a page that parse_row() can't read, where the row gives one."""
+def unread_rows(page: str, host: str) -> list[dict]:
+    """The rows on a page that parse_row() can't read: each with the portal's id of its meeting ("" where the row
+    gives none), its day where it can be read (else None), and its place on the page (1 for the first row)."""
     found = []
-    for row in ROW.findall(page):
+    for position, row in enumerate(ROW.findall(page), 1):
         if parse_row(row, host) is None:
             detail = re.search(r"Detail_Meeting\.aspx\?ID=(\d+)", row)
-            found.append(detail.group(1) if detail else "")
+            when = re.search(r"[A-Z]+,\s+([A-Z]+ \d{1,2}, \d{4})", html.unescape(row), re.I)
+            try:
+                day = datetime.strptime(when.group(1).title(), "%B %d, %Y").date().isoformat() if when else None
+            except ValueError:
+                day = None
+            found.append({"id": detail.group(1) if detail else "", "date": day, "position": position})
     return found
+
+
+def unread_name(row: dict, host: str) -> str:
+    """How an error names a row that can't be read: its meeting's page, else its day, else its place on the page."""
+    if row["id"]:
+        return meeting_url(host, row["id"])
+    return f"a row of {row['date']} with no meeting page" if row["date"] else f"row {row['position']} with no date"
 
 
 def listing_problem(page: str, start: date, end: date, rows: int) -> str | None:
@@ -194,13 +216,16 @@ def listing_problem(page: str, start: date, end: date, rows: int) -> str | None:
 def committee(row: dict) -> str | None:
     """The committee of its board a row's Type names, without a last word "Meeting" ("Finance Committee"), or None
     where the Type is the kind of meeting ("Regular Meeting", "Regular Council Meeting", "Public Hearing")."""
-    kind = re.sub(r"\s+meeting$", "", " ".join(row["type"].split()), flags=re.I)
+    kind = MEETING_END.sub("", " ".join(row["type"].split()))
     rest = MEETING_START.sub("", kind)
-    if not rest or BARE_BODY.fullmatch(rest) or row["board"].lower().endswith(rest.lower()):
+    if not rest or BARE_BODY.fullmatch(rest) or f" {row['board']}".lower().endswith(f" {rest}".lower()):
         return None
-    if COMMITTEE_WORD.search(kind) or BODY_END.search(kind):
-        return kind
-    return None
+    if not (COMMITTEE_WORD.search(kind) or BODY_END.search(kind)):
+        return None
+    # "Special Finance Committee Meeting" is a special meeting of the Finance Committee (special() says so);
+    # "Special Committee on Education" is that committee's name, and a joint committee is one of its own.
+    name = OCCASION_START.sub("", kind)
+    return kind if NAMED_COMMITTEE.match(name) else name
 
 
 def portal_name(row: dict) -> str:

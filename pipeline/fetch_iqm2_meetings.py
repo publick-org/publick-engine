@@ -17,7 +17,10 @@ Each run:
   iqm2.listing_problem()) is a failed request. One in the recent window stops the run, keeping the meetings as
   they were: a part of it missing would read as its meetings withdrawn. One in the history stops reading history
   there; the next run goes on from it (history_from, the oldest day read). A row that can't be read is the run's
-  error, and its meeting, if recorded, is left as it was;
+  error, named by its meeting's page, its day or its place, and its meeting, if recorded, is left as it was; one
+  in the window with no meeting id leaves its day's meetings' listings as they were (every meeting's where its day
+  can't be read either). A history span with such rows stops the history there, asked for again the next run,
+  until UNREAD_RUNS runs in a row: then it's passed, its rows kept in the status (history_passed);
 - records each meeting by its id on the portal ("iqm2-16138"), with its board, day, time, place, status
   (cancelled, postponed or rescheduled, as the row says) and the links to its agenda, its minutes and its video
   (the portal's player);
@@ -30,8 +33,11 @@ Each run:
   (default 30) requests a run, saved or not; the rest wait for the next. A document whose link changes (posted
   again, under a new id) is saved again as the meeting's newest, unless it's the same file. One that's missing
   (404, 410) or isn't a PDF is tried again a week on, then after twice as long each time it fails again, up to
-  MAX_RETRY_DAYS; the others go on. Any other failure (a refusal, a rate limit, a server error, a timeout, a lost
-  connection) is the portal's: it ends the run's downloads, keeping the links, and the next run tries again. A
+  MAX_RETRY_DAYS; the others go on, unless MISSES_IN_A_ROW are so with none saved between (the portal's fault
+  more likely): then the downloads end, the last not marked. A refusal or a rate limit is the portal's: it ends
+  the run's downloads, keeping the links, and the next run tries again. So does a server error, a timeout or a
+  lost connection, but a document that does so STALLED_RUNS runs in a row (stalled_documents) waits as a missing
+  one does, so the documents after it aren't held up for good. A
   cancelled meeting's documents aren't saved. Links a row gives besides the agenda and the minutes (and their
   packets and video) are listed in the status (other_links), not read.
   A document is asked for once more where it fails, not three times. The meetings and the run's status are saved
@@ -60,7 +66,7 @@ from pathlib import Path
 from pipeline import iqm2, meeting_reader
 from pipeline.filelist import title_for
 from pipeline.files import save_json
-from pipeline.http import BrowserCheck, FetchError, listing
+from pipeline.http import BrowserCheck, FetchError, RateLimited, listing
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import add_document, meetings_dir, merge, save_document, slugify, unique_slug
 from pipeline.waiting import Waiting
@@ -71,6 +77,14 @@ POSTED_ON = "the city's IQM2 portal"
 # each time it fails again, up to MAX_RETRY_DAYS.
 RETRY_DAYS = 7
 MAX_RETRY_DAYS = 112
+# A history span with rows that can't be read is asked for again this many runs in a row before it's passed.
+UNREAD_RUNS = 3
+# A document whose server error or timeout ends the run's downloads this many runs in a row is taken as broken, not
+# the portal: it waits (retry_days()), and the documents after it are read.
+STALLED_RUNS = 3
+# Documents missing or not a PDF this many in a row, with none saved between, end the run's downloads: the portal's
+# fault more likely than theirs (a maintenance page served for every file), so the last isn't marked.
+MISSES_IN_A_ROW = 3
 # The meetings are saved after this many documents, so a run stopped for time keeps them.
 SAVE_EVERY = 10
 DOCUMENTS = (("agendas", "agenda", "agenda_url"), ("minutes", "minutes", "minutes_url"))
@@ -93,27 +107,37 @@ def ranges(start: date, end: date, days: int) -> list[tuple[date, date]]:
 
 def read_span(client, host: str, first: date, last: date, unread: list) -> list[dict]:
     """The meetings the calendar lists from first to last; a page that isn't the whole list asked for raises. The
-    ids of rows that can't be read are added to `unread`."""
+    rows that can't be read (iqm2.unread_rows()) are added to `unread`."""
     url = iqm2.calendar_url(host, first, last)
     page = client.get(url).text
     problem = iqm2.listing_problem(page, first, last, iqm2.row_count(page))
     if problem:
         raise FetchError(f"{url}: {problem}")
-    unread.extend(iqm2.unread_ids(page, host))
+    unread.extend(iqm2.unread_rows(page, host))
     return iqm2.parse_calendar(page, host)
 
 
-def read_calendar(client, settings: dict, window: tuple[date, date], since: date, history_from: date | None,
-                  errors: list, unread: list, out_of_time) -> tuple[list[dict], date]:
-    """The rows of the recent window (a failure raises), then of the history not yet read back to since, at most
-    max_history_requests (default 6) a run (a failure, or the run's time running out, stops there), and the oldest
-    day read without a gap since the window."""
+def read_calendar(client, settings: dict, window: tuple[date, date], since: date, previous: dict, errors: list,
+                  out_of_time) -> dict:
+    """The calendar's rows: the recent window's (a failure raises), then the history's not yet read back to since,
+    at most max_history_requests (default 6) a run (a failure, or the run's time running out, stops there). A
+    history span with rows that can't be read stops the history there, the next run asking for it again, until
+    it has done so UNREAD_RUNS runs in a row: then it's passed, its rows kept in the status (history_passed), so a
+    row that never can be read doesn't stop the history for good.
+
+    Returns {"rows", "oldest" (the oldest day read without a gap since the window), "unread" (the window's rows
+    that can't be read), "history_unread" (the span the history stopped at, and how many runs in a row),
+    "history_passed" (rows of spans passed, kept from run to run)}."""
     host, days = settings["host"], settings.get("max_days_per_request", 92)
     most = None if listing() else settings.get("max_history_requests", 6)
-    rows, seen = [], set()
+    rows, seen, unread = [], set(), []
+    history = previous.get("history_from")
+    stuck = previous.get("history_unread") or {}
+    passed = list(previous.get("history_passed", []))
+    found = {"rows": rows, "unread": unread, "history_unread": None, "history_passed": passed}
 
-    def add(found):
-        for row in found:
+    def add(listed):
+        for row in listed:
             if row["id"] not in seen:
                 seen.add(row["id"])
                 rows.append(row)
@@ -121,30 +145,39 @@ def read_calendar(client, settings: dict, window: tuple[date, date], since: date
     for first, last in ranges(*window, days):
         add(read_span(client, host, first, last, unread))
     # Read before, without a gap from the window: the history from history_from on.
-    oldest = min(window[0], history_from) if history_from else window[0]
+    oldest = min(window[0], date.fromisoformat(history)) if history else window[0]
+    found["oldest"] = oldest
     if oldest <= since:
-        return rows, oldest
+        return found
     asked = 0
     for first, last in ranges(since, oldest - timedelta(days=1), days):
         if (most is not None and asked >= most) or out_of_time():
             errors.append(f"history before {oldest} is read by the next runs")
             break
         asked += 1
-        before = len(unread)
+        span_unread: list[dict] = []
         try:
-            add(read_span(client, host, first, last, unread))
+            add(read_span(client, host, first, last, span_unread))
         except BrowserCheck:
             raise
         except FetchError as e:
             errors.append(f"history before {last + timedelta(days=1)}: {e}; the next run reads it")
             break
-        if len(unread) > before:
-            # A row that can't be read: the history stops here, and the next run asks for the span again, so its
-            # meeting isn't passed by.
-            errors.append(f"history from {first} to {last} has rows that can't be read; the next run asks for it again")
-            break
+        if span_unread:
+            names = ", ".join(iqm2.unread_name(r, host) for r in span_unread)
+            runs = stuck.get("runs", 0) + 1 if stuck.get("from") == first.isoformat() else 1
+            if runs < UNREAD_RUNS:
+                # The history stops here; the next run asks for the span again, so its meetings aren't passed by.
+                errors.append(f"history from {first} to {last} has rows that can't be read ({names}); the next run "
+                              f"asks for it again ({runs} of {UNREAD_RUNS})")
+                found["history_unread"] = {"from": first.isoformat(), "runs": runs}
+                break
+            errors.append(f"history from {first} to {last} has rows that couldn't be read in {runs} runs ({names}); "
+                          "passed, and kept in the status")
+            passed.extend({**r, "span": [first.isoformat(), last.isoformat()]} for r in span_unread)
         oldest = first
-    return rows, oldest
+    found["oldest"] = oldest
+    return found
 
 
 def posted_title(row: dict) -> str:
@@ -192,15 +225,19 @@ class Saver:
     for the next run); a document that's missing or isn't a PDF waits (retry_days())."""
 
     def __init__(self, client, storage, settings: dict, stamp: str, today: str, failed_documents: dict,
-                 out_of_time=lambda: False):
+                 out_of_time=lambda: False, stalled: dict | None = None):
         self.client, self.storage, self.settings, self.stamp = client, storage, settings, stamp
         self.out_of_time = out_of_time
         self.limit = settings.get("max_documents_per_run", 30)
         self.today = date.fromisoformat(today)
         self.failed_documents = dict(failed_documents)
+        # Documents whose server error or timeout ended a run's downloads, with how many runs in a row.
+        self.stalled = dict(stalled or {})
         self.stopped: str | None = None
         self.not_pdf: list[str] = []
         self.added = self.asked = 0
+        # Documents missing or not a PDF since the last one saved.
+        self.misses = 0
         self.waiting = Waiting()
 
     def wants(self, meeting: dict, field: str, link: str) -> bool:
@@ -222,9 +259,25 @@ class Saver:
         tried = date.fromisoformat(str(failed.get("tried", "1970-01-01"))[:10])
         return self.today < tried + timedelta(days=retry_days(failed.get("tries", 1)))
 
-    def fail(self, url: str, error: str, errors: list) -> None:
+    def stop(self, why: str, meeting: dict, errors: list) -> None:
+        self.stopped = f"{why}; the rest wait for the next run"
+        errors.append(self.stopped)
+        self.waiting.add(meeting["date"])
+
+    def fail(self, url: str, error: str, meeting: dict, errors: list) -> None:
+        """A document missing or not a PDF: it waits (retry_days()), unless it's the MISSES_IN_A_ROW-th since the
+        last saved, when the portal's own fault is likelier (a maintenance page served for every file): then the
+        run's downloads end, and it isn't marked."""
+        self.misses += 1
+        if self.misses >= MISSES_IN_A_ROW:
+            self.stop(f"{self.misses} documents in a row missing or not a PDF, the last {error}", meeting, errors)
+            return
+        self.mark(url, error, errors)
+
+    def mark(self, url: str, error: str, errors: list) -> None:
         tries = self.failed_documents.get(url, {}).get("tries", 0) + 1
         self.failed_documents[url] = {"tried": self.today.isoformat(), "tries": tries, "error": error[:300]}
+        self.stalled.pop(url, None)
         errors.append(f"{error} (tried {tries} time{'s' if tries > 1 else ''}; next in {retry_days(tries)} days)")
 
     def save(self, meeting: dict, field: str, kind: str, link: str, errors: list) -> None:
@@ -239,23 +292,37 @@ class Saver:
             response = self.client.get(url, retries=DOCUMENT_RETRIES)
         except BrowserCheck:
             raise
+        except RateLimited as e:
+            # The portal asked for no requests for a while: its own, not the document's.
+            self.stop(str(e)[:300], meeting, errors)
+            return
         except FetchError as e:
             if e.status in (404, 410):
                 # Not there: this document waits, the others go on.
-                self.fail(url, str(e), errors)
+                self.fail(url, str(e), meeting, errors)
+            elif e.status in (401, 403, 429):
+                # A refusal: the portal's. The run's downloads end, keeping the links.
+                self.stop(str(e)[:300], meeting, errors)
             else:
-                # A refusal, a rate limit, a server error, a timeout or a lost connection: the portal's, not the
-                # document's. The run's downloads end, keeping the links, and the next run tries again.
-                self.stopped = f"{str(e)[:300]}; the rest wait for the next run"
-                errors.append(self.stopped)
-                self.waiting.add(meeting["date"])
+                # A server error, a timeout or a lost connection: the run's downloads end, and the next run tries
+                # again, but a document that does so STALLED_RUNS runs in a row (while the calendar answers) is
+                # taken as the document's: it waits, so the documents after it aren't held up for good.
+                stall = self.stalled.get(url, {})
+                runs = stall.get("runs", 0) + (stall.get("last") != self.today.isoformat())
+                if runs >= STALLED_RUNS:
+                    self.mark(url, f"{e} ({runs} runs in a row)", errors)
+                    return
+                self.stalled[url] = {"runs": runs, "last": self.today.isoformat(), "error": str(e)[:300]}
+                self.stop(str(e)[:300], meeting, errors)
             return
         content = response.content
         if not content.startswith(b"%PDF"):
             self.not_pdf.append(url)
-            self.fail(url, f"{url}: not a PDF", errors)
+            self.fail(url, f"{url}: not a PDF", meeting, errors)
             return
+        self.misses = 0
         self.failed_documents.pop(url, None)
+        self.stalled.pop(url, None)
         sha = hashlib.sha256(content).hexdigest()
         saved = meeting.get(field) or []
         if saved and saved[-1].get("sha256") == sha:
@@ -276,7 +343,6 @@ def read(job: Run) -> dict:
     today = now.date()
     until = today + timedelta(days=settings.get("days_ahead", 60))
     window = (max(since, today - timedelta(days=settings.get("recheck_days", 120))), until)
-    history = previous.get("history_from")
     # The run's time: max_run_minutes (default 25) from its start, so a slow day ends with what it read saved, not
     # stopped by its step's time limit. A listing pass (pipeline/archive_listing.py) has its own.
     deadline = clock() + 60 * settings.get("max_run_minutes", 25)
@@ -285,17 +351,16 @@ def read(job: Run) -> dict:
         return not listing() and clock() >= deadline
 
     errors: list[str] = []
-    unread: list[str] = []
-    rows, oldest = read_calendar(client, settings, window, since, date.fromisoformat(history) if history else None,
-                                 errors, unread, out_of_time)
+    calendar = read_calendar(client, settings, window, since, previous, errors, out_of_time)
+    rows, oldest, unread = calendar["rows"], calendar["oldest"], calendar["unread"]
     if unread:
         errors.append(f"{len(unread)} of the calendar's rows couldn't be read: "
-                      + ", ".join(iqm2.meeting_url(settings["host"], i) for i in unread if i))
+                      + ", ".join(iqm2.unread_name(r, settings["host"]) for r in unread))
 
     bodies, exclude = settings.get("bodies", {}), settings.get("exclude", [])
     listed, left_out, created, excluded = set(), set(), 0, set()
     other_links = sorted({label for row in rows for label in row.get("other_links", [])})
-    left_out |= {f"{SOURCE}-{i}" for i in unread if i}
+    left_out |= {f"{SOURCE}-{r['id']}" for r in unread if r["id"]}
     for row in rows:
         if row["date"] < since.isoformat():
             continue
@@ -312,17 +377,21 @@ def read(job: Run) -> dict:
                        and iqm2.board_for({"board": m["portal_board"], "type": m.get("portal_type", "")},
                                           bodies, exclude) is None]:
         del store[meeting_id]
-    # A row that can't be read and gives no id could be any meeting's: none is marked no longer listed this run.
-    unlisting = "" not in unread
+    # A row of the window that can't be read and gives no id could be any meeting's of its day: none of that day's is
+    # marked no longer listed this run, nor any meeting's where the row's day can't be read either.
+    unknown = [r for r in unread if not r["id"]]
+    unlisting = all(r["date"] for r in unknown)
+    unknown_days = {r["date"] for r in unknown}
     for meeting in store.values():
-        if (unlisting and meeting.get("source") == SOURCE and meeting["id"] not in listed | left_out
+        if (unlisting and meeting["date"] not in unknown_days and meeting.get("source") == SOURCE
+                and meeting["id"] not in listed | left_out
                 and meeting.get("listed", True)
                 and today.isoformat() < meeting["date"] <= until.isoformat()
                 and meeting["date"] >= window[0].isoformat()):
             merge(meeting, {"listed": False}, stamp, track=True)
 
     saver = Saver(client, job.storage, settings, stamp, today.isoformat(), previous.get("failed_documents", {}),
-                  out_of_time)
+                  out_of_time, previous.get("stalled_documents", {}))
     linked = {m.get(link) for m in store.values() if m.get("source") == SOURCE for _, _, link in DOCUMENTS} - {None}
 
     def status() -> dict:
@@ -332,6 +401,10 @@ def read(job: Run) -> dict:
             "read_to": until.isoformat(),
             # The oldest day read without a gap: once it's since, runs read only the recent window.
             "history_from": oldest.isoformat(),
+            # The history span stopped at for rows that can't be read, and how many runs in a row; and the rows of
+            # spans passed after UNREAD_RUNS runs, kept from run to run.
+            "history_unread": calendar["history_unread"],
+            "history_passed": calendar["history_passed"],
             "meetings_listed": len(listed),
             "meetings_created": created,
             "excluded": sorted(excluded),
@@ -347,6 +420,8 @@ def read(job: Run) -> dict:
             # Each document that failed, by its link, with when and how often: not asked for again until
             # retry_days() on. Links no meeting has any more are dropped.
             "failed_documents": {url: v for url, v in saver.failed_documents.items() if url in linked},
+            # Each document whose server error or timeout ended a run's downloads, with how many runs in a row.
+            "stalled_documents": {url: v for url, v in saver.stalled.items() if url in linked},
         }
 
     # Every listed meeting from since with a document to save, read this run or before: a backlog goes on.
@@ -378,7 +453,7 @@ def unfinished_listing(config: dict, status: dict) -> int:
 
 
 READER = Reader("iqm2_meetings", "iqm2", "The city's IQM2 portal", delay=3.0, timeout=90.0,
-                hidden=("failed_documents",), checks=unfinished_listing)
+                hidden=("failed_documents", "stalled_documents", "history_passed"), checks=unfinished_listing)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

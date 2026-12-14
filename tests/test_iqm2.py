@@ -40,8 +40,10 @@ def providence() -> dict:
 
 
 def row_date(row: str) -> date:
-    """A row's day, from its title, as the portal files it, whether or not the reader can read the row."""
-    return datetime.strptime(re.search(r"[A-Z]+, ([A-Z]+ \d{1,2}, \d{4})", row).group(1).title(), "%B %d, %Y").date()
+    """A row's day, from its title, as the portal files it, whether or not the reader can read the row; a row with
+    no day in it is filed under NOW's."""
+    found = re.search(r"[A-Z]+, ([A-Z]+ \d{1,2}, \d{4})", row)
+    return datetime.strptime(found.group(1).title(), "%B %d, %Y").date() if found else NOW.date()
 
 
 class FakeIQM2:
@@ -452,6 +454,17 @@ def test_committee_types():
                         ("Finance Committee", "Special Committee Meeting"), ("Finance Committee", "Committee"),
                         ("Housing Authority", "Regular Authority Meeting")):
         assert iqm2.portal_name({"board": board, "type": kind}) == board, (board, kind)
+    # Several words for the kind of meeting, and a board's name ending in a word, not in part of one.
+    for board, kind in (("City Council", "Special Joint Council Meeting"), ("City Council", "Regular Annual Council Meeting"),
+                        ("Planning Board", "Special Joint Board Meeting")):
+        assert iqm2.portal_name({"board": board, "type": kind}) == board, (board, kind)
+    assert iqm2.portal_name({"board": "Ward Committee", "type": "D Committee"}) == "Ward Committee D Committee"
+    # A special or regular meeting of a committee is the committee's, its flag kept; a committee whose own name
+    # starts so, or a joint one, keeps its name.
+    for kind in ("Special Finance Committee Meeting", "Finance Committee Special Meeting", "Regular Finance Committee"):
+        assert name(kind) == "Providence School Board Finance Committee", kind
+    assert iqm2.special({"board": "Providence School Board", "type": "Finance Committee Special Meeting"})
+    assert name("Special Joint Finance Committee Meeting") == "Providence School Board Joint Finance Committee"
     # A special meeting of a committee whose Type says so keeps its flag.
     assert iqm2.special({"board": "Finance Committee", "type": "Special Committee Meeting"})
     # A mapped board's committee, named with or without "Meeting", is one board.
@@ -561,8 +574,40 @@ def test_a_missing_document_waits_longer_each_time(town, tmp_path):
 
 
 def test_missing_documents_dont_stop_the_others(town, tmp_path):
-    status, store, client = run(town, tmp_path, FakeIQM2(missing={"13190", "12428", "13188"}))
-    assert status["documents_added"] == 6 and status["stopped"] is None
+    # Missing documents with others saved between them: each waits, and the others are saved.
+    status, store, client = run(town, tmp_path, FakeIQM2(missing={"13190", "13188"}, html={"13175"}))
+    assert status["documents_added"] == 6 and status["stopped"] is None and len(status["failed_documents"]) == 3
+
+
+def test_three_missing_in_a_row_end_the_runs_downloads(town, tmp_path):
+    # A portal serving a page for every file (in maintenance): the third in a row ends the downloads, and isn't
+    # marked, so it isn't kept waiting for the portal's fault.
+    status, store, client = run(town, tmp_path, FakeIQM2(html={"13190", "12428", "13188", "13175"}))
+    assert status["documents_added"] == 0 and "3 documents in a row" in status["stopped"]
+    assert len(status["failed_documents"]) == 2 and status["documents_waiting"] > 0
+    assert sum("FileOpen" in u for u in client.urls) == 3
+
+
+def test_a_document_that_always_stalls_the_portal_waits_after_three_runs(town, tmp_path):
+    # The newest agenda answers 503 every run (a merged PDF too big to serve): it ends three runs' downloads, then
+    # waits, and the documents after it are saved.
+    client = FakeIQM2(server={"13190"})
+    added = [run(town, tmp_path, client, now=NOW + timedelta(days=n))[0]["documents_added"] for n in range(4)]
+    assert added == [0, 0, 8, 0]
+    status = run(town, tmp_path, client, now=NOW + timedelta(days=4))[0]
+    url = ours(load_store(tmp_path))["iqm2-16190"]["agenda_url"]
+    assert url in status["failed_documents"] and url not in status["stalled_documents"]
+    # Twice in one day's runs is one run in a row.
+    status = run(town, tmp_path / "again", FakeIQM2(server={"13190"}))[0]
+    status = run(town, tmp_path / "again", FakeIQM2(server={"13190"}))[0]
+    assert list(status["stalled_documents"].values())[0]["runs"] == 1
+
+
+def test_a_rate_limit_or_refusal_never_marks_a_document(town, tmp_path):
+    for n in range(4):
+        status = run(town, tmp_path, FakeIQM2(rate_limited={"13190"}, refuse={"12428"}),
+                     now=NOW + timedelta(days=n))[0]
+        assert status["documents_added"] == 0 and status["failed_documents"] == {} and status["stalled_documents"] == {}
 
 
 def test_unread_history_is_asked_for_again(town, tmp_path):
@@ -571,18 +616,55 @@ def test_unread_history_is_asked_for_again(town, tmp_path):
     rows = [re.sub(r"Board:&#09;[^&]*&#13;", "", r) if "ID=15698" in r else r for r in ROWS]
     later = datetime(2027, 2, 15, 7, 0, tzinfo=TZ)
     status, store, client = run(town, tmp_path, FakeIQM2(rows=rows), now=later)
-    assert any("can't be read" in e for e in status["errors"]) and status["history_from"] > "2026-10-01"
+    assert any("can't be read" in e and "ID=15698" in e for e in status["errors"])
+    assert status["history_from"] > "2026-10-01" and status["history_unread"]["runs"] == 1
     # Read once it can be: the history goes on past it.
     status, store, client = run(town, tmp_path, now=later)
     assert "iqm2-15698" in ours(store) and status["history_from"] == "2026-01-01"
 
 
-def test_a_row_without_an_id_leaves_every_listing_as_it_was(town, tmp_path):
+def test_a_history_row_that_never_can_be_read_is_passed_after_three_runs(town, tmp_path):
+    town["iqm2_meetings"]["since"] = "2026-01-01"
+    rows = [re.sub(r"Board:&#09;[^&]*&#13;", "", r) if "ID=15698" in r else r for r in ROWS]
+    later = datetime(2027, 2, 15, 7, 0, tzinfo=TZ)
+    stuck = [run(town, tmp_path, FakeIQM2(rows=rows), now=later)[0] for _ in range(3)]
+    assert [s["history_unread"] and s["history_unread"]["runs"] for s in stuck] == [1, 2, None]
+    # Passed on the third: the history goes on to since, the row kept in the status, the error still said.
+    assert stuck[2]["history_from"] == "2026-01-01" and stuck[2]["history_passed"][0]["id"] == "15698"
+    assert any("passed" in e for e in stuck[2]["errors"])
+    assert run(town, tmp_path, FakeIQM2(rows=rows), now=later)[0]["history_passed"][0]["id"] == "15698"
+
+
+def test_a_row_without_an_id_leaves_its_days_listings_as_they_were(town, tmp_path):
     run(town, tmp_path)
-    # The School Board's meeting of October 21 is gone, and a row with no meeting page: it could be that meeting.
-    rows = [r for r in ROWS if "ID=16189" not in r] + [ROWS[5].replace("Detail_Meeting.aspx?ID=16189", "#")]
+    # The School Board's meeting of October 21 and Commemorative Works' of October 26 are gone, and a row of
+    # October 21 with no meeting page: it could be the School Board's, not the other.
+    rows = [r for r in ROWS if "ID=16189" not in r and "ID=16190" not in r]
+    rows.append(ROWS[5].replace("Detail_Meeting.aspx?ID=16189", "#"))
+    status, store, _ = run(town, tmp_path, FakeIQM2(rows=rows))
+    assert ours(store)["iqm2-16189"].get("listed", True) is True and ours(store)["iqm2-16190"]["listed"] is False
+    assert any("a row of 2026-10-21 with no meeting page" in e for e in status["errors"])
+
+
+def test_a_row_without_an_id_or_a_day_leaves_every_listing_as_it_was(town, tmp_path):
+    run(town, tmp_path)
+    rows = [r for r in ROWS if "ID=16189" not in r]
+    rows.append(re.sub(r'title="[^"]*"', 'title=""', ROWS[5]).replace("Detail_Meeting.aspx?ID=16189", "#"))
     status, store, _ = run(town, tmp_path, FakeIQM2(rows=rows))
     assert ours(store)["iqm2-16189"].get("listed", True) is True
+    assert any("with no date" in e for e in status["errors"])
+
+
+def test_a_history_row_without_an_id_doesnt_stop_listings(town, tmp_path):
+    town["iqm2_meetings"]["since"] = "2026-01-01"
+    later = datetime(2027, 2, 15, 7, 0, tzinfo=TZ)
+    run(town, tmp_path, now=later - timedelta(days=200))
+    # A row of the Council's October 1 (history by then) with no meeting page, and an upcoming meeting withdrawn.
+    rows = [ROWS[0].replace("Detail_Meeting.aspx?ID=15698", "#")] + [r for r in ROWS[1:] if "ID=16196" not in r]
+    upcoming = ROWS[6].replace("OCTOBER 26, 2026", "MARCH 1, 2027").replace("ID=16190", "ID=17000")
+    run(town, tmp_path, FakeIQM2(rows=ROWS + [upcoming]), now=later)
+    status, store, _ = run(town, tmp_path, FakeIQM2(rows=rows), now=later)
+    assert ours(store)["iqm2-17000"]["listed"] is False
 
 
 def test_other_links_are_reported(town, tmp_path):
