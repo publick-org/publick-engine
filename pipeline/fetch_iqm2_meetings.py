@@ -166,7 +166,8 @@ def read_calendar(client, settings: dict, window: tuple[date, date], since: date
         if span_unread:
             names = ", ".join(iqm2.unread_name(r, host) for r in span_unread)
             runs = stuck.get("runs", 0) + 1 if stuck.get("from") == first.isoformat() else 1
-            if runs < UNREAD_RUNS:
+            # A listing pass keeps no status from run to run, so it passes such a span at once (its error still said).
+            if runs < UNREAD_RUNS and not listing():
                 # The history stops here; the next run asks for the span again, so its meetings aren't passed by.
                 errors.append(f"history from {first} to {last} has rows that can't be read ({names}); the next run "
                               f"asks for it again ({runs} of {UNREAD_RUNS})")
@@ -265,13 +266,15 @@ class Saver:
         self.waiting.add(meeting["date"])
 
     def fail(self, url: str, error: str, meeting: dict, errors: list) -> None:
-        """A document missing or not a PDF: it waits (retry_days()), unless it's the MISSES_IN_A_ROW-th since the
-        last saved, when the portal's own fault is likelier (a maintenance page served for every file): then the
+        """A document missing or not a PDF: it waits (retry_days()), unless it's the MISSES_IN_A_ROW-th first failure
+        since the last saved, when the portal's own fault is likelier (a maintenance page served for every file): then the
         run's downloads end, and it isn't marked."""
-        self.misses += 1
-        if self.misses >= MISSES_IN_A_ROW:
-            self.stop(f"{self.misses} documents in a row missing or not a PDF, the last {error}", meeting, errors)
-            return
+        # A document that failed before is evidence about itself, not the portal: only a first failure counts.
+        if url not in self.failed_documents:
+            self.misses += 1
+            if self.misses >= MISSES_IN_A_ROW:
+                self.stop(f"{self.misses} documents in a row missing or not a PDF, the last {error}", meeting, errors)
+                return
         self.mark(url, error, errors)
 
     def mark(self, url: str, error: str, errors: list) -> None:

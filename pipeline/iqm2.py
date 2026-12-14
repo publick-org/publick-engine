@@ -65,6 +65,10 @@ MEETING_START = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|c
                            re.I)
 # A Type's last words naming the kind of meeting ("Meeting", "Special Meeting"), left out of a committee's name.
 MEETING_END = re.compile(r"(?:\s+(?:regular|special|emergency|annual|joint))*\s+meeting$", re.I)
+# A Type's first words naming the meeting of a body ("Special Meeting of the City Council", "Regular Meeting -
+# Ordinance Committee"), left out so the body's name is what's left.
+MEETING_OF = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|continued|organizational|joint)\s+)*"
+                        r"meeting\s*(?:of(?:\s+the)?\b|-|:)\s*", re.I)
 # The words for an occasion of a committee's meeting, left out of its name: not "Joint", "Annual" (bodies of
 # their own, or part of their names).
 OCCASION_START = re.compile(r"^(?:(?:regular|special|emergency)\s+)+", re.I)
@@ -216,7 +220,7 @@ def listing_problem(page: str, start: date, end: date, rows: int) -> str | None:
 def committee(row: dict) -> str | None:
     """The committee of its board a row's Type names, without a last word "Meeting" ("Finance Committee"), or None
     where the Type is the kind of meeting ("Regular Meeting", "Regular Council Meeting", "Public Hearing")."""
-    kind = MEETING_END.sub("", " ".join(row["type"].split()))
+    kind = MEETING_OF.sub("", MEETING_END.sub("", " ".join(row["type"].split())))
     rest = MEETING_START.sub("", kind)
     if not rest or BARE_BODY.fullmatch(rest) or f" {row['board']}".lower().endswith(f" {rest}".lower()):
         return None

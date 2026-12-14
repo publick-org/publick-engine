@@ -672,3 +672,38 @@ def test_other_links_are_reported(town, tmp_path):
     status, store, client = run(town, tmp_path, FakeIQM2(rows=rows))
     assert status["other_links"] == ["Supplemental Materials"]
     assert not [u for u in client.urls if "Type=12&" in u]
+
+
+def test_a_listing_pass_passes_a_history_row_that_cant_be_read(town, tmp_path, monkeypatch):
+    # A listing pass keeps no status between passes, so it passes the span at once and reaches since.
+    monkeypatch.setattr(fetch_iqm2_meetings, "listing", lambda: True)
+    town["iqm2_meetings"]["since"] = "2026-01-01"
+    rows = [re.sub(r"Board:&#09;[^&]*&#13;", "", r) if "ID=15698" in r else r for r in ROWS]
+    later = datetime(2027, 2, 15, 7, 0, tzinfo=TZ)
+    status, store, client = run(town, tmp_path, FakeIQM2(rows=rows), now=later)
+    assert status["history_from"] == "2026-01-01" and status["history_passed"][0]["id"] == "15698"
+    assert fetch_iqm2_meetings.unfinished_listing(town, status) == 0
+
+
+def test_a_document_that_failed_before_doesnt_count_toward_the_brake(town, tmp_path):
+    # Two missing documents marked on the first run; due again a week on, they fail again without ending the
+    # downloads, and the documents after them are saved.
+    town["iqm2_meetings"]["max_documents_per_run"] = 2
+    client = FakeIQM2(missing={"13190", "12428"})
+    status, store, _ = run(town, tmp_path, client)
+    assert len(status["failed_documents"]) == 2 and status["stopped"] is None
+    # The third is missing too, but only the first failure since the last saved counts.
+    town["iqm2_meetings"]["max_documents_per_run"] = 30
+    client = FakeIQM2(missing={"13190", "12428", "13188"})
+    status, store, _ = run(town, tmp_path, client, now=NOW + timedelta(days=7))
+    assert status["stopped"] is None
+    assert all(v["tries"] == 2 for url, v in status["failed_documents"].items() if "13188" not in url)
+
+
+def test_a_meeting_of_a_body_named_after_meeting_of():
+    assert iqm2.portal_name({"board": "City Council", "type": "Special Meeting of the City Council"}) == "City Council"
+    assert iqm2.special({"board": "City Council", "type": "Special Meeting of the City Council"})
+    assert iqm2.portal_name({"board": "Providence School Board", "type": "Regular Meeting of the Finance Committee"}) \
+        == "Providence School Board Finance Committee"
+    assert iqm2.portal_name({"board": "City Council", "type": "Special Meeting - Ordinance Committee"}) \
+        == "City Council Ordinance Committee"
