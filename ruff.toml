@@ -2,14 +2,15 @@
 # and variables, f-strings without placeholders), syntax errors, and the standard library's XML parsers
 # (S313-S319: their parse calls; not every entry point, such as ET.XML), which expand a document's
 # entities: XML from other servers is read with defusedxml.
-# PLE2515: a zero-width space in a string is written "​", so it can be seen.
+# PLE2515: a zero-width space in a string is written "\u200b", so it can be seen.
 # B: flake8-bugbear's likely mistakes. B905: each zip() says whether its iterables must be the same length:
 # strict=True where they are (a difference raises), strict=False where the shortest is meant to end it, as
 # with zip(points, points[1:]). B904: a raise inside an except says what it raises from.
 # C901 and PLR0915: no function more complex, or longer, than the worst there is (see [lint.mccabe] and
 # [lint.pylint] below).
 # DTZ002, DTZ003, DTZ005, DTZ011: the current day or time read without a time zone is the runner's, not a
-# town's. A town's day is datetime.now(ZoneInfo(its [site] timezone)); each call left is marked with why.
+# town's. A town's day is datetime.now(ZoneInfo(its [site] timezone)); each call left here is marked with why.
+# (A call given a zone, such as datetime.now(timezone.utc), isn't flagged: it can still be the wrong zone.)
 # (The other DTZ rules flag dates read from a town's own pages, whose wall time is meant to stay naive.)
 # Run it with: ruff check .
 target-version = "py312"
@@ -52,4 +53,5 @@ extend-immutable-calls = ["pipeline.meetings_query.Scope"]
 # response.content, read for its effect: the body is read (and its errors raised) here.
 "pipeline/http.py" = ["B018"]
 "pipeline/request_log.py" = ["B018"]
+# A property read inside pytest.raises, for the error it raises.
 "tests/test_documents.py" = ["B018"]
