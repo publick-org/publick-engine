@@ -25,8 +25,9 @@ Each run:
 - saves each meeting's agenda and minutes, newest meeting first, up to max_documents_per_run (default 60) a run;
   the rest wait for the next run. A viewer link is asked without following its redirects: each Location is
   unwrapped from Google Docs' viewer and checked before it's asked, and the viewer is never asked: a link that leads to it without an address to read
-  back fails as a document. The last target is downloaded, if it's a PDF; one that isn't (an agenda Granicus shows as a web page)
-  is kept as the meeting's link, and listed in not_pdf. A host that refuses or fails isn't asked again this run:
+  back fails as a document. The last target is saved if it's a PDF. An agenda or minutes Granicus publishes as a web
+  page (granicus.html_document()) is saved as a PDF of its text (pipeline/htmlfile.py), converted_from "html";
+  any other target (a city's page, a page with no text) is kept as the meeting's link, and listed in not_pdf. A host that refuses or fails isn't asked again this run:
   it's listed in failed_hosts, and the meeting keeps the link. A document that failed is tried again a week on.
   A cancelled meeting's documents aren't saved; once saved, a document isn't read again.
 
@@ -48,7 +49,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import granicus, meeting_reader
+from pipeline import granicus, htmlfile, meeting_reader
 from pipeline.filelist import title_for
 from pipeline.files import save_json
 from pipeline.http import BrowserCheck, FetchError, note_failed_source
@@ -271,16 +272,21 @@ class Saver:
                 self.failed_documents[viewer] = {"tried": self.today, "error": str(e)[:300]}
                 errors.append(str(e))
             return
-        content = response.content
+        content, converted = response.content, {}
         if not content.startswith(b"%PDF"):
-            self.not_pdf.append(target)
-            self.failed_documents[viewer] = {"tried": self.today, "error": "not a PDF"}
-            return
+            # An agenda Granicus publishes as a web page is saved as a PDF of its text (pipeline/htmlfile.py).
+            page = (htmlfile.page_pdf(content, response.headers.get("Content-Type", ""))
+                    if granicus.html_document(target) else None)
+            if page is None:
+                self.not_pdf.append(target)
+                self.failed_documents[viewer] = {"tried": self.today, "error": "not a PDF"}
+                return
+            content, converted = page, {"converted_from": "html"}
         sha = hashlib.sha256(content).hexdigest()
         doc_id = f"{SOURCE}-{meeting['date']}-{sha[:12]}"
         doc = save_document(self.storage, field, doc_id, content, self.stamp, sha,
                             title=f"{meeting['body']} {kind}", source_url=target, viewer_url=viewer,
-                            posted_by=self.settings["source_name"], posted_on=POSTED_ON)
+                            posted_by=self.settings["source_name"], posted_on=POSTED_ON, **converted)
         add_document(meeting, field, kind, doc, self.stamp)
         self.added += 1
 

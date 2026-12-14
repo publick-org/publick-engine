@@ -18,7 +18,9 @@ are one meeting. Its agenda is the first clip's that links one, its minutes the 
 
 AgendaViewer and MinutesViewer answer with a redirect, to the PDF on the city's own site, to a file Granicus
 keeps (DocumentViewer.php), or to Google Docs' viewer of either (pipeline/wrapped_links.py reads the address
-back; the viewer is never asked for it).
+back; the viewer is never asked for it). A city that writes its agendas in Granicus's agenda software has them
+published as web pages, each an .html file in Granicus's attachments store
+(granicus_production_attachments.s3.amazonaws.com/bristolct/<key>.html, Bristol's): html_document().
 
 This module has the parts that need no network or storage; the run is pipeline/fetch_granicus_meetings.py.
 """
@@ -36,6 +38,8 @@ from pipeline.wrapped_links import GOOGLE_VIEWER, unwrap
 
 SOURCE = "granicus"
 HOST = re.compile(r"[a-z0-9-]+\.granicus\.com")
+# Where Granicus publishes the agendas and minutes written in its agenda software, as web pages.
+ATTACHMENTS = "granicus_production_attachments.s3.amazonaws.com"
 
 ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 # A cell, by the column its headers attribute names first ("Date BOR-Regular-Board-Meeting" is the Date column's).
@@ -156,6 +160,17 @@ def host_of(url: str | None) -> str:
         return (urlsplit(url or "").hostname or "").lower().rstrip(".")
     except ValueError:
         return ""
+
+
+def html_document(url: str | None) -> bool:
+    """Whether an address is an agenda or minutes Granicus publishes as a web page: an .html file in its
+    attachments store. Any other page a viewer link leads to (a city's page about the document, a sign-in or
+    error page) isn't the document."""
+    try:
+        path = urlsplit(url or "").path
+    except ValueError:
+        return False
+    return host_of(url) == ATTACHMENTS and path.lower().endswith((".html", ".htm"))
 
 
 def never_asked(url: str) -> bool:

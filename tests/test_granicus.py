@@ -11,7 +11,7 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
-from pipeline import absences, fetch_granicus_meetings, granicus, meeting_sources
+from pipeline import absences, fetch_granicus_meetings, granicus, htmlfile, meeting_sources, pdftext
 from pipeline.granicus import host_of
 from pipeline.http import FetchError, refusal
 from pipeline.meeting_store import load_store
@@ -260,6 +260,76 @@ def test_a_page_that_is_not_a_pdf(town, tmp_path):
     status, store, _ = run(town, tmp_path, FakeGranicus(pdf=b"<html>Agenda</html>"))
     assert status["documents_added"] == 0 and status["not_pdf"]
     assert all(not m.get("agendas") and not m.get("minutes") for m in store.values())
+
+
+ATTACHMENTS = "https://granicus_production_attachments.s3.amazonaws.com/cityofstamford"
+# Bristol's City Council agenda of Dec 8, 2026, as Granicus publishes it: a web page in its attachments store.
+AGENDA_PAGE = (FIXTURES / "granicus_bristol_agenda.html").read_bytes()
+
+
+class HtmlAgendas(FakeGranicus):
+    """The Board of Education's agendas (view 3) published by Granicus as web pages, as Bristol's are; the other
+    views' documents PDFs, as before."""
+
+    def __init__(self, page=AGENDA_PAGE, **kwargs):
+        super().__init__(**kwargs)
+        self.page = page
+
+    def target(self, url):
+        if "view_id=3" in url and "AgendaViewer" in url:
+            return f"{ATTACHMENTS}/{url.rsplit('=', 1)[-1]}.html"
+        return super().target(url)
+
+    def get(self, url, follow=True):
+        if url.startswith(ATTACHMENTS):
+            self.urls.append(url)
+            return FakeResponse(self.page, {"Content-Type": "text/html"})
+        return super().get(url, follow)
+
+
+def test_an_agenda_published_as_a_web_page(town, tmp_path):
+    _, before, _ = run(town, tmp_path / "before")
+    status, store, _ = run(town, tmp_path / "after", HtmlAgendas())
+    agendas = [d for m in store.values() if m["body"] == "Board of Education" for d in m.get("agendas", [])]
+    assert agendas and status["not_pdf"] == []
+    for doc in agendas:
+        # Saved as a PDF of its text, linking the page it came from and the viewer link that led there.
+        assert doc["converted_from"] == "html" and doc["file"].endswith(".pdf")
+        assert doc["source_url"].startswith(f"{ATTACHMENTS}/") and doc["viewer_url"].startswith(f"https://{HOST}/AgendaViewer.php")
+        pdf = (tmp_path / "after" / "meetings" / "agendas" / doc["file"]).read_bytes()
+        assert pdf == htmlfile.page_pdf(AGENDA_PAGE) and doc["has_text"]
+        text = pdftext.plain_text(pdf)
+        assert "1. Call to Order" in text and "Winter Parking Ban" in text and "margin-top" not in text
+    # Every other document is saved as it was, a PDF.
+    def others(s):
+        return sorted((d["id"], d["sha256"], d["source_url"]) for m in s.values() for f in ("agendas", "minutes")
+                      for d in m.get(f, []) if not (m["body"] == "Board of Education" and f == "agendas"))
+    assert others(store) == others(before) and others(store)
+    assert not any("converted_from" in d for m in store.values() for d in m.get("minutes", []))
+    assert len(agendas) == sum(len(m.get("agendas", [])) for m in before.values() if m["body"] == "Board of Education")
+
+
+def test_a_web_page_that_is_not_the_document(town, tmp_path):
+    # A page with no text in Granicus's store, and an HTML answer anywhere else, aren't documents: kept as links.
+    status, store, _ = run(town, tmp_path / "empty", HtmlAgendas(page=b"<html><body> </body></html>"))
+    assert status["not_pdf"] and not any(m.get("agendas") for m in store.values() if m["body"] == "Board of Education")
+    status, store, _ = run(town, tmp_path / "elsewhere", FakeGranicus(pdf=AGENDA_PAGE))
+    assert status["documents_added"] == 0 and len(status["not_pdf"]) > 1
+
+
+def test_html_document():
+    assert granicus.html_document(f"{ATTACHMENTS}/764fd627b72f8738b1adebece6aa74920.html")
+    assert not granicus.html_document(f"{ATTACHMENTS}/764fd627.pdf")
+    assert not granicus.html_document(f"https://{HOST}/AgendaViewer.php?view_id=1&clip_id=194")
+    assert not granicus.html_document("https://www.stamfordct.gov/agenda.html")
+    assert not granicus.html_document(None)
+
+
+def test_page_pdf_reads_the_charset():
+    page = "<p>Caf\u00e9 Item 1</p>".encode("windows-1252")
+    assert "Café Item 1" in pdftext.plain_text(htmlfile.page_pdf(page, "text/html; charset=windows-1252"))
+    assert htmlfile.page_pdf(b"<html><style>p {}</style></html>") is None
+    assert htmlfile.page_pdf(b"<p>x</p>", "text/html; charset=no-such") is not None
 
 
 def test_documents_wait_for_the_next_run(town, tmp_path):
