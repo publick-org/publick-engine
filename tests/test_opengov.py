@@ -462,12 +462,18 @@ def test_meetings_past_the_window_are_still_read_for_minutes(city, tmp_path):
     later = datetime(2027, 1, 15, 7, 0, tzinfo=TZ)
     _, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: no_minutes}), now=later)
     assert 1096662 in pages(client) and store["opengov-1096662"]["listed"] is True
+    # By default, read by prefix, every three days: not the next two.
+    for day in (16, 17):
+        _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2027, 1, day, 7, 0, tzinfo=TZ))
+        assert 1096662 not in pages(client)
     # Read every recheck_every_days, once it's more than a week past.
     city["opengov_meetings"]["recheck_every_days"] = 7
     _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2027, 1, 18, 7, 0, tzinfo=TZ))
     assert 1096662 not in pages(client)
     _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=datetime(2027, 1, 22, 8, 0, tzinfo=TZ))
     assert 1096662 in pages(client)
+    # A town read body by body looks each run, as before.
+    assert fetch_opengov_meetings.RECHECK_EVERY_DAYS == 3
 
 
 def test_a_town_read_body_by_body_moves_to_its_prefix(city, tmp_path):
@@ -589,6 +595,7 @@ def test_page_rechecks_are_limited(city, tmp_path):
     unread_pages = {i: no_minutes for i in (1096662, 1096568, 1097138)}
     run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages), now=DECEMBER)
     city["opengov_meetings"]["max_rechecks_per_run"] = 2
+    city["opengov_meetings"]["recheck_every_days"] = 1
     _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages=unread_pages),
                        now=datetime(2026, 12, 13, 8, 0, tzinfo=TZ))
     # The upcoming meeting first, then the one looked at longest ago.
@@ -624,3 +631,20 @@ def test_a_status_from_before_dates_were_kept(city, tmp_path):
     path.write_text(json.dumps(saved))
     status, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
     assert status["errors"] == [] and not {1096550, 1096326} & pages(client)
+
+
+def test_a_recorded_meeting_whose_page_names_a_body_outside_the_prefix_is_kept(city, tmp_path):
+    by_body = copy.deepcopy(city)
+    del by_body["opengov_meetings"]["prefix"]
+    run(by_body, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    misread = (FIXTURES / "opengov_meeting_minutes.html").read_text().replace(
+        "South Kingstown School Committee", "Meeting Information")
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: misread}), now=DECEMBER)
+    assert store["opengov-1096662"]["body"] == "City Council" and "portal_body" not in store["opengov-1096662"]
+    assert status["moved"] == [] and any("under none of the town's prefixes" in e for e in status["errors"])
+    # Tried again on three runs, then kept as recorded, read for its documents again, and listed for a person.
+    for _ in range(2):
+        status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: misread}),
+                               now=datetime(2026, 12, 21 + _ * 7, 7, 0, tzinfo=TZ))
+    assert store["opengov-1096662"]["portal_body"] == "Central Falls City Council"
+    assert status["moved"][0]["kept"] and status["moved"][0]["to"] == "City Council"

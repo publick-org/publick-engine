@@ -66,7 +66,7 @@ def rows(preview: dict | None, group: str, entries: list[str]) -> list[dict]:
     if sum(consent) < FEWEST:
         return plain
     out, folded = [], None
-    for entry, is_consent in zip(entries, consent):
+    for entry, is_consent in zip(entries, consent, strict=True):
         if not is_consent:
             out.append({"item": entry})
         elif folded is None:

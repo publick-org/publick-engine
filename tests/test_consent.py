@@ -64,7 +64,7 @@ def test_a_consent_heading_by_its_shape():
 
 def test_rows_fold_only_the_vote_group_and_only_items_that_line_up():
     p = preview(["Consent Agenda", "Consent Agenda", "Consent Agenda"], ["information", "information", "vote"])
-    info = [i for i, a in zip(p["items"], p["item_actions"]) if a == "information"]
+    info = [i for i, a in zip(p["items"], p["item_actions"], strict=True) if a == "information"]
     assert consent.rows(p, "information", info) == [{"item": i} for i in info]
     # An item held back by the fact check: the action words no longer line up with the items shown.
     held = {**preview(["Consent Agenda", "Consent Agenda", "Consent Agenda"]), "items": ["Item 1", "Item 3"],

@@ -26,15 +26,12 @@ PAGE = """<!doctype html><html><body>
 
 
 @pytest.fixture(scope="module")
-def page():
-    playwright_api = pytest.importorskip("playwright.sync_api")
+def page(browser):
     script = (build_site.SITE_DIR / "static" / "js" / "decisions.js").read_text(encoding="utf-8")
-    with playwright_api.sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page()
-        page.set_content(PAGE % script)
-        yield page
-        browser.close()
+    page = browser.new_page()
+    page.set_content(PAGE % script)
+    yield page
+    page.close()
 
 
 def state(page):

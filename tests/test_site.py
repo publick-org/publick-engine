@@ -859,7 +859,7 @@ def test_officials_outline_leaves_out_shared_edges():
     left = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]
     right = [[[1, 0], [2, 0], [2, 1], [1, 1], [1, 0]]]
     (line,) = outline([left, right])
-    edges = {frozenset((tuple(a), tuple(b))) for a, b in zip(line, line[1:])}
+    edges = {frozenset((tuple(a), tuple(b))) for a, b in zip(line, line[1:], strict=False)}
     assert frozenset(((1, 0), (1, 1))) not in edges and len(edges) == 6 and line[0] == line[-1]
 
 

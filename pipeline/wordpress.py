@@ -28,7 +28,7 @@ being read can move to a page already read: it was modified after this run start
 lists it.
 
 Text. A title comes as HTML ("title": {"rendered": ...}), with entities ("Gas &#038; Electric",
-"&#8211;") and, where it was typed in an editor, zero-width spaces ("​H​olyoke");
+"&#8211;") and, where it was typed in an editor, zero-width spaces ("\u200bH\u200bolyoke");
 rendered() gives it as plain text.
 """
 
@@ -47,7 +47,7 @@ PER_PAGE = 100
 # The header with the number of pages: a core route's, then The Events Calendar's.
 TOTAL_PAGES = ("x-wp-totalpages", "x-tec-totalpages")
 # Spaces an editor leaves in text that show as nothing: zero-width ones and the byte-order mark.
-INVISIBLE = re.compile("[​‌‍⁠﻿]")
+INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 # How much earlier than the previous run's start a run reads changes from.
 MARGIN = timedelta(days=2)
 

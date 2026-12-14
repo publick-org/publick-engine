@@ -952,7 +952,7 @@ def test_parts_are_at_most_200_pages_and_22_mb(monkeypatch):
     parts = summarize.part_ranges(pdf, 450)
     assert all(len(content) <= summarize.MAX_BYTES for _, _, content in parts)
     assert [p[:2] for p in parts][0][0] == 1 and parts[-1][1] == 450
-    assert all(a[1] + 1 == b[0] for a, b in zip(parts, parts[1:]))
+    assert all(a[1] + 1 == b[0] for a, b in zip(parts, parts[1:], strict=False))
     monkeypatch.setattr(summarize, "MAX_BYTES", 10)
     with pytest.raises(ValueError, match="over the 20-part limit"):
         summarize.part_ranges(pdf, 450)

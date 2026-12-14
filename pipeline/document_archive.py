@@ -111,7 +111,7 @@ from pipeline import (archive_listing, browser_checks, finalsite, fulltext_index
                       meeting_sources, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
-from pipeline.http import (VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
+from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
                            vendor_client)
 from pipeline.meeting_store import load_store, meetings_dir, sha256
 
@@ -348,7 +348,7 @@ def withheld_shas(config: dict) -> set[str]:
     if not isinstance(listed, list):
         raise ValueError(f"[{WITHHELD_TABLE}] withheld must be a list of sha256s.")
     shas = [str(x).strip().lower() for x in listed]
-    bad = [x for x, sha in zip(listed, shas) if not SHA256_HEX.match(sha)]
+    bad = [x for x, sha in zip(listed, shas, strict=True) if not SHA256_HEX.match(sha)]
     if bad:
         raise ValueError(f"[{WITHHELD_TABLE}] withheld: {', '.join(repr(x) for x in bad)} isn't a sha256.")
     return set(shas)
@@ -915,7 +915,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     url = file_link(item["url"])
                     content, converted = wordfile.as_pdf(fetch_file(client, url), url)
             except FetchError as e:
-                if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) == VENDOR_BUSY_KIND:
+                if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
                     # The host refused the reader: not asked again this run, and the link isn't charged a try.
                     refused_hosts.add(host)
                     counts["refused"] += 1

@@ -73,9 +73,9 @@ def test_the_same_site_whatever_the_hash_seed(tmp_path):
     outs = [tmp_path / f"site-{seed}" for seed in SEEDS]
     with ThreadPoolExecutor(len(SEEDS)) as pool:
         runs = list(pool.map(build, SEEDS, outs, [data_dir] * len(SEEDS)))
-    for seed, run in zip(SEEDS, runs):
+    for seed, run in zip(SEEDS, runs, strict=True):
         assert run.returncode == 0, f"PYTHONHASHSEED={seed}: {run.stderr[-2000:]}"
-    for seed, out in zip(SEEDS[1:], outs[1:]):
+    for seed, out in zip(SEEDS[1:], outs[1:], strict=True):
         assert differences(outs[0], out) == [], f"PYTHONHASHSEED={SEEDS[0]} and {seed} built different files"
     # The meeting waits for its minutes on the district's website, where the committee posts them.
     page = (outs[0] / "meetings" / "2026-09-02-school-committee" / "index.html").read_text(encoding="utf-8")
@@ -94,7 +94,7 @@ def test_the_same_pages_the_next_day(tmp_path):
     outs = [tmp_path / f"site-{day.date()}" for day in days]
     with ThreadPoolExecutor(2) as pool:
         runs = list(pool.map(build, ("0", "0"), outs, [data_dir] * 2, days))
-    for day, run in zip(days, runs):
+    for day, run in zip(days, runs, strict=True):
         assert run.returncode == 0, f"{day}: {run.stderr[-2000:]}"
     pages = sorted(str(p.relative_to(outs[0])) for p in outs[0].rglob("*.html"))
     assert len(pages) > 100 and pages == sorted(str(p.relative_to(outs[1])) for p in outs[1].rglob("*.html"))

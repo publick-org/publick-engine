@@ -1401,7 +1401,7 @@ def test_a_hearing_put_off_to_a_later_meeting_is_continued():
         "That the hearing be continued to December 1, 2026": ("hearing", True),
     }
     names = [f"Item {chr(ord('A') + i)}" for i in range(len(words))]
-    agenda = GLOUCESTER_AGENDA + "".join(f"{name}. {w}\n" for name, w in zip(names, words))
+    agenda = GLOUCESTER_AGENDA + "".join(f"{name}. {w}\n" for name, w in zip(names, words, strict=True))
     record = agenda_record([a for a, _ in words.values()], list(words), items=names)
     record["fact_check"] = factcheck.check(record, "agenda", [agenda], meeting_date="2026-11-24")
     taken = {p["entry"] - 1 for p in record["fact_check"]["problems"] if p["field"] == "item_actions"}

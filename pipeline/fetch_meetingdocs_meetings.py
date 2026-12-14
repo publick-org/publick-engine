@@ -25,7 +25,7 @@ Meetings with no board are listed in the run's summary, not guessed at.
 Events whose documents cell links documents this reader finds none in (a layout it doesn't know)
 are listed in the status's unread_documents; more than a quarter of those that link documents
 (meetingdocs.UNREAD_SHARE) fails the step, so a change to the page isn't passed over unseen. So does a run whose listed past events have no document at all, when the
-source's own history says that many would have had one (meetingdocs.documents_missing(): the
+source's own history says that many would have had one (documents_missing.documents_missing(): the
 status's documents_missing). Both are the step's own kind of error, documents_missing.
 
 Usage:
@@ -39,7 +39,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import meeting_reader, meetingdocs, wordfile
+from pipeline import documents_missing, meeting_reader, meetingdocs, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -189,11 +189,11 @@ def read(job: Run) -> dict:
                 errors.append(str(e))
 
     # When a run last read any document: the history the next runs judge a missing stretch by ends there, so a
-    # long one doesn't lower the town's own rate (meetingdocs.documents_missing()).
+    # long one doesn't lower the town's own rate (documents_missing.documents_missing()).
     seen_at = stamp if any(e["documents"] for e in events) else previous.get("documents_seen_at")
     history = [m for m in store.values() if m.get("source") == meetingdocs.SOURCE and m["date"] < today
                and (not seen_at or m["date"] < seen_at[:10])]
-    missing = meetingdocs.documents_missing(events, history, today)
+    missing = documents_missing.documents_missing(events, history, today)
     status = {
         "updated_at": stamp,
         "meetings_listed": len(found),
@@ -239,8 +239,10 @@ def documents_checks(config: dict, status: dict) -> int:
     return 0
 
 
+# Its listing's documents are judged as it reads them (documents_checks()), not from the store after the run.
 READER = Reader("meetingdocs_meetings", "meetingdocs", "The city's listing of meeting documents", delay=2.0,
-                unplaced=("new_unrecognized", "No listed board for {name!r}"), checks=documents_checks)
+                unplaced=("new_unrecognized", "No listed board for {name!r}"), checks=documents_checks,
+                judges_documents=True)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

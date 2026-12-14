@@ -68,15 +68,6 @@ def test_spanish_wording():
     assert es[(None, "Copy link")] and es[(None, "Link copied")] and es[(None, "Couldn't copy the link")]
 
 
-@pytest.fixture(scope="module")
-def browser():
-    playwright_api = pytest.importorskip("playwright.sync_api")
-    with playwright_api.sync_playwright() as p:
-        b = p.chromium.launch()
-        yield b
-        b.close()
-
-
 @pytest.fixture
 def open_page(browser, site_dir):
     """A page of the built site in a new browser context, and the counter's beacons."""
