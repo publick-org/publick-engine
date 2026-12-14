@@ -212,16 +212,19 @@ LISTING_STATUS = {"Fetch meetings": "meetings/status.json"}
 BOARDS_NAMED = 4
 
 
-def school_source(step: str) -> meeting_sources.MeetingSource | None:
-    return next((s for s in meeting_sources.READERS if s.step == step and s.school), None)
+def school_source(step: str, config: dict | None = None) -> meeting_sources.MeetingSource | None:
+    """The school board's source the step reads, or None: for the town's config, not one its table says is the
+    city's own (school = false)."""
+    return next((s for s in meeting_sources.READERS
+                 if s.step == step and s.is_school((config or {}).get(s.table))), None)
 
 
 def instead(config: dict, step: str, blocked: set[str]) -> str | None:
     """Where a school board's documents come from when the step's source stops them: the listing of another
     source of the town's that carries documents and isn't stopped, or None."""
     for source in meeting_sources.READERS:
-        if (source.step != step and source.school and source.documents and source.table in config
-                and source.step not in blocked):
+        if (source.step != step and source.is_school(config.get(source.table)) and source.documents
+                and source.table in config and source.step not in blocked):
             return source.listing
     return None
 
@@ -524,7 +527,7 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
                          for name, r in sorted(listings.items()))
     where = where_text(host, platform_of(config, data_dir, step, hosts))
     read = last_read(data_dir, step)
-    school = school_source(step)
+    school = school_source(step, config)
     if school:
         # Translators: a school board's source named in why it's behind, such as "the school district's website".
         what = _("the {source}").format(source=_(school.listing))
@@ -533,7 +536,7 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
     return blocked_text(config, found, hosts, _("the website"), where, read)
 
 
-def label(step: str, found: dict, listings: dict | None = None) -> str:
+def label(step: str, found: dict, listings: dict | None = None, config: dict | None = None) -> str:
     """A row's label for a step whose source has no [freshness] row of its own."""
     if listings:
         # Translators: a data source on the Data status table. {listing} is where meetings are listed, such as
@@ -543,7 +546,7 @@ def label(step: str, found: dict, listings: dict | None = None) -> str:
         if source.step == step:
             # Translators: a data source on the Data status table. {listing} is where meetings are listed, such as
             # "school district's website".
-            return _("Meetings on the {listing}").format(listing=_(source.listing))
+            return _("Meetings on the {listing}").format(listing=_(source.listing_in((config or {}).get(source.table))))
     # Translators: a data source on the Data status table. {host} is a website, such as "www.example.org".
     return _("What this site reads from {host}").format(host=", ".join(found.get("hosts", [])) or "?")
 
@@ -648,6 +651,6 @@ def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = 
             continue
         added[key] = True
         # Nothing was updated: the row has no "last updated".
-        rows.append({"label": label(step, found, refused), "file": file or "", "updated_at": None, "max_days": None,
+        rows.append({"label": label(step, found, refused, config), "file": file or "", "updated_at": None, "max_days": None,
                      **mark})
     return rows

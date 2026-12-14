@@ -92,6 +92,21 @@ Meeting") are left out of that comparison by name_ignore_pattern.
 A district can post its agendas on one page and its minutes on another
 (Winooski's): other_pages are read with the page, as one list.
 
+A city department's page posts one board's minutes among much else (boston.gov's
+Zoning Board of Appeal page: its hearing dates, guides, events, and a "Last
+updated" date). `sections`, a pattern of headings, reads only the parts of a
+page under the headings it matches, each to the next heading of the same or a
+higher level (the ZBA's "Meeting minutes" and "Full Board Meeting Videos").
+Such pages leave out what the section says: a label with no year under a line
+that names only one ("2026", a drawer of the Licensing Board's "Voting
+Minutes": "Voting Minutes: Thursday, January 8") is dated in that year where
+its weekday says which day it is; a label with only a month and a year ("BBAC
+January 2026", the Back Bay Architectural Commission's) is dated by its
+file's name, where that names a day of that month ("(1_14_26) Back Bay -
+Approved Meeting Minutes.pdf"); and a dated document link whose label names
+no kind of document is the kind a short line before it names, if it names
+only one ("2026 meeting minutes").
+
 An Apptegy short link (aptg.co/...), as South Burlington School District
 labels some agendas and minutes, redirects to its file; the caller resolves
 it (resolve), and the file it leads to is the document, as a link to it would
@@ -112,14 +127,16 @@ from __future__ import annotations
 
 import html
 import re
-from urllib.parse import urljoin
+from datetime import date
+from urllib.parse import unquote, urljoin, urlsplit
 
 from pipeline import agenda_minutes, apptegy, dates, finalsite
 from pipeline.meeting_names import find_board, parse_name, words
 
 SOURCE = "page"
 # What a page of [page_meetings.pages] may set of its own, over the table's (pipeline/fetch_page_meetings.py).
-PAGE_SETTINGS = ("source_name", "one_meeting_a_day", "exclude_pattern", "name_ignore_pattern", "other_pages")
+PAGE_SETTINGS = ("source_name", "one_meeting_a_day", "exclude_pattern", "name_ignore_pattern", "other_pages",
+                 "sections")
 
 ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.S | re.I)
@@ -142,6 +159,20 @@ STATUS_IN_NAME = re.compile(r"\b(?:cancell?ed|postponed|rescheduled)\b", re.I)
 # Words that name a kind of public body, as meeting_names.words writes them ("Sub-Committee" as "sub committee").
 BODY_KIND = re.compile(r" (?:sub ?committees?|committees?|boards?|commissions?|councils?|authority|trustees|task force"
                        r"|working group|teams?) ")
+
+
+# A heading, its level and its content (sections()).
+HEADING = re.compile(r"<h([1-6])\b[^>]*>(.*?)</h\1\s*>", re.S | re.I)
+# A line of text that names a year and no other figure ("2026", "2026 meeting minutes"): the year of the yearless
+# labels after it (entries()).
+YEAR_LINE = re.compile(r"^\D*\b(20\d\d)\b\D*$")
+# A month and a year with no day ("BBAC January 2026"), dated by its link's file name (month_label_date()).
+MONTH_YEAR = re.compile(r"\b([A-Za-z]{3,9})\.?\s+(20\d\d)\b")
+# A line longer than this names what's under it in more than a heading's words: it doesn't say what kind of
+# document the links after it are.
+KIND_LINE_LENGTH = 60
+# The kinds of document a line can name ("2026 meeting minutes", "2026 agendas"), as a label that names it reads.
+KIND_WORDS = {"Minutes": re.compile(r"\bminutes\b", re.I), "Agenda": re.compile(r"\bagendas?\b", re.I)}
 
 
 def text(fragment: str) -> str:
@@ -172,6 +203,39 @@ def label_date(label: str) -> dates.Found | None:
     if found or not NAMES_A_DOCUMENT.search(label):
         return found
     return next(iter(dates.find_dates(label, short_dashed_years=False, spaced=True)), None)
+
+
+def month_label_date(label: str, url: str) -> dates.Found | None:
+    """A label with a month and a year but no day ("BBAC January 2026"): the date its link's file name gives
+    ("(1_14_26) Back Bay - Approved Meeting Minutes.pdf"), where that is a day of that month, at the label's month
+    and year (so the rest of the label is the meeting's name). None for any other label, or a file name that
+    doesn't date it so."""
+    for found in MONTH_YEAR.finditer(label):
+        month = dates.month_number(found.group(1), exact=True)
+        if month is None:
+            continue
+        named = dates.find_date(unquote(urlsplit(url).path.rsplit("/", 1)[-1]))
+        if named and (named.year, named.month) == (int(found.group(2)), month):
+            return dates.Found(named, found.start(), found.end())
+    return None
+
+
+def sections(page: str, pattern: str | None) -> str:
+    """The parts of a page under the headings whose text matches pattern ([page_meetings] sections), each from its
+    heading to the next heading of the same or a higher level; the whole page without a pattern, nothing where no
+    heading matches."""
+    if not pattern:
+        return page
+    headings = list(HEADING.finditer(page))
+    parts = []
+    for i, heading in enumerate(headings):
+        if not re.search(pattern, text(heading.group(2)), re.I):
+            continue
+        level = int(heading.group(1))
+        end = next((h.start() for h in headings[i + 1:] if int(h.group(1)) <= level), len(page))
+        if not parts or heading.start() >= parts[-1][1]:
+            parts.append((heading.start(), end))
+    return "".join(f"<div>{page[start:end]}</div>" for start, end in parts)
 
 
 def time_of(value: str) -> str | None:
@@ -382,11 +446,14 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                       "links": links, "raw": raw})
     outside = ROW.sub(lambda m: " " * len(m.group(0)), page)
     heading, buffer = None, []
+    # The year a line names alone ("2026"), for a label with none after it; and the one kind of document a short
+    # line names ("2026 meeting minutes"), for a dated label that names none.
+    year, kind_line = None, None
 
     def flush(at: int):
         # A short line of text with a date ("August 24, 2026 - Public Hearing") heads the
         # undated links after it, until the next such line.
-        nonlocal heading
+        nonlocal heading, year, kind_line
         line = " ".join(" ".join(buffer).split())
         buffer.clear()
         dated = find_date(line) if len(line) <= HEADING_LENGTH else None
@@ -395,6 +462,12 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
             heading = {"start": at, "date": dated.day.isoformat(), "name": tidy(rest), "time": time_of(rest), "links": [],
                        "raw": line}
             found.append(heading)
+        elif line and len(line) <= KIND_LINE_LENGTH:
+            if named := YEAR_LINE.match(line):
+                year = int(named.group(1))
+            kinds = [k for k, said in KIND_WORDS.items() if said.search(line)]
+            if len(kinds) == 1:
+                kind_line = kinds[0]
 
     for token in TOKEN.finditer(outside):
         tag, words_ = token.group("tag"), token.group("text")
@@ -410,6 +483,14 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                 continue
             target = {"url": urljoin(page_url, url), "text": label}
             dated = label_date(label)
+            if not dated and year:
+                # "Voting Minutes: Thursday, January 8", in a year a line before it names.
+                dated = dates.weekday_date(label, near=date(year, 7, 2))
+            if not dated:
+                dated = month_label_date(label, target["url"])
+            if dated and kind_line and not kind_of(label, settings or {}) and is_document(target["url"], settings or {}):
+                # "BBAC January 2026" under "2026 meeting minutes": "Minutes: BBAC January 2026".
+                target["text"] = f"{kind_line}: {label}"
             if dated:
                 rest = without(label, dated)
                 found.append({"start": token.start(), "date": dated.day.isoformat(), "name": tidy(DOCUMENT_WORDS.sub(" ", rest)),
@@ -527,9 +608,11 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
     one_a_day = settings.get("one_meeting_a_day", False)
     bodies, default = ({}, board) if board else (settings.get("bodies", {}), settings.get("body"))
     grouped, unrecognized = {}, []
-    listed = entries(as_links(page, settings), page_url, settings.get("name_columns"), settings)
+    # Only the page's parts under headings that sections matches, where it's set.
+    part = lambda p: sections(p, settings.get("sections"))
+    listed = entries(as_links(part(page), settings), page_url, settings.get("name_columns"), settings)
     for other, url in more:
-        listed += entries(as_links(other, settings), url, settings.get("name_columns"), settings)
+        listed += entries(as_links(part(other), settings), url, settings.get("name_columns"), settings)
     for entry in listed:
         links = [link for link in entry["links"] if not (exclude and re.search(exclude, link["text"], re.I))]
         if resolve and entry["date"] and entry["date"] >= str(settings.get("since", "")):
@@ -619,7 +702,7 @@ def check(config: dict) -> None:
         if not isinstance(page.get("other_pages", []), list) or not all(re.match(r"https?://", str(u))
                                                                         for u in page.get("other_pages", [])):
             raise SystemExit(f"{what}: other_pages must list addresses of more pages of its board's documents.")
-        for key in ("exclude_pattern", "name_ignore_pattern"):
+        for key in ("exclude_pattern", "name_ignore_pattern", "sections"):
             if key in page:
                 try:
                     re.compile(page[key])
@@ -629,7 +712,8 @@ def check(config: dict) -> None:
     if not isinstance(others, list) or not all(re.match(r"https?://", str(url)) for url in others):
         raise SystemExit(f'{where}: other_pages must list the addresses of more pages of the board\'s documents, like '
                          '["https://www.example.org/board/minutes/"].')
-    for key in ("agenda_pattern", "minutes_pattern", "exclude_pattern", "name_ignore_pattern", "page_documents"):
+    for key in ("agenda_pattern", "minutes_pattern", "exclude_pattern", "name_ignore_pattern", "page_documents",
+                "sections"):
         if key in settings:
             try:
                 re.compile(settings[key])

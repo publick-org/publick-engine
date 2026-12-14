@@ -757,6 +757,12 @@ LISTINGS = {"civicclerk": N_("city's meeting portal"), "legistar": N_("city's me
 CALENDAR = N_("city calendar")
 
 
+def listings_for(config: dict) -> dict[str, str]:
+    """Where each source lists a meeting, for the town: LISTINGS, with a city's own [page_meetings] or
+    [drive_meetings] (school = false) named as the city's (meeting_sources.listings)."""
+    return {**LISTINGS, **meeting_sources.listings(config)}
+
+
 # Start times a listing can give that are most likely typos (3:30 AM for 3:30 PM).
 LIKELY_TIMES = ("06:00", "23:00")
 
@@ -1302,13 +1308,14 @@ def board_other_names(meetings: list[dict], boards) -> tuple[dict[str, set[str]]
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
                   vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None,
-                  records=None) -> dict:
+                  records=None, listing_words: dict[str, str] | None = None) -> dict:
     """The town's meetings, for its pages. vote_members, for a town that shows roll call votes ([votes] show):
     the members of the body whose meetings these are, by its English name (votes.members_for), the roll calls
     read from its minutes are checked against. glossary_matches, if given, keeps the glossary terms found in
     each meeting for the town's other languages (glossary_for()). records: the summarize.Records the build's
     languages (Shared) or a summary run share, which reads each summary once; without it, each is read once for this
-    call. Each meeting is given a summary of its own (saved_summary()), since the pages change what they're given."""
+    call. Each meeting is given a summary of its own (saved_summary()), since the pages change what they're given.
+    listing_words: where each source lists a meeting, for the town (listings_for()); LISTINGS without it."""
     records = records or summarize.Records(data_dir)
 
     def saved_summary(doc: dict, kind: str) -> dict | None:
@@ -1324,7 +1331,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
 
     # A meeting the city lists in more than one place is shown as one (pipeline/listings.py), at its
     # own address (pipeline/identity.py).
-    store, _moved = listings.read(data_dir, lambda m: _(LISTINGS.get(m.get("source", "calendar"), CALENDAR)), town,
+    listing_words = listing_words or LISTINGS
+    store, _moved = listings.read(data_dir, lambda m: _(listing_words.get(m.get("source", "calendar"), CALENDAR)), town,
                                   records)
     meetings = sorted(store.values(), key=lambda m: (m["date"], m.get("start_time") or "", m["body"], m["id"]))
     # A meeting recorded with another that day (recordings.recorded_with()) links that one's page
@@ -1343,12 +1351,12 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m.setdefault("documents_url", None)
         m.setdefault("notice_url", None)
         # Where the meeting is listed, in sentences like "Removed from the city calendar".
-        m["listing"] = _(LISTINGS.get(m["source"], CALENDAR))
+        m["listing"] = _(listing_words.get(m["source"], CALENDAR))
         m["url"] = f"/meetings/{m['slug']}/"
         # Its other addresses, already published (its listings' own pages), send readers to it.
         m["also_urls"] = [f"/meetings/{a}/" for a in m.get("addresses", [])]
         for x in m.get("listings", []):
-            x["listing"] = _(LISTINGS.get(x["source"], CALENDAR))
+            x["listing"] = _(listing_words.get(x["source"], CALENDAR))
         # The board's name as the city writes it; m["body"] is the one shown, translated for another language.
         m["body_en"] = m["body"]
         m["body_slug"] = slugify(m["body"])
@@ -1619,7 +1627,8 @@ def meeting_links(config: dict) -> dict:
         # source of them: no reader of the city's own in [meetings].
         "website": website,
         "website_only": bool(website) and not any(k in m for k in CITY_MEETING_READERS),
-        "schools": meeting_sources.posted_by(config, leave_out=meeting_sources.CITY + (("opengov",) if opengov_only else ()))
+        "schools": meeting_sources.posted_by(config, leave_out=meeting_sources.city_sources(config)
+                                             + (("opengov",) if opengov_only else ()))
                    + page_sources(config),
         # Where the minutes come from, each source's note from its own entry, for the past meetings page.
         "minutes_sources": meeting_sources.minutes_sources(config),
@@ -1629,10 +1638,14 @@ def meeting_links(config: dict) -> dict:
 def page_sources(config: dict) -> list[dict]:
     """Who posts the pages of [page_meetings.pages] that name their own source_name, each once, with its first
     page (Manchester's school district folders, where the table's own source is a city department), unless
-    another table names that source already."""
+    another table names that source already. A city's own table (school = false) has none: its pages are all the
+    city's, said as its website."""
     named = {config[t]["source_name"] for t in meeting_sources.TABLES if t in config and config[t].get("source_name")}
     found = []
-    for url, page in (config.get("page_meetings") or {}).get("pages", {}).items():
+    table = config.get("page_meetings") or {}
+    if not meeting_sources.BY_SOURCE["page"].is_school(table):
+        return found
+    for url, page in table.get("pages", {}).items():
         name = page.get("source_name") if isinstance(page, dict) else None
         if name and name not in named:
             named.add(name)
@@ -1936,7 +1949,8 @@ def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime, re
         meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"),
                                  glossary.shown(config, lang, tr), config.get("meetings", {}).get("corrections", []),
                                  config.get("summaries", {}).get("withheld", []), config["town"]["name"],
-                                 translation_how=translate.asked_how(config), records=records)
+                                 translation_how=translate.asked_how(config), records=records,
+                                 listing_words=listings_for(config))
         for m in meetings["all"]:
             tr.board(m["body"])
         for b in meetings["boards"]:
@@ -2283,7 +2297,7 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
                              config.get("meetings", {}).get("corrections", []),
                              config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members,
                              translate.asked_how(english_config), (shared or Shared()).glossary_matches,
-                             (shared or Shared()).records)
+                             (shared or Shared()).records, listings_for(english_config))
     # A board's name alone in this language, for its pages' titles (the pages show its English name too),
     # unless another board's is the same: then with its English name after it, as elsewhere.
     alone = defaultdict(set)

@@ -44,6 +44,14 @@ request, once (apptegy.ShortLinks): where each leads is kept in
 meetings/page_status.json (short_links) and asked again only of a link not
 resolved before.
 
+A city's own boards can post their minutes on its department pages (boston.gov's
+Zoning Board of Appeal and Licensing Board pages): [page_meetings] school = false
+makes the table the city's (meeting_sources.MeetingSource.is_school), each board
+a page of [page_meetings.pages], and `sections` reads only the parts of a page
+under the headings it names (linkpage.sections). Their meetings are recorded as
+any page's are, and join the meeting another of the town's sources lists for
+the same board and day (pipeline/identity.py).
+
 A board that links its minutes only from the next meeting's agenda
 ([page_meetings] minutes_in_agenda, Biddeford School Committee's) has them read
 from there (pipeline/agenda_minutes.py); what each agenda linked is kept in
