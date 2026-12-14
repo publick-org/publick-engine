@@ -3,6 +3,7 @@ tests/fixtures/ical_district.ics), read for its board's meetings (pipeline/ical.
 events' UIDs are random UUIDs (Westbrook School Department's, on Apptegy)."""
 
 import copy
+import re
 from datetime import date, datetime
 
 import pytest
@@ -674,3 +675,119 @@ def test_a_past_meetings_agenda_is_left_to_the_archive(stamford, tmp_path):
     fetch_meetings.run(stamford, client, tmp_path, now=at(15))
     meeting = next(iter(load_store(tmp_path).values()))
     assert meeting["agenda_url"] == STEERING_PDF and "agendas" not in meeting and client.urls == [ICAL_URL]
+
+
+# ---- Review of the second change
+
+def test_a_date_with_year_nought_leaves_the_calendar_read(stamford, tmp_path):
+    from pipeline import dates
+    assert dates.find_dates("12/14/0000") == []   # no year to read, and no error
+    linked = steering(f'<a href="{STEERING_PDF}">Agenda 00/00/0000</a> <a href="{STEERING_PDF}">Agenda 12/14/0000</a>')
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(linked)), tmp_path, now=at(12))
+    assert status["failed_calendars"] == [] and len(load_store(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("first, second, taken", [
+    ("Agenda", "Revised Agenda", "second"), ("Revised Agenda", "Agenda", "first"),
+    ("Agenda", "Updated Agenda", "second"), ("Agenda", "Agenda", "second"),
+    ("Agenda Item 4 - Budget backup", "Agenda December 14, 2026", "second"),
+    ("Agenda Monday, Dec. 14", "Agenda Item 4 - Budget backup", "first"),
+])
+def test_a_revision_or_the_later_link_is_taken(first, second, taken):
+    one, two = STEERING_PDF.replace("261214", "one"), STEERING_PDF.replace("261214", "two")
+    linked = steering(f'<a href="{one}">{first}</a> <a href="{two}">{second}</a>')
+    assert documents(linked, **STAMFORD)["agenda_url"] == (one if taken == "first" else two)
+
+
+@pytest.mark.parametrize("name", ["Minutes - November 9", "Draft Minutes of Previous Meeting",
+                                  "Minutes of the last meeting", "Minutes for Approval"])
+def test_another_meetings_minutes_are_left_out(name):
+    assert documents(steering(f'<a href="{STEERING_MINUTES}">{name}</a>'), **STAMFORD) == {
+        "rejected_links": [("other_date", name)]}
+
+
+def test_a_camel_case_files_name():
+    assert documents(steering(f'<a href="{STEERING_PDF}">MeetingAgenda.pdf</a>'), **STAMFORD) == {
+        "agenda_url": STEERING_PDF}
+
+
+def test_a_workspace_domains_drive_file():
+    drive = "https://drive.google.com/a/mansd.org/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view"
+    assert documents(steering(f'<a href="{drive}">Agenda</a>'), **STAMFORD) == {"agenda_url": drive}
+    assert ical.link_key(drive) == "1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy"
+
+
+def test_an_agendas_id_is_a_files_name():
+    found = ical.agenda_id("ical-a/b?c#d%20e@calendar.example.org", STEERING_PDF)
+    assert re.fullmatch(r"[A-Za-z0-9_-]+", found) and found.startswith("ical-a-b-c-d-20e-calendar-example-org-")
+
+
+def test_a_google_page_that_isnt_a_sign_in_is_tried_again(stamford, tmp_path):
+    # Drive's page saying a file's downloads are over quota for now: the file is public, and asked for next run.
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
+
+    class Quota(FeedAndFiles):
+        def get(self, url):
+            if url == export:
+                self.urls.append(url)
+                response = FakeResponse(b"<html><title>Google Drive - Quota exceeded</title></html>")
+                response.url = export
+                return response
+            return super().get(url)
+
+    status = fetch_meetings.run(stamford, Quota(feed(MONTPELIER)), tmp_path, now=at(12))
+    assert status["errors"] and next(iter(load_store(tmp_path).values()))["agenda_url"]
+    again = FeedAndFiles(feed(MONTPELIER))
+    fetch_meetings.run(stamford, again, tmp_path, now=at(13))
+    assert export in again.urls
+
+
+@pytest.mark.parametrize("answer", [404, 410])
+def test_a_file_thats_gone_is_left_without_a_warning(stamford, tmp_path, answer):
+    client = FeedAndFiles(feed(STEERING_AGENDA))
+    client.private = {STEERING_PDF: answer}
+    original = client.get
+
+    def get(url):
+        if client.private.get(url) in (404, 410):
+            client.urls.append(url)
+            raise FetchError(f"{url}: HTTP {answer}", status=answer)
+        return original(url)
+
+    client.get = get
+    status = fetch_meetings.run(stamford, client, tmp_path, now=at(12))
+    assert status["errors"] == [] and not next(iter(load_store(tmp_path).values())).get("agenda_url")
+
+
+def test_a_past_meetings_link_that_wasnt_to_be_had_isnt_linked_again(stamford, tmp_path):
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
+    fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER), {export: 401}), tmp_path, now=at(12))
+    later = datetime(2027, 2, 1, 7, 0, tzinfo=TZ)   # more than 30 days on, the meeting past
+    client = FeedAndFiles(feed(MONTPELIER))
+    fetch_meetings.run(stamford, client, tmp_path, now=later)
+    assert not next(iter(load_store(tmp_path).values())).get("agenda_url") and client.urls == [ICAL_URL]
+
+
+def test_a_stored_link_another_boards_meeting_now_links_is_taken_off(beverly, tmp_path):
+    beverly["meetings"].pop("agenda_center")
+    committees = ["School Committee Curriculum, Instruction and Student Life Subcommittee",
+                  "School Committee Finance and Facilities Subcommittee"]
+    beverly["ical_meetings"].update(board="School Committee", committees=committees, since="2026-12-01")
+    beverly["ical_meetings"].pop("bodies")
+    drive = "https://drive.google.com/file/d/1Gd18OFeiLBf4CIJnAi7UgnjiT5nCk5h0/view?usp=sharing"
+
+    def event(time, uid, title):
+        return [f"DTSTART;TZID=America/New_York:20261216T{time}", f"UID:{uid}@www.beverlyschools.org",
+                f"SUMMARY:{title}", f'DESCRIPTION:<a href="{drive}">2026 12 16 Agenda</a>']
+
+    curriculum = event("180000", "55000001", "Curriculum\\, Instruction & Student Life Meeting")
+    fetch_meetings.run(beverly, FeedAndFiles(feed(curriculum)), tmp_path, now=at(12))
+    assert next(iter(load_store(tmp_path).values()))["agenda_url"] == drive
+    both = feed(curriculum, event("190000", "55000002", "Finance & Facilities Meeting"))
+    fetch_meetings.run(beverly, FeedAndFiles(both), tmp_path, now=at(13))
+    store = load_store(tmp_path)
+    assert [m.get("agenda_url") for m in store.values()] == [None, None]
+    # The copy saved the day before is kept.
+    assert len(store["ical-55000001"]["agendas"]) == 1

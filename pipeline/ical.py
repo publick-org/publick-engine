@@ -191,7 +191,15 @@ GOOGLE_NATIVE = "application/vnd.google-apps."
 # Words a link's name can have beside its kind, its date and its board's or event's name, and still be just the
 # agenda or the minutes ("2026 11 18 Agenda", "12-16-2026 MRPS School Board Meeting Agenda").
 PLAIN_WORDS = {"agenda", "agendas", "minutes", "meeting", "meetings", "the", "of", "for", "and", "draft", "final",
-               "approved", "revised", "amended", "pdf", "docx", "doc"}
+               "approved", "revised", "amended", "updated", "corrected", "pdf", "docx", "doc",
+               "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+               "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov",
+               "dec", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+# A revision of a document, taken over the one it revises where an event links both.
+REVISED = re.compile(r"(?<![a-z])(?:revised|amended|updated|corrected)(?![a-z])", re.I)
+# A link to another meeting's document, by what its name says ("Draft Minutes of Previous Meeting", "Minutes of
+# November 9 for approval"): left out as another date's.
+ANOTHER_MEETING = re.compile(r"(?<![a-z])(?:(?:previous|prior|last)\s+meeting|for\s+approval)(?![a-z])", re.I)
 # Why a link was left out (rejected), as the run's status counts them.
 OTHER_DATE, OTHER_BOARDS, NOT_A_FILE = "other_date", "other_boards", "not_a_file"
 
@@ -249,21 +257,26 @@ def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, 
     replaced by the minutes) leaves what the meeting has."""
     found, rejected = {}, []
     own = set(words(f"{event.get('title', '')} {body}").split())
+    near = date.fromisoformat(event["date"])
     for kind, pattern, other in (("agenda", AGENDA, MINUTES), ("minutes", MINUTES, AGENDA)):
         candidates = []
         for x in event.get("links", []):
-            if not pattern.search(x["name"]) or other.search(x["name"]) or NOT_A_DOCUMENT.search(x["name"]):
+            # A file's name in CamelCase ("MeetingAgenda.pdf") read as words.
+            name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", x["name"])
+            if not pattern.search(name) or other.search(name) or NOT_A_DOCUMENT.search(name):
                 continue
             if not is_file(x):
                 rejected.append((NOT_A_FILE, x["name"]))
                 continue
-            named = {d.day.isoformat() for d in dates.find_dates(x["name"])}
-            if named and event["date"] not in named:
+            # A date without its year is read as the one nearest the event's ("Minutes - November 9").
+            named = {d.day.isoformat() for d in dates.find_dates(name, near=near)}
+            if (named and event["date"] not in named) or ANOTHER_MEETING.search(name):
                 rejected.append((OTHER_DATE, x["name"]))
                 continue
-            candidates.append((not plain(x["name"], own), len(candidates), x))
+            # Plain names first, then a revision, then the later link.
+            candidates.append((not plain(name, own), not REVISED.search(name), -len(candidates), x))
         if candidates:
-            found[f"{kind}_url"] = min(candidates, key=lambda c: c[:2])[2]["url"]
+            found[f"{kind}_url"] = min(candidates, key=lambda c: c[:3])[3]["url"]
     return found, rejected
 
 
@@ -282,8 +295,10 @@ def shared_across_boards(meetings: list[dict]) -> set[str]:
 def agenda_id(meeting_id: str, url: str) -> str:
     """The id an agenda a meeting's event links is saved under (fetch_meetings.fetch_agenda): its meeting's and its
     link's, so one file linked from several meetings (a Doc kept up to date for every meeting) is saved for each,
-    never over another meeting's copy."""
-    return f"{meeting_id}-{hashlib.sha256(link_key(url).encode()).hexdigest()[:12]}"
+    never over another meeting's copy. Its file is agendas/<id>.pdf, so the meeting's id is written with letters,
+    figures, "-" and "_" only."""
+    own = re.sub(r"[^A-Za-z0-9_-]+", "-", meeting_id).strip("-")   # a UID can have "/", "?", "#" or "%" in it
+    return f"{own}-{hashlib.sha256(link_key(url).encode()).hexdigest()[:12]}"
 
 
 # A UID that's a number, alone or with more numbers, a host or a date after it: Beverly's (Edlio)

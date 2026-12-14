@@ -54,7 +54,6 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -931,8 +930,8 @@ def ical_calendar(config: dict) -> Calendar:
     boards link (ical.shared_across_boards); the links left out are the calendar's rejected, by reason. An upcoming
     meeting's agenda is saved, and saved again if it changes in the AGENDA_RECHECK_DAYS before the meeting (a Google
     Doc is edited in place), under its own id (ical.agenda_id); a past meeting's links are the document archive's
-    (pipeline/document_archive.py). A file that isn't public (a sign-in page, or a Google page in place of the file)
-    isn't linked, nor asked for again for UNAVAILABLE_DAYS (unavailable_links)."""
+    (pipeline/document_archive.py). A file that isn't to be had (a sign-in page, a 401, 403, 404 or 410) isn't
+    linked, nor asked for again for UNAVAILABLE_DAYS, or ever once its meeting is past (unavailable_links)."""
     settings = config["ical_meetings"]
     unmatched: list[str] = []
     rejected: dict[str, list[str]] = {}
@@ -971,7 +970,13 @@ def ical_calendar(config: dict) -> Calendar:
                 if meeting["id"] in ids:
                     meeting["id"] = ical.dated_id(meeting["date"], meeting["body"], meeting["start_time"] or "0000")
                 adopt_dated(store, meeting)
-            if meeting.get("agenda_url") and unavailable(store.get(meeting["id"], {}), meeting["agenda_url"], today):
+            stored = store.get(meeting["id"]) or {}
+            # A link stored before another board's meeting linked the same file is no longer the meeting's (a copy
+            # saved stays, unlinked): merge() keeps a field the listing no longer gives.
+            for field in ("agenda_url", "minutes_url"):
+                if stored.get(field) and ical.link_key(stored[field]) in shared:
+                    stored[field] = None
+            if meeting.get("agenda_url") and unavailable(stored, meeting["agenda_url"], today):
                 del meeting["agenda_url"]
             if listed:
                 found.append({**meeting, "source_url": meeting["source_url"] or settings["page_url"],
@@ -984,7 +989,7 @@ def ical_calendar(config: dict) -> Calendar:
             fetch_agenda(PublicFiles(client), meeting,
                          {"agenda_id": ical.agenda_id(meeting["id"], url), "agenda_url": finalsite.download_url(url)},
                          storage, stamp, recheck=True)
-        except NotPublic:
+        except Unavailable:
             # Not linked, nor asked for again for a while: a sign-in page isn't the meeting's agenda.
             meeting.setdefault("unavailable_links", {})[url] = stamp
             meeting["agenda_url"] = None
@@ -1001,24 +1006,30 @@ def ical_calendar(config: dict) -> Calendar:
                     unmatched=unmatched, rejected=rejected)
 
 
-# How long a link that wasn't public (a sign-in page) isn't asked for again: a file may be shared since.
+# How long a link that wasn't to be had (a sign-in page, or gone) isn't asked for again: a file may be shared, or
+# posted again, since.
 UNAVAILABLE_DAYS = 30
 
 
 def unavailable(meeting: dict, url: str, today: date) -> bool:
-    """Whether a meeting's link answered with a sign-in page (PublicFiles) in the last UNAVAILABLE_DAYS."""
+    """Whether a meeting's link wasn't to be had (PublicFiles): in the last UNAVAILABLE_DAYS, or at all for a meeting
+    now past, which isn't asked for again (its documents are the archive's, which keeps its own record of them)."""
     when = (meeting.get("unavailable_links") or {}).get(url)
-    return bool(when) and date.fromisoformat(when[:10]) > today - timedelta(days=UNAVAILABLE_DAYS)
+    if not when:
+        return False
+    return meeting.get("date", "") < today.isoformat() or date.fromisoformat(when[:10]) > today - timedelta(
+        days=UNAVAILABLE_DAYS)
 
 
-class NotPublic(FetchError):
-    """A file that answered with a sign-in page, or a Google page in place of the file: not public."""
+class Unavailable(FetchError):
+    """A file that isn't to be had at its link: a sign-in page or a 401 or 403 (not public), or a 404 or 410 (gone, or,
+    for a Google Doc linked by its Drive address, an address Drive doesn't download)."""
 
 
 class PublicFiles:
     """A client whose answer for a file is the file itself (pipeline/document_archive.fetch_file): a large Drive
-    file's download confirmed, and a sign-in page or another of Google's pages (a Doc or Sheet that isn't shared,
-    a Drive address for a kind of file Drive doesn't download) raised as NotPublic, not saved as "not a PDF"."""
+    file's download confirmed, and a sign-in page, a 401, 403, 404 or 410 raised as Unavailable. Any other page
+    Google gives in place of the file (its quota's) is an error tried again, as a server's error is."""
 
     def __init__(self, client):
         self.client = client
@@ -1028,12 +1039,10 @@ class PublicFiles:
         try:
             content = document_archive.fetch_file(self.client, url)
         except document_archive.NotPublic as e:
-            raise NotPublic(str(e)) from e
+            raise Unavailable(str(e)) from e
         except FetchError as e:
-            # Google refusing the file (401, 403: a Doc that isn't shared), or answering with a page of its own (no
-            # request's error): no file to be had at that address. A timeout or a server's error is tried again.
-            if urlsplit(url).hostname in document_archive.GOOGLE_HOSTS and (e.kind is None or e.status in (401, 403)):
-                raise NotPublic(str(e)) from e
+            if e.status in (401, 403, 404, 410):
+                raise Unavailable(str(e)) from e
             raise
         return SimpleNamespace(content=content, headers={})
 
