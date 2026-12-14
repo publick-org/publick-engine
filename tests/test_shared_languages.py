@@ -53,7 +53,7 @@ def test_only_four_letters_other_than_asciis_match_an_ascii_letter_ignoring_case
 
 def test_a_terms_pattern_is_compiled_once_for_its_wording():
     one, again = glossary.entries(config_with()), glossary.entries(config_with())
-    for a, b in zip(one, again):
+    for a, b in zip(one, again, strict=True):
         assert glossary.pattern(a) is glossary.pattern(b)
         assert glossary.pattern(a, "es") is glossary.pattern(b, "es")
 

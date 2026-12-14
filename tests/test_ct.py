@@ -326,8 +326,15 @@ def test_a_town_in_connecticut_has_the_finance_rhythms():
 
 # ---- The site ----
 
-@pytest.fixture
-def ct_site(tmp_path, data_dir, monkeypatch):
+@pytest.fixture(scope="module")
+def ct_site(tmp_path_factory, data_dir):
+    """Wallingford's site, built once for the tests that read it: they mustn't change it."""
+    tmp_path = tmp_path_factory.mktemp("ct_site")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        return build_ct_site(tmp_path, data_dir, monkeypatch)
+
+
+def build_ct_site(tmp_path, data_dir, monkeypatch):
     data = tmp_path / "data"
     shutil.copytree(data_dir, data)
     for name in ("finance", "schools"):

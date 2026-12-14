@@ -139,7 +139,7 @@ def timed(meeting: dict, result: dict, record: dict, timed_text: str, rows: list
     kept = module.checked(record, timed_text) or [None] * len(record.get("decisions") or [])
     evidence = [d if isinstance(d, dict) else {} for d in result.get("decisions") or []]
     written = []
-    for expected, row in zip(meeting["decisions"], rows):
+    for expected, row in zip(meeting["decisions"], rows, strict=True):
         if not expected.get("time") or row["status"] == "missing":
             continue
         at, part = seconds(expected["time"]), expected.get("part", 1)
@@ -197,7 +197,7 @@ def shown_wrong(r: dict, row: dict) -> bool:
     """A decision written down that the model got wrong, and the site would show: one of its matches with an outcome not
     written down isn't held back (a right match shown beside a wrong one held back shows nothing wrong)."""
     return row["status"] == "wrong" and r["source"] == "recording" and any(
-        o not in row["expected"] and i not in r["held_back"] for i, o in zip(row["entries"], row["given"]))
+        o not in row["expected"] and i not in r["held_back"] for i, o in zip(row["entries"], row["given"], strict=True))
 
 
 def totals_of(results: list[dict]) -> dict:

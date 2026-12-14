@@ -145,5 +145,5 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
         "no_minutes": no_minutes[:MAX_LISTED],
         "pairs": pairs[:MAX_LISTED],
         "beside": beside[:MAX_LISTED],
-        **dict(zip(("waiting", "backlog"), waiting(data_dir, since))),
+        **dict(zip(("waiting", "backlog"), waiting(data_dir, since), strict=True)),
     }

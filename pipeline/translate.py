@@ -931,7 +931,7 @@ def check(source: dict, translated: dict, kind: str, lang: str = "es", words: fr
         if isinstance(en, list):
             if not isinstance(tr, list) or len(tr) != len(en):
                 return f"{field}: {len(tr) if isinstance(tr, list) else 'no'} entries for {len(en)}"
-            pairs = list(zip(en, tr))
+            pairs = list(zip(en, tr, strict=True))
         else:
             if not isinstance(tr, str) or (en.strip() and not tr.strip()):
                 return f"{field}: missing"
@@ -1144,7 +1144,7 @@ def kept_entries(data_dir: Path, lang: str, kind: str, record: dict, before: dic
     for found in sources:
         for field, hashes in found["source_entries"].items():
             done_ = found.get(field)
-            pairs = (zip(hashes, done_) if isinstance(hashes, list) and isinstance(done_, list)
+            pairs = (zip(hashes, done_, strict=False) if isinstance(hashes, list) and isinstance(done_, list)
                      else [(hashes, done_)] if isinstance(hashes, str) else [])
             for h, tr in pairs:
                 if isinstance(tr, str) and tr.strip() and tr not in memory.get((field, h), []):
@@ -1164,7 +1164,7 @@ def kept_entries(data_dir: Path, lang: str, kind: str, record: dict, before: dic
 
     for field, en in source.items():
         if isinstance(en, list):
-            out[field] = [keep(field, e, h) if e else "" for e, h in zip(en, now[field])]
+            out[field] = [keep(field, e, h) if e else "" for e, h in zip(en, now[field], strict=True)]
         else:
             out[field] = keep(field, en, now[field]) if en else ""
     return out if any_kept else {}
@@ -1177,7 +1177,7 @@ def asked(source: dict, keep: dict) -> dict:
     out = {}
     for field, en in source.items():
         if isinstance(en, list):
-            rest = [e for e, k in zip(en, keep[field]) if k is None]
+            rest = [e for e, k in zip(en, keep[field], strict=False) if k is None]
             if rest:
                 out[field] = rest
         elif keep[field] is None:
@@ -1192,7 +1192,7 @@ def asked_of(previous: dict, keep: dict, source: dict) -> dict:
     for field in source:
         before = previous.get(field)
         if keep and isinstance(before, list) and len(before) == len(keep.get(field) or []):
-            before = [b for b, k in zip(before, keep[field]) if k is None]
+            before = [b for b, k in zip(before, keep[field], strict=True) if k is None]
         out[field] = before
     return out
 
@@ -1421,7 +1421,7 @@ def review_rows(pairs: list[tuple[str, object, object]]) -> list[tuple[dict, str
     for key, en, tr in pairs:
         if isinstance(en, list):
             rows += [({"id": f"{key} {i + 1}", "english": a, "translation": b}, entry_key(a, b))
-                     for i, (a, b) in enumerate(zip(en, tr if isinstance(tr, list) else []))]
+                     for i, (a, b) in enumerate(zip(en, tr if isinstance(tr, list) else [], strict=False))]
         elif en:
             rows.append(({"id": key, "english": en, "translation": tr}, entry_key(en, tr)))
     return rows
@@ -1761,12 +1761,12 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
             if errors is not None:
                 errors.append(f"{lang} drafts of {len(batch)} of the town's texts: {why}; each counted as a try")
             continue
-        checks = [check_text(en, tr) for en, tr in zip(batch, out)]
+        checks = [check_text(en, tr) for en, tr in zip(batch, out, strict=True)]
         # The AI reviews the ones that pass, which also catches a batch shifted by one.
         problems, review_cost = review_meaning(client, config, lang, [
-            (str(i), en, tr) for i, (en, tr, c) in enumerate(zip(batch, out, checks)) if c == "ok"], cost, log)
+            (str(i), en, tr) for i, (en, tr, c) in enumerate(zip(batch, out, checks, strict=True)) if c == "ok"], cost, log)
         spent += review_cost
-        for i, (en, tr, checked) in enumerate(zip(batch, out, checks)):
+        for i, (en, tr, checked) in enumerate(zip(batch, out, checks, strict=True)):
             if checked == "ok" and (UNREVIEWED in problems or str(i) in problems):
                 checked = f"review: {problems.get(str(i)) or problems[UNREVIEWED]}"
             save_draft(saved, en, tr, checked, tsettings["model"], at)

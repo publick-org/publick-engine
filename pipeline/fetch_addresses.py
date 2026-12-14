@@ -174,7 +174,7 @@ def read_shp(data: bytes) -> list[list[tuple[float, float]]]:
         parts, points = struct.unpack("<ii", content[36:44])
         start = 44 + 4 * parts
         values = struct.unpack(f"<{2 * points}d", content[start:start + 16 * points])
-        lines.append(list(zip(values[0::2], values[1::2])))
+        lines.append(list(zip(values[0::2], values[1::2], strict=True)))
     return lines
 
 
@@ -187,7 +187,7 @@ def read_shapefile(zipped: bytes) -> list[tuple[dict, list]]:
     rows, lines = read_dbf(dbf), read_shp(shp)
     if len(rows) != len(lines):
         raise ValueError(f"the shapefile has {len(lines)} shapes for {len(rows)} rows")
-    return [(row, line) for row, line in zip(rows, lines) if row is not None and line]
+    return [(row, line) for row, line in zip(rows, lines, strict=True) if row is not None and line]
 
 
 class Side:
@@ -200,7 +200,7 @@ class Side:
         self.kx = 111_320 * math.cos(math.radians(line[0][1]))
         self.ky = 110_540
         self.along = [0.0]
-        for (x0, y0), (x1, y1) in zip(line, line[1:]):
+        for (x0, y0), (x1, y1) in zip(line, line[1:], strict=False):
             self.along.append(self.along[-1] + math.hypot((x1 - x0) * self.kx, (y1 - y0) * self.ky))
         self.length = self.along[-1]
 
@@ -229,7 +229,7 @@ def place_side(side: Side, ward_at, first: int, last: int, parity: int) -> list[
         return [(low, high, frozenset([wards[0]] if wards[0] else []))]
     # Where the ward changes between two points, found to a meter or so.
     changes = []
-    for (t0, w0), (t1, w1) in zip(zip(ts, wards), zip(ts[1:], wards[1:])):
+    for (t0, w0), (t1, w1) in zip(zip(ts, wards, strict=True), zip(ts[1:], wards[1:], strict=True), strict=False):
         if w0 == w1:
             continue
         a, b = t0, t1
@@ -343,8 +343,8 @@ def interior_point(geometry: dict) -> tuple[float, float]:
     ys = [y for _, y in ring]
     y = (min(ys) + max(ys)) / 2
     xs = sorted(x0 + (y - y0) * (x1 - x0) / (y1 - y0)
-                for (x0, y0), (x1, y1) in zip(ring, ring[1:]) if (y0 > y) != (y1 > y))
-    a, b = max(zip(xs[0::2], xs[1::2]), key=lambda p: p[1] - p[0])
+                for (x0, y0), (x1, y1) in zip(ring, ring[1:], strict=False) if (y0 > y) != (y1 > y))
+    a, b = max(zip(xs[0::2], xs[1::2], strict=False), key=lambda p: p[1] - p[0])
     return (a + b) / 2, y
 
 

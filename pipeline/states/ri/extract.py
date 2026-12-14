@@ -149,7 +149,7 @@ def rates(text: str) -> dict[str, dict]:
             print(f"  {name}: row not read, as the file has it: {line.strip()}", file=sys.stderr)
             continue
         values = [None if w == "-" else float(w.replace("$", "")) for w in rest] + [None] * (4 - len(rest))
-        record = dict(zip(RATE_CLASSES, values))
+        record = dict(zip(RATE_CLASSES, values, strict=True))
         if revaluation & set(notes):
             record["revalued"] = True
         out[name] = record
@@ -172,7 +172,7 @@ def by_class(text: str) -> dict[str, dict]:
             print(f"  {name}: row not read, as the file has it: {line.strip()}", file=sys.stderr)
             continue
         values = [money(w) for w in numbers[len(numbers) - columns:]][:len(VALUE_CLASSES)]
-        out[name] = dict(zip(VALUE_CLASSES, values))
+        out[name] = dict(zip(VALUE_CLASSES, values, strict=True))
     return out
 
 

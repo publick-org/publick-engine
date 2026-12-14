@@ -42,7 +42,7 @@ def requests_for(documents: list[dict], pdfs: list[bytes], model: str, effort: s
     """One request a document, as a run would send its summary, at the effort."""
     return [{"custom_id": f"doc-{i}",
              "params": summarize.summary_request(model, "minutes", pdf, d["title"], d["date"], effort)}
-            for i, (d, pdf) in enumerate(zip(documents, pdfs))]
+            for i, (d, pdf) in enumerate(zip(documents, pdfs, strict=True))]
 
 
 def send_and_wait(client, documents: list[dict], pdfs: list[bytes], model: str, efforts: list[str],
@@ -95,7 +95,7 @@ def collect(client, documents: list[dict], pdfs: list[bytes], batches: dict[str,
     for effort, batch in batches.items():
         # Results come in any order: matched to their documents by id.
         by_id = {r.custom_id: r.result for r in client.messages.batches.results(batch["id"])}
-        results = [judged(d, pdf, by_id.get(f"doc-{i}"), at_batch_price) for i, (d, pdf) in enumerate(zip(documents, pdfs))]
+        results = [judged(d, pdf, by_id.get(f"doc-{i}"), at_batch_price) for i, (d, pdf) in enumerate(zip(documents, pdfs, strict=True))]
         out.append({"effort": effort, **batch, "results": results})
     return out
 
