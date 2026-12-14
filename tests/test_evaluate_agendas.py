@@ -133,3 +133,49 @@ def test_the_sets_comments_are_written_as_the_runner_reads_them():
     for c in written:
         assert set(c) <= {"deadline", "send_to", "remote"}, c
         assert c.get("deadline") is None or len(c["deadline"]) in (10, 16), c
+
+
+CONSENT_AGENDA = """CONSENT AGENDA
+1. Teacher hires (be approved)
+2. Title III grant (be approved)
+REGULAR BUSINESS
+3. Latin curriculum (Decision)
+4. Budget workshop dates (refer to Finance)
+"""
+
+
+def test_an_items_consent_section_graded_as_the_page_would_show_it():
+    """An item written down with consent is right where the check keeps its section as consent or not as written down,
+    missed where it doesn't keep a consent item's, and wrong where it keeps another's: that fails the run where the page
+    folds it into the consent agenda's line. Fewer than RIGHT_AT_LEAST right fails it too."""
+    document = {"name": "consent", "items": [{"match": "Teacher", "action": ["vote"], "consent": True},
+                                             {"match": "Title III", "action": ["vote"], "consent": True},
+                                             {"match": "Latin", "action": ["vote"], "consent": False}]}
+
+    def given(*sections):
+        words = {"consent": "CONSENT AGENDA", "regular": "REGULAR BUSINESS", "none": ""}
+        items = ["Teacher hires", "Title III grant", "Latin curriculum", "Budget workshop dates"]
+        actions = [("vote", "be approved"), ("vote", "be approved"), ("vote", "Decision"), ("referred", "refer to Finance")]
+        return {"headline": "h.", "summary": "", "start_time": "", "location": "",
+                "items": [{"item": i, "action": a, "action_words": aw, "section": s,
+                           "section_words": w if w is not None else words[s]}
+                          for i, (a, aw), (s, w) in zip(items, actions, sections, strict=True)]}
+    judged = evaluate_agendas.judge(document, given(("consent", None), ("consent", None), ("regular", None),
+                                                    ("regular", None)), 0.01, None, [CONSENT_AGENDA])
+    assert [r["consent"]["status"] for r in judged["expected"]] == ["right", "right", "right"]
+    assert judged["folded"] == [2]
+    text, failed = evaluate_agendas.report([judged])
+    assert not failed and "3 right, 0 missed, 0 wrong (0 folded on the page)" in text
+    # A heading the agenda doesn't have is taken away by the check: missed, not wrong. A regular item kept as consent
+    # and folded fails the run.
+    judged = evaluate_agendas.judge(document, given(("consent", "Consent Calendar"), ("consent", None),
+                                                    ("consent", "CONSENT AGENDA"), ("regular", None)),
+                                    0.01, None, [CONSENT_AGENDA])
+    assert [r["consent"]["status"] for r in judged["expected"]] == ["missed", "right", "wrong"]
+    text, failed = evaluate_agendas.report([judged])
+    assert failed and "consent wrong **folded**" in text
+    # No sections at all: every consent item missed, too few right.
+    judged = evaluate_agendas.judge(document, given(("none", None), ("none", None), ("none", None), ("none", None)),
+                                    0.01, None, [CONSENT_AGENDA])
+    assert [r["consent"]["status"] for r in judged["expected"]] == ["missed", "missed", "right"]
+    assert evaluate_agendas.report([judged])[1]
