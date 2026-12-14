@@ -45,7 +45,9 @@ HOST = re.compile(r"[a-z0-9-]+\.granicus\.com")
 ATTACHMENTS = "granicus_production_attachments.s3.amazonaws.com"
 # A file in an S3 bucket addressed by the bucket's own host: the bucket, and S3's host ("s3.amazonaws.com",
 # "s3.us-east-1.amazonaws.com", "s3-external-1.amazonaws.com").
-S3_BUCKET_HOST = re.compile(r"(?P<bucket>[^.]+)\.(?P<s3>s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com)")
+# Only S3's own endpoints, which serve a bucket's files by path too (not its website or accelerate endpoints).
+S3_BUCKET_HOST = re.compile(r"(?P<bucket>[^.]+)\.(?P<s3>s3(?:-external-1|[.-][a-z]{2}(?:-gov)?-[a-z]+-\d)?"
+                            r"\.amazonaws\.com)", re.I)
 
 ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 # A cell, by the column its headers attribute names first ("Date BOR-Regular-Board-Meeting" is the Date column's).
@@ -170,24 +172,31 @@ def host_of(url: str | None) -> str:
 
 def html_document(url: str | None) -> bool:
     """Whether an address is an agenda or minutes Granicus publishes as a web page: an .html file in its
-    attachments store. Any other page a viewer link leads to (a city's page about the document, a sign-in or
-    error page) isn't the document."""
+    attachments store, by the bucket's host or by its path on S3's (asked_as()). Any other page a viewer link
+    leads to (a city's page about the document, a sign-in or error page) isn't the document."""
     try:
-        path = urlsplit(url or "").path
+        parts = urlsplit(url or "")
     except ValueError:
         return False
-    return host_of(url) == ATTACHMENTS and path.lower().endswith((".html", ".htm"))
+    host, path = host_of(url), parts.path
+    if host == "s3.amazonaws.com" and path.startswith(f"/{ATTACHMENTS.split('.')[0]}/"):
+        host = ATTACHMENTS
+    return host == ATTACHMENTS and path.lower().endswith((".html", ".htm"))
 
 
 def asked_as(url: str) -> str:
     """The address a document is asked for at: a file in an S3 bucket whose name isn't a host name's (an
     underscore), addressed by the bucket's host, by its path on S3's host instead ("https://s3.amazonaws.com/
-    granicus_production_attachments/bristolct/<key>.html"), the same file; any other address as it is."""
-    parts = urlsplit(url)
-    found = S3_BUCKET_HOST.fullmatch(host_of(url))
-    if not found or "_" not in found["bucket"] or parts.port or parts.username:
+    granicus_production_attachments/bristolct/<key>.html"), the same file; any other address (one with a port or
+    a user too) as it is."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
         return url
-    return parts._replace(netloc=found["s3"], path=f"/{found['bucket']}{parts.path or '/'}").geturl()
+    found = S3_BUCKET_HOST.fullmatch(parts.netloc.rstrip("."))
+    if not found or "_" not in found["bucket"]:
+        return url
+    return parts._replace(netloc=found["s3"].lower(), path=f"/{found['bucket']}{parts.path or '/'}").geturl()
 
 
 def never_asked(url: str) -> bool:

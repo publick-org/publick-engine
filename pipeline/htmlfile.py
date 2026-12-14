@@ -39,9 +39,10 @@ def to_pdf(fragment: str, creator: str = "Publick (from a city web page)") -> by
     return wordfile.text_pdf(paragraphs(fragment), creator)
 
 
-# What a downloaded page holds besides its text: its <head> (its title, styles, metadata) and comments (Word's
-# conditional ones carry its settings).
-NOT_TEXT = re.compile(r"<head\b.*?</head>|<!--.*?-->", re.S | re.I)
+# What a downloaded page holds besides its text: its <head> (its title, styles, metadata), which ends at </head>
+# or, its end tag left out, at <body>, and comments (Word's conditional ones carry its settings). One left open
+# runs to the page's end, so a page is read once whatever it holds.
+NOT_TEXT = re.compile(r"<head\b.*?(?:</head\s*>|(?=<body\b)|\Z)|<!--.*?(?:-->|\Z)", re.S | re.I)
 CHARSET = re.compile(rb"""<meta\b[^>]*?charset\s*=\s*["']?([\w.:-]+)""", re.I)
 
 

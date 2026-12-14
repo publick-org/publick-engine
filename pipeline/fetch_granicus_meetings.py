@@ -310,13 +310,15 @@ class Saver:
             self.asking = target
             # A file in Granicus's attachments store by its path on S3's host (granicus.asked_as()); the record
             # keeps the address the link gave.
-            response = self.client.get(granicus.asked_as(target), follow=False)
+            asked = granicus.asked_as(target)
+            response = self.client.get(asked, follow=False)
             if not 300 <= getattr(response, "status_code", 200) < 400:
                 return response, target
             following = response.headers.get("Location")
             if not following:
                 raise DocumentFailed(f"{target}: a redirect with no Location")
-            target = self.allowed(urljoin(target, following))
+            # A Location is the answer to the address asked for.
+            target = self.allowed(urljoin(asked, following))
         raise DocumentFailed(f"{viewer}: more than {MAX_HOPS} redirects")
 
     def fail_host(self, host: str, error: FetchError, errors: list) -> None:

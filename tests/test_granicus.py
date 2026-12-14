@@ -302,7 +302,8 @@ def test_an_agenda_published_as_a_web_page(town, tmp_path):
         pdf = (tmp_path / "after" / "meetings" / "agendas" / doc["file"]).read_bytes()
         assert pdf == htmlfile.page_pdf(AGENDA_PAGE) and doc["has_text"]
         text = pdftext.plain_text(pdf)
-        assert "1. Call to Order" in text and "Winter Parking Ban" in text and "margin-top" not in text
+        # Its body's text, without its <head>'s title ("Agenda").
+        assert text.lstrip().startswith("City of Bristol") and "1. Call to Order" in text and "Winter Parking Ban" in text
     # Every other document is saved as it was, a PDF.
     def others(s):
         return sorted((d["id"], d["sha256"], d["source_url"]) for m in s.values() for f in ("agendas", "minutes")
@@ -322,10 +323,29 @@ def test_a_web_page_that_is_not_the_document(town, tmp_path):
 
 def test_html_document():
     assert granicus.html_document(f"{ATTACHMENTS}/764fd627b72f8738b1adebece6aa74920.html")
+    assert granicus.html_document(f"{PATH_STYLE}/764fd627b72f8738b1adebece6aa74920.htm")
+    assert not granicus.html_document("https://s3.amazonaws.com/another_bucket/x.html")
     assert not granicus.html_document(f"{ATTACHMENTS}/764fd627.pdf")
     assert not granicus.html_document(f"https://{HOST}/AgendaViewer.php?view_id=1&clip_id=194")
     assert not granicus.html_document("https://www.stamfordct.gov/agenda.html")
     assert not granicus.html_document(None)
+
+
+def test_a_redirect_from_an_address_asked_by_path(town, tmp_path):
+    class Moved(HtmlAgendas):
+        def get(self, url, follow=True):
+            # S3 answers the address asked for, by path: its Location is written for that one.
+            if url.startswith(PATH_STYLE) and not url.endswith("-moved.html"):
+                self.urls.append(url)
+                return Redirect(f"/granicus_production_attachments/cityofstamford/{url.rsplit('/', 1)[-1][:-5]}-moved.html")
+            return super().get(url, follow)
+
+    status, store, client = run(town, tmp_path, Moved())
+    agendas = [d for m in store.values() if m["body"] == "Board of Education" for d in m.get("agendas", [])]
+    assert agendas and all(d["converted_from"] == "html" for d in agendas)
+    assert all(d["source_url"].startswith("https://s3.amazonaws.com/granicus_production_attachments/cityofstamford/")
+               and d["source_url"].endswith("-moved.html") for d in agendas)
+    assert not any("/granicus_production_attachments/granicus_production_attachments/" in u for u in client.urls)
 
 
 def test_asked_as():
@@ -334,9 +354,14 @@ def test_asked_as():
             == f"https://s3.amazonaws.com/granicus_production_attachments/{key}?x=1")
     assert (granicus.asked_as("https://a_b.s3.us-east-1.amazonaws.com/f.pdf")
             == "https://s3.us-east-1.amazonaws.com/a_b/f.pdf")
-    # A bucket whose name is a host name's, and any other host, as they are.
+    # A bucket's name keeps its case.
+    assert granicus.asked_as("https://A_b.s3.amazonaws.com/f.pdf") == "https://s3.amazonaws.com/A_b/f.pdf"
+    # A bucket whose name is a host name's, S3's website endpoints, an address with a port (even one that isn't a
+    # number), and any other host, as they are.
     for url in ("https://mybucket.s3.amazonaws.com/f.pdf", f"https://{HOST}/AgendaViewer.php?view_id=1&clip_id=2",
-                "https://www.boardofreps.org/Data/f.pdf", "https://s3.amazonaws.com/a_b/f.pdf"):
+                "https://www.boardofreps.org/Data/f.pdf", "https://s3.amazonaws.com/a_b/f.pdf",
+                "http://a_b.s3-website-us-east-1.amazonaws.com/x", "https://a_b.s3-accelerate.amazonaws.com/x",
+                "https://a_b.s3.amazonaws.com:abc/x.html", "https://a_b.s3.amazonaws.com:443/x.html"):
         assert granicus.asked_as(url) == url
 
 
@@ -350,6 +375,9 @@ def test_page_pdf_reads_the_charset():
     assert "Café Item 1" in pdftext.plain_text(htmlfile.page_pdf(meta, "text/html"))
     # A page whose only text is its title (an error page), or a Word file's comments, isn't text.
     assert htmlfile.page_pdf(b"<html><head><title>404 Not Found</title></head><body></body></html>") is None
+    # A head whose end tag is left out ends at <body>.
+    assert htmlfile.page_pdf(b"<html><head ><title>404 Not Found</title><body></body></html>") is None
+    assert "Item" in pdftext.plain_text(htmlfile.page_pdf(b"<head><title>T</title></head ><body><p>Item</p></body>"))
     text = pdftext.plain_text(htmlfile.page_pdf(b"<html><head><title>Agenda</title></head><body><!--[if gte mso 9]>"
                                                 b"<xml><w:View>Normal</w:View></xml><![endif]--><p>Item 1</p></body></html>"))
     assert "Item 1" in text and "Normal" not in text and "Agenda" not in text
