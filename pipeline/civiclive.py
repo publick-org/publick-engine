@@ -9,8 +9,12 @@ Council's does to /cms/one.aspx?pageId=135503; another city's list can link a pa
 /cms/One.aspx?pageId=135583). Each board's library has a folder a year ("2026", "2026 Meetings",
 "2025-2026", "FY2026", "Planning Board 2026": the year and nothing else but the board's name and words that say what a
 folder of meetings holds; "Budget 2026" and "City Council Meeting Schedule 2026" are folders of something else),
-holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). [civiclive_meetings.pages] names a page's board
-otherwise than its link's label.
+holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). A folder of the top
+folder that isn't a year's but holds folders of years is a group (group_board): its board's, by its name, when one
+page holds more than one board's files ("Library Board of Trustees/2026" and "Grand Army of the Republic (GAR)/2026"
+on the Library and GAR Trustees' page), a committee's ("Ways And Means Committee/2023" on the City Council's), or the
+page's own board's for a name that says only what it holds ("Minutes/2026"). [civiclive_meetings.pages] names a page's
+board otherwise than its link's label.
 
 The service gives each file its name as the clerk typed it, when it was filed (CreationDate) and last changed
 (ModifiedDate), its extension, and its download link. There is no calendar of meetings: a meeting is known when
@@ -276,6 +280,28 @@ def year_folders(top: list[dict], years: Callable[[int], bool], board: str = "",
     return found
 
 
+def group_board(name: str, board: str, town: str = "") -> tuple[str, str]:
+    """The board a folder of a library's top folder holding folders of years is of, by its name, and its own name, for
+    its meetings' ids: its page's `board` ("", no name of its own) for a folder named only with words that say what a
+    folder of meetings holds, the board's name or the town's ("Minutes", "Archive", "Human Rights Commission" on that
+    board's page); a committee as a file's name gives one (committee_of: "Ways And Means Committee" on the City
+    Council's page is the "City Council Ways And Means Committee"); else a board of its own, named as the folder is
+    ("Library Board of Trustees", "Grand Army of the Republic (GAR)" on the Library and GAR Trustees' page)."""
+    name = " ".join(name.split())
+    town_words = set(words(town).split())
+    rest = set(words(name).split()) - town_words - (YEAR_FOLDER_WORDS - set(words(board).split()) - JOINING - {"board"})
+    # "Board" alone ("Board Meetings") is the page's board's.
+    if not rest - JOINING - {"board"} or rest == set(words(board).split()) - town_words:
+        return board, ""
+    committee = committee_of(name, board, town)
+    if committee and committee[1]:
+        return committee[0], committee[1]
+    if committee and committee[0]:
+        # A committee sharing a word with its page's board: the board's.
+        return board, ""
+    return name, name
+
+
 def folder_kind(name: str) -> str | None:
     """The kind of file a folder holds, by its name: "minutes" ("Minutes", "MINUTES 2026"), "agenda" ("Agendas",
     "Meeting Notices"), or None, for a folder that names both ("Agendas & Minutes") or neither."""
@@ -292,10 +318,11 @@ def walk(folders: list[dict], folder_items: Callable[[str], list[dict]]
     for folder in folders:
         for item in folder_items(folder["id"]):
             if not contentitems.is_folder(item):
-                yield item, folder["name"], None, folder["id"]
+                # A folder of a year in a folder of a kind ("Minutes/2026"): that kind.
+                yield item, folder["name"], folder.get("kind"), folder["id"]
                 continue
             name = str(item.get("Name") or "")
-            kind = folder_kind(name)
+            kind = folder_kind(name) or folder.get("kind")
             for inner in folder_items(str(item.get("ItemId"))):
                 if not contentitems.is_folder(inner):
                     yield inner, f"{folder['name']}/{name}", kind, folder["id"]
