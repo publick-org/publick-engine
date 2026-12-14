@@ -35,10 +35,13 @@ order on or about 5:30 pm") when its text says so.
 Others keep a folder per board, holding its agendas and minutes together (South
 Portland's Board of Education committees, with `body_folders`, each board's
 folder by its id, or several): loose, or in folders inside it ("Past Agendas",
-"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it before
-`since` (its years, or its date: "Meeting 9.8.25") isn't read, so a run's
-requests don't grow with the years; one deeper than BODY_FOLDER_DEPTH is
-listed, not read. A file is an agenda or minutes by its name, the word written
+"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it from
+`since` on is read. Of those whose names date them before `since` (their
+years, or their date: "Meeting 9.8.25"), the newest is read too, since a
+district can keep filing in last year's folder, and each older one after it
+only while the one before held a file dated from `since` on: a run's requests
+don't grow with the years. A folder deeper than BODY_FOLDER_DEPTH is listed,
+not read. A file is an agenda or minutes by its name, the word written
 first where it has both ("Agenda incl Approval of Minutes"); one whose name
 says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
 left out and listed. Its date is the first in its name, anywhere in it. A file
@@ -53,6 +56,8 @@ year it ends), read as every reader of folders of years reads it
 several boards' agendas in one folder, without the board's name in the file
 names, can't be read this way. A schedule posted as a PDF isn't read, so a
 board read this way has its meetings listed as their agendas are posted.
+Read this way, page_url may be left out: the board's first folder is then
+linked as who posts its meetings. The other layouts need page_url.
 
   [drive_meetings]
   source_name = "South Portland School Department"
@@ -219,22 +224,46 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
     return files
 
 
+def file_day(name: str) -> str | None:
+    """A board's file's date, the first in its name; underscores for spaces
+    ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces."""
+    return find_date(name.replace("_", " "))
+
+
+def named_before(name: str, since: str) -> str | None:
+    """The last day a folder's name says it can cover ("2025" -> 2025-12-31, "Meeting 9.8.25" -> 2025-09-08),
+    where that is before since; None for a folder named from since on, or not dated by its name."""
+    year, day = dates.folder_year(name), find_date(name)
+    if day and day < since:
+        return day
+    if year and year < int(since[:4]):
+        return f"{year}-12-31"
+    return None
+
+
 def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
-    (BODY_FOLDER_DEPTH); a folder its name dates before since (its years, or its date) is passed over."""
-    files, deep = [], []
+    (BODY_FOLDER_DEPTH). Of the folders its name dates before since (its years, or its date), the newest is
+    read, and each older one after it only while the one before held a file dated from since on: which are
+    read goes by the dates of the files in them, at one more listing than those holding such files."""
+    files, deep, older = [], [], []
     for entry in list_folder(client.get(folder_url(folder_id)).text):
         if not entry["folder"]:
             files.append(entry)
-            continue
-        year, day = dates.folder_year(entry["name"]), find_date(entry["name"])
-        if (year and year < int(since[:4])) or (day and day < since):
-            continue
-        if depth + 1 >= BODY_FOLDER_DEPTH:
-            deep.append(entry["name"])
-            continue
+        elif depth + 1 >= BODY_FOLDER_DEPTH:
+            # A folder too deep to read is listed, unless its name dates it before since.
+            if not named_before(entry["name"], since):
+                deep.append(entry["name"])
+        elif last := named_before(entry["name"], since):
+            older.append((last, entry))
+        else:
+            more, too_deep = board_files(client, entry["id"], since, depth + 1)
+            files, deep = files + more, deep + too_deep
+    for _, entry in sorted(older, key=lambda o: o[0], reverse=True):
         more, too_deep = board_files(client, entry["id"], since, depth + 1)
         files, deep = files + more, deep + too_deep
+        if not any((day := file_day(f["name"])) and day >= since for f in more):
+            break
     return files, deep
 
 
@@ -255,7 +284,7 @@ def body_folder_documents(client, settings: dict, since: str) -> dict:
                 # Underscores for spaces ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces.
                 name = file["name"].replace("_", " ")
                 kind = KIND.search(name)
-                day = find_date(name)
+                day = file_day(file["name"])
                 if LEFT_OUT.search(name) or not kind:
                     left_out.append(file["name"])
                 elif day is None:
@@ -377,6 +406,17 @@ def download_document(client, file: dict, storage, folder: str, settings: dict, 
     return content, save_document(storage, folder, file["id"], content, stamp, title=file["name"],
                                   source_url=VIEW_URL.format(id=file["id"]), posted_by=settings["source_name"],
                                   posted_on=settings["posted_on"], original_filename=file["name"])
+
+
+def check(config: dict) -> None:
+    """A town's [drive_meetings] table, checked when its config is loaded: the page to link as who posts its
+    meetings (page_url), which a table read by board (body_folders) may leave out for its first folder."""
+    settings = config.get("drive_meetings")
+    if settings is None or settings.get("body_folders") or settings.get("page_url"):
+        return
+    raise SystemExit(f"[drive_meetings] in config/{config.get('slug', '')}.toml needs page_url: the page that "
+                     "links the folders, linked as who posts the meetings (only a table with body_folders "
+                     "may leave it out, for its first board's folder).")
 
 
 def read(job: Run) -> dict:
