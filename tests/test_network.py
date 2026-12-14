@@ -2489,3 +2489,12 @@ def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, 
     assert "salem-ma's run record can't be read by this engine" in capsys.readouterr().err
     rows = {r["folder"]: r for r in network.behind(root, at=at)}
     assert rows["salem-ma"]["problems"] == [network.NEWER_RECORD]
+
+
+def test_busy_again_leaves_out_the_steps_that_follow_on():
+    busy = {"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}
+    summarized = {"name": "Summarize agendas", "ok": True}
+    named = ("Fetch Open Meetings portal meetings", "Summarize agendas", "Write digest subject")
+    assert network.all_busy([busy, summarized, {"name": "Write digest subject", "ok": True}], named)
+    assert not network.all_busy([{**busy, "ok": True, "error_kind": None}, summarized], named)
+    assert not network.all_busy([summarized], ("Summarize agendas",))
