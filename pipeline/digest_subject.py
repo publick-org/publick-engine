@@ -327,8 +327,7 @@ def coming_issue(config: dict, data_dir: Path, now: datetime) -> tuple[dict | No
     with i18n.use("en", build_site.town_kind(config, data_dir)), contextlib.redirect_stdout(io.StringIO()):
         meetings = build_site.load_meetings(data_dir, now.date(), config.get("summaries", {}).get("model"), [],
                                             config.get("meetings", {}).get("corrections", []),
-                                            config.get("summaries", {}).get("withheld", []), config["town"]["name"],
-                                            listing_words=build_site.listings_for(config))
+                                            config.get("summaries", {}).get("withheld", []), config["town"]["name"])
     due = [i for i in digest.issues(meetings["all"], meetings["tracking_since"], now.date(), now.tzinfo)
            if i["send_at"] > now]
     if not due:
