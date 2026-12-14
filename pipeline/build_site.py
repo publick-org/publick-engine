@@ -71,7 +71,7 @@ from pipeline import mentions as mentions_mod
 from pipeline import moments
 from pipeline.meeting_names import words
 from pipeline import i18n
-from pipeline import fetch_addresses
+from pipeline import fetch_addresses, fetch_districts
 from pipeline import officials as officials_mod
 from pipeline import share_cards as share_cards_mod
 from pipeline import source_311
@@ -2002,7 +2002,8 @@ def localize_officials(officials: dict, tr: TownStrings) -> None:
             body["note"] = tr(body["note"])
         for m in body["members"] + (body["incoming"]["members"] if body.get("incoming") else []):
             member(m)
-    for m in [m for ward in officials["wards"] for m in ward["members"]] + officials["citywide"]:
+    for m in ([m for ward in officials["wards"] for m in ward["members"]] + officials["citywide"]
+              + [m for district in officials["districts"] for m in district["members"]]):
         m["body"] = tr.board(m["body"])
         member(m)
 
@@ -2203,6 +2204,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   # Where the 311 requests come from, and what it records (acknowledged times, map points, links).
                   source_311=source_311.describe(config),
                   meeting_links=links, officials=officials.officials, wards_url=officials.wards_url,
+                  # Council districts beside the wards ([officials.districts]): their map file, and their source.
+                  districts_url=officials.districts_url, district_source=fetch_districts.settings(config),
                   # The address box's file, its ranges' year, and its page, which the street lookup links.
                   addresses=officials.addresses and {"year": officials.addresses["year"], "url": officials.addresses_url, "page": f"{prefix}/officials/"},
                   streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at, shared.records),
@@ -2502,14 +2505,17 @@ def street_lookup(config: dict, meetings: list[dict], permits: dict | None, data
 
 class OfficialsPage(NamedTuple):
     """The Officials page's data (officials_mod.load()); its ward map's shapes, as written to wards.json and
-    its address with the file's version; and the same for its address box's street ranges. Each None where
-    the town has none."""
+    its address with the file's version; the same for its council districts' shapes (districts.json), for a
+    town with districts beside its wards; and for its address box's street ranges. Each None where the town
+    has none."""
     officials: dict | None = None
     wards_json: str | None = None
     wards_url: str | None = None
     addresses: dict | None = None
     addresses_json: str | None = None
     addresses_url: str | None = None
+    districts_json: str | None = None
+    districts_url: str | None = None
 
 
 def officials_page(config: dict, data_dir: Path, boards: list[dict], built_at: datetime, tr: TownStrings) -> OfficialsPage:
@@ -2522,13 +2528,20 @@ def officials_page(config: dict, data_dir: Path, boards: list[dict], built_at: d
     if ward_shapes:
         wards_json = json.dumps(ward_shapes, separators=(",", ":"))
         wards_url = f"/officials/wards.json?v={hashlib.sha256(wards_json.encode()).hexdigest()[:10]}"
+    # The council districts' shapes, for the map to name a point's district with its ward: only with the ward map.
+    district_shapes = officials_mod.district_map_data(data_dir, config) if ward_shapes else []
+    districts_json = districts_url = None
+    if district_shapes:
+        districts_json = json.dumps(district_shapes, separators=(",", ":"))
+        districts_url = f"/officials/districts.json?v={hashlib.sha256(districts_json.encode()).hexdigest()[:10]}"
     # The address box's street ranges, each with its ward (pipeline/fetch_addresses.py): only for a
-    # town with ward seats, and only when they were made with the town's ward file.
+    # town with ward seats, and only when they were made with the town's ward file (and district file).
     addresses = fetch_addresses.load(data_dir, config) if officials["wards"] and not officials["at_large"] else None
     if addresses:
         addresses_json = json.dumps(fetch_addresses.page_data(addresses), ensure_ascii=False, separators=(",", ":"))
         addresses_url = f"/officials/addresses.json?v={hashlib.sha256(addresses_json.encode()).hexdigest()[:10]}"
-    return OfficialsPage(officials, wards_json, wards_url, addresses, addresses_json, addresses_url)
+    return OfficialsPage(officials, wards_json, wards_url, addresses, addresses_json, addresses_url,
+                         districts_json, districts_url)
 
 
 def write_search_answers(out_dir: Path, lang: str, built_at: datetime, streets: dict | None, boards: list[dict] | None,
@@ -2988,6 +3001,8 @@ def officials_files(pages: LanguagePages, officials: OfficialsPage) -> None:
         (pages.out_dir / "officials" / "wards.json").write_text(officials.wards_json, encoding="utf-8")
     if officials.addresses_json:
         (pages.out_dir / "officials" / "addresses.json").write_text(officials.addresses_json, encoding="utf-8")
+    if officials.districts_json:
+        (pages.out_dir / "officials" / "districts.json").write_text(officials.districts_json, encoding="utf-8")
 
 
 def street_index(meetings: list[dict], permits: list[dict], requests: list[dict], today: date, town: dict,

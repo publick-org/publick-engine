@@ -116,6 +116,9 @@ SOURCES = [
     Source("Fetch housing figures", "pipeline.fetch_housing", "figures", table="housing", dry_run=True),
     # Whether the town is a city or a town, from the place [housing] names: once, when not yet recorded.
     Source("Fetch place", "pipeline.fetch_place", "figures", table="housing", dry_run=True),
+    # Council districts beside the wards, from the boundary file [officials.districts] names: monthly at most,
+    # before the address ranges, which give each address its district too.
+    Source("Fetch council districts", "pipeline.fetch_districts", "figures", table="officials", dry_run=True),
     # The address box's house number ranges, each given its ward: when the Census Bureau publishes a
     # new year, or the ward file changes; a town without ward seats skips it.
     Source("Fetch address ranges", "pipeline.fetch_addresses", "figures", table="officials", dry_run=True),
