@@ -381,7 +381,7 @@ class Meetings:
         try:
             built = datetime.fromisoformat(export["built_at"])
         except (KeyError, TypeError, ValueError):
-            return date.today()
+            return date.today()  # noqa: DTZ011 (an export without its build time)
         return datetime.now(built.tzinfo).date()
 
     def upcoming(self, town: str | None, days: int = 14) -> dict:

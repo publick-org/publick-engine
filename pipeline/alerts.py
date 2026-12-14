@@ -329,7 +329,8 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
             add(problem(f"{key}|{source['kind']}", words, source["kind"], MEETINGS if meetings else DOCUMENT,
                         f"{step['name']}: {source['name']}: {kind_text(source['kind'], source['status'])}",
                         source["status"]))
-        for tables, kind, status in (unnoted_causes(config, step, noted) if noted
+        # The step's own kind and status (kind_of() above), read before the loop rebinds them.
+        for tables, kind, status in (unnoted_causes(config, step, noted) if noted  # noqa: B020
                                      else [(step_tables(config, step), kind, status)]):
             failed_tables.update(tables)
             key, words = subject(config, tables, step["name"], seen)

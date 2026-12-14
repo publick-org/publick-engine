@@ -309,7 +309,7 @@ def find_platform(town: NewTown, client) -> None:
         home = client.get(town.url)
     except FetchError as e:
         what = "answered with an error" if e.status else "didn't answer"
-        raise Stop(f"The city's homepage {what} ({e}), so nothing on its site was read.")
+        raise Stop(f"The city's homepage {what} ({e}), so nothing on its site was read.") from e
     page = home.text
     title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
     title = " ".join(html.unescape(title.group(1)).split())[:100] if title else ""

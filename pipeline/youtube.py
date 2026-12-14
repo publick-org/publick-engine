@@ -477,7 +477,7 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
     except gemini.NotPublic:
         # Public, by the Data API, but not to Gemini yet: it waits, a while, without a failed try. The day is
         # kept (refused_at), for the network's alert: many refused at once, and none answered, is the key.
-        today = today or date.today()
+        today = today or date.today()  # noqa: DTZ011 (fetch_recordings gives the town's day)
         recording["refused_at"] = today.isoformat()
         if today - date.fromisoformat(recording["date"]) <= timedelta(days=PUBLIC_WAIT_DAYS):
             return None

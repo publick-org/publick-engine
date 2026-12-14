@@ -456,7 +456,7 @@ def find(client, source: dict, since: str, timezone: str, today: date | None = N
     calendar month (agendacenter.search())."""
     if from_meetings(source):
         return linked(source, meetings or {}, since)
-    today = today or date.today()
+    today = today or date.today()  # noqa: DTZ011 (fetch_recordings gives the town's day)
     if base := agenda_center(source):
         rows = agendacenter.search(client, base, date.fromisoformat(since), today)
         return [item for item in agenda_center_recordings(rows, source) if item["date"] >= since]
@@ -695,7 +695,7 @@ def transcript(client, source: dict, recording: dict, storage=None, today: date 
     try:
         vtt, seconds, kind = caption_track(client, recording)
     except NoCaptions as none:
-        today = today or date.today()
+        today = today or date.today()  # noqa: DTZ011 (fetch_recordings gives the town's day)
         meeting = recording.get("date")
         if meeting and today - date.fromisoformat(meeting) < timedelta(days=CAPTION_WAIT_DAYS):
             return None

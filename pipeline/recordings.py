@@ -173,7 +173,7 @@ def check(config: dict) -> None:
             try:
                 re.compile(pattern)
             except re.error as e:
-                raise SystemExit(f"{where} ({name}): boards {board!r}: {pattern!r} isn't a regular expression ({e}).")
+                raise SystemExit(f"{where} ({name}): boards {board!r}: {pattern!r} isn't a regular expression ({e}).") from e
         platform(name).check(source, where)
 
 

@@ -2,17 +2,54 @@
 # and variables, f-strings without placeholders), syntax errors, and the standard library's XML parsers
 # (S313-S319: their parse calls; not every entry point, such as ET.XML), which expand a document's
 # entities: XML from other servers is read with defusedxml.
-# PLE2515: a zero-width space in a string is written "\u200b", so it can be seen.
-# B905: each zip() says whether its iterables must be the same length: strict=True where they are (a
-# difference raises), strict=False where the shortest is meant to end it, as with zip(points, points[1:]).
+# PLE2515: a zero-width space in a string is written "​", so it can be seen.
+# B: flake8-bugbear's likely mistakes. B905: each zip() says whether its iterables must be the same length:
+# strict=True where they are (a difference raises), strict=False where the shortest is meant to end it, as
+# with zip(points, points[1:]). B904: a raise inside an except says what it raises from.
+# C901 and PLR0915: no function more complex, or longer, than the worst there is (see [lint.mccabe] and
+# [lint.pylint] below).
+# DTZ002, DTZ003, DTZ005, DTZ011: the current day or time read without a time zone is the runner's, not a
+# town's. A town's day is datetime.now(ZoneInfo(its [site] timezone)); each call left is marked with why.
+# (The other DTZ rules flag dates read from a town's own pages, whose wall time is meant to stay naive.)
 # Run it with: ruff check .
 target-version = "py312"
 
 [lint]
-select = ["F", "E9", "S313", "S314", "S315", "S316", "S317", "S318", "S319", "PLE2515", "B905"]
+select = ["F", "E9", "S313", "S314", "S315", "S316", "S317", "S318", "S319", "PLE2515", "B", "C901", "PLR0915",
+          "DTZ002", "DTZ003", "DTZ005", "DTZ011"]
+# B007 (a loop variable left unused) is style, not a mistake.
+ignore = ["B007"]
+
+[lint.mccabe]
+# A ratchet: the most complex function's complexity today (document_archive.run). Lower it when that function
+# is split, to the next worst (ruff check . --select C901 --config 'lint.mccabe.max-complexity=0').
+max-complexity = 63
+
+[lint.pylint]
+# A ratchet likewise: the longest function's statements today (document_archive.run).
+max-statements = 263
+
+[lint.flake8-bugbear]
+# A frozen dataclass: a default of one is shared, but can't be changed.
+extend-immutable-calls = ["pipeline.meetings_query.Scope"]
 
 [lint.per-file-ignores]
-# The tests read the feeds the engine itself builds.
-"tests/**" = ["S313", "S314", "S315", "S316", "S317", "S318", "S319"]
-# Its one zip() is left for a separate change to that file.
-"pipeline/network.py" = ["B905"]
+# The tests read the feeds the engine itself builds, and set the day they test.
+"tests/**" = ["S313", "S314", "S315", "S316", "S317", "S318", "S319", "DTZ"]
+# Its one zip() is left for a separate change to that file (and B023: see below).
+"pipeline/network.py" = ["B905", "B023"]
+# B023, a function in a loop reading the loop's variables: in these files each such function is called in
+# the pass that defines it, never kept for later, where it would see a later pass's values. A file not
+# listed here is checked.
+"pipeline/civicplus.py" = ["B023"]
+"pipeline/factcheck.py" = ["B023"]
+"pipeline/fetch_civiclive_meetings.py" = ["B023"]
+"pipeline/identity.py" = ["B023"]
+"pipeline/new_town.py" = ["B023"]
+"pipeline/summarize.py" = ["B023"]
+"tests/fakes.py" = ["B023"]
+"tests/test_revize.py" = ["B023"]
+# response.content, read for its effect: the body is read (and its errors raised) here.
+"pipeline/http.py" = ["B018"]
+"pipeline/request_log.py" = ["B018"]
+"tests/test_documents.py" = ["B018"]
