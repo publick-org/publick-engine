@@ -130,7 +130,7 @@ class Archive:
         export = self.meetings.export(place)
         base = self.base(place, export)
         # Every year the archive can have, not only the export's: an export can start later than the archive (a site's
-        # data from 2026 on, its archive from 2025), and a year with no manifest costs one missing file, kept as such.
+        # data from 2026 on, its archive from 2025). A year with no manifest is a 404, skipped (Archive.manifests).
         last = self.meetings.today(export).year + 1
         years = sorted({str(y) for y in range(FIRST_YEAR, last + 1)}
                        | ({(m.get("date") or "")[:4] for m in export.get("meetings", [])} - {""}))

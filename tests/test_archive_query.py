@@ -113,6 +113,14 @@ def test_the_years_read_follow_the_town_today_and_the_dates_asked():
     archive = make()
     archive.search("gloucester-ma", date_to="2025-12-31")
     assert set(archive.reader.fetched) == manifest_urls(2025)
+    # A year of the export's before the archive's first is still read.
+    reader = ArchiveReader()
+    meetings = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    meetings["meetings"].append(meeting("older", "2024-04-01", "City Council"))
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(meetings)
+    archive = make(reader)
+    archive.search("gloucester-ma")
+    assert set(archive.reader.fetched) == manifest_urls(2024, 2025, 2026, 2027)
 
 
 def test_search_by_words_reads_the_texts_and_gives_a_snippet():
