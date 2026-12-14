@@ -774,6 +774,63 @@ class FakeOpenGov:
         raise AssertionError(f"unexpected URL {url}")
 
 
+class FakeOpenGovTown(FakeOpenGov):
+    """The Open Meetings portal as a city's feeds have it (tests/fixtures/opengov_town_completed.xml: Central
+    Falls's completed meetings of November 22 to December 13, of 2026, 2025 and 2008, trimmed; and
+    opengov_town_upcoming.xml, its upcoming City Council meeting), its feeds answering as the portal does:
+    PublicBodies= matches the bodies whose names begin with it, FromDate/ToDate their month and day in any year,
+    and only an upcoming item names its body. `bodies` gives each meeting's body (the name its page has; a meeting
+    not given is the City Council's), each page the first fixture's with its body and file numbers its own;
+    `cancelled` are meeting ids the cancelled feed lists, from the completed ones."""
+
+    def __init__(self, bodies: dict | None = None, cancelled=(), pages: dict | None = None, **kwargs):
+        import re
+        super().__init__(**kwargs)
+        self.bodies = {i: "Central Falls City Council" for i in self.ids("completed") + self.ids("upcoming")}
+        self.bodies.update(bodies or {})
+        self.cancelled_ids = set(cancelled)
+        minutes = (FIXTURES / "opengov_meeting_minutes.html").read_text()
+        for i, body in self.bodies.items():
+            self.pages[i] = re.sub(r"\b56(5478|7158)\b", lambda m: f"{i}{1 if m.group(1) == '5478' else 2}",
+                                   minutes.replace("South Kingstown School Committee", body))
+        self.pages.update(pages or {})
+
+    @staticmethod
+    def items(name: str) -> list[str]:
+        import re
+        return re.findall(r"<item>.*?</item>", (FIXTURES / f"opengov_town_{name}.xml").read_text())
+
+    def ids(self, name: str) -> list[int]:
+        import re
+        return [int(re.search(r"MeetingID=(\d+)", i).group(1)) for i in self.items(name)]
+
+    def get(self, url):
+        import re
+        from urllib.parse import parse_qs, urlsplit
+        found = re.match(rf"{re.escape(self.BASE)}/RSSFeed/Rss\?", url)
+        if not found:
+            return super().get(url)
+        self.urls.append(url)
+        self.request_count += 1
+        query = {k: v[0] for k, v in parse_qs(urlsplit(url).query, keep_blank_values=True).items()}
+        feed = int(query["feedType"])
+        items = self.items("upcoming" if feed == 1 else "completed")
+        kept = []
+        for item in items:
+            i = int(re.search(r"MeetingID=(\d+)", item).group(1))
+            if not self.bodies[i].startswith(query["PublicBodies"]):
+                continue
+            if feed == 3 and i in self.cancelled_ids or feed == 4 and i not in self.cancelled_ids:
+                continue
+            if query["FromDate"]:
+                month_day = re.search(r"<title>.*?(\d\d/\d\d)/\d{4}", item).group(1)
+                if not query["FromDate"][:5] <= month_day <= query["ToDate"][:5]:
+                    continue
+            kept.append(item)
+        return FakeResponse(('<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Feed</title>'
+                             + "".join(kept) + "</channel></rss>").encode())
+
+
 class FakePrivateBucket:
     """The private store (pipeline/cost_log.py) through boto3's S3 client calls, as a dict of key -> body.
     Lists a page of PAGE keys at a time, as S3 does 1,000. failing: how many puts fail before they work

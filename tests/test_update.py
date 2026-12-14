@@ -95,6 +95,15 @@ def test_all_steps_run_and_pass(fake_steps):
     assert result["ok"] and [s["name"] for s in result["steps"]] == [s.name for s in update.SOURCES]
 
 
+def test_only_named_steps_run(fake_steps):
+    """A step put off because its vendor was busy is run again on its own, later (publick.org's daily workers)."""
+    result = update.run("gloucester", only=("Fetch Open Meetings portal meetings",))
+    assert [s["name"] for s in result["steps"]] == ["Fetch Open Meetings portal meetings"]
+    assert result["sources"] == "steps" and result["ok"]
+    with pytest.raises(ValueError, match="no update step named Fetch nothing"):
+        update.run("gloucester", only=("Fetch nothing",))
+
+
 def test_failing_source_does_not_stop_the_rest(fake_steps):
     fake_steps["Fetch meetings"] = "fail"
     result = update.run("gloucester")

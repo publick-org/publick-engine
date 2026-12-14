@@ -65,7 +65,8 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 # reader stopped at its cap leaves the rest for a next run, which a pass doesn't have). tests/test_archive_listing.py
 # checks every max_ setting the pipeline reads is here or in NOT_CAPS.
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
-            "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages")
+            "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
+            "max_rechecks_per_run")
 NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run")
 CAP = 100_000
 # The tables meeting readers read: the city's listings, the Archive Center's minutes, and each meeting source's own
