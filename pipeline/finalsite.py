@@ -54,7 +54,8 @@ LINK = re.compile(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 PAGE_TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 
 GOOGLE_DOC = re.compile(r"^https?://docs\.google\.com/document/d/([\w-]{20,})")
-DRIVE_FILE = re.compile(r"^https?://drive\.google\.com/(?:file/d/([\w-]{20,})|open\?id=([\w-]{20,}))")
+# A Google Workspace domain's files are addressed under it too ("drive.google.com/a/<domain>/file/d/<id>").
+DRIVE_FILE = re.compile(r"^https?://drive\.google\.com/(?:a/[^/]+/)?(?:file/d/([\w-]{20,})|open\?id=([\w-]{20,}))")
 YOUTUBE = re.compile(r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?|live/|embed/)|youtu\.be/)")
 
 

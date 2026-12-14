@@ -53,11 +53,13 @@ import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, ical, identity, legistar,
+from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, finalsite, ical, identity, legistar,
                       meeting_sources, primegov, recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
@@ -427,7 +429,8 @@ class Calendar:
     is the board the calendar's parser reads from a recorded meeting's title, so
     a record no longer listed is named as a new listing would be (rename()). unmatched, if given, lists
     the titles of the last events() that read like meetings but name none of the calendar's boards,
-    kept in the run's status so a board's new committee isn't left out unseen. past_link(client, meeting,
+    kept in the run's status so a board's new committee isn't left out unseen. rejected, if given, lists by
+    reason the document links of the last events() it left out (ical.event_documents), kept in the run's status the same way. past_link(client, meeting,
     storage, stamp), if given, reads a past meeting's own page for the other listing it links (its agenda
     in an Agenda Center, agenda_listing), once (PAST_LINK_DAYS). filed_by_title, if given, lists the
     listings of the last events() filed under a committee their title names, not under the board the source
@@ -447,6 +450,7 @@ class Calendar:
     wants: Callable[..., bool] | None = None
     title_body: Callable[[dict], str] | None = None
     unmatched: list[str] | None = None
+    rejected: dict[str, list[str]] | None = None
     past_link: Callable[..., None] | None = None
     filed_by_title: list[str] | None = None
     past_wants: Callable[..., bool] | None = None
@@ -921,16 +925,27 @@ def ical_calendar(config: dict) -> Calendar:
     days out, one request. A repeating event is each of its meetings in that time. With uid_changes
     (a feed whose UIDs change each time it's read), a meeting's id is its date and board
     (ical.dated_id), and one stored under a UID it was read with before moves to it. Titles in that
-    time that read like a meeting (ical.MEETING_LIKE) but are none of these are its unmatched."""
+    time that read like a meeting (ical.MEETING_LIKE) but are none of these are its unmatched.
+
+    An event's agenda and minutes links (ical.event_documents) are its meeting's, but for a file meetings of two
+    boards link (ical.shared_across_boards); the links left out are the calendar's rejected, by reason. An upcoming
+    meeting's agenda is saved, and saved again if it changes in the AGENDA_RECHECK_DAYS before the meeting (a Google
+    Doc is edited in place), under its own id (ical.agenda_id); a past meeting's links are the document archive's
+    (pipeline/document_archive.py). A file that isn't to be had (a sign-in page, a 401 or 403, Google's 404 or 410)
+    isn't linked, nor asked for again for UNAVAILABLE_DAYS (unavailable_links), and is counted in rejected as
+    unavailable meanwhile."""
     settings = config["ical_meetings"]
     unmatched: list[str] = []
+    rejected: dict[str, list[str]] = {}
 
     def events(client, today, store):
         last = today + timedelta(days=settings.get("days_ahead", 90))
         ahead = last.isoformat()
         found = []
         unmatched.clear()
+        rejected.clear()
         feed = client.get(settings["ical_url"]).text
+        meetings = []
         for event in ical.parse_events(feed, until=last, tz=ZoneInfo(config["site"]["timezone"])):
             meeting = ical.to_meeting(event, settings.get("bodies", {}), settings.get("board"),
                                       settings.get("committees", []))
@@ -939,18 +954,102 @@ def ical_calendar(config: dict) -> Calendar:
                         and not ical.NOT_A_MEETING.search(event["title"])):
                     unmatched.append(event["title"])
                 continue
+            meetings.append(meeting)
+        shared = ical.shared_across_boards(meetings)
+        for meeting in meetings:
+            listed = settings["since"] <= meeting["date"] <= ahead
+            for why, name in meeting.pop("rejected_links", []):
+                if listed:
+                    rejected.setdefault(why, []).append(name)
+            for field in ("agenda_url", "minutes_url"):
+                if meeting.get(field) and ical.link_key(meeting[field]) in shared:
+                    if listed:
+                        rejected.setdefault(ical.OTHER_BOARDS, []).append(f"{meeting['body']} {meeting['date']}")
+                    del meeting[field]
             if settings.get("uid_changes"):
                 ids = {m["id"] for m in found}
                 meeting["id"] = ical.dated_id(meeting["date"], meeting["body"])
                 if meeting["id"] in ids:
                     meeting["id"] = ical.dated_id(meeting["date"], meeting["body"], meeting["start_time"] or "0000")
                 adopt_dated(store, meeting)
-            if settings["since"] <= meeting["date"] <= ahead:
+            stored = store.get(meeting["id"]) or {}
+            # A link stored before another board's meeting linked the same file is no longer the meeting's (a copy
+            # saved stays, unlinked): merge() keeps a field the listing no longer gives.
+            for field in ("agenda_url", "minutes_url"):
+                if stored.get(field) and ical.link_key(stored[field]) in shared:
+                    stored[field] = None
+            if meeting.get("agenda_url") and unavailable(stored, meeting["agenda_url"], today):
+                if listed:
+                    rejected.setdefault(ical.UNAVAILABLE, []).append(meeting["agenda_url"])
+                del meeting["agenda_url"]
+            if listed:
                 found.append({**meeting, "source_url": meeting["source_url"] or settings["page_url"],
                               "source_name": settings["source_name"]})
         return found
 
-    return Calendar(settings["source_name"], events, lambda m: m.get("source") == ical.SOURCE, unmatched=unmatched)
+    def details(client, meeting, storage, stamp):
+        url = meeting["agenda_url"]
+        try:
+            fetch_agenda(PublicFiles(client), meeting,
+                         {"agenda_id": ical.agenda_id(meeting["id"], url), "agenda_url": finalsite.download_url(url)},
+                         storage, stamp, recheck=True)
+        except Unavailable:
+            # Not linked, nor asked for again for a while: a sign-in page isn't the meeting's agenda.
+            meeting.setdefault("unavailable_links", {})[url] = stamp
+            meeting["agenda_url"] = None
+
+    def wants(meeting, store, today):
+        url = meeting.get("agenda_url")
+        if not url or meeting.get("status") == "cancelled":
+            return False
+        saved = any(a["id"] == ical.agenda_id(meeting["id"], url) or a.get("revision_of") == ical.agenda_id(
+            meeting["id"], url) for a in meeting.get("agendas", []))
+        return not saved or recheck_due(meeting, today.isoformat())
+
+    return Calendar(settings["source_name"], events, lambda m: m.get("source") == ical.SOURCE, details, wants,
+                    unmatched=unmatched, rejected=rejected)
+
+
+# How long a link that wasn't to be had (a sign-in page, or gone) isn't asked for again: a file may be shared, or
+# posted again, since.
+UNAVAILABLE_DAYS = 30
+
+
+def unavailable(meeting: dict, url: str, today: date) -> bool:
+    """Whether a meeting's link wasn't to be had (PublicFiles) in the last UNAVAILABLE_DAYS. After that it's linked
+    again: a past meeting's link is then the document archive's, which has its own record of what it can't have."""
+    when = (meeting.get("unavailable_links") or {}).get(url)
+    return bool(when) and date.fromisoformat(when[:10]) > today - timedelta(days=UNAVAILABLE_DAYS)
+
+
+class Unavailable(FetchError):
+    """A file that isn't to be had at its link: a sign-in page or a 401 or 403 (not public), or Google's 404 or 410 (a
+    Google Doc linked by its Drive address, which Drive doesn't download)."""
+
+
+class PublicFiles:
+    """A client whose answer for a file is the file itself (pipeline/document_archive.fetch_file): a large Drive
+    file's download confirmed, and a sign-in page, a 401 or 403, or Google's 404 or 410 raised as Unavailable. Any
+    other page Google gives in place of the file (its quota's), another site's 404 (a file linked before it's
+    posted), and a site's refusal of the reader (a browser check, a network block) are errors tried again."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def get(self, url: str):
+        from pipeline import document_archive
+        try:
+            content = document_archive.fetch_file(self.client, url)
+        except document_archive.NotPublic as e:
+            raise Unavailable(str(e)) from e
+        except FetchError as e:
+            # A plain HTTP error, not a refusal of the reader (BrowserCheck, NetworkBlock, Refused, which carry a 403).
+            if type(e) is FetchError and e.kind == "http" and (
+                    e.status in (401, 403) or (e.status in (404, 410)
+                                               and urlsplit(url).hostname in document_archive.GOOGLE_HOSTS)):
+                raise Unavailable(str(e)) from e
+            raise
+        return SimpleNamespace(content=content, headers={})
 
 
 def schedule_calendar(config: dict) -> Calendar:
@@ -1110,6 +1209,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             checked[calendar.name]["on_page"] = calendar.on_page
         if calendar.unmatched:
             checked[calendar.name]["unmatched"] = sorted(set(calendar.unmatched))
+        if calendar.rejected:
+            checked[calendar.name]["rejected_links"] = {why: sorted(set(names))
+                                                        for why, names in sorted(calendar.rejected.items())}
         if calendar.filed_by_title is not None:
             # Every listing it lists now, not only this run's new ones: a jump from one run to the next is
             # a board's rows filed anew.

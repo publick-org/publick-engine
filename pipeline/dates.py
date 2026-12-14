@@ -224,7 +224,7 @@ def find_dates(text: str | None, *, near: date | None = None, short_dashed_years
     for start, end, year, month, day in _written(text or "", yearless=near is not None,
                                                  short_dashed_years=short_dashed_years, near=near, window=window,
                                                  spaced=spaced):
-        value = _make(year, month, day) if year else _nearest(month, day, near)
+        value = _make(year, month, day) if year is not None else _nearest(month, day, near)
         if value:
             found.append(Found(value, start, end))
     return found
