@@ -608,10 +608,59 @@ def by_kind(recording: dict, same: list[dict]) -> dict | None:
     kind = kind_said(recording.get("title") or "", names)
     if not kind:
         return None
-    agree = [m for m in same
-             if bool(m.get("special") or kind_said(m.get("title") or "", names) == "special")
-             == (kind == "special")]
+    agree = of_kind(kind, same, names)
     return agree[0] if len(agree) == 1 else None
+
+
+def of_kind(kind: str, same: list[dict], names: list[str]) -> list[dict]:
+    """Of a board's meetings one day, those of kind ("special" or "regular"): its listing's "special", or its
+    title's kind (kind_said(), with names read as the board's)."""
+    return [m for m in same
+            if bool(m.get("special") or kind_said(m.get("title") or "", names) == "special") == (kind == "special")]
+
+
+# Words a meeting's title or a recording's can have without saying which of a board's meetings that day it is:
+# its date and time, its kind (by_kind()'s to tell apart), and filler. Not "public" or "hearing", which do.
+PLAIN = (LEAD - {"public", "hearing"}) | FILLER | {"meetings"}
+
+
+def qualifiers(title: str, names: list[str]) -> set[str]:
+    """What a title says of its meeting besides the board's name (names' words) and PLAIN's: "caucus" of
+    "City Council Caucus", nothing of "City Council Meeting". Stemmed (stem()), so "Hearings" is "Hearing"."""
+    board = {stem(w) for name in names for w in words(name)}
+    return {stem(w) for w in words(title) if w not in PLAIN and not NUMBER.fullmatch(w)} - board
+
+
+def overlaps(said: set[str], own: set[str]) -> bool:
+    """Whether a title says anything another's says: a word of each the same, or one the start of the other
+    ("Exec" and "Executive", "Caucuses" and "Caucus", which stem() leaves apart)."""
+    return any(a.startswith(b) or b.startswith(a) for a in said for b in own if min(len(a), len(b)) >= 4)
+
+
+def by_title(recording: dict, same: list[dict], alone: bool = False) -> dict | None:
+    """Of a board's meetings one day, of the kind the recording's title gives where it gives one (by_kind()),
+    the one meeting whose title says something of it (qualifiers()), all of which the recording's says. Where
+    none does and the recording is its source's only one of the board that day (alone, as in match()), the one
+    whose title says nothing of it, if the recording's says nothing any other's does (overlaps()). Somerville's
+    City Council of 2026-12-10, a "City Council Caucus" at 18:30 and a "City Council Meeting" at 19:00, both
+    regular: "City Council Caucus 12/10/26" is the caucus's; "Regular City Council Meeting - December 10, 2026",
+    the one video of the council that day, is the meeting's, as the caucus names what it doesn't. None where
+    several meetings are named so (a video of both), or the recording has no title. Not alone, a title naming
+    nothing of either may be either's: two videos titled "City Council 12/10/26" aren't both the meeting's."""
+    title = recording.get("title") or ""
+    if not title.strip():
+        return None
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    kind = kind_said(title, names)
+    said = qualifiers(title, names)
+    own = [(m, qualifiers(m.get("title") or "", names)) for m in (of_kind(kind, same, names) if kind else same)]
+    named = [m for m, q in own if q and q <= said]
+    if named:
+        return named[0] if len(named) == 1 else None
+    if not alone or any(overlaps(said, q) for _, q in own):
+        return None
+    plain = [m for m, q in own if not q]
+    return plain[0] if len(plain) == 1 else None
 
 
 def match(recording: dict, meetings: dict, moved: dict | None = None, alone: bool = False) -> tuple[str | None, str]:
@@ -619,7 +668,8 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
     ("listing", a CivicClerk event's record), else the board's one meeting that day that wasn't cancelled.
     Where the board has several that day, the main one of their sitting (sitting()), if alone: the recording
     is its source's only one of the board that day (its parts counted as one), so it isn't one of a recording
-    each; else the one of the kind its title gives, special or regular (by_kind())."""
+    each; else the one of the kind its title gives, special or regular (by_kind()); else the one its title
+    names (by_title())."""
     listing = recording.get("listing")
     if listing:
         found = meetings.get((moved or {}).get(listing, listing))
@@ -632,8 +682,9 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
             and m.get("status") != "cancelled"]
     if len(same) == 1:
         return same[0]["id"], "matched"
-    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its kind.
-    main = (alone and sitting(same) or by_kind(recording, same)) if len(same) > 1 else None
+    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its
+    # kind; else the one its title names.
+    main = (alone and sitting(same) or by_kind(recording, same) or by_title(recording, same, alone)) if len(same) > 1 else None
     if main:
         return main["id"], "matched"
     return None, "no meeting listed" if not same else f"{len(same)} meetings that day"
