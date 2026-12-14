@@ -133,6 +133,9 @@ SOURCES = [
     # A town's 311 requests from its Socrata open data portal, instead of SeeClickFix.
     Source("Fetch 311 requests from an open data portal", "pipeline.fetch_socrata_311", "311", secrets=STORAGE,
            table="socrata_311", dry_run=True),
+    # Or from its CKAN open data portal.
+    Source("Fetch 311 requests from a CKAN portal", "pipeline.fetch_ckan_311", "311", secrets=STORAGE,
+           table="ckan_311", dry_run=True),
     Source("Compute 311 scorecard", "pipeline.compute_311", "311", required=True, secrets=STORAGE,
            table=source_311.TABLES),
 ]

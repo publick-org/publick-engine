@@ -4351,6 +4351,10 @@ msgstr ""
 "De cada una: la categoría, el tipo, el distrito, cuándo se envió, y su estado más reciente y "
 "cuándo se le dio."
 
+#: site/pages/311/methodology/index.html
+msgid "For each one: category, ward, when it was submitted, its latest status, and when it was closed."
+msgstr "De cada una: la categoría, el distrito, cuándo se envió, su estado más reciente y cuándo se cerró."
+
 #: site/templates/meeting.html
 msgid "For information"
 msgstr "Para información"
@@ -9715,6 +9719,11 @@ msgid ""
 msgstr ""
 "El valor tasado neto de todo lo que gravó la ciudad en el año fiscal %(year)s fue de %(total)s, "
 "después de exenciones como las de personas mayores y veteranos."
+
+#: site/pages/311/index.html
+#, python-format
+msgid "The newest %(num)s are listed. Every one is in the CSV download."
+msgstr "Se muestran las %(num)s más recientes. Todas están en el CSV para descargar."
 
 #: site/pages/about/index.html
 #, python-format

@@ -384,6 +384,16 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Or from its CKAN open data portal.
+      - name: Fetch 311 requests from a CKAN portal
+        if: inputs.sources != 'meetings'
+        continue-on-error: true
+        run: python -m pipeline.fetch_ckan_311 --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       - name: Compute 311 scorecard
         if: inputs.sources != 'meetings'
         run: python -m pipeline.compute_311 --town "$TOWN"
