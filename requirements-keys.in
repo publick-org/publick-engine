@@ -1,0 +1,6 @@
+# What a job that holds the bucket's keys installs when it needs only boto3: as little code as possible runs with the
+# keys. The shared setup action installs it (.github/actions/setup, requirements: requirements-keys.txt).
+boto3==1.44.19
+
+# At the versions requirements.txt locks them to.
+-c requirements.txt

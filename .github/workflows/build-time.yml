@@ -26,15 +26,7 @@ jobs:
       - name: Check out the base's engine
         run: git worktree add --detach .base HEAD^1
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          # Its own cache: the engine tests' has the development requirements too.
-          cache-dependency-path: requirements.txt
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - uses: ./.github/actions/setup
 
       - name: Build time
         env:

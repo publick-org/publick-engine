@@ -16,29 +16,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # Node for the network's Worker (worker/), and the test that serves a published site through it.
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements*.txt
-
-      # For the network's Worker (worker/), and the test that serves a published site through it.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
-      - name: Install dependencies
-        run: |
-          pip install --require-hashes -r requirements.txt -r requirements-dev.txt -r requirements-mcp.txt
-          python -m playwright install chromium
-
-      # Chromium's system packages, from Ubuntu's archive. The runner image already has the libraries Chromium
-      # needs, so this adds fonts; the pages the tests open load the sites' own fonts. When the archive can't be
-      # reached, the step fails without stopping the tests.
-      - name: Install the browser's system packages
-        continue-on-error: true
-        timeout-minutes: 5
-        run: python -m playwright install-deps chromium
+          requirements: requirements.txt requirements-dev.txt requirements-mcp.txt
+          browser: true
+          node: "22"
 
       # Undefined names, unused imports, and the like (ruff.toml): before the tests, which take longer.
       - name: Lint
@@ -80,9 +63,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # Python alone: the build script installs the package's requirements for the function's platform.
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.12"
+          requirements: ""
 
       - name: Build the package
         run: bash .github/scripts/mcp_lambda.sh dist/mcp-lambda/mcp-lambda.zip
@@ -116,9 +100,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup
         with:
-          node-version: "22"
+          requirements: ""
+          node: "22"
 
       - name: Build the edge
         run: |
