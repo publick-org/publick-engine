@@ -159,7 +159,7 @@ def test_an_items_consent_section_graded_as_the_page_would_show_it():
         return {"headline": "h.", "summary": "", "start_time": "", "location": "",
                 "items": [{"item": i, "action": a, "action_words": aw, "section": s,
                            "section_words": w if w is not None else words[s]}
-                          for i, (a, aw), (s, w) in zip(items, actions, sections)]}
+                          for i, (a, aw), (s, w) in zip(items, actions, sections, strict=True)]}
     judged = evaluate_agendas.judge(document, given(("consent", None), ("consent", None), ("regular", None),
                                                     ("regular", None)), 0.01, None, [CONSENT_AGENDA])
     assert [r["consent"]["status"] for r in judged["expected"]] == ["right", "right", "right"]
