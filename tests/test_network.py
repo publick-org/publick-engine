@@ -984,6 +984,63 @@ def test_run_record_counts_boards_and_coming_meetings_for_the_homepage(tmp_path)
     assert network.activity(tmp_path / "nothing") == {"boards": 0, "meetings_by_date": {}}
 
 
+@pytest.fixture
+def nine_pm_eastern(monkeypatch, tmp_path):
+    """A network with one town in America/New_York, and a clock at 02:00 UTC on 2026-12-15: 9 PM on 2026-12-14
+    there. The town has a meeting that evening, and one the evening before."""
+    from datetime import date
+
+    from pipeline import document_gaps, launch_check
+
+    moment = datetime(2026, 12, 15, 2, 0, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return moment.date()
+
+    for module in (network, launch_check):
+        monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(document_gaps, "date", Today)
+    monkeypatch.setattr(launch_check, "date", Today)
+    root = make_root(tmp_path, towns=("gloucester-ma",))
+    (root / "towns" / "gloucester-ma" / "config" / "gloucester.toml").write_text(
+        '[town]\nname = "Gloucester"\n\n[site]\ntimezone = "America/New_York"\n')
+    meetings = root / "towns" / "gloucester-ma" / "data" / "meetings"
+    meetings.mkdir(parents=True)
+    (meetings / "meetings.json").write_text(json.dumps({
+        "a": {"date": "2026-12-14", "body": "City Council"},
+        "b": {"date": "2026-12-13", "body": "Planning Board"},
+    }))
+    return root
+
+
+def test_the_towns_day_is_its_own_not_utcs(nine_pm_eastern):
+    from datetime import date
+    assert network.town_today(nine_pm_eastern, "gloucester-ma") == date(2026, 12, 14)
+    # A town whose config can't be read: no day, and the counts take UTC's.
+    assert network.town_today(nine_pm_eastern, "nowhere-ma") is None
+
+
+def test_an_evening_run_counts_that_evenings_meeting_as_coming(nine_pm_eastern, steps):
+    """At 9 PM in the town it's already the next day in UTC: the run record's counts for the network homepage
+    still list that evening's meeting."""
+    network.run_town(nine_pm_eastern, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    record = json.loads((nine_pm_eastern / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD).read_text())
+    assert record["activity"]["meetings_by_date"] == {"2026-12-14": 1}
+
+
+def test_an_evening_run_doesnt_count_that_evenings_meeting_as_held(nine_pm_eastern):
+    """document_gaps counts meetings held before the town's today: at 9 PM there, not that evening's."""
+    found = network.document_coverage(nine_pm_eastern, "gloucester-ma")
+    assert found["held"] == 1
+
+
 def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
     summaries = tmp_path / "summaries"
     (summaries / "es").mkdir(parents=True)
