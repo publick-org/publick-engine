@@ -51,6 +51,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -287,12 +288,21 @@ def host_platform(seen: dict | None, host: str) -> str | None:
     return next((name for end, name in SERVICE_HOSTS.items() if host == end or host.endswith("." + end)), None)
 
 
+# A run record newer than this engine's, once warned of a process.
+_newer_warned: list[str] = []
+
+
 def run_record(data_dir: Path) -> dict:
     """The town's run record (pipeline/data_format.py), or nothing when it's missing, can't be read, or is in a format
     newer than this engine's: a hint of a source's platform never stops a run or a build."""
     try:
         found = data_format.load("run", Path(data_dir) / "run.json", {})
-    except (OSError, ValueError, data_format.FormatError):
+    except data_format.FormatError as e:
+        if not _newer_warned:
+            _newer_warned.append(str(e))
+            print(f"::warning::{e}: the platforms it names aren't read for a refused source's notes.", file=sys.stderr)
+        return {}
+    except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
 
