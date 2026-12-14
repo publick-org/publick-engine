@@ -28,6 +28,7 @@ pipeline/                   Python package
   fetch_meetingdocs_meetings.py   Daily: a board's meetings, agendas and minutes (a city's listing of its events' documents) -> data/meetings/
   fetch_proudcity_meetings.py     Daily: every board's meetings, agendas and minutes (a city's ProudCity website, what changed since the last run) -> data/meetings/
   fetch_drupal_meetings.py        Daily: every board's meetings and agendas (a city's Drupal meeting notices, through its JSON:API, what changed since the last run) -> data/meetings/
+  fetch_drupal_votes.py           Daily: a council's roll call votes (a city's Drupal roll call feed), placed at the meetings its notices' agendas list their dockets -> data/meetings/drupal_votes.json
   fetch_wordpress_meetings.py     Daily: every board's meetings (a city's WordPress calendar, The Events Calendar), and their agendas and minutes (the site's document library, what changed since the last run) -> data/meetings/
   fetch_boardbook_meetings.py   Daily: a school board's meetings, agendas and minutes (its organization's page on BoardBook Premier) -> data/meetings/
   fetch_laserfiche_meetings.py   Daily: every board's agendas and minutes (a town's Laserfiche repository, by the portal's search) -> data/meetings/
