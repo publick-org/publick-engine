@@ -111,7 +111,7 @@ def rows(content: bytes) -> list[dict]:
     if start is None:
         return []
     header = [str(h or "").strip() for h in table[start]]
-    return [dict(zip(header, r)) for r in table[start + 1:] if str(r[0] or "").strip() not in ("", "Totals:")]
+    return [dict(zip(header, r, strict=False)) for r in table[start + 1:] if str(r[0] or "").strip() not in ("", "Totals:")]
 
 
 def store_dir() -> Path | None:

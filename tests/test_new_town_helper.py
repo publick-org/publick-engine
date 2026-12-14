@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
+from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town, revize
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -943,3 +943,55 @@ def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
     monkeypatch.setattr(new_town, "PdfReader", lambda stream: type("R", (), {"pages": [Page(), Page()]})())
     pages, text, error = new_town.read_pdf(b"%PDF-1.4")
     assert pages == 2 and text is None and isinstance(error, KeyError)
+
+
+def revize_pages(calendar: list) -> list:
+    """A Revize city's homepage, its Agendas & Minutes list (two boards' pages, one in its menu, and a page that isn't
+    a board's), its City Council's page (linked from the homepage), and its calendar's events."""
+    def board(heading):
+        return Page(f'<html><body><h1 id="page-title">{heading}</h1><div id="post"><!--Agenda Minutes List Starts-->'
+                    '<a name="agendas_minutes_rz12"></a></div></body></html>')
+    home = (f'<html><head><base href="{BASE}/" /></head><body><script>RZ.webspace = "beverly";\n'
+            "RZ.protocolRelativeRevizeBaseUrl='//cms2.revize.com'</script>"
+            '<nav><a href="government/council/agendas_minutes.php">City Council Agendas &amp; Minutes</a>'
+            '<a href="government/agendas___minutes/index.php">Agendas and Minutes</a></nav></body></html>')
+    listing = (f'<html><head><base href="{BASE}/" /></head><body><aside id="flyout-wrap"><a href="government/'
+               'agendas___minutes/zba.php">Zoning Board of Appeals (ZBA)</a></aside><div id="post"><a href="government/'
+               'agendas___minutes/planning_board.php">Planning Board</a><a href="government/agendas___minutes/about.php">'
+               'About</a></div></body></html>')
+    return [
+        (r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/")),
+        (r"council/agendas_minutes\.php$", board("City Council Agendas &amp; Minutes")),
+        (r"agendas___minutes/index\.php$", Page(listing)),
+        (r"planning_board\.php$", board("Agendas and Minutes")),
+        (r"zba\.php$", board("Zoning Board of Appeals")),
+        (r"about\.php$", Page("<html><body><div id='post'>About</div></body></html>")),
+        (r"calendar_data_handler\.php\?webspace=beverly&relative_revize_url=//cms2\.revize\.com", Page(json.dumps(calendar))),
+    ]
+
+
+def test_a_revize_sites_boards_pages_and_calendars_are_found(tmp_path, network):
+    def event(day, title, calendar):
+        return {"id": day + title, "title": title, "start": f"{day}T18:00:00", "primary_calendar_name": calendar}
+    calendar = ([event(f"2026-{m:02d}-10", "Planning Board Meeting", "Official Meetings") for m in range(3, 11)]
+                + [event(f"2026-{m:02d}-12", "Special City Council Meeting - AMENDED", "Official Meetings") for m in (4, 9)]
+                + [event(f"2026-{m:02d}-01", "Summer Concert", "City Events") for m in range(1, 12)]
+                + [event("2024-01-01", "Old Board Meeting", "Old Calendar")])
+    town, out, code = beverly(tmp_path, network, revize_pages(calendar))
+    assert code == 0 and not town.stopped
+    config = tomllib.loads((out / "config" / "beverly.toml").read_text())
+    pages = config["revize_meetings"]
+    # The homepage's own board's page, then the list's: named as the list or the page names each, without initials.
+    assert pages["boards"] == {"City Council": "government/council/agendas_minutes.php",
+                               "Planning Board": "government/agendas___minutes/planning_board.php",
+                               "Zoning Board of Appeals": "government/agendas___minutes/zba.php"}
+    # The list is read on each run, for a board's page the city adds later.
+    assert pages["index"] == ["government/agendas___minutes/index.php"]
+    revize.check({**config, "slug": "beverly"})
+    events = config["revize_calendar_meetings"]
+    assert (events["webspace"], events["server"], events["calendars"]) == ("beverly", "cms2.revize.com", ["Official Meetings"])
+    # The bodies its meetings' titles name, by how many events: each its own until a person maps it.
+    assert events["bodies"] == {"Planning Board": "Planning Board", "City Council": "City Council"}
+    assert "base_url" not in config["meetings"] and "max_event_pages" not in config["meetings"]
+    assert [s["file"] for s in config["freshness"]["sources"]] == [
+        "meetings/revize_calendar_status.json", "meetings/revize_status.json"]

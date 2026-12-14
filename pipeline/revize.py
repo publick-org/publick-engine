@@ -281,9 +281,8 @@ def parse_rows(page: str, page_url: str) -> dict:
     {"record", "date", "note", "agendas": [{"url", "text", "revision"}], "minutes": [...], "video": {...} or
     None, "detail": url or None, "links": [{"url", "text"}]}."""
     base = base_of(page, page_url)
-    # Whether the page has the module at all (its scripts and anchors name it), even with no rows: a board that
-    # hasn't posted yet, not a wrong page.
-    module = "agendas_minutes" in page
+    # Whether the page has the module at all, even with no rows: a board that hasn't posted yet, not a wrong page.
+    module = has_module(page)
     page = SCRIPT.sub("", page)
     rows, undated, unanchored, seen = [], 0, 0, set()
     for table in TABLE.findall(page):
@@ -536,6 +535,28 @@ def joined(name: str, first: str, second: str) -> bool:
     return bool(JOINED.search(low[one.end():two.start()]))
 
 
+# A body of its own, never another's committee, though its name says committee: a school district's.
+SCHOOL_BODY = re.compile(r"\bschool\b|\bboard\s+of\s+education\b", re.I)
+
+
+def own_committee(name: str, first: str, second: str, second_board: str) -> bool:
+    """Whether a name naming two boards is the second's meeting, as the first's committee: the second is a committee
+    (not a school district's), and only a comma or a spaced dash parts them ("City Council, Finance Committee", "City
+    Council - Finance Committee"); not "and", "&", "/", "with", or "Joint" in the name, which make a joint meeting."""
+    if re.search(r"\bjoint\b", name, re.I) or not COMMITTEE.search(f"{second} {second_board}"):
+        return False
+    if SCHOOL_BODY.search(f"{second} {second_board}"):
+        return False
+    low = name.lower().replace("&", " and ")
+
+    def place(key: str):
+        return re.search(r"(?<![a-z0-9])" + r"[\W_]+".join(map(re.escape, words(key).split())) + r"(?![a-z0-9])", low)
+    one, two = place(first), place(second)
+    if not one or not two or one.end() > two.start():
+        return False
+    return bool(re.fullmatch(r"\s*,\s*|\s+[-–—]+\s+", low[one.end():two.start()]))
+
+
 def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str] | None:
     """The board a name names, as find_board() finds it (the longest of the boards or aliases named), but a joint
     meeting's (two boards named) is the first named's: (its board, the name matched)."""
@@ -553,6 +574,10 @@ def longest_board(name: str, boards: list[str], aliases: dict) -> tuple[str, str
     # "Committee on Finance" = "City Council Committee on Finance"): that's the committee's meeting.
     if (len({target for _, target, _ in whole}) > 1 and joined(name, whole[0][2], whole[1][2])
             and words(whole[0][1]) not in words(whole[1][1])):
+        if own_committee(name, whole[0][2], whole[1][2], whole[1][1]):
+            # "City Council, Finance Committee", where "Finance Committee" is a board of its own: the committee's.
+            _, target, key = whole[1]
+            return target, key
         _, target, key = whole[0]
         return target, key
     _, target, key = max(found, key=lambda f: (len(f[0]), f[1]))
@@ -579,6 +604,8 @@ class Tries:
         self.today = today
         self.entries: dict[str, dict] = {}
         self.notes: list[str] = []
+        # Set once retries of what was given up fail one after another (Streak): the rest wait for another day.
+        self.paused = False
         for url, entry in (kept or {}).items() if isinstance(kept, dict) else ():
             if isinstance(entry, int) and not isinstance(entry, bool):
                 entry = {"tries": entry, "last": today, "gone": False, "seen": today}
@@ -601,7 +628,7 @@ class Tries:
         entry = self.entries.get(url)
         if not entry or entry["tries"] < TRIES:
             return False
-        if entry["gone"]:
+        if entry["gone"] or self.paused:
             return True
         return (date.fromisoformat(self.today) - date.fromisoformat(entry["last"])).days < RETRY_GIVEN_UP_DAYS
 
@@ -630,7 +657,9 @@ class Tries:
         entry = self.entries.get(url)
         if not entry or entry["tries"] < TRIES or entry["gone"]:
             return None
-        return (date.fromisoformat(entry["last"]) + timedelta(days=RETRY_GIVEN_UP_DAYS)).isoformat()
+        # A retry due today and paused (Streak) is due again tomorrow.
+        return max(date.fromisoformat(entry["last"]) + timedelta(days=RETRY_GIVEN_UP_DAYS),
+                   date.fromisoformat(self.today) + timedelta(days=1)).isoformat()
 
     def kept(self) -> dict:
         """The entries for the status file: those listed within FORGET_AFTER_DAYS."""
@@ -639,21 +668,26 @@ class Tries:
 
 
 class Streak:
-    """Failures one after another that say the site is down (transient()): STOP_AFTER of them stop a run (Stopped).
-    A retry of an address given up doesn't count: it says nothing new."""
+    """Failures one after another that say the site is down (transient()): FAILURES_IN_A_ROW of them stop a run
+    (Stopped). A retry of an address given up doesn't count toward that: it says nothing new. But retries failing so
+    one after another pause the run's retries (Tries.paused), so a site down on the day a week's given-up files come
+    round again isn't asked for each of them, a timeout apiece: they wait for a later run."""
 
-    def __init__(self, what: str):
-        self.what, self.count = what, 0
+    def __init__(self, what: str, tries: Tries | None = None):
+        self.what, self.count, self.tries, self.retries = what, 0, tries, 0
 
     def failed(self, error: FetchError, retrying: bool) -> None:
         if retrying:
+            self.retries = self.retries + 1 if transient(error) else 0
+            if self.retries >= FAILURES_IN_A_ROW and self.tries is not None:
+                self.tries.paused = True
             return
         self.count = self.count + 1 if transient(error) else 0
         if self.count >= FAILURES_IN_A_ROW:
             raise Stopped(f"{FAILURES_IN_A_ROW} {self.what} failed one after another, the last {error}") from None
 
     def worked(self) -> None:
-        self.count = 0
+        self.count = self.retries = 0
 
 
 class Saver:
@@ -677,7 +711,7 @@ class Saver:
         self.added = self.changed = self.downloads = self.failures = 0
         # The addresses that failed (Tries), shared with the reader's pages where it has them.
         self.tries = tries or Tries({}, stamp[:10])
-        self.streak = Streak("files")
+        self.streak = Streak("files", self.tries)
         self.gated = False
 
     @property
@@ -818,6 +852,253 @@ def save_all(saver: Saver, meeting: dict, row: dict, settings: dict, record_id: 
     merge(meeting, {"links": not_chosen(row, saved)}, saver.stamp, track=True)
 
 
+# ---- Finding the boards' pages -----------------------------------------------------------
+#
+# A Revize site lists its boards' pages on a page of its own, its "Agendas & Minutes" (Quincy's
+# government/agendas___minutes/index.php, Bennington's government/agendas___minutes_.php) or "Boards & Commissions"
+# page: in its text, or in its menu of the section's pages (the "Related Pages" beside it, <aside id="flyout-wrap">).
+# A page there that carries the agendas_minutes module is a board's; one that doesn't, but whose label or address says
+# agendas and minutes, lists more of them (Quincy's City Council committees, under the council's own index).
+
+# The module on a page, even one with no rows yet: the comment its list starts with, or a row's anchor. Not the words
+# "agendas_minutes" alone, which a page's own address can have (Auburn's city_council/agendas_minutes.php).
+MODULE = re.compile(r"Agenda Minutes List Starts|<a\s+name=[\"']agendas_minutes_rz\d+", re.I)
+# A link to a page of the boards' agendas and minutes, or to the boards: by its label.
+INDEX_LABEL = re.compile(r"agendas?\s*(?:&|and|\+|,|/)?\s*minutes|public\s+meetings|\bboards?\s*(?:&|and|,|/)\s*"
+                         r"(?:commissions?|committees?)", re.I)
+# The same, by its address ("council_agendas___minutes/index.php", "agendas_minutes.php").
+INDEX_PATH = re.compile(r"agendas?[_\-]+(?:and[_\-]+)?minutes", re.I)
+# Words that name the list, not the board: taken out of a label or heading ("Select Board Agendas & Minutes").
+LIST_WORDS = re.compile(r"\b(?:agendas?\s*(?:&|and|\+|,|/)?\s*minutes|meeting\s+agendas?|agendas?|minutes)\b", re.I)
+# A label that names no board once those words are out ("Agendas & Minutes", "click here", "More...").
+NO_NAME = re.compile(r"^(?:click\s+here|here|more|public\s+meetings?|meetings?|home|links?|related\s+pages)?$", re.I)
+# Where a page's own text is: its post, else its <main>, else its entry (which holds the breadcrumbs too).
+CONTENT = (re.compile(r"""\bid=["']post["']""", re.I), re.compile(r"<main\b", re.I),
+           re.compile(r"""\bid=["']entry["']""", re.I))
+CONTENT_END = re.compile(r"</main>|<footer\b|id=[\"']footer", re.I)
+MENU = re.compile(r"""<aside\b[^>]*\bid=["']flyout-wrap["'][^>]*>(.*?)</aside>""", re.S | re.I)
+HEADING = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.S | re.I)
+SUBHEADER = re.compile(r"""<span\s+class=["']subheader["'][^>]*>(.*?)</span>""", re.S | re.I)
+
+
+def has_module(page: str) -> bool:
+    """Whether a page carries the agendas_minutes module: a board's page, with rows or not yet."""
+    return bool(MODULE.search(page))
+
+
+def host(url: str) -> str:
+    """A page's host, without "www.": a site links itself under either."""
+    found = urlsplit(url).netloc.lower()
+    return found[4:] if found.startswith("www.") else found
+
+
+def same_site(url: str, site_url: str) -> bool:
+    return host(url) == host(site_url)
+
+
+def site_page(url: str, site_url: str) -> str | None:
+    """A link's page on the site, at the site's own address (site_url's scheme and host, whichever the link has),
+    without its #anchor, or None for a file, another site's page, or the platform's own (a sign-in)."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not same_site(url, site_url) or is_file(url):
+        return None
+    path = parts.path.lower()
+    if "/revize/" in path or not (path.endswith((".php", "/")) or path == ""):
+        return None
+    site = urlsplit(site_url)
+    return f"{site.scheme}://{site.netloc}{parts.path or '/'}" + (f"?{parts.query}" if parts.query else "")
+
+
+def content_links(page: str, page_url: str, site_url: str) -> list[dict]:
+    """The site's pages a page links in its text and its menu of the section's pages, in that order, each once:
+    {"url", "text"}. Not the site's navigation, header or footer, which every page repeats."""
+    base = base_of(page, page_url)
+    page = SCRIPT.sub("", page)
+    parts = []
+    start = next((found for found in (c.search(page) for c in CONTENT) if found), None)
+    if start:
+        body = page[start.start():]
+        end = CONTENT_END.search(body)
+        parts.append(body[:end.start()] if end else body)
+    parts += MENU.findall(page)
+    found, seen = [], {site_page(page_url, site_url)}
+    for part in parts:
+        for link in links(part, base):
+            url = site_page(link["url"], site_url)
+            if url and url not in seen:
+                seen.add(url)
+                found.append({"url": url, "text": link["text"]})
+    return found
+
+
+def index_links(page: str, page_url: str, site_url: str) -> list[dict]:
+    """A page's links to the site's lists of boards ("Agendas & Minutes", "Boards & Commissions"), anywhere on it
+    (the homepage's menus included): {"url", "text"}, each once. Not a news item's ("read more about Town seeks
+    three for Boards and Commissions")."""
+    found, seen = [], set()
+    for link in links(SCRIPT.sub("", page), base_of(page, page_url)):
+        url = site_page(link["url"], site_url)
+        if url and url not in seen and INDEX_LABEL.search(link["text"]) and len(link["text"].split()) <= 6:
+            seen.add(url)
+            found.append({"url": url, "text": link["text"]})
+    return found
+
+
+def is_index(url: str, label: str) -> bool:
+    """Whether a page without the module lists boards' pages, by its label or its own name in its address (its file's,
+    or its folder's for an index.php: "council_agendas___minutes/index.php"), not the folder it's filed in."""
+    parts = [p for p in urlsplit(url).path.split("/") if p]
+    own = parts[-2] if len(parts) > 1 and parts[-1].lower() == "index.php" else (parts[-1] if parts else "")
+    return bool(INDEX_LABEL.search(label) or INDEX_PATH.search(own))
+
+
+def board_name(page: str, page_url: str, label: str = "") -> str:
+    """A board's name for its page: the label the site's list gives it ("Planning Board", "Development Review Board
+    (DRB)" without its initials), else the page's heading without "Agendas & Minutes" ("Select Board Agendas &
+    Minutes"), else the first subheader of its text (Quincy's), else its folder or file name ("city_council")."""
+    def cleaned(value: str) -> str:
+        value = LIST_WORDS.sub(" ", text(value).replace("\xa0", " "))
+        value = re.sub(r"\s*\([A-Z&]{2,10}\)\s*$", "", " ".join(value.split()))
+        return value.strip(" -–—:|,&")
+
+    names = [cleaned(c) for c in (label, *HEADING.findall(SCRIPT.sub("", page))[:1], *SUBHEADER.findall(page)[:1])]
+    names = [n for n in names if n and not NO_NAME.match(n)]
+    # Initials ("LEPC") give way to a name the page spells out ("Local Emergency Planning Committee").
+    spelled = [n for n in names if not re.fullmatch(r"[A-Z&]{2,8}", n)]
+    if names:
+        return (spelled or names)[0]
+    path = [p for p in urlsplit(page_url).path.split("/") if p]
+    for part in reversed(path):
+        stem = re.sub(r"\.php$", "", part)
+        name = cleaned(" ".join(w for w in re.split(r"_+", stem) if w))
+        if stem != "index" and name and not NO_NAME.match(name):
+            return name.title()
+    return urlsplit(page_url).path
+
+
+# How long a linked page that isn't a board's is left before it's looked at again (it may carry the module by then).
+OTHER_RECHECK_DAYS = 30
+# How deep lists of boards are followed: the pages given (0), and the lists they link (1).
+INDEX_DEPTH = 1
+
+
+def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: str, limit: int) -> dict:
+    """The boards' pages the site's lists link (`indexes`, read each time, and the lists they link): what each linked
+    page is, looked at once and kept in `known` ({url: {"kind": "board", "index" or "other", "name", "label",
+    "checked", "seen"}}, updated in place), so a later call reads only the lists and the pages new to them. A page
+    that isn't a board's is looked at again OTHER_RECHECK_DAYS on; at most `limit` pages are looked at a call, the
+    rest on the next. fetch(url, listed) gives a page's text, or None for one that couldn't be read; listed is whether
+    the page is a list (read each time) or a linked page looked at once. A linked page that answers for good that it
+    can't be read (fetch gives "": gone, refused) is kept as one that isn't a board's, looked at again a month on, so
+    a broken link costs a request a month; one that may answer later (None: a timeout, a server error) is looked at
+    again on the next call. A list linked from a list, read again, counts toward `limit` too.
+
+    Returns {"boards": {url: name} (in the order the lists link them), "waiting": pages not looked at yet,
+    "complete": whether every list was read}. Where a list couldn't be read, the boards known from earlier calls
+    stay among the boards, so a list down for a day drops none."""
+    linked: dict[str, str] = {}
+    queue = [(url, 0, None) for url in indexes]
+    queued = set(indexes)
+    looked = waiting = 0
+    complete = True
+    while queue:
+        url, depth, page = queue.pop(0)
+        if page is None:
+            if depth and looked >= limit:
+                waiting += 1
+                complete = False
+                continue
+            looked += depth > 0
+            page = fetch(url, True)
+        if page is None:
+            complete = False
+            continue
+        for link in content_links(page, url, site_url):
+            if link["url"] in queued or link["url"] in linked:
+                continue
+            linked[link["url"]] = link["text"]
+            entry = known.get(link["url"])
+            if entry:
+                entry["seen"] = today
+            fresh = entry and (entry["kind"] != "other" or (date.fromisoformat(today)
+                                                             - date.fromisoformat(entry["checked"])).days < OTHER_RECHECK_DAYS)
+            if fresh:
+                if entry["kind"] == "index" and depth < INDEX_DEPTH:
+                    queued.add(link["url"])
+                    queue.append((link["url"], depth + 1, None))
+                continue
+            if looked >= limit:
+                waiting += 1
+                continue
+            looked += 1
+            found = fetch(link["url"], False)
+            if found is None:
+                continue
+            kind = ("other" if not found else "board" if has_module(found)
+                    else "index" if is_index(link["url"], link["text"]) else "other")
+            known[link["url"]] = {"kind": kind, "name": board_name(found, link["url"], link["text"]) if kind == "board" else None,
+                                  "label": link["text"], "checked": today, "seen": today}
+            if kind == "index" and depth < INDEX_DEPTH:
+                queued.add(link["url"])
+                queue.append((link["url"], depth + 1, found))
+    oldest = (date.fromisoformat(today) - timedelta(days=FORGET_AFTER_DAYS)).isoformat()
+    for url in [u for u, e in known.items() if e.get("seen", "") < oldest]:
+        del known[url]
+    boards = {u: known[u]["name"] for u in linked if u in known and known[u]["kind"] == "board"}
+    if not complete:
+        boards.update({u: e["name"] for u, e in known.items() if e["kind"] == "board" and u not in boards})
+    return {"boards": boards, "waiting": waiting, "complete": complete}
+
+
+def known_pages(kept, notes: list[str]) -> dict:
+    """The pages the lists linked, as a status kept them (find_boards()), each entry checked: one that can't be read
+    is dropped, and noted, so the page is looked at again."""
+    found = {}
+    for url, entry in (kept or {}).items() if isinstance(kept, dict) else ():
+        try:
+            if entry["kind"] not in ("board", "index", "other") or (entry["kind"] == "board" and not
+                                                                      (isinstance(entry["name"], str) and entry["name"].strip())):
+                raise ValueError(entry["kind"])
+            date.fromisoformat(entry["checked"]), date.fromisoformat(entry["seen"])
+        except (KeyError, TypeError, ValueError):
+            notes.append(f"index_pages: an entry for {url} that can't be read was dropped")
+            continue
+        found[url] = {k: entry.get(k) for k in ("kind", "name", "label", "checked", "seen")}
+    if kept is not None and not isinstance(kept, dict):
+        notes.append(f"index_pages: a {type(kept).__name__}, not a table of pages; read as none")
+    return found
+
+
+def kept_table(previous: dict, key: str, valid, notes: list[str]) -> dict:
+    """A table the last run's status kept ({name: entry}), with only the entries valid(entry) accepts: one that isn't
+    a table is read as empty, and an entry of the wrong kind dropped, each noted, so a status edited by hand or written
+    by an earlier version costs requests (what it saved is asked for again), never every run."""
+    value = previous.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        notes.append(f"{key}: a {type(value).__name__}, not a table; read as empty")
+        return {}
+    found = {}
+    for name, entry in value.items():
+        if valid(entry):
+            found[name] = entry
+        else:
+            notes.append(f"{key}: an entry for {name} that can't be read was dropped")
+    return found
+
+
+def kept_list(previous: dict, key: str) -> list:
+    """A list the last run's status kept, or [] for anything else."""
+    value = previous.get(key)
+    return value if isinstance(value, list) else []
+
+
+def count_of(value) -> int:
+    """A count the last run's status kept, or 0 for anything else (a string, a bool, a negative number)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 # ---- The town's config -------------------------------------------------------------------
 
 def page_url(settings: dict) -> str:
@@ -862,8 +1143,21 @@ def check(config: dict) -> None:
     if settings is None:
         return
     where = f"[revize_meetings] in config/{config['slug']}.toml"
-    _check_common(settings, where, ("site_url", "source_name", "since", "boards"),
-                  "the website's address, who posts it, the first meeting date to collect, and each board's page")
+    _check_common(settings, where, ("site_url", "source_name", "since"),
+                  "the website's address, who posts it, and the first meeting date to collect")
+    if not settings.get("boards") and not settings.get("index"):
+        raise SystemExit(f"{where} needs boards, each board's page, or index, the site's pages that list them "
+                         '(like ["government/agendas___minutes/index.php"]), or both.')
+    for key in ("index", "skip_pages"):
+        value = settings.get(key, [])
+        if not (isinstance(value, list) and all(isinstance(p, str) and p.strip() for p in value)):
+            raise SystemExit(f'{where}: {key} must list pages of the site, like ["government/agendas___minutes/index.php"].')
+    if "max_index_checks_per_run" in settings and not (isinstance(settings["max_index_checks_per_run"], int) and not
+                                                      isinstance(settings["max_index_checks_per_run"], bool)
+                                                      and settings["max_index_checks_per_run"] > 0):
+        raise SystemExit(f"{where}: max_index_checks_per_run must be a whole number of at least 1.")
+    if "boards" not in settings:
+        return
     _names(settings["boards"], where, "boards",
            '"Planning Board" = "government/agendas___minutes/planning_board.php"')
     pages = [str(p).strip().lstrip("/").lower() for p in settings["boards"].values()]

@@ -47,7 +47,7 @@ def held_items(preview: dict | None) -> list[int]:
     items, actions = preview.get("items") or [], preview.get("item_actions") or []
     if not actions_known(preview):
         actions = ["unstated"] * len(items)
-    return [i for i, (item, a) in enumerate(zip(items, actions)) if held(item, a)]
+    return [i for i, (item, a) in enumerate(zip(items, actions, strict=True)) if held(item, a)]
 
 
 def short_name(item: str) -> str:

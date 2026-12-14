@@ -348,7 +348,7 @@ def withheld_shas(config: dict) -> set[str]:
     if not isinstance(listed, list):
         raise ValueError(f"[{WITHHELD_TABLE}] withheld must be a list of sha256s.")
     shas = [str(x).strip().lower() for x in listed]
-    bad = [x for x, sha in zip(listed, shas) if not SHA256_HEX.match(sha)]
+    bad = [x for x, sha in zip(listed, shas, strict=True) if not SHA256_HEX.match(sha)]
     if bad:
         raise ValueError(f"[{WITHHELD_TABLE}] withheld: {', '.join(repr(x) for x in bad)} isn't a sha256.")
     return set(shas)

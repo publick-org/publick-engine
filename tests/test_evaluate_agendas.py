@@ -31,7 +31,7 @@ def result(*actions):
     words = {"referred": "refer O&A", "vote": "FCV", "hearing": "SCHEDULED PUBLIC HEARINGS", "information": "Info only",
              "unstated": ""}
     return {"headline": "Deacon Farm Lane.", "summary": "", "start_time": "", "location": "",
-            "items": [{"item": i, "action": a, "action_words": w or words[a]} for i, (a, w) in zip(items, actions)]}
+            "items": [{"item": i, "action": a, "action_words": w or words[a]} for i, (a, w) in zip(items, actions, strict=True)]}
 
 
 def test_right_wrong_and_missing_as_the_page_would_show_them():

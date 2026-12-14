@@ -49,14 +49,19 @@ def add_text_year(kind: str, name: str) -> None:
     extract.save(kind, saved, NOW)
 
 
-@pytest.fixture
-def ri_figures(tmp_path, monkeypatch):
-    """The fixture files' figures, in place of the engine's."""
-    run_extract(monkeypatch, tmp_path / "figures")
+def extract_fixture_figures(monkeypatch, folder):
+    """Extract the fixture files' figures into folder, in place of the engine's."""
+    run_extract(monkeypatch, folder / "figures")
     for kind, name in TEXTS.items():
         add_text_year(kind, name)
     figures.load.cache_clear()
-    yield tmp_path / "figures"
+    return folder / "figures"
+
+
+@pytest.fixture
+def ri_figures(tmp_path, monkeypatch):
+    """The fixture files' figures, in place of the engine's."""
+    yield extract_fixture_figures(monkeypatch, tmp_path)
     figures.load.cache_clear()
 
 
@@ -310,8 +315,19 @@ def test_a_kind_of_file_missing_from_the_page_keeps_whats_saved(tmp_path):
 
 # ---- The site ----
 
-@pytest.fixture
-def ri_site(ri_figures, tmp_path, data_dir, monkeypatch):
+@pytest.fixture(scope="module")
+def ri_site(tmp_path_factory, data_dir):
+    """South Kingstown's site, built once for the tests that read it: they mustn't change it."""
+    tmp_path = tmp_path_factory.mktemp("ri_site")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        try:
+            extract_fixture_figures(monkeypatch, tmp_path)
+            return build_ri_site(tmp_path, data_dir, monkeypatch)
+        finally:
+            figures.load.cache_clear()
+
+
+def build_ri_site(tmp_path, data_dir, monkeypatch):
     data = tmp_path / "data"
     shutil.copytree(data_dir, data)
     for name in ("finance", "schools"):

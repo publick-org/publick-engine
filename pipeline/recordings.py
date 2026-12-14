@@ -481,7 +481,7 @@ def sitting(same: list[dict]) -> dict | None:
     if any(not (m.get("start_time") and m.get("end_time")) for m in same):
         return None
     timed = sorted(same, key=lambda m: m["start_time"])
-    if any(a["end_time"] != b["start_time"] for a, b in zip(timed, timed[1:])):
+    if any(a["end_time"] != b["start_time"] for a, b in zip(timed, timed[1:], strict=False)):
         return None
     return max(timed, key=lambda m: (hhmm_minutes(m["end_time"]) - hhmm_minutes(m["start_time"]), m["start_time"]))
 
@@ -680,7 +680,7 @@ def transcript_doc(parts: list[dict]) -> dict:
             "fetched_at": max(t["transcribed_at"] for t in ts), "seconds": sum(t.get("seconds") or 0 for t in ts),
             "platform": first["platform"],
             **({"parts": [{"file": t["file"], "title": r.get("title"), "url": r.get("url"), "part": r.get("part")}
-                           for r, t in zip(parts, ts)]}
+                           for r, t in zip(parts, ts, strict=True)]}
                if len(parts) > 1 else {})}
 
 

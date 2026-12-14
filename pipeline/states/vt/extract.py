@@ -324,7 +324,7 @@ def state_files(client) -> list[str]:
                     or re.match(CATEGORIES_LINK, title, re.I) and "(PDF)" not in title:
                 found.append(workbook_on(client, page))
     for text, page in links(client, SPENDING_PAGE):
-        m = re.match(r"FY\s*(\d{4})\s+Report", text.replace("​", "").replace("\xa0", " ").strip())
+        m = re.match(r"FY\s*(\d{4})\s+Report", text.replace("\u200b", "").replace("\xa0", " ").strip())
         if m and int(m.group(1)) >= FIRST_SPENDING_YEAR:
             found.append(workbook_on(client, page))
     return [url for url in dict.fromkeys(found) if url]

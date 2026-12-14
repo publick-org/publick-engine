@@ -94,7 +94,7 @@ def wards(name: str, client) -> dict | None:
         ward = str(int(f["properties"]["Ward"])) if has_wards else precinct
         features.append({"type": "Feature", "properties": {"ward": ward, "precinct": precinct, "district": precinct},
                          "geometry": {"type": f["geometry"]["type"], "coordinates": rounded(f["geometry"]["coordinates"])}})
-    for f, people in zip(features, blocks_population(client, features)):
+    for f, people in zip(features, blocks_population(client, features), strict=True):
         f["properties"]["population_2020"] = people
     title = f"{name} wards and precincts (2022)" if has_wards else f"{name} voting precincts (2022)"
     return {"name": "precincts-2022", "text": ward_collection(title, f"RIGIS, Voting Precincts (2022), {PRECINCTS}", features),

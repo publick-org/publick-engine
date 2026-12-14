@@ -15,7 +15,8 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
-from pipeline import absences, alerts, build_site, fetch_meetingdocs_meetings, http, meeting_reader, meetingdocs, update
+from pipeline import (absences, alerts, build_site, documents_missing, fetch_meetingdocs_meetings, http, meeting_reader,
+                      meetingdocs, update)
 from pipeline.config import load_config
 
 PAGE = "https://www.somervillema.gov/meetingdocs?title_1=School+Committee"
@@ -568,31 +569,32 @@ def event(day, docs=()):
 def test_no_documents_across_more_events_than_the_history_makes_likely():
     regular = [{"date": "2026-06-01", "agendas": [{}]}] * 9 + [{"date": "2026-06-02"}]
     # Nine in ten meetings had a document: two events with none could be chance, three can't (0.1^3 < 1%).
-    assert meetingdocs.documents_missing([event("2026-11-02"), event("2026-11-16")], regular, "2026-12-08") is None
-    found = meetingdocs.documents_missing([event(d) for d in ("2026-11-02", "2026-11-16", "2026-12-07")],
-                                          regular, "2026-12-08")
+    assert documents_missing.documents_missing([event("2026-11-02"), event("2026-11-16")], regular, "2026-12-08") is None
+    found = documents_missing.documents_missing([event(d) for d in ("2026-11-02", "2026-11-16", "2026-12-07")],
+                                                regular, "2026-12-08")
     assert found == {"events": 3, "needed": 3, "rate": 0.9}
     # A board that posts for one meeting in four needs a long quiet stretch (0.75^17 < 1%).
     sparse = [{"date": "2026-06-01", "minutes": [{}]}] + [{"date": "2026-06-02"}] * 3
-    assert meetingdocs.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 17)], sparse, "2026-12-08") is None
-    assert meetingdocs.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 18)], sparse,
-                                         "2026-12-08")["needed"] == 17
+    assert documents_missing.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 17)], sparse,
+                                               "2026-12-08") is None
+    assert documents_missing.documents_missing([event(f"2026-11-{d:02d}") for d in range(1, 18)], sparse,
+                                               "2026-12-08")["needed"] == 17
 
 
 def test_a_document_anywhere_or_no_history_says_nothing():
     regular = [{"date": "2026-06-01", "agendas": [{}]}] * 4
     events = [event(d) for d in ("2026-11-02", "2026-11-16", "2026-12-07")]
-    assert meetingdocs.documents_missing(events + [event("2026-12-21", [{"type": "Agenda"}])], regular,
-                                         "2026-12-08") is None
-    assert meetingdocs.documents_missing(events, [], "2026-12-08") is None
+    assert documents_missing.documents_missing(events + [event("2026-12-21", [{"type": "Agenda"}])], regular,
+                                               "2026-12-08") is None
+    assert documents_missing.documents_missing(events, [], "2026-12-08") is None
     # Upcoming events don't count: their documents aren't due.
-    assert meetingdocs.documents_missing([event("2026-12-14")] * 5, regular, "2026-12-08") is None
+    assert documents_missing.documents_missing([event("2026-12-14")] * 5, regular, "2026-12-08") is None
 
 
 def test_a_run_with_documents_missing_fails_with_its_own_kind(config, tmp_path, monkeypatch, capsys):
     # The fixture's history has a document for half its meetings, and lists three past events: at 30%, three are
     # enough to tell (at 1%, seven would be).
-    monkeypatch.setattr(meetingdocs, "MISSING_CHANCE", 0.3)
+    monkeypatch.setattr(documents_missing, "MISSING_CHANCE", 0.3)
     fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
     blank = [re.sub(r'<td[^>]*event-documents.*?</td>', '<td class="views-field-field-event-documents"></td>',
                     page, flags=re.S) for page in pages()]

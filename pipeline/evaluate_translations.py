@@ -98,7 +98,7 @@ def build(network: Path, towns: list[str], per_town: int = PER_TOWN, thresholds:
         candidates.sort(key=lambda d: not d["gold"])
         # Agendas and minutes in turn, so both kinds are in the set.
         by_kind = {kind: [d for d in candidates if d["kind"] == kind] for kind in ("minutes", "agenda")}
-        picked = [d for pair in zip(*by_kind.values()) for d in pair][:per_town]
+        picked = [d for pair in zip(*by_kind.values(), strict=False) for d in pair][:per_town]
         picked += [d for d in candidates if d not in picked][:per_town - len(picked)]
         chosen = sorted(picked, key=lambda d: (d["date"], d["name"]))
         boards = {d["body"] for d in chosen}
@@ -396,7 +396,7 @@ def runs_with(the_set: dict, args) -> dict:
         except SystemExit:
             if len(town) < 2:
                 raise
-            prices = {**town, **{k: v for k, v in zip(("input_price", "output_price"), given) if v is not None}}
+            prices = {**town, **{k: v for k, v in zip(("input_price", "output_price"), given, strict=True) if v is not None}}
         roles[role] = {"model": settings["model"], "effort": settings["effort"], "prices": prices}
     summaries = models(the_set, args.model, args.effort, roles["translation"]["prices"], args.review_model,
                        args.review_effort, roles["review"]["prices"])

@@ -303,7 +303,7 @@ def test_where_the_board_it_names_has_no_meeting_that_day_or_several_the_old_add
     # The Curriculum subcommittee still has listings (another day's), so it's another board, not one renamed.
     others = [record("ical-1", SC_CURRICULUM, date="2026-12-09", time="18:00", source="ical")]
     others += [school_event(f"ical-{n}", SC_CURRICULUM, "2026-10-09T08:52:37", start_time=t)
-               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"))]
+               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"), strict=False)]
     ledger = {"meetings": {SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE),
                                                 "listings": [finance["id"]]}}}
     store = store_of(finance, *others)
