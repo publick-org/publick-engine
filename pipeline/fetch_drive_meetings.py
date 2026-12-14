@@ -140,14 +140,7 @@ def find_date(text: str) -> str | None:
 
 def start_time(text: str) -> str | None:
     """The time an agenda calls the meeting to order, as "17:30", or None if it doesn't say."""
-    found = CALL_TO_ORDER.search(text)
-    if not found:
-        return None
-    hour, minute = int(found.group(1)), int(found.group(2) or 0)
-    if not (1 <= hour <= 12 and minute < 60):
-        return None
-    hour = hour % 12 + (12 if found.group(3).lower() == "p" else 0)
-    return f"{hour:02d}:{minute:02d}"
+    return dates.parse_clock(CALL_TO_ORDER.search(text))
 
 
 def folder_url(folder_id: str, resource_key: str | None = None) -> str:
