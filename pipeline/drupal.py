@@ -47,7 +47,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from pipeline import dates, htmlfile, wordpress
-from pipeline.meeting_names import find_board, parse_name
+from pipeline.meeting_names import find_board, parse_name, words
 
 SOURCE = "drupal"
 # What on a site's pages says it's Drupal (its generator tag), for the daily alert's causes (pipeline/platforms.py).
@@ -73,6 +73,10 @@ FIELDS = {
 # Which of a notice's files is its agenda, by its title (the last of them, as a revised posting is added after
 # the first), and which is never one.
 AGENDA_FILES = r"posting|agenda"
+# A title that may name more than one board ([drupal_meetings] joint_pattern): "City Council Committees on
+# Government Operations and Arts, Culture, ... Joint Hearing". A title without it is one board's, whatever else
+# it names.
+JOINT = r"\bjoint\b|\bcommittees\b"
 NOT_AGENDA = re.compile(r"cancel|postpone", re.I)
 # The kinds of file saved as an agenda: a PDF, or a Word file (saved as a PDF of its text, pipeline/wordfile.py).
 DOCUMENT_TYPES = ("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -295,14 +299,47 @@ def excluded(title: str, settings: dict) -> bool:
     return bool(exclude and re.search(exclude, title, re.I))
 
 
+def boards_named(text: str, bodies: dict[str, str]) -> list[str]:
+    """Every board a title names ([drupal_meetings.bodies]), in the order it names them; a name found inside a
+    longer one found ("Government Operations" in "Ways and Means and Government Operations") is the longer one's."""
+    text = words(text)
+    found = [(text.index(words(k)), words(k), target) for k, target in bodies.items() if words(k) in text]
+    found = [(at, k, t) for at, k, t in found if not any(k != o and k in o for _, o, _ in found)]
+    return list(dict.fromkeys(t for _, _, t in sorted(found)))
+
+
+def joint_name(boards: list[str]) -> str:
+    """A joint meeting's board, as identity.display_body names one: 'Joint A and B', A and B in order of name."""
+    names = sorted(boards)
+    return "Joint " + ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def board_for(title: str, departments: list[str], settings: dict) -> str | None:
-    """The board a notice is of: the one its title names ([drupal_meetings.bodies], the longest found), else the
-    first of its departments [drupal_meetings.departments] maps to one."""
-    found = find_board(DOCKETS.sub(" ", dates.without_dates(title)), [], settings.get("bodies", {}))
+    """The board a notice is of: the one its title names ([drupal_meetings.bodies], the longest found), or, where
+    the title says it may name more than one (joint_pattern) and names two or more, their joint meeting
+    (joint_name); else the first of its departments [drupal_meetings.departments] maps to one."""
+    text = DOCKETS.sub(" ", dates.without_dates(title))
+    bodies = settings.get("bodies", {})
+    if re.search(settings.get("joint_pattern", JOINT), text, re.I):
+        found = boards_named(text, bodies)
+        if len(found) > 1:
+            return joint_name(found)
+    found = find_board(text, [], bodies)
     if found:
         return found
     mapped = settings.get("departments", {})
     return next((mapped[d] for d in departments if d in mapped), None)
+
+
+def board_names(bodies: dict[str, str]) -> set[str]:
+    """Every way a title may give a board's name, as words() writes them: each name in bodies, the board's own name,
+    and the board's name from that name on ("arts culture entertainment tourism and special events", in "Committees
+    on Government Operations and Arts, Culture, Entertainment, Tourism and Special Events")."""
+    names = set()
+    for key, board in bodies.items():
+        key, board = words(key), words(board)
+        names |= {key, board} | ({board[board.index(key):]} if key in board else set())
+    return names
 
 
 def meeting_info(notice: dict, settings: dict) -> dict | None:
@@ -313,9 +350,14 @@ def meeting_info(notice: dict, settings: dict) -> dict | None:
     body = board_for(notice["title"], notice["departments"], settings)
     if not body:
         return None
-    found = parse_name(dates.without_dates(notice["title"]), [body], {})
-    status = "cancelled" if notice["cancelled"] else found["status"]
-    return {"body": body, "status": status, "special": found["special"]}
+    title = dates.without_dates(notice["title"])
+    status = "cancelled" if notice["cancelled"] else parse_name(title, [body], {})["status"]
+    # Special only where the title says so beside its boards' names: "Committee on Arts, Culture, Entertainment,
+    # Tourism and Special Events" is a board, not a special meeting of it.
+    rest = words(title)
+    for name in sorted(board_names(settings.get("bodies", {})) | {words(body)}, key=len, reverse=True):
+        rest = rest.replace(name, " ")
+    return {"body": body, "status": status, "special": " special " in rest}
 
 
 # ---- The town's config --------------------------------------------------------------------
@@ -349,7 +391,7 @@ def check(config: dict) -> None:
                              '"Zoning Board of Appeal".')
     if not settings.get("bodies") and not settings.get("departments"):
         raise SystemExit(f"{where} needs bodies, departments, or both: the board each notice is of.")
-    for key in ("exclude_pattern", "agenda_files"):
+    for key in ("exclude_pattern", "agenda_files", "joint_pattern"):
         if key in settings:
             try:
                 re.compile(settings[key])

@@ -182,6 +182,61 @@ def test_the_board_is_the_titles_else_the_departments():
     assert drupal.meeting_info(found[ZBA], {**SETTINGS, "exclude_pattern": "Zoning"}) is None
 
 
+COMMITTEES = {
+    "Government Operations": "City Council Committee on Government Operations",
+    "Arts, Culture": "City Council Committee on Arts, Culture, Entertainment, Tourism, and Special Events",
+    "Public Safety and Criminal Justice": "City Council Committee on Public Safety and Criminal Justice",
+    "Planning, Development": "City Council Committee on Planning, Development, and Transportation",
+    "Post-Audit": "City Council Committee on Post-Audit",
+    "Ways and Means": "City Council Committee on Ways and Means",
+    "Ways and Means and Government Operations": "City Council Committee on Ways and Means and Government Operations",
+}
+
+
+def notice(title, departments=()):
+    return {"title": title, "departments": list(departments), "cancelled": False}
+
+
+@pytest.mark.parametrize("title, boards", [
+    # Boston's joint hearings, as posted.
+    ("City Council Committees on Government Operations and Arts, Culture, Entertainment, Tourism and Special Events "
+     "Joint Hearing on Dockets #1236 and #1544", ["Arts, Culture, Entertainment, Tourism, and Special Events",
+                                                  "Government Operations"]),
+    ("City Council Committees on Public Safety and Criminal Justice and Government Operations Hearing on Dockets "
+     "#1708-09 and #1796", ["Government Operations", "Public Safety and Criminal Justice"]),
+    ("City Council Committees on Planning, Development, and Transportation and Post-Audit Joint Hearing on Dockets "
+     "#0199 and #0205", ["Planning, Development, and Transportation", "Post-Audit"]),
+])
+def test_a_joint_hearing_is_the_joint_meeting_of_the_committees_it_names(title, boards):
+    found = drupal.meeting_info(notice(title), {**SETTINGS, "bodies": COMMITTEES})
+    names = [f"City Council Committee on {b}" for b in boards]
+    assert found == {"body": f"Joint {names[0]} and {names[1]}", "status": "scheduled", "special": False}
+
+
+def test_a_committees_name_inside_another_committees_is_that_committee():
+    """'Government Operations' is in 'Ways and Means and Government Operations', a committee of its own."""
+    title = "City Council Committee on Ways and Means and Government Operations Hearing on Docket #0412"
+    assert drupal.meeting_info(notice(title), {**SETTINGS, "bodies": COMMITTEES})["body"] == COMMITTEES[
+        "Ways and Means and Government Operations"]
+
+
+def test_a_title_not_saying_it_is_joint_is_one_boards_however_many_it_names():
+    title = "City Council Committee on Government Operations Hearing on Arts, Culture Funding"
+    settings = {**SETTINGS, "bodies": COMMITTEES}
+    # The longest name found, as for any title.
+    assert drupal.meeting_info(notice(title), settings)["body"] == COMMITTEES["Government Operations"]
+    assert drupal.meeting_info(notice(title), {**settings, "joint_pattern": "hearing on"})["body"].startswith("Joint ")
+
+
+@pytest.mark.parametrize("title, special", [
+    ("City Council Committee on Arts, Culture, Entertainment, Tourism and Special Events Hearing", False),
+    ("Special Meeting of the Zoning Board of Appeal", True),
+])
+def test_special_is_what_the_title_says_beside_its_boards_names(title, special):
+    assert drupal.meeting_info(notice(title), {**SETTINGS, "bodies": {**SETTINGS["bodies"], **COMMITTEES}})[
+        "special"] is special
+
+
 def test_another_sites_field_names_are_read():
     renamed = json.loads(json.dumps(SAVED).replace('"field_public_notice_date"', '"field_meeting_date"'))
     settings = {**SETTINGS, "fields": {"date": "field_meeting_date"}}
@@ -196,6 +251,7 @@ def test_another_sites_field_names_are_read():
     ({"bodies": {}, "departments": {}}, "needs bodies, departments, or both"),
     ({"fields": {"when": "field_date"}}, "fields may only name"),
     ({"exclude_pattern": "("}, "exclude_pattern isn't a regular expression"),
+    ({"joint_pattern": "["}, "joint_pattern isn't a regular expression"),
     ({"content_type": "Public Notice"}, "content_type must be"),
     ({"max_documents_per_run": 0}, "max_documents_per_run must be"),
 ])
