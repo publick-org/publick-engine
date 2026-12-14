@@ -50,6 +50,14 @@ guessed at: undecided() lists them, for the reader to report.
 
   undecided(text, near=, window=)   figures run together that weren't read, with their readings
 
+A date with no year that its weekday leads ("Special Meeting: Monday, October 26", a table's row whose
+other rows give their years) is read by weekday_date(text, near) in the year, within seven months of
+`near` (the row before it), where that day is that weekday: a month, day and weekday come round
+together once in five years. One that fits none isn't guessed at. The date found starts at its
+weekday, for a reader to take both out of a name.
+
+  weekday_date(text, near=)    the first year-less date led by its weekday, or None
+
 A time of day is read here too, by every reader that finds one, in its own layout or as "6:30 PM":
 
   parse_clock(text or match)   "18:30", or None
@@ -224,6 +232,31 @@ def find_date(text: str | None, *, near: date | None = None, short_dashed_years:
     """The first date in the text, or None."""
     found = find_dates(text, near=near, short_dashed_years=short_dashed_years, window=window, spaced=spaced)
     return found[0].day if found else None
+
+
+# A weekday as it's written before a date ("Monday, ", "Thurs. "): Monday is 0, as date.weekday() has it.
+WEEKDAY = re.compile(r"\b(?:(mon)|(tue|tues)|(wed|weds|wednes)|(thu|thur|thurs)|(fri)|(sat|satur)|(sun))(?:day)?\.?,?\s+$",
+                     re.I)
+
+
+# How far from near a date weekday_date() reads can be: a table's rows, a meeting or more a month.
+WEEKDAY_DAYS = 214
+
+
+def weekday_date(text: str | None, *, near: date) -> Found | None:
+    """The first date with no year led by its weekday ("Monday, October 26"), within WEEKDAY_DAYS of near,
+    where that day is that weekday (one at most is); None where none is."""
+    text = text or ""
+    for start, end, year, month, day in _written(text, yearless=True, short_dashed_years=True):
+        lead = WEEKDAY.search(text, 0, start)
+        if year is not None or not lead:
+            continue
+        weekday = next(i for i, g in enumerate(lead.groups()) if g)
+        fits = [d for d in (_make(near.year + k, month, day) for k in (-1, 0, 1))
+                if d and d.weekday() == weekday and abs((d - near).days) <= WEEKDAY_DAYS]
+        if fits:
+            return Found(fits[0], lead.start(), end)
+    return None
 
 
 def undecided(text: str | None, *, near: date, window: tuple[int, int]) -> list[tuple[str, list[date]]]:

@@ -345,7 +345,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
     date (or None), the meeting's name, any time it gives, and its links, in the page's order."""
     page = readable(page)
     found, spans = blog_posts(page, page_url)
-    page, headings = blank(page, spans), []
+    page, headings, last, last_table = blank(page, spans), [], None, -1
     for row in ROW.finditer(page):
         links = row_links(row.group(1), headings, page_url)
         cells = [text(c) for c in CELL.findall(row.group(1))]
@@ -356,9 +356,19 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                 headings = cells
             continue
         raw = text(row.group(1))
-        dated = find_date(raw)
+        # A row with no year whose weekday says it ("Monday, October 26"): in the year of the row before it in
+        # its table (another table's could be another year's).
+        table = page.rfind("<table", 0, row.start())
+        last = last if table == last_table else None
+        last_table = table
+        by_weekday = None if find_date(raw) or not last else dates.weekday_date(raw, near=last)
+        dated = by_weekday or find_date(raw)
+        last = dated.day if dated else last
+        name = row_name(row.group(1), headings, name_columns)
+        if by_weekday:
+            name = tidy(" ".join(name.replace(raw[by_weekday.start:by_weekday.end], " ").split()))
         found.append({"start": row.start(), "date": dated.day.isoformat() if dated else None,
-                      "name": row_name(row.group(1), headings, name_columns), "time": time_of(without(raw, dated)),
+                      "name": name, "time": time_of(without(raw, dated)),
                       "links": links, "raw": raw})
     outside = ROW.sub(lambda m: " " * len(m.group(0)), page)
     heading, buffer = None, []
