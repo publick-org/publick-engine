@@ -1413,3 +1413,10 @@ def test_words_beside_an_address_are_still_a_summary_s_words():
     assert translate.summary_words(record) == {"to", "wastewater", "rates", "pickleball", "courts", "and", "sidewalk",
                                                "plans", "net", "income", "of", "the", "framework", "a", "state", "gov",
                                                "funded", "grant", "budget", "pdf", "side"}
+
+
+def test_times_are_read_as_figures_and_half():
+    # dates.CLOCK finds the times; "7:00" and "7" are one time, and a time without a.m. or p.m. isn't counted.
+    assert translate.times("Opens 7:00 p.m., closes 9 PM; at 7:00 p. m. again; 10:30am; 18:00") == {
+        ("7", "p"): 2, ("9", "p"): 1, ("10:30", "a"): 1}
+    assert translate.times(None) == {}

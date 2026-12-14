@@ -356,3 +356,87 @@ def test_cancelled_meetings_notices_and_copies(tmp_path):
     assert status["left_out"] == ["03c 5-11-26 ES Minutes.pdf", "30 May 4, 2026 NOTICE"]
     again = fetch_drive_meetings.run(config, Folders(), tmp_path, now=NOW_OCTOBER)
     assert again["documents_added"] == 0
+
+
+def test_a_folder_for_each_board(tmp_path):
+    """A board's own folders, its agendas and minutes loose or in folders by kind and year: each file's kind
+    from its name, dated by its name; a folder its name dates before since isn't read."""
+    drive = MadeUpDrive({
+        "finance": [("fmin", "Meeting Minutes", True), ("fpast", "Past Agendas", True),
+                    ("f3", "Finance Committee Agenda_10.30.26.pdf")],
+        "fmin": [("f1", "Finance Committee Minutes_9.4.26.pdf")],
+        "fpast": [("f2", "Finance Committee Agenda_9.4.26.pdf"), ("old", "2025", True), ("sy", "2025-26", True),
+                  ("met", "Meeting 9.8.25", True)],
+        # A file put in an earlier year's folder isn't read: the folder isn't.
+        "old": [("f0", "Finance Committee Agenda 9.9.26.pdf")],
+        "met": [("f8", "Finance Committee Agenda 9.10.26.pdf")],
+        "sy": [("f4", "Finance Committee Agenda incl Approval of Minutes 8.7.26.pdf"), ("deep", "October", True)],
+        "deep": [("dd", "Too Deep", True)],
+        "policy": [("ppast", "Past Agendas", True), ("p2", "Policy Committee Meeting - December 8, 2026.pdf")],
+        "ppast": [("p1", "09.08.26 Policy COMMITTEE MEETING AGENDA.pdf"), ("p0", "SB Policy Committee AGENDA August 2026.pdf"),
+                  ("p9", "Policy Committee Slides 10.5.26.pdf")],
+        "grounds": [("g3", "Buildings & Grounds Agenda 9.3.26.pdf")],
+        "gmin": [("g1", "Buildings__Grounds_Committee_meeting_minutes_09-03-2026.docx.pdf"),
+                 ("g2", "Buildings & Grounds Executive Session Minutes 10-1-2026.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {
+        "source_name": "South Portland School Department", "posted_on": "the committees' Google Drive folders",
+        "since": "2026-08-01",
+        # Finance's folder twice: its files are attached once.
+        "body_folders": {"Finance Committee": "finance", "Policy Committee": ["policy", "finance"],
+                         "Buildings & Grounds Committee": ["grounds", "gmin"]}}
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = sorted((m["body"], m["date"], kind, d["original_filename"]) for m in store.values()
+                  for kind in ("agendas", "minutes") for d in m.get(kind, []))
+    assert docs == [
+        ("Buildings & Grounds Committee", "2026-09-03", "agendas", "Buildings & Grounds Agenda 9.3.26.pdf"),
+        ("Buildings & Grounds Committee", "2026-09-03", "minutes", "Buildings__Grounds_Committee_meeting_minutes_09-03-2026.docx.pdf"),
+        ("Finance Committee", "2026-08-07", "agendas", "Finance Committee Agenda incl Approval of Minutes 8.7.26.pdf"),
+        ("Finance Committee", "2026-09-04", "agendas", "Finance Committee Agenda_9.4.26.pdf"),
+        ("Finance Committee", "2026-09-04", "minutes", "Finance Committee Minutes_9.4.26.pdf"),
+        ("Finance Committee", "2026-10-30", "agendas", "Finance Committee Agenda_10.30.26.pdf"),
+        ("Policy Committee", "2026-09-08", "agendas", "09.08.26 Policy COMMITTEE MEETING AGENDA.pdf")]
+    assert all(m["source_url"].startswith("https://drive.google.com/drive/folders/") for m in store.values())
+    # A file that says neither agenda nor minutes is left out and listed, as is an executive session's and a
+    # folder too deep to read; one with no day in its name is listed as unreadable.
+    assert status["left_out"] == ["Buildings & Grounds Executive Session Minutes 10-1-2026.pdf",
+                                  "Policy Committee Meeting - December 8, 2026.pdf", "Policy Committee Slides 10.5.26.pdf",
+                                  "Too Deep (a folder too deep to read)"]
+    assert status["unreadable_names"] == ["SB Policy Committee AGENDA August 2026.pdf"]
+    again = fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    assert again["documents_added"] == 0 and again["meetings_created"] == 0
+
+
+def test_an_agendas_and_a_minutes_folder_of_years(tmp_path):
+    """Londonderry School District's School Board (SAU 12), as listed 2026-12-14: an agendas folder and a minutes
+    folder, each a folder per calendar year ("2026 Agendas"), each year's files named date first. Read with
+    body_folders, the board's two folders: only the years from since on are opened."""
+    drive = MadeUpDrive({
+        "agendas": [("a25", "2025 Agendas", True), ("a26", "2026 Agendas", True), ("a27", "2027 Agendas", True)],
+        "minutes": [("m25", "2025 Minutes", True), ("m26", "2026 Minutes", True)],
+        "a25": [("x1", "12-16-2025 School Board Agenda.pdf")],
+        "m25": [("x2", "12-16-2025 Minutes.pdf")],
+        "a26": [("a1", "10-06-2026 School Board Agenda.pdf"), ("a2", "9-15-2026 School Board Agenda.pdf"),
+                ("a3", "2-17-2026 Non-Public Meeting.pdf"), ("a4", "12-3-2026 School Board Agenda.pdf")],
+        # A year's folder can hold a file of another year, misnamed or misfiled: its own date is read.
+        "m26": [("m1", "10-06-2026 Minutes.pdf"), ("m2", "9-15-2026 Minutes.pdf"), ("m3", "2-17-2025 Minutes.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {
+        "source_name": "Londonderry School District", "posted_on": "the district's Google Drive folders",
+        "since": "2026-07-01", "body_folders": {"School Board": ["agendas", "minutes"]}}
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=datetime(2026, 12, 14, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = sorted((m["body"], m["date"], kind, d["original_filename"]) for m in store.values()
+                  for kind in ("agendas", "minutes") for d in m.get(kind, []))
+    assert docs == [
+        ("School Board", "2026-09-15", "agendas", "9-15-2026 School Board Agenda.pdf"),
+        ("School Board", "2026-09-15", "minutes", "9-15-2026 Minutes.pdf"),
+        ("School Board", "2026-10-06", "agendas", "10-06-2026 School Board Agenda.pdf"),
+        ("School Board", "2026-10-06", "minutes", "10-06-2026 Minutes.pdf"),
+        ("School Board", "2026-12-03", "agendas", "12-3-2026 School Board Agenda.pdf")]
+    # The years before since's aren't opened.
+    assert not any(f"id={old}" in url for old in ("a25", "m25") for url in drive.urls)
+    assert status["left_out"] == ["2-17-2026 Non-Public Meeting.pdf"]

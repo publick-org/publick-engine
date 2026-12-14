@@ -109,17 +109,16 @@ from pipeline import (
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
+from pipeline import states
 from pipeline.config import ENGINE_DIR, NETWORK_ENV, fill, layer_files, read_config, read_toml
 from pipeline.fetch_meetings import BOARD_WORD, matches
 from pipeline.http import FetchError, NetworkBlock, PoliteClient, is_browser_check
 from pipeline.linkpage import links_in
 from pipeline.meeting_names import GOVERNING, parse_name, words
 
-# Names Publick, with an address to write to, as BLS asks of automated requests.
-USER_AGENT = "Publick town helper (+https://publick.org; hello@publick.org)"
-# The New England states, by code: the state's name and its FIPS code.
-STATES = {"CT": ("Connecticut", "09"), "MA": ("Massachusetts", "25"), "ME": ("Maine", "23"),
-          "NH": ("New Hampshire", "33"), "RI": ("Rhode Island", "44"), "VT": ("Vermont", "50")}
+# The states the helper starts a town in, by code: each with a package in pipeline/states/, which gives its name and
+# FIPS code.
+STATES = states.packaged()
 # Portal categories that aren't a board: their meetings are named for the board instead.
 CATCH_ALL = {"general", "other", "miscellaneous", "uncategorized", "meetings", "events"}
 # Each state's own codes and wards, as the helper looks them up (pipeline/states/ma/lookups.py says what each
@@ -190,7 +189,7 @@ class Client(PoliteClient):
     the server dropped (a slower pace in the town's config helps a site that drops them)."""
 
     def __init__(self, delay: float = 2.0):
-        super().__init__(USER_AGENT, delay=delay, timeout=60.0)
+        super().__init__(states.USER_AGENT, delay=delay, timeout=60.0)
         self.resets = 0
         self.session.hooks["response"].append(self._check)
         get = self.session.get
@@ -263,7 +262,7 @@ class NewTown:
 
     @property
     def state_name(self) -> str:
-        return STATES[self.state][0]
+        return STATES[self.state].name
 
     @property
     def kind(self) -> str:
@@ -1112,7 +1111,7 @@ def bls_area(name: str, state: str, text: str) -> tuple[str, str] | None:
 
 def find_codes(town: NewTown, client, network: Path) -> None:
     """Step 2: the BLS series and the Census place or town, then the state's own codes."""
-    fips = STATES[town.state][1]
+    fips = STATES[town.state].fips
     try:
         area = bls_area(town.name, town.state, client.get(BLS_AREAS).text)
     except FetchError as e:
@@ -1231,6 +1230,15 @@ def closest_town(town: NewTown, network: Path) -> None:
     if best:
         town.template = {"folder": best[1], "config": best[2], "same_state": best[2]["town"]["state_abbr"] == town.state}
         town.found(5, "Started from", f"{best[2]['town']['name']}'s config", f"towns/{best[1]}/config/")
+
+
+def own_section(section: dict, model: str, name: str) -> dict:
+    """A section copied from the town started from, its text naming this town where it named that one:
+    "Bangor's graduation rate" becomes "Augusta's graduation rate". The name inside another place's is left:
+    "South Portland", "Dover-Foxcroft", "Worcester County"."""
+    pattern = re.compile(rf"(?<![-\w])(?<![A-Z][a-z] )(?<![A-Z][a-z][a-z] )(?<![A-Z][a-z]{{3}} )(?<![A-Z][a-z]{{4}} )"
+                         rf"{re.escape(model)}(?![-\w])(?! County)")
+    return {k: pattern.sub(lambda m: name, v) if isinstance(v, str) and k != "slug" else v for k, v in section.items()}
 
 
 def town_readers(town: NewTown) -> set[str]:
@@ -1403,7 +1411,14 @@ def config_text(town: NewTown, short: bool = False) -> Config:
                     f"and minutes from {since:%B %Y} on.")
     order = [("meetings", {"title": "Meetings", "summary": summary})]
     if town.state in LOOKUPS:
-        order += [(slug, sections[slug]) for slug in ("schools", "budget", "housing") if slug in sections]
+        model = template["config"]["town"]["name"] if template else ""
+        copied = {slug: own_section(sections[slug], model, town.name) for slug in ("schools", "budget", "housing")
+                  if slug in sections}
+        order += list(copied.items())
+        if copied:
+            named = any(copied[slug] != sections[slug] for slug in copied)
+            c.fill_in(5, f"check that the summaries copied from {model}'s config ({', '.join(copied)})"
+                         + (f", {model} changed to {town.name}," if named else "") + f" fit {town.name}.")
     for slug, section in order:
         c.header("[[sections]]")
         c.lines.append(f"slug = {toml(slug)}")
@@ -1888,7 +1903,7 @@ def config_codes(c: Config, town: NewTown) -> None:
             c.lines.append(f"# census_geo = {toml(housing['census_geo'])}")
         else:
             c.set(census_geo=housing["census_geo"])
-        c.set(state_geo=h.get("state_geo", f"04000US{STATES[state][1]}"), shi_url=h.get("shi_url"),
+        c.set(state_geo=h.get("state_geo", f"04000US{STATES[state].fips}"), shi_url=h.get("shi_url"),
               shi_name=town.name if "shi_url" in h else None)
     else:
         c.blank()
@@ -1900,7 +1915,7 @@ def config_codes(c: Config, town: NewTown) -> None:
     if labor:
         c.table("labor", f"Unemployment rate (BLS Local Area Unemployment Statistics, area {labor['area']}, "
                 f"{labor['area_name']}). City rates are not seasonally adjusted; the state series is shown for context.",
-                local_series=labor["local_series"], state_series=lb.get("state_series", f"LAUST{STATES[state][1]}0000000000003"),
+                local_series=labor["local_series"], state_series=lb.get("state_series", f"LAUST{STATES[state].fips}0000000000003"),
                 bulk_file=lb.get("bulk_file"))
     else:
         c.blank()
@@ -2087,7 +2102,8 @@ def main() -> int:
     args = parser.parse_args()
     state = args.state.upper()
     if state not in STATES:
-        raise SystemExit(f"{args.state}: the helper knows the New England states ({', '.join(STATES)}).")
+        raise SystemExit(f"{args.state}: the helper knows the states with a package in pipeline/states/ "
+                         f"({', '.join(STATES)}).")
     town = NewTown(args.town, state, args.url, ask=input if sys.stdin.isatty() else None)
     out = args.out or args.network / "towns" / town.folder
     if out.exists() and any(out.iterdir()):
