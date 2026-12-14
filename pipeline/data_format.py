@@ -45,6 +45,10 @@ KEY = "format"
 # Each kind's format, as this engine reads and writes it.
 CURRENT = {"meetings": 1, "recordings": 1, "identities": 1, "run": 1, "summary": 1}
 
+# Each kind's file under a town's data/.
+FILES = {"meetings": "meetings/meetings.json", "recordings": "meetings/recordings.json",
+         "identities": "meetings/identities.json", "run": "run.json", "summary": "summaries/<sha256>.json"}
+
 # The kinds whose files are a map of entries by id, with no "format" key at format 1 (see above).
 MAPS = ("meetings", "recordings")
 
@@ -83,6 +87,29 @@ def check(kind: str, found: int, name: str = "") -> None:
     """Raise FormatError if a kind's format is newer than this engine's."""
     if found > CURRENT[kind]:
         raise FormatError(name or kind, kind, found, CURRENT[kind])
+
+
+def newer(formats) -> list[tuple[str, object, int]]:
+    """Of the formats a newer or older engine says it saved ({kind: format}, as a town data manifest or a run record
+    keeps them), those this engine can't read: (kind, the format found, this engine's), for each kind it knows whose
+    format is newer than its own or isn't a format number. A kind it doesn't know is one it doesn't read. Anything
+    but a dict says nothing."""
+    if not isinstance(formats, dict):
+        return []
+    found = []
+    for kind, n in sorted(formats.items()):
+        if kind not in CURRENT:
+            continue
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or n > CURRENT[kind]:
+            found.append((kind, n, CURRENT[kind]))
+    return found
+
+
+def newer_text(kind: str, found, known: int) -> str:
+    """How a file of a kind in a format this engine can't read is named: its file, and both formats."""
+    if isinstance(found, int) and not isinstance(found, bool):
+        return f"{FILES.get(kind, kind)} is in format {found}, newer than this engine's {known}"
+    return f"{FILES.get(kind, kind)} has format {found!r}, not a format number (this engine's is {known})"
 
 
 def upgraded(kind: str, data, name: str = ""):

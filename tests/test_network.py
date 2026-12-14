@@ -1617,9 +1617,10 @@ def test_a_town_kept_in_the_bucket_alone_has_its_run_record_read_from_there(tmp_
     assert network.run_record(root, "lynn-ma") == {}  # none yet
     assert network.last_fetched(root, "salem-ma") == "2026-10-02T10:00:00+00:00"
     # Read once a process, both at once, with a publish only for a town with a record (salem's is past).
-    # Lynn has no record: its daily manifest is asked for too (none: its first fetches haven't run).
-    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "lynn-ma/manifests/daily.json", "salem-ma/data/published.json",
-                               "salem-ma/data/run.json"]
+    # Lynn has no record: its daily manifest is asked for too (none: its first fetches haven't run). And each town's
+    # refused pull, if any (pipeline/town_data.py's REFUSED).
+    assert sorted(s3.gets) == ["lynn-ma/data/run.json", "lynn-ma/manifests/daily.json", "lynn-ma/refused.json",
+                               "salem-ma/data/published.json", "salem-ma/data/run.json", "salem-ma/refused.json"]
     network._STORED_RECORDS.clear()
     s3.objects["salem-ma/data/published.json"] = json.dumps(
         {"fetched_at": "2026-10-02T10:00:00+00:00", "published_at": "2026-10-02T12:00:00+00:00"}).encode()
@@ -2479,6 +2480,7 @@ def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, 
     monkeypatch.setattr(network, "_STORE_TOWNS", {})
     monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
     monkeypatch.setattr(network, "_LEFT_OUT", {})
+    monkeypatch.setattr(network, "_NEWER_RECORDS", {})
     for name, fmt in (("salem-ma", data_format.CURRENT["run"] + 1), ("lynn-ma", 1)):
         (root / "towns" / name / "data").mkdir()
         (root / "towns" / name / "data" / network.RUN_RECORD).write_text(json.dumps(
@@ -2488,7 +2490,49 @@ def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, 
     assert network.last_run_seconds(root, "lynn-ma") == 3600
     assert "salem-ma's run record can't be read by this engine" in capsys.readouterr().err
     rows = {r["folder"]: r for r in network.behind(root, at=at)}
-    assert rows["salem-ma"]["problems"] == [network.NEWER_RECORD]
+    newer = data_format.CURRENT["run"] + 1
+    assert rows["salem-ma"]["problems"] == [
+        f"{network.NEWER_RECORD} (run.json is in format {newer}, newer than this engine's {newer - 1})"]
+    assert [c["key"] for c in network.alert_causes(root, [rows["salem-ma"]], at)] == ["data_format|newer_format"]
+
+
+
+def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(tmp_path, monkeypatch, capsys):
+    """A pull refused for data a newer engine saved (pipeline/town_data.py) leaves its reason in the bucket, as the
+    refused run writes no record: the daily alert lists the town with each file and both formats, under its own
+    cause, whatever its last record says. The record itself may be the newer one."""
+    from pipeline import town_data
+    names = ("salem-ma", "lynn-ma", "beverly-ma")
+    root = make_root(tmp_path, towns=names)
+    for name in names:
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    good = {"finished_at": "2026-10-02T09:00:00+00:00", "last_good_at": "2026-10-02T09:00:00+00:00", "deployed": True,
+            "fetched": True, "steps": [], "launched_at": "2026-09-01T09:00:00+00:00"}
+    named = "recordings manifest: meetings/recordings.json is in format 2, newer than this engine's 1"
+    refused = json.dumps({"at": "2026-10-02T11:00:00+00:00", "writer": "daily", "newer": [named]}).encode()
+    s3 = RecordsS3({
+        # Refused after its last run, a good one: listed, though its last good update is recent.
+        "salem-ma/data/run.json": json.dumps(good).encode(), "salem-ma/refused.json": refused,
+        # Its record is the newer engine's too: listed for the refusal, not as a record the bucket couldn't give.
+        "lynn-ma/data/run.json": json.dumps({**good, "format": data_format.CURRENT["run"] + 1}).encode(),
+        "lynn-ma/refused.json": refused,
+        # A refusal that can't be read: warned of, and the town is as its record says.
+        "beverly-ma/data/run.json": json.dumps(good).encode(), "beverly-ma/refused.json": b"{not json"})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    for state in ("_STORED_RECORDS", "_STORE_TOWNS", "_UNREAD_RECORDS", "_REFUSALS", "_NEWER_RECORDS"):
+        monkeypatch.setattr(network, state, {})
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    rows = network.behind(root, 30, at)
+    assert [(r["folder"], r["problems"]) for r in rows] == [("lynn-ma", [f"data format: {named}"]),
+                                                             ("salem-ma", [f"data format: {named}"])]
+    causes = network.alert_causes(root, rows, at)
+    assert [(c["key"], c["town_count"]) for c in causes] == [("data_format|newer_format", 2)]
+    text = alerts.what_broke_text(causes) + "\n" + network.behind_text(rows, 30)
+    assert "**Data format**: saved by a newer engine than this one, which refuses to run on it" in text
+    assert "| salem-ma | " in text and named in text
+    assert "1 towns' refused pulls couldn't be read from the town data bucket" in capsys.readouterr().err
 
 
 def test_busy_again_leaves_out_the_steps_that_follow_on():

@@ -135,7 +135,7 @@ def town_check(config: dict, data_dir: Path, today: date | None = None) -> dict 
     """check() for a town's meetings as saved (listings.read(): one listing a meeting), today in its time."""
     from pipeline import listings
     zone = (config.get("site") or {}).get("timezone")
-    today = today or (datetime.now(ZoneInfo(zone)) if zone else datetime.now()).date()
+    today = today or (datetime.now(ZoneInfo(zone)) if zone else datetime.now()).date()  # noqa: DTZ005 (a town with no zone)
     # The town's name, as the build reads them: it decides which spellings of a board are one.
     meetings, _ = listings.read(data_dir, town=(config.get("town") or {}).get("name", ""))
     return check(config, meetings.values(), today)

@@ -17,11 +17,18 @@ says, for the whole set and each agenda:
   written down, null where the agenda gives none), what the page would show of each (factcheck.comment_shown()):
   right, missed (not shown), or wrong (shown, and not what the agenda says), and what the check took away.
 
+An item written down with consent (whether the agenda lists it on its consent agenda, by its headings) is graded by
+the section the check keeps for it (factcheck.shown()'s "item_sections", "none" where it didn't find the heading):
+right, missed (written down as consent, not kept as consent), or wrong (kept as consent, and not); a wrong one is
+shown where the page folds it into its consent agenda's line (pipeline/consent.py). The report also says how many
+agendas the page would fold a consent agenda for.
+
 An item written down with says (a pattern its phrase must find: an earlier meeting's outcome the agenda lists for
 the record, labeled with that meeting's date and the outcome) is unlabeled where its phrase doesn't, or where no item
 is found for it. A wrong action the page would
-show (the item in a group it doesn't belong in) fails the run (exit status 1), and so do an unlabeled item, a wrong
-comment part the page would show, a summary cut off at the prompt's max_tokens, and fewer than
+show (the item in a group it doesn't belong in) fails the run (exit status 1), and so do an unlabeled item, an item
+folded into the consent agenda's line that isn't on it, fewer than RIGHT_AT_LEAST of the consent sections written
+down right (a prompt that stopped giving sections would otherwise pass), a wrong comment part the page would show, a summary cut off at the prompt's max_tokens, and fewer than
 RIGHT_AT_LEAST of the items written down given a right action (a prompt that stopped giving actions would otherwise
 pass). "unstated" is never wrong for the page: the item is shown with the items the agenda says nothing of, or in the
 list of all of them; nor is a comment part missed: the page says nothing of it.
@@ -38,7 +45,7 @@ import re
 import sys
 from pathlib import Path
 
-from pipeline import build_site, factcheck, summarize
+from pipeline import build_site, consent, factcheck, summarize
 from pipeline import evaluate as minutes_set
 from pipeline import evaluate_short_headlines as short_headlines
 
@@ -96,10 +103,17 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
               if p["field"] == "items" and factcheck.hides(record["fact_check"], p)}
     on_page = [None if i in hidden or "item_actions" not in shown else ("unstated" if i in taken else a)
                for i, a in enumerate(actions)]
+    # Each item's section as the page has it: "none" where the check didn't find its consent heading.
+    doubted = {p["entry"] - 1 for p in record["fact_check"]["problems"] if p["field"] == "item_sections"}
+    sections = record.get("item_sections") or []
+    section_on_page = [None if i in hidden or "item_sections" not in shown else ("none" if i in doubted else s)
+                       for i, s in enumerate(sections)]
     # Where the page wouldn't group the items, it shows them in one list, and no action at all.
     groups = build_site.agenda_groups(shown)
     if not groups:
         on_page = [None] * len(on_page)
+    rows_shown = [r for g, entries in groups or [] for r in consent.rows(shown, g, entries) if "consent" in r]
+    folded, in_fold = [len(r["consent"]) for r in rows_shown], {t for r in rows_shown for t in r["consent"]}
     rows = []
     for expected in document["items"]:
         i = found(expected, items)
@@ -119,10 +133,18 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
         if expected.get("says"):
             # Its phrase must say what the pattern finds (an earlier meeting's date beside its outcome).
             row["labeled"] = bool(re.search(expected["says"], items[i]))
+        if "consent" in expected:
+            shown_consent = i < len(section_on_page) and section_on_page[i] == "consent"
+            row["consent"] = {"expected": expected["consent"], "given": sections[i] if i < len(sections) else None,
+                              "words": (record.get("item_section_words") or [""] * len(items))[i] if i < len(sections) else "",
+                              "kept": shown_consent, "folded": items[i] in in_fold,
+                              "status": "right" if shown_consent == expected["consent"]
+                              else ("missed" if expected["consent"] else "wrong")}
         rows.append(row)
     return {"name": document["name"], "source": record["fact_check"]["source"], "cost": round(paid, 4),
             "items": items, "actions": actions, "action_words": record.get("item_action_words") or [],
             "given": sum(a != "unstated" for a in actions), "taken_away": len(taken),
+            "sections": sections, "section_words": record.get("item_section_words") or [], "folded": folded,
             "groups": [[g, len(entries)] for g, entries in groups] if groups else None,
             "problems": [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"], "expected": rows,
             "comment": comment_rows(document.get("comment"), record),
@@ -157,7 +179,8 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
 def totals_of(results: list[dict]) -> dict:
     out = {"agendas": len(results), "stopped": 0, "items": 0, "given": 0, "taken_away": 0, "right": 0, "wrong": 0,
            "missing": 0, "wrong_caught": 0, "wrong_shown": 0, "right_taken_away": 0, "grouped": 0, "cost": 0.0,
-           "comment_right": 0, "comment_missed": 0, "comment_wrong": 0, "labeled": 0, "unlabeled": 0}
+           "comment_right": 0, "comment_missed": 0, "comment_wrong": 0, "labeled": 0, "unlabeled": 0,
+           "consent_right": 0, "consent_missed": 0, "consent_wrong": 0, "consent_wrong_shown": 0, "folded": 0}
     for r in results:
         out["cost"] += r.get("cost", 0.0)
         if "stopped" in r:
@@ -167,6 +190,7 @@ def totals_of(results: list[dict]) -> dict:
         out["given"] += r["given"]
         out["taken_away"] += r["taken_away"]
         out["grouped"] += bool(r["groups"])
+        out["folded"] += bool(r.get("folded"))
         for row in r["expected"]:
             out[row["status"]] += 1
             out["wrong_caught"] += bool(row.get("caught"))
@@ -174,6 +198,9 @@ def totals_of(results: list[dict]) -> dict:
             out["right_taken_away"] += bool(row.get("taken_away"))
             if "labeled" in row:
                 out["labeled" if row["labeled"] else "unlabeled"] += 1
+            if "consent" in row:
+                out[f"consent_{row['consent']['status']}"] += 1
+                out["consent_wrong_shown"] += row["consent"]["status"] == "wrong" and row["consent"]["folded"]
         for row in r.get("comment", []):
             out[f"comment_{row['status']}"] += 1
     out["cost"] = round(out["cost"], 4)
@@ -194,7 +221,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         lines.append(f"## {r['name']} ({r['source']}, {money(r['cost'], 3)})")
         groups = ", ".join(f"{g} {n}" for g, n in r["groups"]) if r["groups"] else "not grouped"
         lines.append(f"{len(r['items'])} items, {r['given']} given an action, {r['taken_away']} taken away by the check; "
-                     f"the page: {groups}.")
+                     f"the page: {groups}"
+                     + (f"; consent agenda folded: {', '.join(str(n) for n in r['folded'])} items." if r.get("folded") else "."))
         if r.get("spent"):
             lines.append(minutes_set.used_text(r))
         if r.get("transcript_stopped"):
@@ -210,6 +238,10 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
             if row.get("labeled") is False:
                 note += f" — **unlabeled** (should find `{row.get('says', '')}`): {row['item'][:120]}"
             given = f", given {row['given']} (\"{row['words']}\")" if row["status"] != "missing" else ""
+            if c := row.get("consent"):
+                if c["status"] != "right":
+                    note += f" — consent {c['status']}" + (" **folded**" if c["status"] == "wrong" and c["folded"] else "")
+                note += f"; section {c['given']} (\"{c['words']}\")"
             lines.append(f"- `{row['match']}`: {row['status']} (expected {'/'.join(row['expected'])}{given}){note}")
         for p in r["problems"]:
             lines.append(f"  - item {p['entry']}, action taken away ({p['what'][:120]}): {r['items'][p['entry'] - 1][:120]}")
@@ -228,6 +260,9 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"shown), {t['missing']} missing; right but taken away: {t['right_taken_away']}.",
         f"- Agendas the page would group: {t['grouped']} of {t['agendas'] - t['stopped']}.",
         f"- Earlier meetings' outcomes labeled with their date: {t['labeled']} of {t['labeled'] + t['unlabeled']}.",
+        f"- Consent sections, written down by hand: {t['consent_right']} right, {t['consent_missed']} missed, "
+        f"{t['consent_wrong']} wrong ({t['consent_wrong_shown']} folded on the page); agendas the page would fold "
+        f"a consent agenda for: {t['folded']}.",
         f"- How to comment, written down by hand: {t['comment_right']} right, {t['comment_missed']} missed, "
         f"{t['comment_wrong']} wrong and shown.",
         short_headlines.total_line(t["short_headlines"]),
@@ -236,7 +271,9 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} an agenda).",
         "",
     ]
-    return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["unlabeled"] or t["stopped"]
+    sections = t["consent_right"] + t["consent_missed"] + t["consent_wrong"]
+    return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["consent_wrong_shown"] or t["unlabeled"]
+                                  or t["stopped"] or t["consent_right"] < RIGHT_AT_LEAST * sections
                                   or t["right"] < RIGHT_AT_LEAST * written)
 
 

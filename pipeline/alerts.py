@@ -97,7 +97,10 @@ KINDS = {
     "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
     "alerts_send": "not sent to the town's readers: the last send failed, or none was tried lately",
+    "newer_format": "saved by a newer engine than this one, which refuses to run on it",
 }
+# How a line of the alert's table begins for a data file in a format newer than the engine's (network.newer_formats()).
+NEWER_FORMAT_PREFIX = "data format: "
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
             "vendor_busy", "gate_error"}
@@ -329,7 +332,8 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
             add(problem(f"{key}|{source['kind']}", words, source["kind"], MEETINGS if meetings else DOCUMENT,
                         f"{step['name']}: {source['name']}: {kind_text(source['kind'], source['status'])}",
                         source["status"]))
-        for tables, kind, status in (unnoted_causes(config, step, noted) if noted
+        # The step's own kind and status (kind_of() above), read before the loop rebinds them.
+        for tables, kind, status in (unnoted_causes(config, step, noted) if noted  # noqa: B020
                                      else [(step_tables(config, step), kind, status)]):
             failed_tables.update(tables)
             key, words = subject(config, tables, step["name"], seen)
