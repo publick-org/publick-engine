@@ -1386,3 +1386,32 @@ def test_a_recording_too_long_to_read_twice_in_a_run_is_read_once_without_the_ag
     assert fetch_recordings.given_agenda(hour, "41 Hurd Street", 2) == "41 Hurd Street"
     assert fetch_recordings.given_agenda(hour, "41 Hurd Street", None) == "41 Hurd Street"
     assert fetch_recordings.given_agenda(hour, "41 Hurd Street", 0.5) == ""
+
+
+def test_a_joint_meetings_recording_goes_to_the_joint_meeting_listed():
+    """A title naming two bodies is a board's only where the board's listing that day is the joint meeting,
+    its posted title naming the other body too; not a meeting of the board's own, nor where both meet."""
+    title = "South Portland City Council and BoE - Inauguration - December 7 2026"
+    meetings = listed_meetings(("a", "Board of Education", "2026-12-07"), ("b", "City Council", "2026-12-01"))
+    assert recordings.board_from_listings(title, "2026-12-07", meetings, "South Portland") is None
+    meetings["a"]["posted_title"] = "City Council & School Board Inauguration"
+    assert recordings.board_from_listings(title, "2026-12-07", meetings, "South Portland") == "Board of Education"
+    meetings.update(listed_meetings(("c", "City Council", "2026-12-07")))
+    meetings["c"]["posted_title"] = "Joint Inauguration with the Board of Education"
+    assert recordings.board_from_listings(title, "2026-12-07", meetings, "South Portland") is None
+
+
+def test_a_title_naming_two_bodies_without_joining_them_isnt_a_joint_meeting():
+    """A council meeting's title naming its committee's report isn't the committee's, though the committee
+    posts under the council's name; a board's own meeting that names the council's chambers isn't joint."""
+    meetings = listed_meetings(("a", "City Council", "2026-11-16"), ("b", "Finance Committee", "2026-11-16"))
+    meetings["b"]["posted_title"] = "City Council Finance Committee"
+    for title in ("City Council Meeting: Finance Committee Report 11/16/26",
+                  "City Council | Finance Committee Report and Votes 11/16/26"):
+        assert recordings.board_from_listings(title, "2026-11-16", meetings, "Springfield") is None, title
+    meetings = listed_meetings(("a", "Board of Education", "2026-12-07"), ("b", "City Council", "2026-12-01"))
+    meetings["a"]["posted_title"] = "Board of Education Meeting - City Council Chambers"
+    title = "South Portland City Council and BoE - Inauguration - December 7 2026"
+    assert recordings.board_from_listings(title, "2026-12-07", meetings, "South Portland") is None
+    assert recordings.joined("City Council & School Board Inauguration", ["city", "council"])
+    assert recordings.joined("Joint Meeting of the City Council and School Committee", ["school", "committee"])
