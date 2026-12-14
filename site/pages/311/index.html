@@ -223,7 +223,7 @@
 </details>
 {% elif recent.requests %}
 {% set unmapped = recent.requests | length - map_points.recent | length %}
-<p>{% trans count=recent.requests | length, num=recent.requests | length | number, days=recent.days %}{{ num }} request from the past {{ days }} days is still open.{% pluralize %}{{ num }} requests from the past {{ days }} days are still open.{% endtrans %}{% if unmapped %} {% trans count=unmapped, num=unmapped | number %}{{ num }} has no map location and is only in the list.{% pluralize %}{{ num }} have no map location and are only in the list.{% endtrans %}{% endif %}</p>
+<p>{% trans count=recent.requests | length, num=recent.requests | length | number, days=recent.days %}{{ num }} request from the past {{ days }} days is still open.{% pluralize %}{{ num }} requests from the past {{ days }} days are still open.{% endtrans %}{% if unmapped and not more %} {% trans count=unmapped, num=unmapped | number %}{{ num }} has no map location and is only in the list.{% pluralize %}{{ num }} have no map location and are only in the list.{% endtrans %}{% endif %}</p>
 {{ map_figure("recent", map_points.recent, _("Map of open requests from the past %(days)s days. The same requests are listed below.", days=recent.days)) }}
 <details class="expand">
   <summary>{{ _("See as a list") }}</summary>

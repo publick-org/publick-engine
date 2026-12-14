@@ -119,7 +119,10 @@ def open_at(record: dict, when: datetime) -> bool:
     if parse(record["created_at"]) > when:
         return False
     closed = closed_time(record)
-    return closed is None or closed > when
+    if closed is None:
+        # Closed at a time the source doesn't give: not counted as open at any time.
+        return record.get("status") != "closed"
+    return closed > when
 
 
 def shown_address(r: dict, town: str) -> str:
@@ -162,7 +165,7 @@ def last_update(record: dict) -> datetime:
 
 def no_update(open_records: list[dict], now: datetime, areas: bool = True, status_dates: bool = True) -> dict:
     """Open requests with no update in NO_UPDATE_DAYS, in all and by category and ward (none
-    by ward for a town without areas). None for a source that doesn't date an open request's
+    by ward for a town without areas). Zero for a source that doesn't date an open request's
     changes (pipeline/source_311.py), where it would only count requests open over a year."""
     quiet = [r for r in open_records if status_dates and days_between(last_update(r), now) >= NO_UPDATE_DAYS]
     def counts(key) -> list[dict]:

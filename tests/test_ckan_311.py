@@ -224,7 +224,8 @@ def test_a_failed_read_keeps_what_was_read_and_fails_the_step(config, data, monk
     monkeypatch.setattr(fetch_ckan_311, "PAGE_SIZE", 40)
 
     def fail_late(portal):
-        portal.failing = len(portal.urls) == 14
+        # The third page of new requests.
+        portal.failing = sum(q.get("limit") == "40" for q in queries(portal)) == 3
     with pytest.raises(FetchError, match="503"):
         fetch_ckan_311.run(config, FakeCKAN(on_page=fail_late), data, now=NOW)
     saved = len(load(data))
@@ -341,8 +342,13 @@ def test_a_closed_request_without_a_close_date_is_left_out_of_the_time_to_close(
             break
     fetch_ckan_311.run(config, FakeCKAN(rows), data, now=NOW)
     sc = compute_311.compute(config, data, now=NOW)
-    closed = sum(r["case_status"] == "Closed" and r["open_date"] >= "2025-12-14" for r in rows)
-    assert sc["overall"]["closed"] == closed
+    in_year = [r for r in rows if r["case_status"] == "Closed" and r["open_date"] >= "2025-12-14"]
+    assert sc["overall"]["closed"] == len(in_year)
+    assert sc["overall"]["time_to_close"]["n"] == sum(1 for r in in_year if r["close_date"])
+    # Nor counted as open a week ago: only requests open now or closed since were.
+    week_ago = (NOW - timedelta(days=7)).replace(tzinfo=None).isoformat()
+    assert sc["backlog"]["open_week_ago"] == sum(
+        1 for r in rows if r["open_date"] <= week_ago and (r["case_status"] != "Closed" or (r["close_date"] or "") > week_ago))
 
 
 def test_the_update_runs_the_portals_steps(config):
@@ -368,7 +374,7 @@ def test_a_ckan_towns_311_pages(config, data, tmp_path, monkeypatch):
     # A big city's month: more open requests than the page lists.
     recent = sc["recent_open"]["requests"]
     assert recent
-    sc["recent_open"]["requests"] = [{**recent[i % len(recent)], "id": f"R{i}"} for i in range(250)]
+    sc["recent_open"]["requests"] = [{**recent[0], "id": f"R{i}", "category": f"Kind {i:03d}"} for i in range(250)]
     compute_311.save_json(site_data / "311" / "scorecard.json", sc)
     config["ckan_311"]["report_url"] = "https://www.boston.gov/departments/boston-311"
     config["site"]["languages"] = ["en", "es"]
@@ -388,6 +394,7 @@ def test_a_ckan_towns_311_pages(config, data, tmp_path, monkeypatch):
     # The newest 200 listed, and every one in the download.
     listed = page[page.index('id="recent"'):page.index('id="recent"') + page[page.index('id="recent"'):].index("</ol>")]
     assert listed.count("<li>") == 200 and "250 requests from the past 30 days are still open." in page
+    assert "Kind 199" in listed and "Kind 200" not in listed
     assert "The newest 200 are listed. Every one is in the CSV download." in page
     assert len((out / "311" / "data" / "recent-open.csv").read_text().splitlines()) == 251
 
@@ -421,3 +428,68 @@ def test_where_new_requests_start_is_found_a_row_at_a_time(first, probes):
     offset = portal.start_of(hours[first].isoformat(), 40)
     assert first - 40 <= offset <= first
     assert sum(q.get("limit") == "1" for q in queries(client)) == probes
+
+
+def test_a_portal_that_serves_fewer_rows_than_asked_is_read_to_the_end(config, data, monkeypatch):
+    """A portal whose rows_max is below the page asked for: each page is short of the limit asked, not of
+    the one used, so the run reads on."""
+    monkeypatch.setattr(fetch_ckan_311, "PAGE_SIZE", 100)
+    summary = fetch_ckan_311.run(config, FakeCKAN(rows_max=30), data, now=NOW)
+    assert summary["caught_up"] and len(load(data)) == len(ROWS) and summary["open_read"] == sum(
+        r["case_status"] != "Closed" for r in ROWS)
+
+
+def test_a_row_without_a_creation_time_or_after_now_doesnt_move_the_cursor(config, data):
+    rows = ckan_rows()
+    rows += [opened(rows[-1], None, "BCS-00500006"), opened(rows[-1], "2027-12-13T10:00:00", "BCS-00500007")]
+    client = FakeCKAN(rows)
+    fetch_ckan_311.run(config, client, data, now=NOW)
+    assert json.loads((data / "311" / "sync.json").read_text())["cursor"] == max(r["open_date"] for r in ROWS)
+    # The next run starts from there, and reads a request opened since.
+    rows.append(opened(rows[0], "2026-12-14T08:00:00", "BCS-00500008"))
+    assert fetch_ckan_311.run(config, client, data, now=NOW + timedelta(days=1))["caught_up"]
+    assert "BCS-00500008" in load(data)
+
+
+def test_a_request_gone_from_the_resource_is_removed_after_a_few_runs(config, data):
+    rows = ckan_rows()
+    client = FakeCKAN(rows)
+    fetch_ckan_311.run(config, client, data, now=NOW)
+    gone = next(r for r in rows if r["case_status"] == "In progress")
+    rows.remove(gone)
+    for day in range(1, fetch_ckan_311.GONE_AFTER + 1):
+        summary = fetch_ckan_311.run(config, client, data, now=NOW + timedelta(days=day))
+        assert summary["not_found"] == 1
+    record = load(data)[gone["case_id"]]
+    assert record["removed"] and record["status"] == "open"
+    open_now = compute_311.compute(config, data, now=NOW)["backlog"]["open"]
+    assert open_now == sum(r["case_status"] != "Closed" for r in rows)
+    # No longer looked up; read again, as any request, if it comes back.
+    assert fetch_ckan_311.run(config, client, data, now=NOW + timedelta(days=9))["looked_up"] == 0
+    rows.append(gone)
+    fetch_ckan_311.run(config, client, data, now=NOW + timedelta(days=10))
+    assert not {"removed", "missing_lookups"} & set(load(data)[gone["case_id"]])
+
+
+def test_since_moved_earlier_reads_again_only_when_the_first_day_moves(config, data, monkeypatch):
+    monkeypatch.setattr(fetch_ckan_311, "PAGE_SIZE", 40)
+
+    def new_rows(summary):
+        return summary["rows_read"] - summary["open_read"] - (summary["looked_up"] - summary["not_found"])
+    fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW)
+    # Earlier than the first day read: every request since the new one is read again.
+    config["ckan_311"]["since"] = "2024-01"
+    assert fetch_ckan_311.first_day(config["ckan_311"], NOW) == "2024-12-01"
+    assert new_rows(fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW)) == len(ROWS)
+    # Earlier still, but before the monthly chart's first month: the first day kept is the same, and
+    # only the last few days' are read (here, the day the saved rows end on, which holds most of them).
+    config["ckan_311"]["since"] = "2023-01"
+    newest = sum(r["open_date"] >= "2026-12-10" for r in ROWS)
+    assert newest <= new_rows(fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW)) <= newest + 40 < len(ROWS)
+
+
+def test_lookups_fit_in_an_address():
+    ids = [f"{i:08d}-0000-0000-0000-000000000000" for i in range(500)]
+    batches = list(fetch_ckan_311.batches(ids))
+    assert sum(batches, []) == ids and len(batches) > 1
+    assert all(len(json.dumps(b)) <= fetch_ckan_311.LOOKUP_CHARS for b in batches)

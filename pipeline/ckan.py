@@ -46,7 +46,7 @@ FIELDS = {
     "type": "",
     "origin": "report_source",
     "ward": "ward",
-    # Kept with each request, as the city records them, for areas the pages may come to show; not read by default.
+    # Kept with each request as the city records them; not read unless named.
     "precinct": "",
     "district": "",
     "neighborhood": "",
@@ -93,13 +93,17 @@ class Portal:
             raise FetchError(f"{self.settings['domain']}: datastore_search failed: {error or 'no result'}")
         return body["result"]
 
-    def rows(self, offset: int, limit: int, sort: str, filters: dict | None = None) -> list[dict]:
-        """A page of rows, with only the columns the reader keeps."""
+    def rows(self, offset: int, limit: int, sort: str, filters: dict | None = None) -> tuple[list[dict], bool]:
+        """A page of rows, with only the columns the reader keeps, and whether it's the last: shorter than the
+        limit the portal used, which can be less than the one asked for (its rows_max)."""
         params = {"offset": offset, "limit": limit, "sort": sort, "fields": ",".join(dict.fromkeys(self.columns.values())),
                   "include_total": "false"}
         if filters:
             params["filters"] = filters
-        return self.search(**params)["records"]
+        result = self.search(**params)
+        records = result["records"]
+        used = min(limit, int(result.get("limit") or limit))
+        return records, len(records) < used or not records
 
     def by_created(self) -> str:
         """The order rows are read in by when they were created: ties by id, so every page is the same each time."""
@@ -135,8 +139,9 @@ class Portal:
     def statuses(self) -> list[str]:
         """Every status a row has."""
         column = self.columns["status"]
-        return [r[column] for r in self.search(distinct="true", fields=column, limit=1000, include_total="false")["records"]
-                if r.get(column)]
+        # Sorted by the column itself: a DISTINCT with CKAN's default sort (_id) can be refused.
+        return [r[column] for r in self.search(distinct="true", fields=column, sort=f"{column} asc", limit=1000,
+                                               include_total="false")["records"] if r.get(column)]
 
 
 def text(value) -> str | None:

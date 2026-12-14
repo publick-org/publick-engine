@@ -8,14 +8,16 @@ comparisons (pipeline/ckan.py), so each run reads in three parts:
      where they start (found a row at a time, back from the end). On a
      new town, or when [ckan_311] since moves earlier, that's every request
      since the first day kept, read over runs of [ckan_311] max_pages_per_run
-     pages each, the cursor (the newest creation time read) going on from
-     where the last stopped.
+     pages each, the cursor (the newest creation time read, never after
+     now) going on from where the last stopped. The last page is the one
+     shorter than the limit the portal used, which can be its own rows_max.
   2. Open requests: every row whose status isn't one that closes a request, by
      id. A request created earlier than the cursor and never seen is added
      here too.
   3. Closed since: each request saved as open that neither part found, looked
-     up by id, LOOKUP_BATCH at a time. One the resource no longer has stays as
-     it was last read, and is counted (not_found).
+     up by id, a few kilobytes of ids at a time. One the resource no longer has
+     is counted (not_found), and after GONE_AFTER runs is marked removed: no
+     longer looked up, or shown, unless it comes back.
 
 Parts 2 and 3 run once part 1 is caught up, so a new town's first runs spend
 their pages on its history. A request is kept from the first day kept: the
@@ -58,8 +60,11 @@ PAGE_SIZE = 5000
 MAX_PAGES = 80
 # How far before the cursor part 1 starts reading again, for rows the city's load adds late.
 OVERLAP = timedelta(days=3)
-# Requests looked up by id in one search. Each id is in the address, so a few kilobytes of them.
-LOOKUP_BATCH = 200
+# Requests looked up by id in one search: as many as fit in this many characters of ids, as each is in the address.
+LOOKUP_CHARS = 4000
+# Lookups that find nothing before a request is taken as gone from the resource: no longer looked up, or
+# counted as open. A request that comes back is read again as any other.
+GONE_AFTER = 3
 # Requests between saves while a long read goes on, so a stopped run keeps most of what it read.
 CHECKPOINT_PAGES = 20
 
@@ -72,6 +77,19 @@ def first_day(settings: dict, now: datetime) -> str:
 def local(value: str) -> str:
     """A time as the resource sorts it: its own text, to the second ("2026-12-13T10:22:59")."""
     return value.replace(" ", "T")[:19]
+
+
+def batches(ids: list[str], chars: int = LOOKUP_CHARS):
+    """The ids in batches whose text in a filter fits in chars."""
+    batch, size = [], 0
+    for rid in ids:
+        if batch and size + len(rid) + 4 > chars:
+            yield batch
+            batch, size = [], 0
+        batch.append(rid)
+        size += len(rid) + 4
+    if batch:
+        yield batch
 
 
 def merge(store: dict, rows: list[dict], portal: ckan.Portal, start: str, tz: ZoneInfo, stamp: str) -> tuple[int, int]:
@@ -89,6 +107,8 @@ def merge(store: dict, rows: list[dict], portal: ckan.Portal, start: str, tz: Zo
             store[item["id"]] = {**item, "first_seen": stamp, "last_seen": stamp}
             new += 1
             continue
+        for key in ("removed", "missing_lookups"):
+            record.pop(key, None)
         if (record.get("status_detail"), record.get("updated_at")) != (item["status_detail"], item["updated_at"]):
             changed += 1
         record.update(item, last_seen=stamp)
@@ -110,11 +130,14 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, max_p
     status_path = store_dir(data_dir) / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
     refuse_empty(store, data_dir)
-    state = load_state(data_dir) or {"cursor": None, "since": settings["since"]}
-    if settings["since"] < state["since"]:
-        # since moved earlier: the months between are read with the rest, from the new first day.
+    state = load_state(data_dir) or {"cursor": None, "first_day": start}
+    if start < state.get("first_day", start):
+        # since moved earlier, to before the first day read: the months between are read with the rest.
         state = {**state, "cursor": None}
-    state["since"] = settings["since"]
+    state = {k: v for k, v in state.items() if k != "since"}
+    state["first_day"] = min(start, state.get("first_day", start)) if state.get("cursor") else start
+    # A row created after now (a mistyped date) never moves the cursor past today.
+    latest = local(now.astimezone(tz).replace(tzinfo=None).isoformat())
 
     counts = {"new": 0, "changed": 0, "read": 0, "looked_up": 0, "not_found": 0, "open_read": 0}
     errors = []
@@ -132,20 +155,21 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, max_p
             save(config, data_dir, store, state)
             unsaved[0] = 0
 
-    caught_up = open_read = False
+    caught_up = open_read = looked_up = False
     try:
         # 1. New requests, oldest first, from the cursor less the overlap.
         cursor = state.get("cursor")
         begin = max(start, local((datetime.fromisoformat(cursor) - OVERLAP).isoformat())) if cursor else start
         offset = portal.start_of(begin, PAGE_SIZE)
         while portal.requests < cap:
-            rows = portal.rows(offset, PAGE_SIZE, portal.by_created())
+            rows, last = portal.rows(offset, PAGE_SIZE, portal.by_created())
             take(rows)
             offset += len(rows)
-            if rows:
-                newest = local(str(rows[-1][portal.columns["created"]]))
-                state = {**state, "cursor": max(newest, state.get("cursor") or "")}
-            if len(rows) < PAGE_SIZE:
+            # The newest creation time read, of rows that have one (they sort last) and not after now.
+            times = [t for r in rows if (t := local(str(r.get(portal.columns["created"]) or ""))) and t <= latest]
+            if times:
+                state = {**state, "cursor": max(max(times), state.get("cursor") or "")}
+            if last:
                 caught_up = True
                 break
         # 2. Every open request, by id.
@@ -154,33 +178,42 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, max_p
             still_open = [s for s in portal.statuses() if s not in closing]
             open_read, offset = not still_open, 0
             while still_open and portal.requests < cap:
-                rows = portal.rows(offset, PAGE_SIZE, f"{portal.columns['id']} asc", {portal.columns["status"]: still_open})
+                rows, last = portal.rows(offset, PAGE_SIZE, f"{portal.columns['id']} asc",
+                                         {portal.columns["status"]: still_open})
                 take(rows)
                 counts["open_read"] += len(rows)
                 offset += len(rows)
-                if len(rows) < PAGE_SIZE:
+                if last:
                     open_read = True
                     break
         # 3. Requests saved as open that weren't read: closed since, or gone. Only once every open row is read,
         # or a request not read would be looked up for nothing.
         if open_read:
-            missing = [rid for rid, r in store.items() if r["status"] == "open" and rid not in seen]
-            for i in range(0, len(missing), LOOKUP_BATCH):
+            missing = [rid for rid, r in store.items() if r["status"] == "open" and not r.get("removed") and rid not in seen]
+            looked_up = True
+            for batch in batches(missing):
                 if portal.requests >= cap:
+                    looked_up = False
                     break
-                batch = missing[i:i + LOOKUP_BATCH]
-                rows = portal.rows(0, len(batch), f"{portal.columns['id']} asc", {portal.columns["id"]: batch})
+                rows, _ = portal.rows(0, len(batch), f"{portal.columns['id']} asc", {portal.columns["id"]: batch})
                 take(rows)
                 counts["looked_up"] += len(batch)
                 found = {str(r[portal.columns["id"]]) for r in rows}
-                counts["not_found"] += sum(1 for rid in batch if rid not in found)
+                for rid in batch:
+                    if rid not in found:
+                        counts["not_found"] += 1
+                        record = store[rid]
+                        record["missing_lookups"] = record.get("missing_lookups", 0) + 1
+                        if record["missing_lookups"] >= GONE_AFTER:
+                            # Left out of the pages, as a request removed from SeeClickFix is.
+                            record["removed"] = True
     except FetchError as e:
         # What was read is saved below, with the cursor at its last row; the step fails.
         errors.append(str(e))
     pruned = prune(store, now)
     save(config, data_dir, store, state)
 
-    whole = caught_up and open_read and not errors
+    whole = caught_up and open_read and looked_up and not errors
     summary = {
         # When the requests were last read without an error (the 311 pages' "updated" time, and the freshness
         # check's): a run that fails keeps the last one's, and says when it ran in checked_at.

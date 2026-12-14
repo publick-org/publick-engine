@@ -1009,10 +1009,14 @@ class FakeCKAN:
     """A CKAN portal's datastore_search over rows (ckan_rows() by default): limit, offset, sort (columns, each
     asc or desc), fields, filters (a column to a value or a list of values) and distinct, as CKAN takes them. A
     test changes rows between runs, or while a run reads (on_page, called before each request), as the city's
-    daily load would."""
+    daily load would. rows_max caps a page, as a portal's ckan.datastore.search.rows_max does (32,000 by
+    default), and the result says the limit used. A distinct search sorted by _id (the default) is refused,
+    as PostgreSQL refuses it."""
 
-    def __init__(self, rows=None, on_page=None, failing=False, resource="254adca6-64ab-4c5c-9fc0-a6da622be185"):
+    def __init__(self, rows=None, on_page=None, failing=False, resource="254adca6-64ab-4c5c-9fc0-a6da622be185",
+                 rows_max=32000):
         self.rows = rows if rows is not None else ckan_rows()
+        self.rows_max = rows_max
         self.on_page = on_page
         self.failing = failing
         self.resource = resource
@@ -1034,6 +1038,9 @@ class FakeCKAN:
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
         if query.get("resource_id") != self.resource:
             return JSONResponse({"success": False, "error": {"__type": "Not Found Error", "message": "Not found: Resource"}})
+        if query.get("distinct") == "true" and not query.get("sort"):
+            return JSONResponse({"success": False, "error": {"__type": "Validation Error",
+                                                             "message": "for SELECT DISTINCT, ORDER BY expressions must appear in select list"}})
         rows = list(self.rows)
         for column, wanted in json.loads(query.get("filters", "{}")).items():
             wanted = wanted if isinstance(wanted, list) else [wanted]
@@ -1049,8 +1056,8 @@ class FakeCKAN:
         if query.get("distinct") == "true":
             rows = list({json.dumps(r, sort_keys=True): r for r in rows}.values())
         total = len(rows)
-        offset, limit = int(query.get("offset", 0)), int(query.get("limit", 100))
-        result = {"records": rows[offset:offset + limit]}
+        offset, limit = int(query.get("offset", 0)), min(int(query.get("limit", 100)), self.rows_max)
+        result = {"records": rows[offset:offset + limit], "limit": limit}
         if query.get("include_total") != "false":
             result["total"] = total
         return JSONResponse({"success": True, "result": result})
