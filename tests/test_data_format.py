@@ -134,3 +134,15 @@ def test_a_format_that_is_not_a_number_is_refused(tmp_path):
     with pytest.raises(FormatError, match="not a format number"):
         data_format.load("run", path)
 
+
+
+def test_the_run_record_is_read_only_through_this_module():
+    """Every reader of a town's run record goes through pipeline/data_format.py, so a newer format is refused and an
+    older one upgraded wherever it's read: no line of the engine reads run.json as text or JSON itself."""
+    from pathlib import Path
+    pipeline_dir = Path(data_format.__file__).parent
+    direct = [f"{path.name}:{n}" for path in sorted(pipeline_dir.rglob("*.py")) if path.name != "data_format.py"
+              for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+              if ("run.json" in line or "RUN_RECORD" in line)
+              and any(r in line for r in ("json.loads", "json.load(", "read_json", "read_text", "read_bytes"))]
+    assert direct == []
