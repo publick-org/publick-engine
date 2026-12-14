@@ -8,7 +8,8 @@ public address with no keys, so this reads it as any reader would, with the meet
 Where a town's archive is comes from what its site already publishes: each saved copy in its meetings export
 (/data/meetings.json) is at <public_url>/<prefix>/<folder>/<file>, and the archive is <public_url>/<prefix>/archive/.
 So nothing here lists towns or their prefixes, and a town is covered once it has a saved copy in the bucket and its
-archive has run. The years to read are the years of the town's meetings in the export.
+archive has run. The years to read are each year from the archive's first (FIRST_YEAR) through next year, with any
+other year of the town's meetings in the export; a year with no manifest is skipped.
 
 Text is the town's own document as it was read: from the PDF's text (laid out by pipeline/pdftext.py, or its text
 layer as it is), or by OCR for a scan, or, for a scan OCR couldn't read, a language model's reading of it. It's never
@@ -30,6 +31,9 @@ from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _date
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
 KINDS = ("agenda", "minutes")
+# The first year an archive can have a manifest for: the network's [document_archive] since = "2025-01-01" (its
+# defaults). This module reads over HTTPS with no config, so it can't read that setting.
+FIRST_YEAR = 2025
 # The kinds a search can ask for: the documents', and recordings' machine transcripts.
 SEARCH_KINDS = (*KINDS, "transcript")
 
@@ -125,7 +129,11 @@ class Archive:
         place = self.meetings.town(town)
         export = self.meetings.export(place)
         base = self.base(place, export)
-        years = sorted({(m.get("date") or "")[:4] for m in export.get("meetings", [])} - {""})
+        # Every year the archive can have, not only the export's: an export can start later than the archive (a site's
+        # data from 2026 on, its archive from 2025). A year with no manifest is a 404, skipped (Archive.manifests).
+        last = self.meetings.today(export).year + 1
+        years = sorted({str(y) for y in range(FIRST_YEAR, last + 1)}
+                       | ({(m.get("date") or "")[:4] for m in export.get("meetings", [])} - {""}))
         if date_from:
             years = [y for y in years if y >= date_from[:4]]
         if date_to:

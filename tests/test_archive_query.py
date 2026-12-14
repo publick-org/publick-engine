@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import date
 
 import pytest
 
@@ -62,17 +63,64 @@ class ArchiveReader(FakeReader):
         return body.encode()
 
 
-def make(reader=None, scope=mq.Scope()):
-    return aq.Archive(mq.Meetings(reader or ArchiveReader(), scope))
+TODAY = date(2026, 12, 14)
 
 
-def test_the_archive_is_found_from_the_saved_copies_and_years_from_the_meetings():
+def make(reader=None, scope=mq.Scope(), today=TODAY):
+    return aq.Archive(mq.Meetings(reader or ArchiveReader(), scope, today=today))
+
+
+def manifest_urls(*years):
+    return {FILES + f"archive/manifests/{y}.json" for y in years}
+
+
+def test_the_archive_is_found_from_the_saved_copies_and_years_from_its_first_through_next():
     archive = make()
     got = archive.search("gloucester-ma")
     assert got["archive"] == FILES + "archive/"
-    # The years of the town's meetings: 2025 has no manifest, which is no error.
-    assert set(archive.reader.fetched) == {FILES + "archive/manifests/2025.json", FILES + "archive/manifests/2026.json"}
+    # From the archive's first year through next year: 2025 and 2027 have no manifest, which is no error.
+    assert set(archive.reader.fetched) == manifest_urls(2025, 2026, 2027)
     assert [d["date"] for d in got["documents"]] == ["2026-12-08", "2026-03-02", "2026-02-03", "2026-01-05"]
+
+
+def test_a_year_before_the_towns_export_is_read_and_opened():
+    # An export from 2026 on, and minutes from 2025 listed only in the 2025 manifest.
+    reader = ArchiveReader()
+    meetings = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    meetings["meetings"] = [m for m in meetings["meetings"] if m["date"] >= "2026"]
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(meetings)
+    old = "e" * 64
+    reader.urls[FILES + "archive/manifests/2025.json"] = json.dumps({
+        "format": "publick-archive", "version": 1, "town": "gloucester", "year": "2025", "failed": {},
+        "documents": {"m-2025-05-06|minutes|v": entry(old, "2025-05-06", "City Council", "minutes",
+                                                      **archived(old, "layout"))}})
+    reader.urls[FILES + f"archive/text/{old}.txt"] = "Council approved the harbor dredging contract."
+    archive = make(reader)
+    got = archive.search("gloucester-ma", date_from="2025-01-01", date_to="2025-12-31")
+    assert [d["document"] for d in got["documents"]] == [old]
+    assert set(reader.fetched) == manifest_urls(2025)
+    text = archive.text("gloucester-ma", old)
+    assert text["date"] == "2025-05-06" and "harbor dredging" in text["text"]
+
+
+def test_the_years_read_follow_the_town_today_and_the_dates_asked():
+    archive = make(today=date(2028, 3, 1))
+    archive.search("gloucester-ma")
+    assert set(archive.reader.fetched) == manifest_urls(2025, 2026, 2027, 2028, 2029)
+    archive = make()
+    archive.search("gloucester-ma", date_from="2026-02-01")
+    assert set(archive.reader.fetched) == manifest_urls(2026, 2027)
+    archive = make()
+    archive.search("gloucester-ma", date_to="2025-12-31")
+    assert set(archive.reader.fetched) == manifest_urls(2025)
+    # A year of the export's before the archive's first is still read.
+    reader = ArchiveReader()
+    meetings = json.loads(reader.files[("gloucester-ma", mq.MEETINGS_PATH)])
+    meetings["meetings"].append(meeting("older", "2024-04-01", "City Council"))
+    reader.files[("gloucester-ma", mq.MEETINGS_PATH)] = json.dumps(meetings)
+    archive = make(reader)
+    archive.search("gloucester-ma")
+    assert set(archive.reader.fetched) == manifest_urls(2024, 2025, 2026, 2027)
 
 
 def test_search_by_words_reads_the_texts_and_gives_a_snippet():
