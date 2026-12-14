@@ -27,7 +27,9 @@ Each run:
   unwrapped from Google Docs' viewer and checked before it's asked, and the viewer is never asked: a link that leads to it without an address to read
   back fails as a document. The last target is saved if it's a PDF. An agenda or minutes Granicus publishes as a web
   page (granicus.html_document()) is saved as a PDF of its text (pipeline/htmlfile.py), converted_from "html";
-  any other target (a city's page, a page with no text) is kept as the meeting's link, and listed in not_pdf. A host that refuses or fails isn't asked again this run:
+  any other target (a city's page, a page with no text) is kept as the meeting's link, and listed in not_pdf. A
+  link that leads to Granicus's empty template ("No Template provided.") is no document: the meeting doesn't keep
+  it, and it's listed in no_document and asked again next run. A host that refuses or fails isn't asked again this run:
   it's listed in failed_hosts, and the meeting keeps the link. A document that failed is tried again a week on.
   A cancelled meeting's documents aren't saved; once saved, a document isn't read again.
 
@@ -229,6 +231,8 @@ class Saver:
         self.failed_documents = {k: v for k, v in failed_documents.items() if v.get("tried", "") > self.retry_after}
         self.failed_hosts: dict[str, str] = {}
         self.not_pdf: list[str] = []
+        # Viewer links that lead to Granicus's empty template (granicus.empty_template()).
+        self.no_document: list[str] = []
         self.added = 0
         self.waiting = Waiting()
         # The address last asked for, whose host a failure is.
@@ -271,6 +275,12 @@ class Saver:
             else:
                 self.failed_documents[viewer] = {"tried": self.today, "error": str(e)[:300]}
                 errors.append(str(e))
+            return
+        if granicus.empty_template(target):
+            # No document behind the link (yet): the meeting has none, rather than a link to Granicus's page that
+            # says so. The link comes back with the listing each run, and is asked again.
+            meeting.pop(link, None)
+            self.no_document.append(viewer)
             return
         content, converted = response.content, {}
         if not content.startswith(b"%PDF"):
@@ -362,6 +372,7 @@ def read(job: Run) -> dict:
             **saver.waiting.status("documents"),
             "failed_hosts": saver.failed_hosts,
             "not_pdf": saver.not_pdf,
+            "no_document": saver.no_document,
             "requests": getattr(client, "request_count", None),
             **new_names("unrecognized", unknown, previous),
             "errors": errors,

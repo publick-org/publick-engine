@@ -23,7 +23,8 @@ published as web pages, each an .html file in Granicus's attachments store
 (granicus_production_attachments.s3.amazonaws.com/bristolct/<key>.html, Bristol's): html_document(). Its PDFs
 are there too. That host, a bucket's name with underscores before S3's, is one no certificate check passes for (a
 wildcard, *.s3.amazonaws.com, matches no name with an underscore), so a file there is asked for by its path on S3's
-own host: asked_as().
+own host: asked_as(). A viewer link whose document isn't there leads to Granicus's empty template
+(panes/EmptyTemplate.php?template_id=, "No Template provided."): empty_template().
 
 This module has the parts that need no network or storage; the run is pipeline/fetch_granicus_meetings.py.
 """
@@ -182,6 +183,16 @@ def html_document(url: str | None) -> bool:
     if host == "s3.amazonaws.com" and path.startswith(f"/{ATTACHMENTS.split('.')[0]}/"):
         host = ATTACHMENTS
     return host == ATTACHMENTS and path.lower().endswith((".html", ".htm"))
+
+
+def empty_template(url: str | None) -> bool:
+    """Whether an address is the page a Granicus site shows for a viewer link with no document behind it
+    (panes/EmptyTemplate.php, "No Template provided.")."""
+    try:
+        path = urlsplit(url or "").path
+    except ValueError:
+        return False
+    return bool(HOST.fullmatch(host_of(url))) and path.lower().endswith("/emptytemplate.php")
 
 
 def asked_as(url: str) -> str:

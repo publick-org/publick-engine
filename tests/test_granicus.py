@@ -348,6 +348,46 @@ def test_a_redirect_from_an_address_asked_by_path(town, tmp_path):
     assert not any("/granicus_production_attachments/granicus_production_attachments/" in u for u in client.urls)
 
 
+# What a Granicus site answers for a viewer link with no document behind it.
+EMPTY_TEMPLATE = (b'<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n<html>\n<body>\n<table height=50% '
+                  b'width=100% border=0>\n<tr height=100%>\n  <td width=100% height=100% align=center valign=middle>\n'
+                  b'    <font face="arial"><strong>No Template provided.</strong></font>\n  </td>\n</tr>\n</table>\n'
+                  b'</body>\n</html>\n')
+
+
+def test_a_link_to_the_empty_template_is_no_agenda(town, tmp_path):
+    class Empty(FakeGranicus):
+        def target(self, url):
+            if "view_id=3" in url and "AgendaViewer" in url:
+                return f"https://{HOST}/panes/EmptyTemplate.php?template_id="
+            return super().target(url)
+
+        def get(self, url, follow=True):
+            if "EmptyTemplate.php" in url:
+                self.urls.append(url)
+                return FakeResponse(EMPTY_TEMPLATE, {"Content-Type": "text/html; charset=utf-8"})
+            return super().get(url, follow)
+
+    status, store, _ = run(town, tmp_path, Empty())
+    boe = [m for m in store.values() if m["body"] == "Board of Education"]
+    assert boe and not any(m.get("agendas") or m.get("agenda_url") for m in boe)
+    assert status["no_document"] and not status["not_pdf"] and not status["failed_documents"]
+    assert all(v.startswith(f"https://{HOST}/AgendaViewer.php?view_id=3") for v in status["no_document"])
+    # The other boards' documents are saved as before.
+    assert any(m.get("agendas") for m in store.values() if m["body"] == "Board of Representatives")
+    # Asked again next run; the meeting still keeps no link to it.
+    status, store, client = run(town, tmp_path, Empty(), now=NOW.replace(day=14))
+    assert status["no_document"] and any("EmptyTemplate.php" in u for u in client.urls)
+    assert not any(m.get("agenda_url") for m in store.values() if m["body"] == "Board of Education")
+
+
+def test_empty_template():
+    assert granicus.empty_template("https://bristolct.granicus.com/panes/EmptyTemplate.php?template_id=")
+    assert not granicus.empty_template("https://bristolct.granicus.com/AgendaViewer.php?view_id=1&clip_id=1")
+    assert not granicus.empty_template("https://example.com/panes/EmptyTemplate.php")
+    assert not granicus.empty_template(None)
+
+
 def test_asked_as():
     key = "bristolct/764fd627b72f8738b1adebece6aa74920.html"
     assert (granicus.asked_as(f"https://granicus_production_attachments.s3.amazonaws.com/{key}?x=1")
