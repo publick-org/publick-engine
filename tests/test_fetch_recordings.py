@@ -980,6 +980,41 @@ def test_a_source_reading_listed_boards_matches_each_recording_by_title(config, 
         "Planning Board 2026-10-21 (fake-3): 2 meetings that day"]
 
 
+def test_a_title_with_words_of_a_board_listed_that_day_is_reported_though_it_names_no_body(config, data_dir,
+                                                                                            monkeypatch):
+    """A committee titled by a name it no longer has ("Labor, Workforce & Economic Development", listed as the
+    "Committee on Labor and Economic Development") names no kind of body, but has two words of the name of a board
+    listed that day: reported, for a person to see, not matched. A channel's other programs aren't reported."""
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["dr-1"] = meeting("dr-1", "City Council Committee on Labor and Economic Development", "2026-10-15")
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    config["recordings"] = {"sources": [{"platform": "internet_archive", "collection": "x", "boards": "listed"}]}
+    use(monkeypatch, FakePlatform([
+        {**found("1", recordings.LISTED, "2026-10-15"), "title": "Labor, Workforce & Economic Development on October 15, 2026"},
+        {**found("2", recordings.LISTED, "2026-10-15"), "title": "Economic Outlook with the Mayor 10/15/2026"},
+        {**found("3", recordings.LISTED, "2026-10-15"), "title": "Labor Day Parade 10/15/2026"},
+    ]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert recordings.load(data_dir) == {}
+    assert status["unmatched"] == [
+        "Labor, Workforce & Economic Development on October 15, 2026 (fake-1): no board listed that day is named in "
+        "its title; it has words of the City Council Committee on Labor and Economic Development's name"]
+
+
+def test_near_a_listed_board_needs_two_words_of_its_own_name():
+    meetings = listed_meetings(("a", "School Committee", "2026-10-15"), ("b", "Brockton High School Building Committee",
+                                                                          "2026-10-16"),
+                               ("c", "Budget Review Committee", "2026-10-15"),
+                               ("d", "Budget Review Committee", "2026-10-17", {"status": "cancelled"}))
+    near = recordings.near_a_listed_board
+    # One word, or the town's name, or a kind of body, isn't enough.
+    assert near("Brockton High School Football vs New Bedford 10-15-26", "2026-10-15", meetings, "Brockton") is None
+    assert near("GOV Budget Review June 11 2026", "2026-10-15", meetings) == "Budget Review Committee"
+    # Not on another day, nor a cancelled meeting's.
+    assert near("GOV Budget Review June 11 2026", "2026-10-16", meetings) is None
+    assert near("GOV Budget Review June 11 2026", "2026-10-17", meetings) is None
+
+
 def test_boards_must_be_patterns_or_listed(config):
     config["recordings"] = {"sources": [{"platform": "internet_archive", "collection": "x", "boards": "all"}]}
     with pytest.raises(SystemExit, match="or be 'listed'"):
@@ -1732,3 +1767,22 @@ def test_clock_times():
     assert recordings.clock_times("at 12:15 p.m. and 12 am") == {"12:15", "00:00"}
     assert recordings.clock_times("Session 10:00") == set()
     assert recordings.clock_times("Room 3 Main Street") == set()
+
+
+def test_a_recording_of_a_hearing_noticed_again_goes_to_the_meeting_its_listings_make():
+    """Boston's Committee on Education of 2026-11-09: a notice cancelled (#1333) and the same hearing noticed again
+    (#0277), both at 14:00. The two listings are one meeting, under the first listing's id, scheduled: the page a
+    reader sees, where the recording goes."""
+    store = {m["id"]: m for m in [
+        meeting("drupal-16632916", "City Council Committee on Education", "2026-11-09", source="drupal", status="cancelled",
+                start_time="14:00", posted_title="City Council Committee on Education Hearing on Docket #1333",
+                first_seen="2026-11-01T08:00:00-05:00"),
+        meeting("drupal-16637341", "City Council Committee on Education", "2026-11-09", source="drupal",
+                start_time="14:00", posted_title="City Council Committee on Education Hearing on Docket #0277",
+                first_seen="2026-11-03T08:00:00-05:00")]}
+    meetings, moved = listings.combined(store, town="Boston")
+    assert moved == {"drupal-16637341": "drupal-16632916"}
+    assert meetings["drupal-16632916"]["status"] == "scheduled"
+    recording = {"board": "City Council Committee on Education", "date": "2026-11-09",
+                 "title": "Education on November 9, 2026"}
+    assert recordings.match(recording, meetings, moved, alone=True) == ("drupal-16632916", "matched")

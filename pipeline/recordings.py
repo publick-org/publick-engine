@@ -623,6 +623,25 @@ def mentions_town_meeting(title: str, town: str) -> bool:
     return "town meeting" in said_ and f" {' '.join(words(town))} " in f" {said_} "
 
 
+def near_a_listed_board(title: str, day: str, meetings: dict, town: str = "") -> str | None:
+    """A board listed on day whose name's own words a title has at least two of (not its kind, the town's name, LEAD
+    or FILLER), where the title names no board (board_from_listings()): a recording to report as not matched, though
+    it names no kind of body (names_a_body()). Two, as one ("School" of the "School Committee") is in a channel's other
+    programs' titles too ("Brockton High School Football"). "Labor, Workforce & Economic
+    Development" for the "City Council Committee on Labor and Economic Development", a committee titled by a name it
+    no longer has. The board, or None. Not matched by it: a person reads the report."""
+    have = {stem(w) for w in words(title)}
+    town_stems = {stem(w) for w in words(town)}
+    for m in meetings.values():
+        if m["date"] != day or m.get("status") == "cancelled":
+            continue
+        for name in [m["body"], *m.get("body_names", [])]:
+            own = {stem(w) for w in words(name) if w not in FILLER and w not in LEAD} - STEMMED_KINDS - town_stems
+            if len(own & have) >= 2:
+                return m["body"]
+    return None
+
+
 def names_a_body(title: str) -> bool:
     """Whether a title names a kind of public body: a recording of a meeting, not some other program."""
     return bool(set(words(title)) & KINDS)
