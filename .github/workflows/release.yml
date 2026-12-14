@@ -141,6 +141,8 @@ jobs:
           esac
           # The release says which locked requirements it installs (each with every package's hash).
           locks=$(for f in requirements.txt requirements-recordings.txt requirements-mcp.txt requirements-mcp-lambda.txt requirements-keys.txt; do
+                    # A lock added after the released commit isn't in it.
+                    git cat-file -e "$sha:$f" 2>/dev/null || continue
                     echo "Installs $f with sha256 $(git show "$sha:$f" | sha256sum | cut -d" " -f1)."
                   done)
           # And the edge's files, built by that commit's test run (ci.yml), with their hashes. A run without them
