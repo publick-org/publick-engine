@@ -32,6 +32,27 @@ cancels that day's meeting; one named "... NOTICE" holds a notice, not a
 meeting, and is left out. The time comes from the agenda ("Call meeting to
 order on or about 5:30 pm") when its text says so.
 
+Others keep a folder per board, holding its agendas and minutes together (South
+Portland's Board of Education committees, with `body_folders`, each board's
+folder by its id, or several): loose, or in folders inside it ("Past Agendas",
+"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it before
+`since` (its years, or its date: "Meeting 9.8.25") isn't read, so a run's
+requests don't grow with the years; one deeper than BODY_FOLDER_DEPTH is
+listed, not read. A file is an agenda or minutes by its name, the word written
+first where it has both ("Agenda incl Approval of Minutes"); one whose name
+says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
+left out and listed. Its date is the first in its name, anywhere in it. A file
+in two boards' folders is the first's.
+
+  [drive_meetings]
+  source_name = "South Portland School Department"
+  posted_on = "the committees' Google Drive folders"
+  since = "2026-01-01"
+
+  [drive_meetings.body_folders]
+  "Board of Education Finance Committee" = "<folder id>"
+  "Board of Education Buildings & Grounds Committee" = ["<agendas' folder id>", "<minutes' folder id>"]
+
 Usage:
     python -m pipeline.fetch_drive_meetings [--town gloucester]
 """
@@ -71,6 +92,11 @@ NOT_THE_AGENDA = re.compile(r"\b(?:personnel|cover|executive session)\b", re.I)
 MINUTES = re.compile(r"\bminutes\b", re.I)
 # "Call meeting to order on or about 5:30 pm", "called to order at 6:00 p.m."
 CALL_TO_ORDER = re.compile(r"\border\b\W+(?:\w+\W+){0,4}?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\b", re.I)
+# A year in a folder's name ("2025", "2025-2026 School Year", "2025-26"), the school year's by its last.
+YEAR = re.compile(r"\b((?:19|20)\d\d)(?:\s*[-–/]\s*(\d{2}|\d{4}))?\b")
+# Folders inside a board's folder read (body_folders): by kind, then year, then month or meeting.
+BODY_FOLDER_DEPTH = 4
+KIND = re.compile(r"\b(?P<minutes>minutes)\b|\b(?P<agendas>agenda)\b", re.I)
 # A packet's place in the folder ("00 ", "03a "), left out when telling copies of one document apart.
 PACKET_NUMBER = re.compile(r"^\d+[a-z]?\s+", re.I)
 
@@ -192,6 +218,62 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
     return files
 
 
+def folder_year(name: str) -> int | None:
+    """The last year a folder's name gives: "2025-26" is 2026, "2025-2026 School Year" 2026."""
+    years = [int(m[2]) if m[2] and len(m[2]) == 4 else int(m[1][:2] + m[2]) if m[2] else int(m[1])
+             for m in YEAR.finditer(name)]
+    return max(years) if years else None
+
+
+def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[list[dict], list[str]]:
+    """Each file in a board's folder and the folders in it, and the folders too deep to read
+    (BODY_FOLDER_DEPTH); a folder its name dates before since (its years, or its date) is passed over."""
+    files, deep = [], []
+    for entry in list_folder(client.get(folder_url(folder_id)).text):
+        if not entry["folder"]:
+            files.append(entry)
+            continue
+        year, day = folder_year(entry["name"]), find_date(entry["name"])
+        if (year and year < int(since[:4])) or (day and day < since):
+            continue
+        if depth + 1 >= BODY_FOLDER_DEPTH:
+            deep.append(entry["name"])
+            continue
+        more, too_deep = board_files(client, entry["id"], since, depth + 1)
+        files, deep = files + more, deep + too_deep
+    return files, deep
+
+
+def body_folder_documents(client, settings: dict, since: str) -> dict:
+    """The agendas and minutes in each board's folder (body_folders), from since on: each by the kind its
+    name says (the word written first, where it has both), dated by the first date in its name. A file in
+    two boards' folders is the first's."""
+    found, documents, left_out, unreadable, seen = [], [], [], [], set()
+    for body, folders in settings["body_folders"].items():
+        for folder_id in [folders] if isinstance(folders, str) else folders:
+            files, deep = board_files(client, folder_id, since)
+            left_out += [note for note in (f"{name} (a folder too deep to read)" for name in deep) if note not in left_out]
+            for file in files:
+                if file["id"] in seen:
+                    continue
+                seen.add(file["id"])
+                found.append(file)
+                # Underscores for spaces ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces.
+                name = file["name"].replace("_", " ")
+                kind = KIND.search(name)
+                day = find_date(name)
+                if LEFT_OUT.search(name) or not kind:
+                    left_out.append(file["name"])
+                elif day is None:
+                    unreadable.append(file["name"])
+                elif day >= since:
+                    documents.append((kind.lastgroup, body, file, {
+                        "date": day, "variant": "", "left_out": False, "folder": folder_id,
+                        "revised": bool(re.search(r"\b(?:revised|amended)\b", name, re.I)),
+                        "special": bool(re.search(r"\bspecial\b", name, re.I))}))
+    return {"found": found, "documents": documents, "left_out": left_out, "unreadable": unreadable}
+
+
 def body_for(folder_name: str, bodies: dict) -> str | None:
     """'Program Subcommittee Agendas' -> the configured body for 'Program Subcommittee'.
     'and' and '&' are the same ('Building and Finance Subcommittee')."""
@@ -231,8 +313,9 @@ def parse_schedule(page: str) -> list[tuple[str, str]]:
 def update_schedule(store: dict, page: str, settings: dict, today: date, stamp: str) -> int:
     """Record scheduled meetings from `since` to a few weeks ahead. Returns how many are new."""
     ahead = (today + timedelta(days=settings.get("schedule_days_ahead", 45))).isoformat()
+    bodies = settings.get("bodies") or {body: body for body in settings.get("body_folders", {})}
     scheduled = {(body, day) for name, day in parse_schedule(page)
-                 if (body := body_for(name, settings["bodies"])) and settings["since"] <= day <= ahead}
+                 if (body := body_for(name, bodies)) and settings["since"] <= day <= ahead}
     added = 0
     for body, day in sorted(scheduled):
         meeting = find_meeting(store, body, day, "")
@@ -271,7 +354,8 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
     meeting = {
         "id": meeting_id,
         "source": "drive",
-        "source_url": source_url or settings["page_url"],
+        "source_url": source_url or settings.get("page_url") or (
+            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder") else ""),
         "source_name": settings["source_name"],
         "first_seen": stamp,
         "last_seen": stamp,
@@ -335,6 +419,10 @@ def read(job: Run) -> dict:
                 meeting["status"] = "cancelled"
         documents = [(kind, body, file, info) for kind, file, info in found if file["id"] not in known
                      and (info["date"], kind, PACKET_NUMBER.sub("", file["name"]).lower()) not in copies]
+    elif settings.get("body_folders"):
+        layout = body_folder_documents(client, settings, since)
+        found, left_out, unreadable = layout["found"], layout["left_out"], layout["unreadable"]
+        documents = [d for d in layout["documents"] if d[2]["id"] not in known]
     else:
         found = []
         for kind, root in (("agendas", settings["agendas_folder"]), ("minutes", settings["minutes_folder"])):
