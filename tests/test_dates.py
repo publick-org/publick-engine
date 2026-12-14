@@ -277,6 +277,20 @@ def test_an_exact_month_name():
     assert dates.month_number("Marshall", exact=True) is None
 
 
+def test_a_date_with_no_year_led_by_its_weekday():
+    assert dates.weekday_date("Special Meeting: Monday, October 26", near=date(2026, 11, 9)).day == date(2026, 10, 26)
+    # The nearest year's January 4 after a December, where it's that weekday.
+    assert dates.weekday_date("Monday, January 4", near=date(2026, 12, 14)).day == date(2027, 1, 4)
+    # A weekday that doesn't fit, no weekday, or a date with its year: not read here.
+    assert dates.weekday_date("Tuesday, October 26", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("October 26", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("Monday, October 26, 2026", near=date(2026, 11, 9)) is None
+    assert dates.weekday_date("Monthly October 26", near=date(2026, 11, 9)) is None
+    # Months before near, in the year its weekday fits; the found text starts at the weekday.
+    found = dates.weekday_date("Annual Meeting: Thurs. May 14", near=date(2026, 11, 9))
+    assert found.day == date(2026, 5, 14) and found.start == len("Annual Meeting: ")
+
+
 @pytest.mark.parametrize("text, expected", [
     ("6:00 PM", "18:00"), ("6:00PM", "18:00"), ("06:00 pm", "18:00"), ("Workshop, 6 p.m.", "18:00"),
     ("7:00 p. m.", "19:00"), ("Policy Subcommittee 9:30am", "09:30"), ("12:00 PM", "12:00"), ("12:30 a.m.", "00:30"),
@@ -300,3 +314,21 @@ def test_a_readers_own_match():
     assert dates.parse_clock(unmarked.search("Minutes 830"), evening_before=8) == "08:30"
     assert dates.parse_clock(unmarked.search("Minutes 1200"), evening_before=8) == "12:00"
     assert dates.parse_clock(None) is None
+
+
+@pytest.mark.parametrize("name, year", [
+    # A calendar year, alone or with words (Manchester School District's Apptegy "2026", Londonderry's Drive
+    # "2026 Agendas").
+    ("2026", 2026), ("2026 Agendas", 2026), ("2025 Minutes", 2025),
+    # A school year, by the year it ends (Sutton Public Schools' "2026-2027", Gloucester's "2025-2026 School Year").
+    ("2026-2027", 2027), ("2021-2022 ", 2022), ("2025-26", 2026), ("2025-2026 School Year", 2026),
+    ("2025/2026", 2026), ("2025 – 2026", 2026),
+    # A run of years, by its last; a year joined to a word; a year and its month, by the year.
+    ("2024-2026 Minutes", 2026), ("Archive 2019-2025", 2025), ("Minutes-2026", 2026), ("2025—2026", 2026),
+    ("2026-03", 2026),
+    # No year: a short date's, or none at all.
+    ("Meeting 9.8.25", None), ("Past Agendas", None),
+])
+def test_a_folders_year(name, year):
+    assert dates.folder_year(name) == year
+

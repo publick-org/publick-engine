@@ -202,6 +202,8 @@ worker/                     The Cloudflare Workers: index.js serves every site p
                             follow form and sends address alerts (its D1 schema in alerts.sql); search.js submits each new town's
                             sitemap to Google Search Console; *.test.js are their tests
 .github/workflows/town.yml  The daily update, build, check, and deploy that town repositories call
+.github/actions/setup/      The setup the engine's workflows and the network's share: Python, the locked requirements
+                            installed by hash, and where asked Node and Chromium (called from the engine's checkout)
 .github/workflows/ci.yml    The engine's lint (ruff, ruff.toml) and tests, on pushes to main and every pull request
 .github/workflows/release.yml   The daily release (see stand-alone.md, Versions)
 .github/workflows/evaluate.yml  The evaluation sets against the model, on a pull request labeled `evaluate` that changes
@@ -216,17 +218,18 @@ worker/                     The Cloudflare Workers: index.js serves every site p
 
 The engine's Python packages are pinned in `requirements.in` (what the daily run needs), `requirements-recordings.in`
 (Whisper, for recordings), `requirements-mcp.in` (the MCP SDK, for `pipeline/meetings_mcp.py`) and `requirements-dev.in`
-(the tests and linter). Each is locked, with every package the pins
+(the tests and linter); `requirements-keys.in` is boto3 alone, for a job that holds the bucket's keys and runs as
+little code as possible with them. Each is locked, with every package the pins
 need and each one's hashes, in the `.txt` of the same name, which is what's installed: `pip install -r requirements.txt`
 checks every file it downloads against its hash, so a run installs exactly what the tests ran with, and each release
-made by the release workflow gives `requirements.txt`'s, `requirements-recordings.txt`'s and `requirements-mcp.txt`'s sha256. The recordings, MCP and development locks take the same versions as `requirements.txt` for the
-packages they share, so they can be installed with it.
+made by the release workflow gives `requirements.txt`'s, `requirements-recordings.txt`'s, `requirements-mcp.txt`'s and `requirements-keys.txt`'s sha256. The recordings, MCP and development locks take the same versions as `requirements.txt` for the
+packages they share, so they can be installed with it, and so does the keys-only lock.
 
 To change a pin, edit the `.in` file and lock again, with pip-tools under Python 3.12 (what the workflows use):
 
 ```sh
 pip install pip-tools==7.7.0
-for f in requirements requirements-recordings requirements-mcp requirements-dev; do
+for f in requirements requirements-recordings requirements-mcp requirements-dev requirements-keys; do
   pip-compile --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url -o $f.txt $f.in
 done
 ```

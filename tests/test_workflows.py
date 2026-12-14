@@ -79,6 +79,16 @@ def test_the_release_leaves_out_both_evaluation_workflows():
     assert not re.search(unreleased, ".github/workflows/town.yml")
 
 
+def test_the_shared_setup_is_released_and_the_only_one():
+    """Towns' runs set up through .github/actions/setup, so a change to it is released, and no workflow sets up Python
+    or Node apart from it."""
+    unreleased = block(text("release.yml"), "UNRELEASED")
+    assert not re.search(unreleased, ".github/actions/setup/action.yml")
+    assert not re.search(unreleased, "requirements-keys.txt")
+    for path in WORKFLOWS.glob("*.yml"):
+        assert not re.search(r"actions/setup-(python|node)@|pip install", path.read_text(encoding="utf-8")), path.name
+
+
 @pytest.fixture
 def pull_request(tmp_path):
     """A scratch repository with a base commit, and a function running the check's script on a pull request made
