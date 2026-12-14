@@ -192,13 +192,20 @@ def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...]
     page's address, or its page_id; each board's "page" is its page_id."""
     index = urlsplit(index_url)
     below = index.path.rstrip("/").lower() + "/"
-    # The list's own number, from the address the page is drawn for ("<base href=...pageId=136134>").
-    own = re.search(r"""<base\b[^>]*\bhref\s*=\s*["']([^"']+)""", index_html, re.I)
-    own = numbered_page(html.unescape(own.group(1))) if own else None
-    own = own or numbered_page(index_url)
+    # The list's own number, from the address the page is drawn for ("<base href=...pageId=136134>", or its form's).
+    own = next((numbered_page(urljoin(index_url, html.unescape(m))) for m in re.findall(
+        r"""<(?:base\b[^>]*\bhref|form\b[^>]*\baction)\s*=\s*["']([^"']+)""", index_html, re.I)
+        if numbered_page(urljoin(index_url, html.unescape(m)))), None) or numbered_page(index_url)
+    links = LINK.findall(index_html)
+    # A list that links its boards' pages below it (Lynn's) has them all so: a page linked by its number there is
+    # the site's menu's, not a board's. Only a list with none below it is read by its pages' numbers.
+    by_number = not any(
+        urlsplit(u).hostname == index.hostname and urlsplit(u).path.lower().startswith(below)
+        and urlsplit(u).path.lower()[len(below):].strip("/") and "/" not in urlsplit(u).path.lower()[len(below):].strip("/")
+        for u in (urljoin(index_url, html.unescape(h).strip()) for h, _ in links))
     leave_out = {words(e) for e in exclude}
     found, seen = [], set()
-    for href, text in LINK.findall(index_html):
+    for href, text in links:
         url = urljoin(index_url, html.unescape(href).strip())
         parts = urlsplit(url)
         rest = parts.path.lower()[len(below):] if parts.path.lower().startswith(below) else ""
@@ -207,7 +214,7 @@ def boards(index_html: str, index_url: str, exclude: list[str] | tuple[str, ...]
         if parts.hostname != index.hostname or not name:
             continue
         if numbered:
-            if numbered == own:
+            if numbered == own or not by_number:
                 continue
             # A page by its number, whatever else the link's address carries.
             url = f"{parts.scheme}://{parts.netloc}{parts.path}?pageId={numbered}"
@@ -312,7 +319,10 @@ def committee_phrase(text: str, town: str = "") -> tuple[str, bool, int] | None:
     Budget", "Committee for Community Preservation"). "&" is "and", and a name typed in capitals is written as a
     title ("COMMITTEE ON FINANCE" is "Committee on Finance"). Returns the name, whether it's a subcommittee, and
     where it starts in the text; None for a text that names none."""
-    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", " ", text).replace("&", " and ")
+    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", " ", text)
+    # "&" is "and", in capitals between words typed in capitals ("WAYS & MEANS COMMITTEE").
+    text = re.sub(r"\b([A-Za-z]+)\s*&\s*(?=([A-Za-z]+)\b)|&", lambda m: (m.group(1) or "") + (
+        " AND " if m.group(1) and m.group(1).isupper() and m.group(2).isupper() else " and "), text)
     found = [(m.group(), m.start()) for m in TOKEN.finditer(text)]
     merged = []
     for word, at in found:
@@ -350,9 +360,7 @@ def committee_phrase(text: str, town: str = "") -> tuple[str, bool, int] | None:
                 tail.pop()
             tail = [after[0], *tail] if tail else []
         phrase = [*tokens[start:i], "Subcommittee" if sub else "Committee", *tail]
-        # Typed in capitals, but for "and" read for "&" ("WAYS &amp; MEANS COMMITTEE").
-        own_words = [w for w in phrase if w.isalpha() and w not in ("Committee", "Subcommittee")]
-        if own_words and all(w.isupper() or w.lower() in JOINING for w in own_words) and any(w.isupper() for w in own_words):
+        if all(w.isupper() for w in phrase if w.isalpha() and w not in ("Committee", "Subcommittee")):
             phrase = [w.lower() if w.lower() in JOINING else w.title() for w in phrase]
         return " ".join(phrase), sub, merged[start][1]
     return None

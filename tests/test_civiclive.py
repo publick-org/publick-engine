@@ -1131,33 +1131,54 @@ def test_a_board_read_with_no_meeting_is_reported_from_the_first_run(config, tmp
 
 
 def test_a_board_linked_by_the_sites_number_for_its_page_is_read():
-    index = (f'<html><head><base href="https://www.lynnma.gov/cms/One.aspx?portalId=109810&amp;pageId=136134" />'
-             f'</head><body><a href="/cms/One.aspx?portalId=109810&amp;pageId=136134">Municipal Meetings</a>'
-             f'<a href="/cms/One.aspx?portalId=109810&amp;pageId=135583">Planning Board</a>'
-             f'<a href="https://cityoflynn.hosted2.civiclive.com/cms/One.aspx?pageId=146641">Meeting Archive</a>'
-             f'<a href="{INDEX}/city_council">City Council</a></body></html>')
+    index = ('<html><head><base href="https://www.lynnma.gov/cms/One.aspx?portalId=109810&amp;pageId=136134" />'
+             '</head><body><a href="/cms/One.aspx?portalId=109810&amp;pageId=136134">Municipal Meetings</a>'
+             '<a href="/cms/One.aspx?portalId=109810&amp;pageId=135583">Planning Board</a>'
+             '<a href="https://cityoflynn.hosted2.civiclive.com/cms/One.aspx?pageId=146641">Meeting Archive</a>'
+             '</body></html>')
     # Not the list's own page, nor another host's.
     assert civiclive.boards(index, INDEX) == [
-        {"name": "Planning Board", "url": "https://www.lynnma.gov/cms/One.aspx?pageId=135583", "page": "page-135583"},
-        {"name": "City Council", "url": f"{INDEX}/city_council", "page": "city_council"}]
+        {"name": "Planning Board", "url": "https://www.lynnma.gov/cms/One.aspx?pageId=135583", "page": "page-135583"}]
+    # A list with its boards' pages below it (Lynn's) has links by number in its menu only: not boards.
+    below = index.replace("</body>", f'<a href="{INDEX}/city_council">City Council</a></body>')
+    assert civiclive.boards(below, INDEX) == [{"name": "City Council", "url": f"{INDEX}/city_council",
+                                               "page": "city_council"}]
+    # The list's own number from its form, with no <base>.
+    form = index.replace('<base href="https://www.lynnma.gov/cms/One.aspx?portalId=109810&amp;pageId=136134" />',
+                         '<form action="./One.aspx?portalId=109810&amp;pageId=136134"></form>')
+    assert [b["name"] for b in civiclive.boards(form, INDEX)] == ["Planning Board"]
 
 
-def test_a_page_linked_by_its_address_and_its_number_is_read_once(config, tmp_path):
-    site = FakeSite()
-    original, index = site.get, (FIXTURES / "civiclive_index.html").read_text()
-    index = index.replace("</body>", '<a href="/cms/One.aspx?pageId=136282">ZBA</a></body>')
+def test_a_page_linked_at_two_addresses_is_read_once(config, tmp_path):
+    zba = f'<a href="{INDEX}/zba">ZBA</a>'
 
-    def get(url):
-        if url == INDEX:
-            return Response(index.encode(), url)
-        if url.endswith("pageId=136282"):
-            return original(f"{INDEX}/zoning_board_of_appeals")
-        return original(url)
-    site.get = get
-    status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
-    assert status["errors"] == [] and "page-136282" not in status["boards"]
+    def site_with(answers=None, first=False):
+        site = FakeSite(answers)
+        original, index = site.get, (FIXTURES / "civiclive_index.html").read_text()
+        index = index.replace("<body>", "<body>" + zba) if first else index.replace("</body>", zba + "</body>")
+
+        def get(url):
+            if url == INDEX:
+                return Response(index.encode(), url)
+            if url == f"{INDEX}/zba":
+                return Response(page("zoning_board_of_appeals").encode(), url)
+            return original(url)
+        site.get = get
+        return site
+
+    status = fetch_civiclive_meetings.run(config, site_with(), tmp_path, now=NOW)
+    assert status["errors"] == [] and "zba" not in status["boards"]
     assert "ZBA" not in status["boards_without_meetings"]
     assert all(not m["id"].endswith("-zba") for m in load(tmp_path).values())
+    # The list's order flips, and a file is deleted: it's taken off all the same.
+    answers = folder_answers()
+    gone = item(answers, "Zoning Board of Appeals  Meeting and Agenda August 4, 2026")
+    for a in answers.values():
+        a["d"]["DataObject"] = [i for i in contentitems.items(a) if i["ItemId"] != gone["ItemId"]]
+    for day in range(14, 30):
+        fetch_civiclive_meetings.run(config, site_with(copy.deepcopy(answers), first=True), tmp_path,
+                                     now=NOW.replace(day=day))
+    assert all(str(gone["ItemId"]) not in m["entries"] for m in load(tmp_path).values())
 
 
 def test_an_older_folder_is_read_again_about_monthly(config, tmp_path):

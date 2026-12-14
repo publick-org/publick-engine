@@ -406,6 +406,10 @@ def find_platform(town: NewTown, client) -> None:
 CIVICLIVE_LINKS = (r"\bmeetings?\b", r"\b(?:agendas?|minutes)\b", r"\bboards?\b")
 CIVICLIVE_PAGES = 3
 CIVICLIVE_BOARDS = 2
+# How many of a candidate's pages are read to see whether it lists boards (CIVICLIVE_BOARDS with a library): only
+# the page taken has every one read, so a town costs at most 3 * CIVICLIVE_PAGES * (1 + CIVICLIVE_SAMPLE) requests
+# besides its boards' pages.
+CIVICLIVE_SAMPLE = 5
 
 
 def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
@@ -428,13 +432,19 @@ def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
             boards = civiclive.boards(listing.text, url) if listing is not None else []
             if len(boards) < CIVICLIVE_BOARDS:
                 continue
-            without = []
-            for board in boards:
-                found = try_get(client, board["url"])
-                if found is not None and not contentitems.library(found.text):
-                    without.append(board["name"])
-            if len(boards) - len(without) < CIVICLIVE_BOARDS:
+            libraries = {}
+
+            def has_library(board: dict) -> bool | None:
+                """Whether a board's page has a library: None for a page that didn't answer."""
+                if board["url"] not in libraries:
+                    found = try_get(client, board["url"])
+                    libraries[board["url"]] = None if found is None else bool(contentitems.library(found.text))
+                return libraries[board["url"]]
+
+            if sum(bool(has_library(b)) for b in boards[:CIVICLIVE_SAMPLE]) < min(CIVICLIVE_BOARDS, len(boards)):
                 continue
+            # A page that didn't answer isn't left out: the reader reports it.
+            without = [b["name"] for b in boards if has_library(b) is False]
             town.site["civiclive"] = {"index_url": url, "boards": [b["name"] for b in boards], "exclude": without}
             town.found(1, "CivicLive boards' pages", f"{len(boards)} pages listed, {len(boards) - len(without)} with a "
                        "document library", url)
