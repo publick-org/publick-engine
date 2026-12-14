@@ -5,7 +5,9 @@ Each fetch_*_meetings.py module reads one platform's listing into the town's mee
 (pipeline/http.py vendor_client), and what its command line says. main() does the rest, the same
 for every platform: read the town's config, skip a town without the table, make the client, run, print the
 run's status, warn about what it couldn't place (new_names()) and its errors, and fail the step when the
-platform can't be read.
+platform can't be read, or when it still lists meetings but its documents have stopped coming
+(pipeline/documents_missing.py quiet_stretch(), judged from the store once the run is done: the status's
+documents_missing, the step's own kind of error).
 
 Usage, for any reader:
     python -m pipeline.fetch_<platform>_meetings [--town gloucester] [--data data]
@@ -22,11 +24,11 @@ from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import meeting_sources
+from pipeline import documents_missing, meeting_sources
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import FetchError, HostLimiter, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, FetchError, HostLimiter, note_failed_source, vendor_client
 from pipeline.meeting_store import load_store, meetings_dir, save_store
 
 
@@ -51,7 +53,9 @@ class Reader:
     failure: Callable[[FetchError], str] | None = None
     # Checks once the run is printed: the step's exit status (0, or 1 to fail it).
     checks: Callable[[dict, dict], int] = lambda config, status: 0
-
+    # Whether its own run judges whether its documents have gone missing, from its listing as it reads it
+    # (pipeline/fetch_meetingdocs_meetings.py), in place of the store's judgement after the run (quiet()).
+    judges_documents: bool = False
 
     @property
     def status_file(self) -> str:
@@ -92,9 +96,28 @@ def run(reader: Reader, read: Callable[[Run], dict], config: dict, client, data_
     job = Run(config, client, data_dir, config[reader.table], now or datetime.now(ZoneInfo(config["site"]["timezone"])),
               load_store(data_dir), previous_status(data_dir, reader.status_file))
     status = read(job)
+    if not reader.judges_documents and "documents_missing" not in status:
+        try:
+            missing = quiet(reader, job.store, job.now.date().isoformat())
+        except Exception as e:  # a record it can't judge never costs the run what it read
+            print(f"::warning::Couldn't judge whether {reader.table}'s documents have stopped: {e!r}")
+            missing = None
+        if missing:
+            status["documents_missing"] = missing
     job.save_store()
     save_json(meetings_dir(data_dir) / reader.status_file, status)
     return status
+
+
+def quiet(reader: Reader, store: dict, today: str) -> dict | None:
+    """Whether the reader's source still lists meetings but no longer gives their documents, by its own meetings in
+    the store (documents_missing.quiet_stretch()); None for a source that only dates meetings."""
+    source = meeting_sources.BY_SOURCE.get(meeting_sources.source_of_table(reader.table))
+    if source is not None and not source.documents:
+        return None
+    name = meeting_sources.source_of_table(reader.table)
+    return documents_missing.quiet_stretch([m for m in store.values() if m.get("source") == name], today,
+                                           documents_missing.documented_days(store))
 
 
 def previous_status(data_dir: Path, status_file: str) -> dict:
@@ -153,4 +176,10 @@ def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | N
         print(f"::warning::{warning}")
     for error in reader.errors(status):
         print(f"::warning::{error}")
-    return reader.checks(config, status)
+    failed = reader.checks(config, status)
+    if not reader.judges_documents and status.get("documents_missing"):
+        note_failed_source(reader.table, config[reader.table].get("source_name") or reader.table,
+                           kind=DOCUMENTS_MISSING)
+        print(f"::error::{reader.unreadable}: {documents_missing.describe(status['documents_missing'])}")
+        return 1
+    return failed
