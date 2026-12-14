@@ -197,11 +197,13 @@ PLAIN_WORDS = {"agenda", "agendas", "minutes", "meeting", "meetings", "the", "of
                "dec", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 # A revision of a document, taken over the one it revises where an event links both.
 REVISED = re.compile(r"(?<![a-z])(?:revised|amended|updated|corrected)(?![a-z])", re.I)
-# A link to another meeting's document, by what its name says ("Draft Minutes of Previous Meeting", "Minutes of
-# November 9 for approval"): left out as another date's.
-ANOTHER_MEETING = re.compile(r"(?<![a-z])(?:(?:previous|prior|last)\s+meeting|for\s+approval)(?![a-z])", re.I)
+# A link to another meeting's document, by what its name says ("Draft Minutes of Previous Meeting"): left out as
+# another date's. "For approval" alone doesn't say so: a meeting's own draft minutes are posted for approval too.
+ANOTHER_MEETING = re.compile(r"(?<![a-z])(?:previous|prior|last)\s+meetings?(?![a-z])", re.I)
+# A file's name, by its extension ("MeetingAgenda.pdf").
+FILE_NAME = re.compile(r"\.(?:pdf|docx?|odt|rtf|txt)$", re.I)
 # Why a link was left out (rejected), as the run's status counts them.
-OTHER_DATE, OTHER_BOARDS, NOT_A_FILE = "other_date", "other_boards", "not_a_file"
+OTHER_DATE, OTHER_BOARDS, NOT_A_FILE, UNAVAILABLE = "other_date", "other_boards", "not_a_file", "unavailable"
 
 
 def attachments(block: str) -> list[dict]:
@@ -261,8 +263,11 @@ def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, 
     for kind, pattern, other in (("agenda", AGENDA, MINUTES), ("minutes", MINUTES, AGENDA)):
         candidates = []
         for x in event.get("links", []):
-            # A file's name in CamelCase ("MeetingAgenda.pdf") read as words.
-            name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", x["name"])
+            # A file's name in CamelCase ("MeetingAgenda.pdf") read as words; not other names, where it's a
+            # vendor's word ("AgendaCenter", "NovusAGENDA", "eMinutes").
+            name = x["name"]
+            if FILE_NAME.search(name):
+                name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
             if not pattern.search(name) or other.search(name) or NOT_A_DOCUMENT.search(name):
                 continue
             if not is_file(x):

@@ -54,6 +54,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -930,8 +931,9 @@ def ical_calendar(config: dict) -> Calendar:
     boards link (ical.shared_across_boards); the links left out are the calendar's rejected, by reason. An upcoming
     meeting's agenda is saved, and saved again if it changes in the AGENDA_RECHECK_DAYS before the meeting (a Google
     Doc is edited in place), under its own id (ical.agenda_id); a past meeting's links are the document archive's
-    (pipeline/document_archive.py). A file that isn't to be had (a sign-in page, a 401, 403, 404 or 410) isn't
-    linked, nor asked for again for UNAVAILABLE_DAYS, or ever once its meeting is past (unavailable_links)."""
+    (pipeline/document_archive.py). A file that isn't to be had (a sign-in page, a 401 or 403, Google's 404 or 410)
+    isn't linked, nor asked for again for UNAVAILABLE_DAYS (unavailable_links), and is counted in rejected as
+    unavailable meanwhile."""
     settings = config["ical_meetings"]
     unmatched: list[str] = []
     rejected: dict[str, list[str]] = {}
@@ -977,6 +979,8 @@ def ical_calendar(config: dict) -> Calendar:
                 if stored.get(field) and ical.link_key(stored[field]) in shared:
                     stored[field] = None
             if meeting.get("agenda_url") and unavailable(stored, meeting["agenda_url"], today):
+                if listed:
+                    rejected.setdefault(ical.UNAVAILABLE, []).append(meeting["agenda_url"])
                 del meeting["agenda_url"]
             if listed:
                 found.append({**meeting, "source_url": meeting["source_url"] or settings["page_url"],
@@ -1012,24 +1016,22 @@ UNAVAILABLE_DAYS = 30
 
 
 def unavailable(meeting: dict, url: str, today: date) -> bool:
-    """Whether a meeting's link wasn't to be had (PublicFiles): in the last UNAVAILABLE_DAYS, or at all for a meeting
-    now past, which isn't asked for again (its documents are the archive's, which keeps its own record of them)."""
+    """Whether a meeting's link wasn't to be had (PublicFiles) in the last UNAVAILABLE_DAYS. After that it's linked
+    again: a past meeting's link is then the document archive's, which has its own record of what it can't have."""
     when = (meeting.get("unavailable_links") or {}).get(url)
-    if not when:
-        return False
-    return meeting.get("date", "") < today.isoformat() or date.fromisoformat(when[:10]) > today - timedelta(
-        days=UNAVAILABLE_DAYS)
+    return bool(when) and date.fromisoformat(when[:10]) > today - timedelta(days=UNAVAILABLE_DAYS)
 
 
 class Unavailable(FetchError):
-    """A file that isn't to be had at its link: a sign-in page or a 401 or 403 (not public), or a 404 or 410 (gone, or,
-    for a Google Doc linked by its Drive address, an address Drive doesn't download)."""
+    """A file that isn't to be had at its link: a sign-in page or a 401 or 403 (not public), or Google's 404 or 410 (a
+    Google Doc linked by its Drive address, which Drive doesn't download)."""
 
 
 class PublicFiles:
     """A client whose answer for a file is the file itself (pipeline/document_archive.fetch_file): a large Drive
-    file's download confirmed, and a sign-in page, a 401, 403, 404 or 410 raised as Unavailable. Any other page
-    Google gives in place of the file (its quota's) is an error tried again, as a server's error is."""
+    file's download confirmed, and a sign-in page, a 401 or 403, or Google's 404 or 410 raised as Unavailable. Any
+    other page Google gives in place of the file (its quota's), another site's 404 (a file linked before it's
+    posted), and a site's refusal of the reader (a browser check, a network block) are errors tried again."""
 
     def __init__(self, client):
         self.client = client
@@ -1041,7 +1043,10 @@ class PublicFiles:
         except document_archive.NotPublic as e:
             raise Unavailable(str(e)) from e
         except FetchError as e:
-            if e.status in (401, 403, 404, 410):
+            # A plain HTTP error, not a refusal of the reader (BrowserCheck, NetworkBlock, Refused, which carry a 403).
+            if type(e) is FetchError and e.kind == "http" and (
+                    e.status in (401, 403) or (e.status in (404, 410)
+                                               and urlsplit(url).hostname in document_archive.GOOGLE_HOSTS)):
                 raise Unavailable(str(e)) from e
             raise
         return SimpleNamespace(content=content, headers={})

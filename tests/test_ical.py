@@ -700,7 +700,7 @@ def test_a_revision_or_the_later_link_is_taken(first, second, taken):
 
 
 @pytest.mark.parametrize("name", ["Minutes - November 9", "Draft Minutes of Previous Meeting",
-                                  "Minutes of the last meeting", "Minutes for Approval"])
+                                  "Minutes of the last meeting", "Minutes of Previous Meetings"])
 def test_another_meetings_minutes_are_left_out(name):
     assert documents(steering(f'<a href="{STEERING_MINUTES}">{name}</a>'), **STAMFORD) == {
         "rejected_links": [("other_date", name)]}
@@ -743,31 +743,83 @@ def test_a_google_page_that_isnt_a_sign_in_is_tried_again(stamford, tmp_path):
     assert export in again.urls
 
 
-@pytest.mark.parametrize("answer", [404, 410])
-def test_a_file_thats_gone_is_left_without_a_warning(stamford, tmp_path, answer):
-    client = FeedAndFiles(feed(STEERING_AGENDA))
-    client.private = {STEERING_PDF: answer}
-    original = client.get
+class Answers(FeedAndFiles):
+    """Serves the feed, and each address in `answers` by raising its error."""
 
-    def get(url):
-        if client.private.get(url) in (404, 410):
-            client.urls.append(url)
-            raise FetchError(f"{url}: HTTP {answer}", status=answer)
-        return original(url)
+    def __init__(self, text: str, answers: dict):
+        super().__init__(text)
+        self.answers = answers
 
-    client.get = get
+    def get(self, url):
+        answer = self.answers.get(url)
+        if isinstance(answer, Exception):
+            self.urls.append(url)
+            raise answer
+        return super().get(url)
+
+
+@pytest.mark.parametrize("code", [404, 410])
+def test_googles_404_for_a_doc_is_left_without_a_warning(stamford, tmp_path, code):
+    # A Doc linked by its Drive address in a description: Drive's download of it answers 404.
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    drive = f"https://drive.google.com/open?id={DOC_ID}"
+    linked = MONTPELIER[:3] + [f'DESCRIPTION:<a href="{drive}">Agenda</a>']
+    download = f"https://drive.google.com/uc?export=download&id={DOC_ID}"
+    client = Answers(feed(linked), {download: FetchError(f"{download}: HTTP {code}", status=code)})
     status = fetch_meetings.run(stamford, client, tmp_path, now=at(12))
     assert status["errors"] == [] and not next(iter(load_store(tmp_path).values())).get("agenda_url")
 
 
-def test_a_past_meetings_link_that_wasnt_to_be_had_isnt_linked_again(stamford, tmp_path):
+def test_an_agenda_posted_a_day_after_its_link_is_saved(stamford, tmp_path):
+    # The clerk links the PDF before uploading it: a 404 the first day is an error, tried again the next.
+    first = Answers(feed(STEERING_AGENDA), {STEERING_PDF: FetchError(f"{STEERING_PDF}: HTTP 404", status=404)})
+    status = fetch_meetings.run(stamford, first, tmp_path, now=at(12))
+    assert status["errors"] and next(iter(load_store(tmp_path).values()))["agenda_url"] == STEERING_PDF
+    second = FeedAndFiles(feed(STEERING_AGENDA))
+    fetch_meetings.run(stamford, second, tmp_path, now=at(13))
+    assert STEERING_PDF in second.urls and len(next(iter(load_store(tmp_path).values()))["agendas"]) == 1
+
+
+def test_a_sites_refusal_of_the_reader_is_tried_again(stamford, tmp_path):
+    from pipeline.http import BrowserCheck
+    refused = Answers(feed(STEERING_AGENDA), {STEERING_PDF: BrowserCheck(f"{STEERING_PDF}: a browser check",
+                                                                         status=403)})
+    fetch_meetings.run(stamford, refused, tmp_path, now=at(12))
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert meeting["agenda_url"] == STEERING_PDF and not meeting.get("unavailable_links")
+
+
+def test_a_past_meetings_link_comes_back_after_the_wait(stamford, tmp_path):
+    # Not public on December 12; after 30 days the link is the meeting's again, for the archive to try.
     stamford["ical_meetings"].update(board="School Board", committees=[])
     export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
     fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER), {export: 401}), tmp_path, now=at(12))
-    later = datetime(2027, 2, 1, 7, 0, tzinfo=TZ)   # more than 30 days on, the meeting past
-    client = FeedAndFiles(feed(MONTPELIER))
-    fetch_meetings.run(stamford, client, tmp_path, now=later)
-    assert not next(iter(load_store(tmp_path).values())).get("agenda_url") and client.urls == [ICAL_URL]
+    soon = FeedAndFiles(feed(MONTPELIER))
+    fetch_meetings.run(stamford, soon, tmp_path, now=at(20))
+    assert not next(iter(load_store(tmp_path).values())).get("agenda_url")
+    later = FeedAndFiles(feed(MONTPELIER))
+    fetch_meetings.run(stamford, later, tmp_path, now=datetime(2027, 1, 20, 7, 0, tzinfo=TZ))
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert meeting["agenda_url"] == f"https://docs.google.com/document/d/{DOC_ID}/edit" and later.urls == [ICAL_URL]
+
+
+def test_links_held_back_are_counted_as_unavailable(stamford, tmp_path):
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
+    fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER), {export: 401}), tmp_path, now=at(12))
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER)), tmp_path, now=at(13))
+    assert status["calendars"]["Stamford Board of Representatives"]["rejected_links"] == {
+        "unavailable": [f"https://docs.google.com/document/d/{DOC_ID}/edit"]}
+
+
+def test_draft_minutes_for_approval_are_the_meetings_own():
+    assert documents(steering(f'<a href="{STEERING_MINUTES}">Draft Minutes for Approval</a>'), **STAMFORD) == {
+        "minutes_url": STEERING_MINUTES}
+
+
+@pytest.mark.parametrize("name", ["AgendaCenter", "NovusAGENDA", "eMinutes"])
+def test_a_vendors_word_is_no_documents_name(name):
+    assert documents(steering(f'<a href="{STEERING_PDF}">{name}</a>'), **STAMFORD) == {}
 
 
 def test_a_stored_link_another_boards_meeting_now_links_is_taken_off(beverly, tmp_path):
