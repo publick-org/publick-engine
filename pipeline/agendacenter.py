@@ -30,8 +30,10 @@ time changes, so each version is told apart by both.
 An agenda written in the Agenda Center's builder can be nothing but its items' headings, each with the names of
 the files attached to it ("1. Agenda And Packet / Documents: AGENDA.PDF PACKET.PDF": Augusta's City Council):
 its PDF then holds no agenda at all, and the agenda is in the attachments, which the packet (the same address,
-"?packet=true") puts after the headings in one PDF. Such an agenda is saved as its packet (cover(), packet_url();
-fetch_meetings.fetch_agenda()), by this reader: the city calendar's links to an Agenda Center agenda aren't.
+"?packet=true") puts after the headings in one PDF. Such an agenda is saved as its packet (cover(), packet_url(),
+agenda_packet(); fetch_meetings.fetch_agenda()), by this reader: the city calendar's links to an Agenda Center agenda
+aren't. So is one whose PDF is blank (blank(): Augusta's City Council's of December 10, 2026, a page with nothing on
+it). The document archive (pipeline/document_archive.py) keeps such an agenda's packet too, whichever listing links it.
 """
 
 from __future__ import annotations
@@ -40,8 +42,9 @@ import html
 import re
 from datetime import date, datetime, timedelta
 
-from pipeline import identity
+from pipeline import identity, pdftext
 from pipeline.civicplus import town_meeting
+from pipeline.http import BrowserCheck, FetchError, read_limited
 from pipeline.meeting_names import PLAIN_WORDS, find_board, parse_name
 
 ROW = re.compile(r'<tr id="row[^"]*" class="catAgendaRow">(.*?)</tr>', re.S)
@@ -103,7 +106,79 @@ def cover(text: str) -> bool:
 
 def packet_url(agenda_url: str) -> str:
     """The packet of an Agenda Center agenda: its headings, then every file attached to its items, in one PDF."""
-    return agenda_url.split("?", 1)[0] + "?packet=true"
+    return re.split(r"[?#]", agenda_url, maxsplit=1)[0] + "?packet=true"
+
+
+# An Agenda Center agenda's address, whose packet is packet_url()'s.
+AGENDA_FILE = re.compile(r"/AgendaCenter/ViewFile/Agenda/_\d{8}-\d+/?(?:[?#]|$)", re.I)
+
+
+def is_agenda_file(url: str) -> bool:
+    return bool(AGENDA_FILE.search(url))
+
+
+def blank(pdf: pdftext.Pdf) -> bool:
+    """Whether a PDF shows nothing: no text, no image, no drawing on any page (Augusta's City Council's builder agenda
+    of December 10, 2026, whose items and files didn't make it into the PDF). Not a scan, which is an image. A PDF
+    that can't be read isn't blank."""
+    try:
+        return (not pdftext.plain_text(pdf) and not pdftext.lines(pdf)
+                and all(not m["image_share"] and not m["drawn"] for m in pdftext.page_marks(pdf)))
+    except Exception:  # pdftext.Unreadable, or pdfplumber's errors of many types: not a blank page to replace
+        return False
+
+
+# A packet longer than this isn't downloaded: its agenda is kept as it is. Well past the packets seen (Augusta's
+# longest, 212 pages, is 7 MB; its largest, 17 MB), so it stops a runaway answer, not a long packet.
+MAX_PACKET_BYTES = 50 * 1024 * 1024
+
+
+def agenda_packet(client, content: bytes, agenda_url: str, last_chance: bool = False):
+    """(response, content, url) of an Agenda Center agenda's packet, where the agenda is only its items'
+    headings and their files' names (cover()) or blank (blank()), and the packet has more pages; None otherwise, and
+    the agenda is kept as it is (with a warning, where the packet was asked for and not kept): a packet that
+    isn't a PDF (the city turned packets off, and a page answers), one longer than MAX_PACKET_BYTES or that
+    pypdf can't read, one the site refuses (HTTP 4xx). A packet the site can't give now (no answer, HTTP 5xx or
+    429) raises the FetchError, so the caller tries again later, until it's its last chance (last_chance): then the
+    agenda is kept as it is. A browser check always raises: the reader stops."""
+    pdf = pdftext.Pdf(content, name=agenda_url)
+    if not (cover(pdftext.plain_text(pdf)) or blank(pdf)):
+        return None
+    try:
+        pages = len(pdf.reader().pages)
+    except Exception:  # pypdf's errors reading a PDF are of many types: then it's no cover to replace
+        return None
+    url = packet_url(agenda_url)
+
+    def keep_cover(why: str) -> None:
+        print(f"::warning::The agenda at {agenda_url} only lists its files, and its packet {why}: "
+              "the agenda is kept as it is")
+
+    try:
+        response = client.get(url, stream=True)
+        packet = read_limited(response, MAX_PACKET_BYTES)
+    except BrowserCheck:
+        raise
+    except FetchError as e:
+        if e.status and 400 <= e.status < 500 and e.status != 429:
+            keep_cover(f"was refused ({e})")
+            return None
+        if last_chance:
+            keep_cover(f"couldn't be had by its last try ({e})")
+            return None
+        raise
+    if packet is None:
+        keep_cover(f"is larger than {MAX_PACKET_BYTES // (1024 * 1024)} MB")
+        return None
+    if not packet.startswith(b"%PDF"):
+        keep_cover("isn't a PDF")
+        return None
+    try:
+        longer = len(pdftext.Pdf(packet, name=url).reader().pages) > pages
+    except Exception as e:  # A packet pypdf can't read isn't kept
+        keep_cover(f"couldn't be read ({type(e).__name__})")
+        return None
+    return (response, packet, url) if longer else None
 
 
 def search_url(base_url: str, start: date, end: date) -> str:
