@@ -31,9 +31,10 @@ from types import ModuleType
 PACKAGES = {"CT": "pipeline.states.ct", "MA": "pipeline.states.ma", "ME": "pipeline.states.me", "NH": "pipeline.states.nh",
             "RI": "pipeline.states.ri", "VT": "pipeline.states.vt"}
 
-# Who the network's statewide requests say they're from: the state sources' downloads and the Census Bureau's
-# estimates (pipeline/census.py). A town's own requests name its site ([site] user_agent).
-USER_AGENT = "publick.org (+https://publick.org/status/)"
+# Who the network's own requests say they're from, with an address to write to, as BLS asks of automated
+# requests: the state sources' downloads and the network's statewide refresh (pipeline.network), the Census
+# Bureau's estimates (pipeline/census.py), and the add-a-town helper (pipeline/new_town.py). A town's own requests name its site ([site] user_agent).
+USER_AGENT = "publick.org (+https://publick.org/status/; hello@publick.org)"
 
 # The kinds of state source, with the plain name used in messages.
 KINDS = {"tax_bill": "Tax bill", "budget": "Budget figures", "schools": "School figures"}
@@ -109,6 +110,11 @@ class State:
     def housing_parts(self, config: dict) -> set[str]:
         module = self.housing_module()
         return module.parts(config) if module else set()
+
+
+def packaged() -> dict[str, State]:
+    """Each state with a package here, by its code."""
+    return {code: import_module(module).STATE for code, module in PACKAGES.items()}
 
 
 def for_town(config: dict) -> State:
