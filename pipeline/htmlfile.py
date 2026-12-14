@@ -2,7 +2,8 @@
 
 Everything after a download reads PDFs: the summary, the fact check, the roll calls, the page's text. Some
 cities post an agenda or minutes as the text of a web page, with no file: an agenda typed into a ProudCity
-meeting's page (pipeline/proudcity.py), or a document library's "Online/Text" post (pipeline/wpdocs.py).
+meeting's page (pipeline/proudcity.py), a document library's "Online/Text" post (pipeline/wpdocs.py), or an
+agenda Granicus publishes as a web page (pipeline/granicus.py).
 Such a page is saved as a plain PDF of its paragraphs, list items, headings and table rows, with a text
 layer, as a Word file is (pipeline/wordfile.py). Formatting and images are left out; the meeting page
 still links the city's own page. A page fetched again with the same text isn't saved again as a new
@@ -36,3 +37,25 @@ def paragraphs(fragment: str) -> list[str]:
 def to_pdf(fragment: str, creator: str = "Publick (from a city web page)") -> bytes:
     """A letter-size PDF of a fragment's paragraphs (paragraphs())."""
     return wordfile.text_pdf(paragraphs(fragment), creator)
+
+
+# What a downloaded page holds besides its text: its <head> (its title, styles, metadata), which ends at </head>
+# or, its end tag left out, at <body>, and comments (Word's conditional ones carry its settings). One left open
+# runs to the page's end, so a page is read once whatever it holds.
+NOT_TEXT = re.compile(r"<head\b.*?(?:</head\s*>|(?=<body\b)|\Z)|<!--.*?(?:-->|\Z)", re.S | re.I)
+CHARSET = re.compile(rb"""<meta\b[^>]*?charset\s*=\s*["']?([\w.:-]+)""", re.I)
+
+
+def page_pdf(content: bytes, content_type: str = "") -> bytes | None:
+    """A PDF of a downloaded web page's body text (to_pdf()), or None for a page whose body has none (an empty page
+    with only a title). Its bytes are read in the charset its Content-Type names, else the one its <meta> tag
+    names, else UTF-8 (also for a charset Python doesn't know); a byte that isn't is replaced."""
+    named = re.search(r"charset=[\"']?([\w.:-]+)", content_type or "", re.I)
+    meta = CHARSET.search(content[:4096])
+    charset = named.group(1) if named else meta.group(1).decode("ascii") if meta else "utf-8"
+    try:
+        page = content.decode(charset, errors="replace")
+    except LookupError:
+        page = content.decode("utf-8", errors="replace")
+    page = NOT_TEXT.sub(" ", page)
+    return to_pdf(page) if paragraphs(page) else None
