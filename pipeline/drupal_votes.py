@@ -16,8 +16,9 @@ committee's report), and numbers start again each year, so place() narrows it do
 
 - A meeting whose notice was posted after the roll call (a later node id) isn't its meeting: that keeps one year's
   roll calls off the next year's meetings, whose notices are all posted in January.
-- Of the meetings left that had been held, the roll call's is the latest that lists the docket: a docket comes
-  back to the agenda for its vote.
+- Of the meetings left that had been held, the roll call's is the latest that lists the docket (a docket comes
+  back to the agenda for its vote), or the usual meeting of the roll calls entered with it (below) where that lists
+  it: a docket adopted the day it's filed can be listed again at the next meeting.
 - The clerk enters each meeting's roll calls together, after it, in the order taken: a run of node ids (gaps of at
   most BATCH_GAP). A roll call whose latest listing is earlier than one before it in the run, or more than
   BATCH_DAYS from the run's usual meeting (the one most of its roll calls are placed at), is a docket taken up from somewhere the agenda doesn't list it (the
@@ -144,15 +145,18 @@ def batches(roll_calls: list[dict], gap: int = BATCH_GAP) -> list[list[dict]]:
     return out
 
 
-def listed_at(rc: dict, meetings: list[dict], today: str) -> dict | None | bool:
-    """The latest meeting held by today, its notice posted before the roll call, whose agenda lists its docket;
-    None where none does, False where two the same day do."""
+def listed_at(rc: dict, meetings: list[dict], today: str) -> list[dict]:
+    """The meetings held by today, their notices posted before the roll call, whose agendas list its docket."""
     docket = int(rc["docket"])
-    found = [m for m in meetings if docket in m["items"] and m["notice_id"] < rc["id"] and m["date"] <= today]
+    return [m for m in meetings if docket in m["items"] and m["notice_id"] < rc["id"] and m["date"] <= today]
+
+
+def latest(found: list[dict]) -> dict | None | bool:
+    """The latest of these meetings; None for none, False where two are the same day."""
     if not found:
         return None
-    latest = max(m["date"] for m in found)
-    on_day = [m for m in found if m["date"] == latest]
+    day = max(m["date"] for m in found)
+    on_day = [m for m in found if m["date"] == day]
     return on_day[0] if len(on_day) == 1 else False
 
 
@@ -160,8 +164,8 @@ def place(roll_calls: list[dict], meetings: list[dict], today: str, gap: int = B
           days: int = BATCH_DAYS) -> tuple[dict[str, list[dict]], Counter]:
     """Each roll call placed at its meeting (see the module's notes): the roll calls of each meeting by its id, in
     the order taken; and how many were placed, and why the others weren't ("not_listed": no listed meeting's agenda
-    has the docket; "two_meetings": two the same day do; "out_of_order": its latest listing doesn't fit the roll
-    calls entered with it; "before": entered before the first meeting's notice was posted), for the run's status.
+    has the docket; "two_meetings": two the same day do; "out_of_order": its meeting doesn't fit the roll calls
+    entered with it; "before": entered before the first meeting's notice was posted), for the run's status.
     meetings: each with its id, notice_id (a number), date and items (agenda_items())."""
     placed, counts = {}, Counter()
     first = min((m["notice_id"] for m in meetings), default=None)
@@ -169,11 +173,14 @@ def place(roll_calls: list[dict], meetings: list[dict], today: str, gap: int = B
         counts["before"] = sum(1 for rc in roll_calls if rc["id"] < first)
         roll_calls = [rc for rc in roll_calls if rc["id"] >= first]
     for run in batches(roll_calls, gap):
-        listed = [(rc, listed_at(rc, meetings, today)) for rc in run]
-        dates = Counter(m["date"] for _, m in listed if m)
+        found = [(rc, listed_at(rc, meetings, today)) for rc in run]
+        dates = Counter(m["date"] for _, f in found if (m := latest(f)))
         usual = max(dates, key=lambda d: (dates[d], d)) if dates else None
-        latest = None
-        for rc, m in listed:
+        last = None
+        for rc, f in found:
+            # The run's usual meeting where it lists the docket: a docket voted then and listed again at a later
+            # meeting (adopted on the day it was filed, then on the next agenda) is still that meeting's.
+            m = latest([x for x in f if x["date"] == usual]) or latest(f)
             if m is None:
                 counts["not_listed"] += 1
                 continue
@@ -181,10 +188,10 @@ def place(roll_calls: list[dict], meetings: list[dict], today: str, gap: int = B
                 counts["two_meetings"] += 1
                 continue
             near = abs((date.fromisoformat(m["date"]) - date.fromisoformat(usual)).days) <= days
-            if not near or (latest is not None and m["date"] < latest):
+            if not near or (last is not None and m["date"] < last):
                 counts["out_of_order"] += 1
                 continue
-            latest = m["date"]
+            last = m["date"]
             counts["placed"] += 1
             placed.setdefault(m["id"], []).append(rc)
     return placed, counts
@@ -201,7 +208,7 @@ def shown_text(text: str, chars: int = TEXT_CHARS) -> str:
     m = next((g for g in GROUP.finditer(text) if LABELS[g.group(1).lower()] == "Yea"), None)
     if m:
         before = text[:m.start()].rstrip(" :;,")
-        text = before[:CLAUSE_START.match(before).end()] or before
+        text = before[:CLAUSE_START.match(before).end()]
     text = text.rstrip(" :;,")
     if len(text) > chars:
         text = text[:chars].rsplit(" ", 1)[0].rstrip(",;:") + "…"

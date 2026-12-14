@@ -34,23 +34,30 @@ from pipeline.http import FetchError
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import meetings_dir
 
+# A meeting whose notice says it wasn't held that day.
+NOT_HELD = ("cancelled", "postponed", "rescheduled")
+
+
 def board_meetings(store: dict, board: str, today: str) -> list[dict]:
-    """The board's meetings recorded from the city's notices, held by today and not cancelled."""
+    """The board's meetings recorded from the city's notices, held by today: not cancelled, postponed or
+    rescheduled."""
     return [m for m in store.values() if m.get("source") == drupal.SOURCE and m.get("body") == board
-            and m.get("notice_id") and m["date"] <= today and m.get("status") != "cancelled"]
+            and m.get("notice_id") and m["date"] <= today and m.get("status", "scheduled") not in NOT_HELD]
 
 
 def read_agendas(client, notices: dict, meetings: list[dict], agendas: dict, pattern: str, tz, errors: list) -> int:
     """Bring each meeting's agenda dockets up to date in `agendas` (by notice id: the notice's last change, and the
-    dockets): those of notices changed since they were read, read again by their ids. Returns how many were read."""
-    stale = sorted(m["notice_id"] for m in meetings
-                   if (agendas.get(m["notice_id"]) or {}).get("changed") != m.get("notice_changed"))
+    dockets): those of notices changed since they were read, read again by their ids. A notice the site no longer
+    lists (a past meeting's, unpublished), or that couldn't be read, keeps the dockets it was last read with, and
+    isn't asked for again until the store has it changed. Returns how many were read."""
+    changed = {m["notice_id"]: m.get("notice_changed") for m in meetings}
+    stale = sorted(nid for nid, when in changed.items() if (agendas.get(nid) or {}).get("changed") != when)
     found, answered = by_ids(client, notices, stale, tz, errors)
     for notice in found:
         agendas[notice["nid"]] = {"changed": notice["changed"],
                                   "items": drupal_votes.agenda_items(drupal.agenda_text(notice), pattern)}
     for nid in answered - {n["nid"] for n in found}:
-        agendas.pop(nid, None)   # no longer listed
+        agendas[nid] = {"changed": changed[nid], "items": (agendas.get(nid) or {}).get("items", [])}
     return len(found)
 
 
@@ -81,13 +88,17 @@ def read(job: Run) -> dict:
     roll_calls = drupal_votes.parse_feed(get_feed(job.client, settings["feed_url"]), errors)
     listed = [{"id": m["id"], "notice_id": int(m["notice_id"]), "date": m["date"],
                "items": set(agendas[m["notice_id"]]["items"])} for m in meetings if m["notice_id"] in agendas]
+    # An agenda that couldn't be read, never read before, would leave its meeting's roll calls unplaced, or placed at
+    # an earlier meeting: the roll calls placed last time are kept until it's read.
+    unread = sorted(m["notice_id"] for m in meetings if m["notice_id"] not in agendas)
     placed, counts = drupal_votes.place(roll_calls, listed, today,
                                         settings.get("batch_gap", drupal_votes.BATCH_GAP),
                                         settings.get("batch_days", drupal_votes.BATCH_DAYS))
-    save_json(meetings_dir(job.data_dir) / drupal_votes.VOTES_FILE, {
-        "updated_at": job.stamp, "page_url": settings["page_url"],
-        "meetings": {mid: [entry(rc, site) for rc in rcs] for mid, rcs in sorted(placed.items())},
-    })
+    if not unread:
+        save_json(meetings_dir(job.data_dir) / drupal_votes.VOTES_FILE, {
+            "updated_at": job.stamp, "page_url": settings["page_url"],
+            "meetings": {mid: [entry(rc, site) for rc in rcs] for mid, rcs in sorted(placed.items())},
+        })
     return {
         "updated_at": job.stamp,
         "roll_calls": len(roll_calls),
@@ -96,6 +107,9 @@ def read(job: Run) -> dict:
         "meetings": len(meetings),
         "meetings_with_roll_calls": len(placed),
         "agendas_read": read_count,
+        # Meetings whose agenda couldn't be read (their notices' ids): the roll calls placed are those of the last
+        # run that read every one.
+        "agendas_unread": unread,
         "requests": getattr(job.client, "request_count", None),
         "errors": errors,
         "agendas": agendas,

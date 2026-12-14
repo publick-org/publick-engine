@@ -110,23 +110,35 @@ def test_each_roll_call_is_placed_at_the_latest_meeting_whose_agenda_lists_it():
     assert counts["not_listed"] == 1 and counts["before"] == 3 and counts["placed"] == 39
 
 
-def test_a_meeting_not_held_yet_or_posted_after_the_roll_call_isnt_its_meeting():
-    entered = [rc for rc in roll_calls() if rc["id"] < 16690876]   # by 2026-12-08: not 2026-12-09's
-    placed, _ = drupal_votes.place(entered, meetings(), "2026-12-08")
-    assert "drupal-16553006" not in placed and len(placed["drupal-16552996"]) == 14
-    # 2010's roll calls aren't placed at a 2026 meeting that lists the same numbers.
-    later = meetings(**{"2026-12-02": {"items": {655, 738, 739}}})
-    placed, counts = drupal_votes.place(roll_calls(), later, "2026-12-14")
-    assert "drupal-16552996" not in placed and counts["before"] == 3
+def test_a_meeting_not_held_yet_isnt_its_meeting():
+    placed, _ = drupal_votes.place(roll_calls(), meetings(), "2026-12-08")
+    assert "drupal-16553006" not in placed
+
+
+def test_a_meeting_whose_notice_was_posted_after_the_roll_call_isnt_its_meeting():
+    # As though 2026-12-09's notice were posted after its roll calls were entered (a later year's meeting, listing
+    # the same numbers): none is placed there.
+    late = meetings(**{"2026-12-09": {"notice_id": 16691100}})
+    placed, _ = drupal_votes.place(roll_calls(), late, "2026-12-14")
+    assert set(placed) == {"drupal-16552996"}
+
+
+def test_a_docket_listed_again_later_stays_at_its_entrys_meeting():
+    # 2210 was voted on 2026-12-09; a meeting three weeks on lists it again. It stays at 2026-12-09, with the rest
+    # of the roll calls entered with it.
+    later = {"id": "drupal-16553011", "notice_id": 16553011, "date": "2026-12-30", "items": {2210}}
+    placed, counts = drupal_votes.place(roll_calls(), [*meetings(), later], "2026-12-31")
+    assert "drupal-16553011" not in placed and len(placed["drupal-16553006"]) == 25
+    assert counts["out_of_order"] == 5
 
 
 def test_a_roll_call_far_from_the_rest_of_its_entry_isnt_placed():
-    # A meeting three weeks on whose agenda lists 2210 again: its roll call, entered with 2026-12-09's, is still
-    # that meeting's, which the agenda can't say for sure, so it's left out; the rest are placed.
-    later = {"id": "drupal-16553011", "notice_id": 16553011, "date": "2026-12-30", "items": {2210}}
+    # 2208, called from the calendar on 2026-12-09, listed by a meeting three weeks on: that's not the meeting of
+    # the roll calls entered with it, so it's left out, as before.
+    later = {"id": "drupal-16553011", "notice_id": 16553011, "date": "2026-12-30", "items": {2208}}
     placed, counts = drupal_votes.place(roll_calls(), [*meetings(), later], "2026-12-31")
-    assert counts["out_of_order"] == 6 and "drupal-16553011" not in placed
-    assert len(placed["drupal-16553006"]) == 24
+    assert "drupal-16553011" not in placed and counts["out_of_order"] == 5
+    assert len(placed["drupal-16553006"]) == 25
 
 
 # ---- Shown on the meeting page ------------------------------------------------------------
@@ -182,6 +194,32 @@ def test_a_run_places_the_roll_calls_at_the_councils_recorded_meetings(tmp_path,
     assert [u for u, _ in again.urls] == [FEED_URL]
 
 
+def test_a_notice_gone_from_the_site_keeps_its_agenda(tmp_path, config):
+    fetch_drupal_meetings.run(config, FeedSite(), tmp_path, now=NOW)
+    fetch_drupal_votes.run(config, FeedSite(), tmp_path, now=NOW)
+    # The notice changes, then the site stops listing it: its agenda as last read still places its roll calls, and
+    # it isn't asked for again.
+    path = tmp_path / "meetings" / "meetings.json"
+    store = json.loads(path.read_text())
+    next(m for m in store.values() if m["notice_id"] == "16553006")["notice_changed"] = "2026-12-13T10:00:00+00:00"
+    path.write_text(json.dumps(store))
+    status = fetch_drupal_votes.run(config, FeedSite(gone={"16553006"}), tmp_path, now=NOW)
+    assert status["placed"] == 25 and status["agendas_read"] == 0
+    again = FeedSite()
+    fetch_drupal_votes.run(config, again, tmp_path, now=NOW)
+    assert [u for u, _ in again.urls] == [FEED_URL]
+
+
+def test_an_agenda_that_cant_be_read_keeps_the_last_placements(tmp_path, config):
+    fetch_drupal_meetings.run(config, FeedSite(), tmp_path, now=NOW)
+    fetch_drupal_votes.run(config, FeedSite(), tmp_path, now=NOW)
+    saved = (tmp_path / "meetings" / drupal_votes.VOTES_FILE).read_text()
+    (tmp_path / "meetings" / "drupal_votes_status.json").unlink()   # no agenda read before
+    status = fetch_drupal_votes.run(config, FeedSite(fail_ids=True), tmp_path, now=NOW)
+    assert status["agendas_unread"] == ["16553006"] and status["errors"]
+    assert (tmp_path / "meetings" / drupal_votes.VOTES_FILE).read_text() == saved
+
+
 def test_the_meeting_page_is_given_the_checked_roll_calls(tmp_path, config):
     fetch_drupal_meetings.run(config, FeedSite(), tmp_path, now=NOW)
     fetch_drupal_votes.run(config, FeedSite(), tmp_path, now=NOW)
@@ -208,3 +246,18 @@ def test_the_config_check_stops_a_table_that_cant_work(change, message):
     with pytest.raises(SystemExit, match="needs it too"):
         drupal_votes.check({"slug": "boston", "drupal_votes": VOTES})
     drupal_votes.check({"slug": "boston", "drupal_meetings": SETTINGS, "drupal_votes": VOTES})
+
+
+def test_the_record_shown_stops_before_the_clause_its_vote_shows():
+    text = "No objection being heard, the matter was properly before the body. On motion of X, the order was passed: yeas 1 (X)."
+    assert drupal_votes.shown_text(text) == "No objection being heard, the matter was properly before the body."
+    # A record that's the clause alone shows it once, with its vote.
+    assert drupal_votes.shown_text("On motion of X, the order was passed: yeas 1 (X).") == ""
+
+
+@pytest.mark.parametrize("status, held", [("scheduled", True), ("cancelled", False), ("postponed", False),
+                                          ("rescheduled", False)])
+def test_only_meetings_held_are_places_for_roll_calls(status, held):
+    store = {"drupal-1": {"id": "drupal-1", "source": "drupal", "body": "City Council", "notice_id": "1",
+                          "date": "2026-12-09", "status": status}}
+    assert bool(fetch_drupal_votes.board_meetings(store, "City Council", "2026-12-14")) == held

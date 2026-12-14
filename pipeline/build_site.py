@@ -1401,7 +1401,9 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         if members:
             ids = dict.fromkeys([m["id"], *(x["id"] for x in m.get("listings", []))])
             found = {rc["id"]: rc for i in ids for rc in city_votes["meetings"].get(i, [])}
-            m["city_roll_calls"], m["city_roll_calls_held"] = drupal_votes.shown(list(found.values()), members)
+            m["city_roll_calls"], m["city_roll_calls_held"] = drupal_votes.shown(sorted(found.values(),
+                                                                                         key=lambda rc: rc["id"]),
+                                                                                  members)
             m["city_roll_calls_page"] = city_votes["page_url"]
         m["minutes_too_large"] = bool(m["minutes_doc"]) and summarize.too_long(data_dir, m["minutes_doc"], long_pages)
         m["agenda_too_large"] = bool(m["agenda"]) and summarize.too_long(data_dir, m["agenda"], long_pages)
