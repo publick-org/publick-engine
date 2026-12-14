@@ -127,6 +127,10 @@ def test_helper_writes_a_town_from_saved_pages(tmp_path, network):
     assert config["site"]["colors"] == {"primary": "#005287", "primary_dark": "#041e41", "primary_soft": "#e6eef3",
                                         "accent": "#803e3e"}
     assert [s["label"] for s in config["freshness"]["sources"]] == ["Meetings (Agenda Center)"]
+    # A section summary copied from the town started from names this town, not that one.
+    schools = next(s for s in config["sections"] if s["slug"] == "schools")
+    assert "Beverly Schools Report" in schools["summary"] and "Gloucester" not in schools["summary"]
+    assert re.search(r"# To fill in: check that the summaries copied from Gloucester's config\s+# +\(schools, budget, housing\), Gloucester changed to Beverly", text)
 
 
 def test_helper_leaves_officials_to_a_person_and_turns_the_digest_on(tmp_path, network):
@@ -951,6 +955,17 @@ def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
     monkeypatch.setattr(new_town, "PdfReader", lambda stream: type("R", (), {"pages": [Page(), Page()]})())
     pages, text, error = new_town.read_pdf(b"%PDF-1.4")
     assert pages == 2 and text is None and isinstance(error, KeyError)
+
+
+def test_a_copied_summary_names_the_new_town_but_not_other_places_named_like_the_model():
+    def own(model, text):
+        return new_town.own_section({"slug": "schools", "summary": text}, model, "Augusta")["summary"]
+    assert own("Bangor", "Bangor's graduation rate") == "Augusta's graduation rate"
+    assert own("Portland", "Portland and South Portland") == "Augusta and South Portland"
+    assert own("Dover", "Dover and Dover-Foxcroft") == "Augusta and Dover-Foxcroft"
+    assert own("Worcester", "Worcester County") == "Worcester County"
+    assert own("Bath", "Bathurst") == "Bathurst"
+    assert new_town.own_section({"slug": "x", "title": "Bangor"}, "Bangor", r"A\1") == {"slug": "x", "title": r"A\1"}
 
 
 def revize_pages(calendar: list) -> list:

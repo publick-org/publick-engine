@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from conftest import TZ
-from fakes import FakeResponse
+from fakes import FIXTURES, FakeResponse
 
 from pipeline import check_officials, network
 from pipeline.http import BROWSER_CHECK_KIND, BROWSER_CHECKS_ENV, BrowserCheck, FetchError, NetworkBlock
@@ -354,3 +354,40 @@ def test_the_browser_stops_at_a_browser_check_and_reads_a_normal_page(site):
     assert e.value.kind == BROWSER_CHECK_KIND and e.value.status == 403
     # The host and path, as the reader says one.
     assert str(e.value).startswith("http://127.0.0.1/challenge: answered with a browser check")
+
+
+def test_a_list_of_officials_in_a_pdf_is_read_from_its_text(tmp_path):
+    """A body whose url is a PDF (a city's list of its elected officials) is looked for in the PDF's text."""
+    class PdfPages(Pages):
+        def get(self, url):
+            if url == SCHOOL:
+                self.urls.append(url)
+                return FakeResponse((FIXTURES / "malden_minutes.pdf").read_bytes())
+            return super().get(url)
+
+    config = town()
+    config["officials"]["bodies"][2]["members"] = [{"name": "Jadeane Sica", "seat": "At-large"},
+                                                   {"name": "Ari Taylor", "seat": "At-large"},
+                                                   {"name": "Casey Sample", "seat": "At-large"}]
+    result = check_officials.run(config, PdfPages({COUNCIL: COUNCIL_PAGE}), tmp_path, NOW, browser=no_browser)
+    school = next(b for b in result["bodies"] if b["name"] == "School Committee")
+    assert school["read"] == "pdf" and school["missing"] == ["Casey Sample"]
+
+
+def test_a_pdf_with_no_text_is_the_bodys_error_not_a_page_naming_none(tmp_path):
+    from pipeline import pdftext
+
+    class ScanPages(Pages):
+        def get(self, url):
+            if url == SCHOOL:
+                self.urls.append(url)
+                # A header after a line break, as some servers send it; no text layer.
+                return FakeResponse(b"\r\n" + (FIXTURES / "civicplus_agenda_scanned.pdf").read_bytes())
+            return super().get(url)
+
+    assert pdftext.plain_text((FIXTURES / "civicplus_agenda_scanned.pdf").read_bytes()) == ""
+    opened = []
+    result = check_officials.run(town(), ScanPages({COUNCIL: COUNCIL_PAGE}), tmp_path, NOW,
+                                 browser=lambda url, agent: opened.append(url))
+    school = next(b for b in result["bodies"] if b["name"] == "School Committee")
+    assert school["error_kind"] == "pdf" and "no text" in school["error"] and SCHOOL not in opened

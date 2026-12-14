@@ -1341,6 +1341,15 @@ def closest_town(town: NewTown, network: Path) -> None:
         town.found(5, "Started from", f"{best[2]['town']['name']}'s config", f"towns/{best[1]}/config/")
 
 
+def own_section(section: dict, model: str, name: str) -> dict:
+    """A section copied from the town started from, its text naming this town where it named that one:
+    "Bangor's graduation rate" becomes "Augusta's graduation rate". The name inside another place's is left:
+    "South Portland", "Dover-Foxcroft", "Worcester County"."""
+    pattern = re.compile(rf"(?<![-\w])(?<![A-Z][a-z] )(?<![A-Z][a-z][a-z] )(?<![A-Z][a-z]{{3}} )(?<![A-Z][a-z]{{4}} )"
+                         rf"{re.escape(model)}(?![-\w])(?! County)")
+    return {k: pattern.sub(lambda m: name, v) if isinstance(v, str) and k != "slug" else v for k, v in section.items()}
+
+
 def town_readers(town: NewTown) -> set[str]:
     site = town.site
     return ({"agenda_center"} if "agenda_center" in site else set()) | (
@@ -1511,7 +1520,14 @@ def config_text(town: NewTown, short: bool = False) -> Config:
                     f"and minutes from {since:%B %Y} on.")
     order = [("meetings", {"title": "Meetings", "summary": summary})]
     if town.state in LOOKUPS:
-        order += [(slug, sections[slug]) for slug in ("schools", "budget", "housing") if slug in sections]
+        model = template["config"]["town"]["name"] if template else ""
+        copied = {slug: own_section(sections[slug], model, town.name) for slug in ("schools", "budget", "housing")
+                  if slug in sections}
+        order += list(copied.items())
+        if copied:
+            named = any(copied[slug] != sections[slug] for slug in copied)
+            c.fill_in(5, f"check that the summaries copied from {model}'s config ({', '.join(copied)})"
+                         + (f", {model} changed to {town.name}," if named else "") + f" fit {town.name}.")
     for slug, section in order:
         c.header("[[sections]]")
         c.lines.append(f"slug = {toml(slug)}")
