@@ -51,12 +51,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
-from pipeline import meeting_sources
+from pipeline import data_format, meeting_sources
 from pipeline.i18n import _, ngettext, plain_date
 
 FIELD = "browser_check"
@@ -287,6 +288,25 @@ def host_platform(seen: dict | None, host: str) -> str | None:
     return next((name for end, name in SERVICE_HOSTS.items() if host == end or host.endswith("." + end)), None)
 
 
+# A run record newer than this engine's, once warned of a process.
+_newer_warned: list[str] = []
+
+
+def run_record(data_dir: Path) -> dict:
+    """The town's run record (pipeline/data_format.py), or nothing when it's missing, can't be read, or is in a format
+    newer than this engine's: a hint of a source's platform never stops a run or a build."""
+    try:
+        found = data_format.load("run", Path(data_dir) / "run.json", {})
+    except data_format.FormatError as e:
+        if not _newer_warned:
+            _newer_warned.append(str(e))
+            print(f"::warning::{e}: the platforms it names aren't read for a refused source's notes.", file=sys.stderr)
+        return {}
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str], listing: str | None = None,
                 table: str | None = None) -> str | None:
     """The platform a refused source is on, from what the engine already knows: for a single host, the table
@@ -294,7 +314,7 @@ def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str]
     (the run record's platforms, pipeline/platforms.py) or a host that is a platform's own service. For several
     hosts, only a platform every one of them was seen on: one host's platform isn't another's. None when nothing
     says."""
-    seen = read_json(Path(data_dir) / "run.json").get("platforms") if data_dir else None
+    seen = run_record(data_dir).get("platforms") if data_dir else None
     if listing:
         tables = [table] if table else listing_tables(config, listing)
     else:

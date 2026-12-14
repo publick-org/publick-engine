@@ -1,3 +1,4 @@
+import ast
 import json
 
 import pytest
@@ -134,3 +135,87 @@ def test_a_format_that_is_not_a_number_is_refused(tmp_path):
     with pytest.raises(FormatError, match="not a format number"):
         data_format.load("run", path)
 
+
+
+
+def _marks(node, tainted) -> bool:
+    """Whether an expression is, or is made from, a town's run record's path (RUN_RECORD, "run.json") or a value a
+    function made from one."""
+    for n in ast.walk(node):
+        if (isinstance(n, ast.Name) and (n.id in tainted or n.id == "RUN_RECORD")
+                or isinstance(n, ast.Attribute) and n.attr == "RUN_RECORD"
+                or isinstance(n, ast.Constant) and n.value == "run.json"):
+            return True
+    return False
+
+
+def _pairs(target, value):
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
+            and len(target.elts) == len(value.elts):
+        for t, v in zip(target.elts, value.elts, strict=True):
+            yield from _pairs(t, v)
+    else:
+        yield target, value
+
+
+def direct_run_record_reads(source: str) -> list[int]:
+    """The lines of a module that parse a run record themselves: json.loads(), json.load(), read_json(), .read_text()
+    or .read_bytes() given its path, or a name a function set from it (its path, or a body read from the bucket)."""
+    found = []
+    for fn in ast.walk(ast.parse(source)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        tainted: set[str] = set()
+        assigns = [a for a in ast.walk(fn) if isinstance(a, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                   and a.value is not None]
+        if not any(_marks(a.value, ()) for a in assigns) and not _marks(fn, ()):
+            continue
+        while True:  # a name set from a name set from the path
+            before = len(tainted)
+            for a in assigns:
+                for t in (a.targets if isinstance(a, ast.Assign) else [a.target]):
+                    tainted.update(tt.id for tt, v in _pairs(t, a.value)
+                                   if isinstance(tt, ast.Name) and _marks(v, tainted))
+            if len(tainted) == before:
+                break
+        for c in ast.walk(fn):
+            if not isinstance(c, ast.Call):
+                continue
+            f, args = c.func, list(c.args)
+            if isinstance(f, ast.Attribute) and f.attr in ("read_text", "read_bytes"):
+                args.append(f.value)
+            elif not (isinstance(f, ast.Attribute) and f.attr in ("loads", "load")
+                      and isinstance(f.value, ast.Name) and f.value.id == "json"
+                      or isinstance(f, ast.Name) and f.id == "read_json"):
+                continue
+            if any(_marks(x, tainted) for x in args):
+                found.append(c.lineno)
+    return sorted(set(found))
+
+
+def test_the_run_record_is_read_only_through_this_module():
+    """Every reader of a town's run record goes through pipeline/data_format.py, so a newer format is refused and an
+    older one upgraded wherever it's read: no module of the engine parses run.json itself."""
+    from pathlib import Path
+    root = Path(data_format.__file__).parent.parent
+    direct = {f"{path.relative_to(root)}:{line}" for folder in ("pipeline", "site_checks")
+              for path in sorted((root / folder).rglob("*.py")) if path.name != "data_format.py"
+              for line in direct_run_record_reads(path.read_text(encoding="utf-8"))}
+    assert direct == set()
+
+
+def test_the_check_for_direct_reads_finds_them():
+    assert direct_run_record_reads('''
+def a(data):
+    return json.loads((data / RUN_RECORD).read_text())
+def b(store, name):
+    body = store.get(store.key("data", RUN_RECORD))
+    return json.loads(body)
+def c(data):
+    record, published = (data / RUN_RECORD, data / "published.json")
+    return json.loads(record.read_text()), json.loads(published.read_text())
+def d(data_dir):
+    return read_json(Path(data_dir) / "run.json").get("platforms")
+def e(data):
+    return data_format.load("run", data / RUN_RECORD), json.loads((data / "published.json").read_text())
+''') == [3, 6, 9, 11]
