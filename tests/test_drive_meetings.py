@@ -503,7 +503,8 @@ def test_site_built_for_a_table_read_by_board_without_page_url(data_dir, tmp_pat
 
 
 def test_page_url_is_needed_unless_read_by_board():
-    """Only a table read by board (body_folders) may leave out page_url; the others stop as the config is loaded."""
+    """Only a table read by board (body_folders) or a folder a meeting (meetings_folder) may leave out page_url; the
+    others stop as the config is loaded."""
     config = load_config("gloucester")
     del config["drive_meetings"]["page_url"]
     with pytest.raises(SystemExit, match="needs page_url"):
@@ -540,3 +541,48 @@ def test_old_folders_of_one_date_are_read_together_and_only_their_new_files_take
     assert status["left_out"] == [] and status["unreadable_names"] == []
     opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
     assert "y23" not in opened and "y22" not in opened
+
+
+def test_a_folder_for_each_meeting_needs_neither_page_url_nor_posted_on(tmp_path):
+    """A city's own board read from a folder a meeting (school = false, as Boston's Conservation Commission): without
+    page_url the meetings' folder is linked as who posts them, and without posted_on its documents say they were
+    posted on the board's Google Drive. Nothing stops partway through the run."""
+    config = load_config("gloucester")
+    table = {k: v for k, v in LEWISTON.items() if k not in ("page_url", "posted_on")}
+    config["drive_meetings"] = {**table, "school": False}
+    meeting_sources.check(config)
+    folder = f"https://drive.google.com/drive/folders/{LEWISTON['meetings_folder']}?resourcekey={LEWISTON['resource_key']}"
+    assert folder in [s["url"] for s in meeting_sources.posted_by(config)]
+    status = fetch_drive_meetings.run(config, FakeDrive(), tmp_path, now=NOW_OCTOBER)
+    assert status["errors"] == []
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = [d for m in store.values() for kind in ("agendas", "minutes") for d in m.get(kind, [])]
+    assert docs and {d["posted_on"] for d in docs} == {"the School Committee's Google Drive"}
+    # A table that names it keeps its own.
+    assert fetch_drive_meetings.posted_on(LEWISTON) == "the School Committee's Google Drive"
+    assert fetch_drive_meetings.posted_on({"source_name": "Example", "body_folders": {}}) == "Google Drive"
+
+
+@pytest.mark.parametrize("table, message", [
+    ({"since": "2026-01-01", "body_folders": {"Board": "a"}}, "needs source_name"),
+    ({"source_name": "Example", "body_folders": {"Board": "a"}}, "needs since"),
+    ({"source_name": "Example", "since": "2026-01-01", "meetings_folder": "root"}, "meetings_folder needs body"),
+    ({"source_name": "Example", "since": "2026-01-01", "page_url": "https://example.org/", "agendas_folder": "a",
+      "minutes_folder": "m"}, "it has no bodies"),
+    ({"source_name": "Example", "since": "2026-01-01", "page_url": "https://example.org/"},
+     "needs meetings_folder .with body., body_folders, or agendas_folder"),
+])
+def test_a_drive_table_missing_what_its_layout_reads_stops_as_the_config_is_loaded(table, message):
+    config = load_config("gloucester")
+    config["drive_meetings"] = table
+    with pytest.raises(SystemExit, match=message):
+        meeting_sources.check(config)
+
+
+def test_the_towns_drive_tables_still_load():
+    """Gloucester's (committees' folders), Lewiston's (a folder a meeting) and a table read by board."""
+    meeting_sources.check(load_config("gloucester"))
+    config = load_config("gloucester")
+    for table in (LEWISTON, {"source_name": "Example", "since": "2026-01-01", "body_folders": {"Board": ["a", "b"]}}):
+        config["drive_meetings"] = table
+        meeting_sources.check(config)

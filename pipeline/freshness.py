@@ -30,7 +30,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -44,7 +44,11 @@ def last_update(data_dir: Path, source: dict) -> datetime | None:
     if not path.exists():
         return None
     stamp = json.loads(path.read_text(encoding="utf-8")).get(source.get("field", "updated_at"))
-    return datetime.fromisoformat(stamp) if stamp else None
+    if not stamp:
+        return None
+    updated = datetime.fromisoformat(stamp)
+    # A time written without its zone is read as UTC, so a reader that leaves it out can't stop the build.
+    return updated if updated.tzinfo else updated.replace(tzinfo=timezone.utc)
 
 
 def waiting_summaries(config: dict, data_dir: Path, now: datetime, grace_days: float, records=None) -> list[str]:

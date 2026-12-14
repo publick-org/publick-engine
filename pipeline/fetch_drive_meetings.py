@@ -59,7 +59,12 @@ several boards' agendas in one folder, without the board's name in the file
 names, can't be read this way. A schedule posted as a PDF isn't read, so a
 board read this way has its meetings listed as their agendas are posted.
 Read this way, page_url may be left out: the board's first folder is then
-linked as who posts its meetings. The other layouts need page_url.
+linked as who posts its meetings. So may a folder a meeting's (meetings_folder),
+whose folder is then linked; the committees' folders (agendas_folder) need
+page_url. posted_on, the phrase a document's record says it was posted on, may
+be left out too: "the <body>'s Google Drive" where the table names its body,
+else "Google Drive". Every key a layout reads is checked as the config is
+loaded (meeting_sources.check_drive).
 
   [drive_meetings]
   source_name = "South Portland School Department"
@@ -410,6 +415,14 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
     return meeting
 
 
+def posted_on(settings: dict) -> str:
+    """Where a document was posted, for its record: posted_on, else the board's Google Drive (a folder a meeting
+    names its board), else Google Drive."""
+    if settings.get("posted_on"):
+        return settings["posted_on"]
+    return f"the {settings['body']}'s Google Drive" if settings.get("body") else "Google Drive"
+
+
 def download_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[bytes, dict]:
     """Download a Drive file's PDF, save it under `folder`, and return its content and record."""
     content = client.get(FILE_URL.format(id=file["id"])).content
@@ -417,7 +430,7 @@ def download_document(client, file: dict, storage, folder: str, settings: dict, 
         raise FetchError(f"{file['name']}: not a PDF")
     return content, save_document(storage, folder, file["id"], content, stamp, title=file["name"],
                                   source_url=VIEW_URL.format(id=file["id"]), posted_by=settings["source_name"],
-                                  posted_on=settings["posted_on"], original_filename=file["name"])
+                                  posted_on=posted_on(settings), original_filename=file["name"])
 
 
 def read(job: Run) -> dict:

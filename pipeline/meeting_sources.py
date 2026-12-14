@@ -265,12 +265,8 @@ def check(config: dict) -> None:
                              "boards' source) is read only for "
                              + ", ".join(f"[{s.table}]" for s in SOURCES if s.city_listing) + ".")
     drive = config.get("drive_meetings")
-    # The page linked as who posts the meetings: only a table read by board (body_folders) may leave it out,
-    # for its first board's folder.
-    if isinstance(drive, dict) and not drive.get("page_url") and not _first_board_folder(drive):
-        raise SystemExit(f"[drive_meetings] in config/{config.get('slug', '')}.toml needs page_url, the page that "
-                         "links the folders, linked as who posts the meetings; only a table with body_folders, "
-                         "its first board naming a folder, may leave it out.")
+    if isinstance(drive, dict):
+        check_drive(drive, f"[drive_meetings] in config/{config.get('slug', '')}.toml")
     meetings = config.get("meetings", {})
     if meetings.get("civicplus", {}).get("agenda_text") and "agenda_center" in meetings:
         raise SystemExit(f"[meetings.civicplus] agenda_text in config/{config.get('slug', '')}.toml: a town with an "
@@ -299,9 +295,36 @@ def posted_by(config: dict, leave_out: tuple[str, ...] = ()) -> list[dict]:
             for s in SOURCES if s.table in config and s.posted and s.source not in leave_out]
 
 
+def check_drive(drive: dict, where: str) -> None:
+    """A [drive_meetings] table's keys, each read partway through a run (pipeline/fetch_drive_meetings.py): who posts
+    the folders, from when, and one of its layouts, with what that layout reads. The page linked as who posts the
+    meetings: only a table read by board (body_folders) or a folder a meeting (meetings_folder) may leave it out, for
+    that folder."""
+    for key in ("source_name", "since"):
+        if not (isinstance(drive.get(key), str) and drive[key].strip()):
+            raise SystemExit(f"{where} needs {key}.")
+    if drive.get("meetings_folder"):
+        if not (isinstance(drive.get("body"), str) and drive["body"].strip()):
+            raise SystemExit(f"{where}: meetings_folder needs body, the board whose meetings the folder holds.")
+    elif "body_folders" not in drive:
+        missing = [k for k in ("agendas_folder", "minutes_folder", "bodies") if not drive.get(k)]
+        if missing:
+            raise SystemExit(f"{where} needs meetings_folder (with body), body_folders, or agendas_folder, "
+                             f"minutes_folder and bodies; it has no {', '.join(missing)}.")
+    if not drive.get("page_url") and not _first_board_folder(drive):
+        raise SystemExit(f"{where} needs page_url, the page that links the folders, linked as who posts the "
+                         "meetings; only a table with meetings_folder, or with body_folders, its first board naming "
+                         "a folder, may leave it out.")
+
+
 def _first_board_folder(table: dict) -> str | None:
-    """A [drive_meetings] table read by board (body_folders) without a page_url: its first board's first folder,
-    the folder its meetings link (pipeline/fetch_drive_meetings.py)."""
+    """A [drive_meetings] table without a page_url, read by board (body_folders) or a folder a meeting
+    (meetings_folder): its first board's first folder, or its meetings' folder, the folder its meetings link
+    (pipeline/fetch_drive_meetings.py)."""
+    if isinstance(table.get("meetings_folder"), str) and table["meetings_folder"]:
+        key = table.get("resource_key")
+        return f"https://drive.google.com/drive/folders/{table['meetings_folder']}" + (
+            f"?resourcekey={key}" if key else "")
     boards = table.get("body_folders")
     folders = next(iter(boards.values()), None) if isinstance(boards, dict) else None
     first = folders if isinstance(folders, str) else next(iter(folders), None) if isinstance(folders, list) else None
