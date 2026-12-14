@@ -5,6 +5,7 @@ as a site in English only."""
 import json
 import re
 import tempfile
+from datetime import timezone
 from pathlib import Path
 
 import pytest
@@ -305,3 +306,20 @@ def test_needed_texts_are_what_the_build_would_miss(data_dir):
     needed = build_site.needed_texts(load_config("gloucester") | {"site": config["site"]}, data_dir, "es", BUILT_AT)
     assert needed["config"] and needed["data"]
     assert needed == {"config": missing["es"]["config"], "data": missing["es"]["data"]}
+
+
+def test_needed_texts_read_the_officials_of_the_builds_day(data_dir, monkeypatch):
+    """At 9 PM in the town it's already the next day in UTC: needed_texts() reads the officials of the build's
+    day, as the build does, so on the day incoming members take office it finds the same members' texts."""
+    from datetime import date
+    config = load_config("gloucester")
+    assert "officials" in {s["slug"] for s in config["sections"]}
+    asked = []
+    real = build_site.officials_mod.load
+    monkeypatch.setattr(build_site.officials_mod, "load",
+                        lambda *args, **kwargs: asked.append(args[3] if len(args) > 3 else kwargs.get("today"))
+                        or real(*args, **kwargs))
+    evening = BUILT_AT.replace(hour=21)
+    assert evening.astimezone(timezone.utc).date() > evening.date()
+    build_site.needed_texts(config, data_dir, "es", evening)
+    assert asked == [date(2026, 10, 2)]

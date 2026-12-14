@@ -1951,7 +1951,9 @@ def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime, re
         if "seeclickfix" in config and requests.exists():
             localize_categories(list(json.loads(requests.read_text(encoding="utf-8")).values()), tr)
         if "officials" in folders:
-            localize_officials(officials_mod.load(config, data_dir, {b["name_en"]: b["url"] for b in meetings["boards"]}), tr)
+            # The build's day, as build() gives it: on the day incoming members take office, the same members.
+            localize_officials(officials_mod.load(config, data_dir, {b["name_en"]: b["url"] for b in meetings["boards"]},
+                                                  built_at.date()), tr)
     return {"config": sorted(tr.missing), "data": sorted(tr.missing_data)}
 
 

@@ -998,7 +998,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # What the town's data takes up, and how much this run added, for the status page.
         result["data_bytes"] = folder_bytes(town_dir / "data")
         result["data_bytes_added"] = result["data_bytes"] - data_before
-        result["activity"] = activity(town_dir / "data")
+        result["activity"] = activity(town_dir / "data", town_today(root, name))
         result["fact_checks"] = fact_checks(town_dir / "data")
         result["fetched_reads"] = fetched_reads(town_dir / "data")
         result["recordings"] = recording_coverage(root, name)
@@ -1057,9 +1057,22 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
 ACTIVITY_DAYS = 14
 
 
+def town_today(root: Path, name: str) -> date | None:
+    """Today where the town is (launch_check.town_today()), so an evening run, past midnight in UTC, still counts
+    that evening's meetings as today's. None if its config can't be read."""
+    try:
+        # Imported here, as listings is in activity().
+        from pipeline import launch_check
+        return launch_check.town_today(town_config(root, name))
+    except Exception as e:  # a day for the run record's counts; never a reason for the town's run to fail
+        print(f"::warning::{name}: its day not read from its config: {e}")
+        return None
+
+
 def activity(data: Path, today: date | None = None) -> dict:
     """A few counts from the town's meetings for the network homepage, which reads only run
-    records: the boards it follows, and how many meetings each coming day has."""
+    records: the boards it follows, and how many meetings each coming day has. today: the town's (town_today());
+    UTC's if not given."""
     # A meeting listed in more than one place counts once. Imported here: the network workflow's plan
     # and home jobs run this module with the standard library only, and listings needs the readers'.
     from pipeline import listings
@@ -1114,10 +1127,12 @@ def document_coverage(root: Path, name: str) -> dict | None:
     """Where the town's recent meetings are missing their agendas and minutes (pipeline/document_gaps.py),
     for the network's report (documents_text()), which reads only run records. None, and the run goes on,
     if it can't be counted."""
-    from pipeline import document_gaps
     try:
+        from pipeline import document_gaps, launch_check
         config = town_config(root, name)
-        return document_gaps.gaps(root / TOWNS / name / "data", config.get("town", {}).get("name", ""))
+        # The town's day: an evening's meetings aren't counted as held once it's past midnight in UTC.
+        return document_gaps.gaps(root / TOWNS / name / "data", config.get("town", {}).get("name", ""),
+                                  launch_check.town_today(config))
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: documents coverage not counted: {e}")
         return None
