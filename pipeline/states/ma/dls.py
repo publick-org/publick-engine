@@ -47,8 +47,6 @@ REFUSAL_HEADERS = ("Server", "Content-Type", "Content-Length", "Location", "Retr
 # was fetched. Exports older than MAX_AGE_DAYS are fetched again by refresh().
 STORE_ENV = "PUBLICK_STATE_DIR"
 MAX_AGE_DAYS = 7
-# Who the network's statewide requests say they're from.
-USER_AGENT = "publick.org (+https://publick.org/status/)"
 
 # Set by refresh(): the store being filled, and the exports it has used so far.
 _refresh: dict | None = None
