@@ -9,8 +9,12 @@ Council's does to /cms/one.aspx?pageId=135503; another city's list can link a pa
 /cms/One.aspx?pageId=135583). Each board's library has a folder a year ("2026", "2026 Meetings",
 "2025-2026", "FY2026", "Planning Board 2026": the year and nothing else but the board's name and words that say what a
 folder of meetings holds; "Budget 2026" and "City Council Meeting Schedule 2026" are folders of something else),
-holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). [civiclive_meetings.pages] names a page's board
-otherwise than its link's label.
+holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MINUTES 2026"). A folder of the top
+folder that isn't a year's but holds folders of years is a group (group_board): its board's, by its name, when one
+page holds more than one board's files ("Library Board of Trustees/2026" and "Grand Army of the Republic (GAR)/2026"
+on the Library and GAR Trustees' page), a committee's ("Ways And Means Committee/2023" on the City Council's), or the
+page's own board's for a name that says only what it holds ("Minutes/2026"). [civiclive_meetings.pages] names a page's
+board otherwise than its link's label.
 
 The service gives each file its name as the clerk typed it, when it was filed (CreationDate) and last changed
 (ModifiedDate), its extension, and its download link. There is no calendar of meetings: a meeting is known when
@@ -276,6 +280,35 @@ def year_folders(top: list[dict], years: Callable[[int], bool], board: str = "",
     return found
 
 
+def group_board(name: str, board: str, town: str = "") -> tuple[str, str] | None:
+    """The board a folder of a library's top folder holding folders of years is of, by its name, and its own name, for
+    its meetings' ids ("" for its page's board's), or None for a committee with no name of its own ("Joint Committee"):
+    - its page's `board` for a name that, but for words that say what a folder of meetings holds and the town's, is
+      nothing or the board's name or initials ("Minutes", "Archive", "Council", "ZBA"), or names no body and shares no
+      word with the board's ("Special Meetings", "Budget", "Workshops");
+    - a committee as a file's name gives one (committee_of: "Ways And Means Committee" on the City Council's page is
+      the "City Council Ways And Means Committee");
+    - else, a name with a word for a body (fetch_meetings.BOARD_WORD: "Library Board of Trustees") or that shares a
+      word with the board's ("Grand Army of the Republic (GAR)" on the Library and GAR Trustees' page), a board of its
+      own, named as the folder is."""
+    from pipeline.fetch_meetings import BOARD_WORD
+    name = " ".join(name.split())
+    town_words = set(words(town).split())
+    board_words = set(words(board).split()) - town_words
+    rest = set(words(name).split()) - town_words - JOINING - (YEAR_FOLDER_WORDS - {"board"})
+    initials = "".join(w[0] for w in words(board).split() if w not in JOINING and w not in town_words)
+    if not rest or rest <= board_words or rest == {initials}:
+        return board, ""
+    if re.search(r"\bcom+it+e+s?\b|\bsub-?\s*com+it+e+s?\b", name, re.I):
+        committee = committee_of(name, board, town)
+        if committee is None:
+            return None
+        return (committee[0], committee[1]) if committee[1] else (board, "")
+    if BOARD_WORD.search(name) or distinct_words(name, town) & distinct_words(board, town):
+        return name, name
+    return board, ""
+
+
 def folder_kind(name: str) -> str | None:
     """The kind of file a folder holds, by its name: "minutes" ("Minutes", "MINUTES 2026"), "agenda" ("Agendas",
     "Meeting Notices"), or None, for a folder that names both ("Agendas & Minutes") or neither."""
@@ -292,10 +325,11 @@ def walk(folders: list[dict], folder_items: Callable[[str], list[dict]]
     for folder in folders:
         for item in folder_items(folder["id"]):
             if not contentitems.is_folder(item):
-                yield item, folder["name"], None, folder["id"]
+                # A folder of a year in a folder of a kind ("Minutes/2026"): that kind.
+                yield item, folder["name"], folder.get("kind"), folder["id"]
                 continue
             name = str(item.get("Name") or "")
-            kind = folder_kind(name)
+            kind = folder_kind(name) or folder.get("kind")
             for inner in folder_items(str(item.get("ItemId"))):
                 if not contentitems.is_folder(inner):
                     yield inner, f"{folder['name']}/{name}", kind, folder["id"]

@@ -23,6 +23,9 @@ day"), and a date that doesn't exist ("2/30/2026", "13/1/26"), which is passed o
   find_date(text)     the first date, or None
   without_dates(text) the text with its dates taken out ("Planning Board Meeting, December 17,
                       2026" -> "Planning Board Meeting, ")
+  folder_year(name)   the year a folder of years is named for: a calendar year ("2026",
+                      "2026 Agendas") or a school year by the year it ends ("2026-2027",
+                      "2025-26 School Year": 2027 and 2026), or None
 
 A date with no year ("December 17", or "to 10-14" after a status word) is read by find_dates and
 find_date only given `near`, the day it's written about (a page's date, or today): its year is
@@ -49,6 +52,14 @@ with two in the window, or none (a year typed wrong: "2242025" posted in Februar
 guessed at: undecided() lists them, for the reader to report.
 
   undecided(text, near=, window=)   figures run together that weren't read, with their readings
+
+A date with no year that its weekday leads ("Special Meeting: Monday, October 26", a table's row whose
+other rows give their years) is read by weekday_date(text, near) in the year, within seven months of
+`near` (the row before it), where that day is that weekday: a month, day and weekday come round
+together once in five years. One that fits none isn't guessed at. The date found starts at its
+weekday, for a reader to take both out of a name.
+
+  weekday_date(text, near=)    the first year-less date led by its weekday, or None
 
 A time of day is read here too, by every reader that finds one, in its own layout or as "6:30 PM":
 
@@ -226,6 +237,31 @@ def find_date(text: str | None, *, near: date | None = None, short_dashed_years:
     return found[0].day if found else None
 
 
+# A weekday as it's written before a date ("Monday, ", "Thurs. "): Monday is 0, as date.weekday() has it.
+WEEKDAY = re.compile(r"\b(?:(mon)|(tue|tues)|(wed|weds|wednes)|(thu|thur|thurs)|(fri)|(sat|satur)|(sun))(?:day)?\.?,?\s+$",
+                     re.I)
+
+
+# How far from near a date weekday_date() reads can be: a table's rows, a meeting or more a month.
+WEEKDAY_DAYS = 214
+
+
+def weekday_date(text: str | None, *, near: date) -> Found | None:
+    """The first date with no year led by its weekday ("Monday, October 26"), within WEEKDAY_DAYS of near,
+    where that day is that weekday (one at most is); None where none is."""
+    text = text or ""
+    for start, end, year, month, day in _written(text, yearless=True, short_dashed_years=True):
+        lead = WEEKDAY.search(text, 0, start)
+        if year is not None or not lead:
+            continue
+        weekday = next(i for i, g in enumerate(lead.groups()) if g)
+        fits = [d for d in (_make(near.year + k, month, day) for k in (-1, 0, 1))
+                if d and d.weekday() == weekday and abs((d - near).days) <= WEEKDAY_DAYS]
+        if fits:
+            return Found(fits[0], lead.start(), end)
+    return None
+
+
 def undecided(text: str | None, *, near: date, window: tuple[int, int]) -> list[tuple[str, list[date]]]:
     """Each run of figures in the text that is a day but wasn't read as one, because two of its
     readings are in the window or none is, with every reading: for the reader to report, since
@@ -274,3 +310,21 @@ def without_dates(text: str | None, *, yearless: bool = False, short_dashed_year
             start = LEAD_IN.search(text, 0, start).start()
             text = text[:start] + " " + text[end:]
     return text
+
+
+# A year in a folder's name ("2026", "2026 Agendas"), or a school year ("2025-2026", "2025-26", "2025/2026").
+FOLDER_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?:\s*[-–—/]\s*(\d{4}|\d{2}))?(?!\d)")
+
+
+def folder_year(name: str | None) -> int | None:
+    """The year a folder of years is named for, its latest: a calendar year ("2026", "2026 Agendas") is that
+    year, and a school year or a run of years ("2026-2027", "2025-26 School Year", "2024-2026") the year it
+    ends, so a reader keeping the years from a date on keeps every folder that reaches that date's year.
+    None for a name without one."""
+    years = []
+    for found in FOLDER_YEAR.finditer(str(name or "")):
+        first, second = int(found.group(1)), found.group(2)
+        last = first if not second else int(second) if len(second) == 4 else first // 100 * 100 + int(second)
+        # "2026-03" (a year and a month) or "2025-2019" doesn't end before it starts.
+        years.append(max(first, last))
+    return max(years) if years else None
