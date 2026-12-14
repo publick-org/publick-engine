@@ -800,9 +800,10 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
-def all_busy(result: dict, only_steps: tuple[str, ...]) -> bool:
-    """Whether every step a run of named steps ran found its vendor's turns all taken (vendor_busy)."""
-    ran = [s for s in (result.get("update") or {}).get("steps") or [] if s["name"] in only_steps]
+def all_busy(steps: list[dict], only_steps: tuple[str, ...]) -> bool:
+    """Whether every step a run of named steps ran (its own update report's steps) found its vendor's turns all
+    taken (vendor_busy)."""
+    ran = [s for s in steps if s["name"] in only_steps]
     return bool(ran) and len(ran) == len(set(only_steps)) and all(s.get("error_kind") == "vendor_busy" for s in ran)
 
 
@@ -879,10 +880,12 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             # As in town.yml: without a scorecard, the 311 data isn't kept.
             if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
                 restore(folder_311, before_311)
-        reported = update_report.exists()
-        if reported:
+        busy_again = False
+        if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
+            # From this run's own report, before the day's other steps are merged in.
+            busy_again = bool(only_steps) and all_busy(result["update"].get("steps") or [], only_steps)
             if only_steps:
                 # A run of a few steps put off from the day's run: the day's other steps, as that run left them, stay
                 # in the record, so its failures still reach the daily alert.
@@ -890,9 +893,15 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                 ran = {s["name"]: s for s in result["update"]["steps"]}
                 result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
         elif only_steps:
-            # No report (the update stopped before writing one): the day's run's steps stay as they were.
-            result["update"] = folder_record(town_dir / "data").get("update")
-        if only_steps and reported and all_busy(result, only_steps):
+            # No report (the update stopped before writing one): the day's run's other steps stay as they were, and
+            # the steps it was to run are recorded as failed, not as busy, so they aren't put off again for a crash.
+            earlier = folder_record(town_dir / "data").get("update") or {}
+            failed = {"ok": False, "error": "not run: the update stopped before reporting", "error_kind": "reader_error"}
+            result["update"] = {**earlier, "sources": "steps", "steps": [
+                {"name": s["name"], **failed} if s["name"] in only_steps else s for s in earlier.get("steps") or []]
+                + [{"name": n, **failed} for n in only_steps
+                   if n not in {s["name"] for s in earlier.get("steps") or []}]}
+        if busy_again:
             # Every step put off came back busy again: nothing new to build or publish, and the record stays the
             # day's run's. The worker puts the steps off again (publick.org's daily_aws.py busy).
             result.update(put_off=True, ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))

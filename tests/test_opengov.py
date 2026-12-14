@@ -642,3 +642,9 @@ def test_a_recorded_meeting_whose_page_names_a_body_outside_the_prefix_is_kept(c
     status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: misread}), now=DECEMBER)
     assert store["opengov-1096662"]["body"] == "City Council" and "portal_body" not in store["opengov-1096662"]
     assert status["moved"] == [] and any("under none of the town's prefixes" in e for e in status["errors"])
+    # Tried again on three runs, then kept as recorded, read for its documents again, and listed for a person.
+    for _ in range(2):
+        status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, pages={1096662: misread}),
+                               now=datetime(2026, 12, 21 + _ * 7, 7, 0, tzinfo=TZ))
+    assert store["opengov-1096662"]["portal_body"] == "Central Falls City Council"
+    assert status["moved"][0]["kept"] and status["moved"][0]["to"] == "City Council"

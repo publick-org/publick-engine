@@ -297,15 +297,24 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
         else:
-            # A body under none of the town's prefixes can't be what its feed listed: the page misread (its "Public
-            # Body Name" cell changed), not the meeting another body's. Kept as recorded, and tried again.
+            # A body under none of the town's prefixes can't be what its feed listed: most likely the page misread
+            # (its "Public Body Name" cell changed), not the meeting another body's. Never dropped: tried again on
+            # TRIES runs, then kept as recorded, its board's own name taken for its body, read for its documents as
+            # any meeting is, and listed under moved (to its own board) for a person to look at.
             n = (tried or {}).get("n", 0) + 1
-            if n <= TRIES:
+            if n < TRIES:
                 errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's "
-                              "prefixes; kept as recorded")
-            tries[meeting_id] = {"n": n, "last": today.isoformat()}
-            failing.add(meeting_id)
-            del pages[meeting_id]
+                              "prefixes; kept as recorded, tried again")
+                tries[meeting_id] = {"n": n, "last": today.isoformat()}
+                failing.add(meeting_id)
+                del pages[meeting_id]
+            else:
+                tries.pop(meeting_id, None)
+                meeting["portal_body"] = next((k for k, v in settings["bodies"].items() if v == meeting["body"]), "")
+                moved.append({"id": meeting["id"], "from": meeting["body"], "to": meeting["body"],
+                              "portal_body": body, "kept": "its page names a body under none of the town's prefixes"})
+                errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's prefixes; "
+                              f"kept as the {meeting['body']}'s")
     return {"found": found, "pages": pages, "other": other, "unread": unread, "moved": moved, "failing": failing,
             "tries": {i: n for i, n in tries.items() if i in unread or i in unchecked}, "waited": waited,
             # Not read this run, to place them: nor are they for their documents, until they're placed.

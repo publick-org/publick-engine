@@ -2278,4 +2278,8 @@ def test_a_run_of_named_steps_with_no_update_report_keeps_the_days_steps(tmp_pat
                                                             "error": None, "seconds": 0.0})
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
                               only_steps=("Fetch Open Meetings portal meetings",))
-    assert result["update"]["steps"] == day
+    # The step it was to run is failed, not busy: a crash isn't put off again as a busy vendor.
+    assert result["update"]["steps"] == day + [{"name": "Fetch Open Meetings portal meetings", "ok": False,
+                                                "error": "not run: the update stopped before reporting",
+                                                "error_kind": "reader_error"}]
+    assert not result.get("put_off")
