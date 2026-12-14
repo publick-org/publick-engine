@@ -220,7 +220,7 @@ The engine's Python packages are pinned in `requirements.in` (what the daily run
 little code as possible with them. Each is locked, with every package the pins
 need and each one's hashes, in the `.txt` of the same name, which is what's installed: `pip install -r requirements.txt`
 checks every file it downloads against its hash, so a run installs exactly what the tests ran with, and each release
-made by the release workflow gives `requirements.txt`'s, `requirements-recordings.txt`'s and `requirements-mcp.txt`'s sha256. The recordings, MCP and development locks take the same versions as `requirements.txt` for the
+made by the release workflow gives `requirements.txt`'s, `requirements-recordings.txt`'s, `requirements-mcp.txt`'s and `requirements-keys.txt`'s sha256. The recordings, MCP and development locks take the same versions as `requirements.txt` for the
 packages they share, so they can be installed with it, and so does the keys-only lock.
 
 To change a pin, edit the `.in` file and lock again, with pip-tools under Python 3.12 (what the workflows use):

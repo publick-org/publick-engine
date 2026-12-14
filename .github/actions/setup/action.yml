@@ -41,6 +41,7 @@ runs:
       run: |
         engine=$(realpath -s --relative-to="$GITHUB_WORKSPACE" "$GITHUB_ACTION_PATH/../../..")
         files=()
+        set -f  # The names as given: a pattern isn't expanded.
         for name in $REQUIREMENTS; do
           if [[ ! "$name" =~ ^requirements(-[a-z0-9-]+)?\.txt$ ]] || [ ! -f "$engine/$name" ]; then
             echo "::error::$name is not one of the engine's lock files."
@@ -66,6 +67,8 @@ runs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node }}
+        # No npm cache: nothing calls for one, and a job that runs untrusted code mustn't share one.
+        package-manager-cache: false
 
     - name: Install the requirements
       if: steps.engine.outputs.files != ''
@@ -84,11 +87,11 @@ runs:
 
     # Chromium's system packages, from Ubuntu's archive. The runner image already has the libraries Chromium needs, so
     # this adds fonts for other alphabets; the pages and the share cards use the sites' own fonts. When the archive
-    # can't be reached in five minutes, this warns without stopping the job.
+    # can't be reached, or it takes over five minutes, this warns without stopping the job.
     - name: Install the browser's system packages
       if: inputs.browser == 'true'
       shell: bash
       run: |
-        if ! timeout 300 python -m playwright install-deps chromium; then
-          echo "::warning::The browser's system packages weren't installed (Ubuntu's archive couldn't be reached in time)."
+        if ! timeout -k 30 300 python -m playwright install-deps chromium; then
+          echo "::warning::The browser's system packages weren't installed; the job goes on without them."
         fi

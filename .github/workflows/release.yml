@@ -140,7 +140,7 @@ jobs:
             patch) version="v$major.$minor.$((patch + 1))" ;;
           esac
           # The release says which locked requirements it installs (each with every package's hash).
-          locks=$(for f in requirements.txt requirements-recordings.txt requirements-mcp.txt requirements-mcp-lambda.txt; do
+          locks=$(for f in requirements.txt requirements-recordings.txt requirements-mcp.txt requirements-mcp-lambda.txt requirements-keys.txt; do
                     echo "Installs $f with sha256 $(git show "$sha:$f" | sha256sum | cut -d" " -f1)."
                   done)
           # And the edge's files, built by that commit's test run (ci.yml), with their hashes. A run without them
