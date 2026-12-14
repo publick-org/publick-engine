@@ -96,7 +96,8 @@ def summarize(records: list[dict]) -> dict:
         "received": len(records),
         "open": len(records) - len(closed),
         "closed": len(closed),
-        "time_to_close": stats([days_between(parse(r["created_at"]), closed_time(r)) for r in closed]),
+        # A closed request the source gives no close time for is left out of the time to close.
+        "time_to_close": stats([d for r in closed if (d := days_between(parse(r["created_at"]), closed_time(r))) is not None]),
         "time_to_acknowledge": stats([days_between(parse(r["created_at"]), acknowledged_time(r)) for r in acked]),
         "checked": len(with_detail),
         "acknowledged": len(acked),
@@ -118,7 +119,10 @@ def open_at(record: dict, when: datetime) -> bool:
     if parse(record["created_at"]) > when:
         return False
     closed = closed_time(record)
-    return closed is None or closed > when
+    if closed is None:
+        # Closed at a time the source doesn't give: not counted as open at any time.
+        return record.get("status") != "closed"
+    return closed > when
 
 
 def shown_address(r: dict, town: str) -> str:
@@ -159,10 +163,11 @@ def last_update(record: dict) -> datetime:
     return max(t for t in (parse(record["created_at"]), parse(record.get("updated_at")), parse(detail.get("updated_at"))) if t)
 
 
-def no_update(open_records: list[dict], now: datetime, areas: bool = True) -> dict:
+def no_update(open_records: list[dict], now: datetime, areas: bool = True, status_dates: bool = True) -> dict:
     """Open requests with no update in NO_UPDATE_DAYS, in all and by category and ward (none
-    by ward for a town without areas)."""
-    quiet = [r for r in open_records if days_between(last_update(r), now) >= NO_UPDATE_DAYS]
+    by ward for a town without areas). Zero for a source that doesn't date an open request's
+    changes (pipeline/source_311.py), where it would only count requests open over a year."""
+    quiet = [r for r in open_records if status_dates and days_between(last_update(r), now) >= NO_UPDATE_DAYS]
     def counts(key) -> list[dict]:
         tally = defaultdict(int)
         for r in quiet:
@@ -173,7 +178,8 @@ def no_update(open_records: list[dict], now: datetime, areas: bool = True) -> di
             "by_ward": counts(lambda r: r.get("ward") or "outside") if areas else []}
 
 
-def backlog(open_records: list[dict], now: datetime, link_base: str | None, town: str, areas: bool = True) -> dict:
+def backlog(open_records: list[dict], now: datetime, link_base: str | None, town: str, areas: bool = True,
+            status_dates: bool = True) -> dict:
     buckets = [{"label": label, "max_days": limit, "count": 0} for limit, label in BACKLOG_BUCKETS]
     for r in open_records:
         age = days_between(parse(r["created_at"]), now)
@@ -185,7 +191,7 @@ def backlog(open_records: list[dict], now: datetime, link_base: str | None, town
         "open": len(open_records),
         "median_age_days": round(median([days_between(parse(r["created_at"]), now) for r in open_records]), 1) if open_records else None,
         "buckets": buckets,
-        "no_update": no_update(open_records, now, areas),
+        "no_update": no_update(open_records, now, areas, status_dates),
         "oldest": oldest_open(open_records, now, link_base, town),
     }
 
@@ -327,14 +333,14 @@ def compute(config: dict, data_dir: Path, now: datetime | None = None) -> dict:
 
     open_records = [r for r in records if r["status"] == "open"]
     earliest = min((r["created_at"] for r in records), default=None)
-    if source["table"] == "socrata_311" and earliest:
+    if source["table"] in source_311.PORTALS and earliest:
         # Closed requests from before the chart are dropped as they're saved, so the record is whole
         # from the later of since and the chart's first month (older requests still open are kept).
         whole = max(f"{settings['since']}-01", chart_start(now).date().isoformat())
         earliest = max(earliest, whole)
     # Repeat locations need map points; a source without them has only the recent open requests' days.
     rep = settings["repeats"] if source["locations"] else {"recent_open_days": settings.get("recent_open_days", 30)}
-    backlog_now = backlog(open_records, now, link_base, town, areas=areas)
+    backlog_now = backlog(open_records, now, link_base, town, areas=areas, status_dates=source["status_dates"])
     backlog_now["open_week_ago"] = sum(open_at(r, now - timedelta(days=7)) for r in records)
 
     # Detail for the per-category and per-ward pages: past 12 months.
