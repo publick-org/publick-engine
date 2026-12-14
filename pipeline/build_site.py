@@ -1627,12 +1627,24 @@ def meeting_links(config: dict) -> dict:
         # source of them: no reader of the city's own in [meetings].
         "website": website,
         "website_only": bool(website) and not any(k in m for k in CITY_MEETING_READERS),
+        # The boards of a city's own [page_meetings] (school = false), for the About page.
+        "city_page_boards": city_page_boards(config),
         "schools": meeting_sources.posted_by(config, leave_out=meeting_sources.city_sources(config)
                                              + (("opengov",) if opengov_only else ()))
                    + page_sources(config),
         # Where the minutes come from, each source's note from its own entry, for the past meetings page.
         "minutes_sources": meeting_sources.minutes_sources(config),
     }
+
+
+def city_page_boards(config: dict) -> list[str]:
+    """The boards of a city's own [page_meetings] (school = false): its body, then each page's board, once each;
+    none for a school district's table."""
+    table = config.get("page_meetings") or {}
+    if not table or meeting_sources.BY_SOURCE["page"].is_school(table):
+        return []
+    boards = [table.get("body"), *(p if isinstance(p, str) else p.get("board") for p in table.get("pages", {}).values())]
+    return list(dict.fromkeys(b for b in boards if b))
 
 
 def page_sources(config: dict) -> list[dict]:

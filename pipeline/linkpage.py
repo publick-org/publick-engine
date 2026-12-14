@@ -97,7 +97,9 @@ Zoning Board of Appeal page: its hearing dates, guides, events, and a "Last
 updated" date). `sections`, a pattern of headings, reads only the parts of a
 page under the headings it matches, each to the next heading of the same or a
 higher level (the ZBA's "Meeting minutes" and "Full Board Meeting Videos").
-Such pages leave out what the section says: a label with no year under a line
+Such pages leave out what the section says, and on a page read by its sections
+(only there, where a line is a section's or a drawer's heading, not a page's
+title or footer): a label with no year under a line
 that names only one ("2026", a drawer of the Licensing Board's "Voting
 Minutes": "Voting Minutes: Thursday, January 8") is dated in that year where
 its weekday says which day it is; a label with only a month and a year ("BBAC
@@ -449,6 +451,9 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
     # The year a line names alone ("2026"), for a label with none after it; and the one kind of document a short
     # line names ("2026 meeting minutes"), for a dated label that names none.
     year, kind_line = None, None
+    # Only a page read by its sections ([page_meetings] sections): there, a line is the section's own heading or
+    # a drawer's, not a page's title, its navigation or its footer, which would say nothing of the links after it.
+    in_sections = bool((settings or {}).get("sections"))
 
     def flush(at: int):
         # A short line of text with a date ("August 24, 2026 - Public Hearing") heads the
@@ -462,7 +467,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
             heading = {"start": at, "date": dated.day.isoformat(), "name": tidy(rest), "time": time_of(rest), "links": [],
                        "raw": line}
             found.append(heading)
-        elif line and len(line) <= KIND_LINE_LENGTH:
+        elif in_sections and line and len(line) <= KIND_LINE_LENGTH:
             if named := YEAR_LINE.match(line):
                 year = int(named.group(1))
             kinds = [k for k, said in KIND_WORDS.items() if said.search(line)]
@@ -484,9 +489,10 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
             target = {"url": urljoin(page_url, url), "text": label}
             dated = label_date(label)
             if not dated and year:
-                # "Voting Minutes: Thursday, January 8", in a year a line before it names.
+                # "Voting Minutes: Thursday, January 8", in a year a line before it names, and only that year.
                 dated = dates.weekday_date(label, near=date(year, 7, 2))
-            if not dated:
+                dated = dated if dated and dated.day.year == year else None
+            if not dated and in_sections and is_document(target["url"], settings or {}):
                 dated = month_label_date(label, target["url"])
             if dated and kind_line and not kind_of(label, settings or {}) and is_document(target["url"], settings or {}):
                 # "BBAC January 2026" under "2026 meeting minutes": "Minutes: BBAC January 2026".
@@ -609,7 +615,8 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
     bodies, default = ({}, board) if board else (settings.get("bodies", {}), settings.get("body"))
     grouped, unrecognized = {}, []
     # Only the page's parts under headings that sections matches, where it's set.
-    part = lambda p: sections(p, settings.get("sections"))
+    # Read after a page's escaped HTML is read back (readable()), so its headings are tags.
+    part = lambda p: sections(readable(p), settings.get("sections")) if settings.get("sections") else p
     listed = entries(as_links(part(page), settings), page_url, settings.get("name_columns"), settings)
     for other, url in more:
         listed += entries(as_links(part(other), settings), url, settings.get("name_columns"), settings)

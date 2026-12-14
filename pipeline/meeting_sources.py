@@ -283,14 +283,11 @@ def check(config: dict) -> None:
 
 def city_website(config: dict) -> str | None:
     """The page of the city's own website that posts every board's meetings, from the first source of the
-    town's that isn't a school board's (school=False), or None. A town with none has the page of its first table
-    that is the city's own (school = false: a page of one department's boards' minutes), if any."""
+    town's that isn't a school board's (school=False), or None. A table that is the city's own (school = false) is
+    one department's page of some boards' minutes, not the website of every board's meetings, so isn't it."""
     for source in SOURCES:
         if not source.school and source.table in config:
             return importlib.import_module(source.checker).page_url(config[source.table])
-    for source in SOURCES:
-        if source.school and source.table in config and not source.is_school(config[source.table]):
-            return source.page(config[source.table])
     return None
 
 

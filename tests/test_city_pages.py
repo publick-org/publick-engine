@@ -99,7 +99,8 @@ def test_a_label_with_no_year_is_dated_by_the_year_its_section_names():
     assert found["2026-01-08"]["name"] == "Voting"
     assert "2025-01-09" in found
     # Without the year's line, a label with no year is no date.
-    assert linkpage.entries('<a href="/m.pdf">Voting Minutes: Thursday, January 8</a>', BOSTON) == []
+    assert linkpage.entries('<a href="/m.pdf">Voting Minutes: Thursday, January 8</a>', BOSTON,
+                            settings={"sections": "."}) == []
 
 
 def test_a_label_with_a_month_and_a_year_is_dated_by_its_file_name():
@@ -119,12 +120,38 @@ def test_a_line_that_names_a_kind_of_document_says_what_its_links_are():
             '<h5>2026 agendas</h5><ul><li><a href="/a/(1_14_26)%20Agenda.pdf">BBAC January 2026</a></li></ul>'
             '<h5>Agendas and minutes</h5><ul><li><a href="/a/(2_11_26)%20x.pdf">BBAC February 2026</a></li></ul>')
     found, _ = linkpage.meetings(html, BOSTON, {"body": "Back Bay Architectural Commission", "since": "2026-01-01",
-                                               "one_meeting_a_day": True})
+                                               "one_meeting_a_day": True, "sections": "minutes|agendas"})
     by_day = {m["date"]: m for m in found}
     assert by_day["2026-01-14"]["minutes_url"].endswith("(1_14_26)%20BBAC.pdf")
     assert by_day["2026-01-14"]["agenda_url"].endswith("(1_14_26)%20Agenda.pdf")
     # A line that names both kinds doesn't say which a link is: the link is the previous line's kind, agendas.
     assert "minutes_url" not in by_day["2026-02-11"]
+
+
+def test_a_page_not_read_by_its_sections_reads_its_lines_as_before():
+    """A page's title, navigation or month headings say nothing of the links after them: only a page read by its
+    sections takes a year, a kind of document or a month's day from them."""
+    settings = {"body": "School Committee", "since": "2026-01-01"}
+    # A title naming one kind of document doesn't make a dated link that names none an agenda or minutes.
+    found, _ = linkpage.meetings('<p>Minutes and Documentation</p><a href="/w.pdf">January 28, 2026 Budget Workshop</a>',
+                                 BOSTON, settings)
+    assert "minutes_url" not in found[0] and found[0]["links"][0]["text"] == "January 28, 2026 Budget Workshop"
+    # A month heading with a year doesn't take a yearless weekday label away from the dated line it's under.
+    page = ('<p>October 2026</p><p>October 26, 2026 - Regular Meeting</p><a href="/a.pdf">Agenda for Monday, October 26</a>'
+            '<a href="/m.pdf">Minutes</a>')
+    [meeting], _ = linkpage.meetings(page, BOSTON, settings)
+    assert meeting["key"] == "2026-10-26-regular-meeting" and meeting["agenda_url"] and meeting["minutes_url"]
+    # A link labelled with a month isn't a meeting of its own.
+    page = '<p>October 13, 2026 Regular Meeting</p><a href="/a.pdf">Agenda</a><a href="/news_10_13_26.pdf">Newsletter October 2026</a>'
+    [meeting], _ = linkpage.meetings(page, BOSTON, settings)
+    assert meeting["key"] == "2026-10-13-regular-meeting" and len(meeting["links"]) == 1
+
+
+def test_sections_of_a_page_escaped_in_a_scripts_json():
+    page = ('<script>{"html":"<h2 class=\\"t\\">Meeting minutes<\\/h2><a href=\\"/m.pdf\\">October 13, 2026 Minutes'
+            '<\\/a><h2>Other<\\/h2><a href=\\"/x.pdf\\">October 20, 2026 Minutes<\\/a>"}</script>')
+    found, _ = linkpage.meetings(page, BOSTON, {"body": "Board", "since": "2026-01-01", "sections": "^meeting minutes$"})
+    assert [m["date"] for m in found] == ["2026-10-13"]
 
 
 @pytest.mark.parametrize("change, message", [
@@ -208,8 +235,11 @@ def test_a_city_table_is_named_as_the_citys():
     assert build_site.page_sources(city) == []
     leave_out = meeting_sources.city_sources(city)
     assert meeting_sources.posted_by(city, leave_out=leave_out) == []
-    # The city's website, where the town has no other.
-    assert meeting_sources.city_website(city) == ZBA
+    # One department's page of minutes isn't the website of every board's meetings.
+    assert meeting_sources.city_website(city) is None
+    assert build_site.city_page_boards(city) == ["Zoning Board of Appeal", "Licensing Board",
+                                                 "Back Bay Architectural Commission"]
+    assert build_site.city_page_boards(school) == []
     [note] = meeting_sources.minutes_sources(city)
     assert note["listing"] == "city's website" and note["url"] == ZBA
     assert note["note"] == 'on the <a href="%(url)s">%(listing)s</a>'
@@ -222,6 +252,7 @@ def test_a_city_table_beside_the_citys_website():
               "drupal_meetings": {"site_url": BOSTON, "page_url": f"{BOSTON}/public-notices",
                                   "source_name": "City of Boston", "since": "2026-01-01"}}
     assert meeting_sources.city_website(config) == f"{BOSTON}/public-notices"
+    assert meeting_sources.city_website({"page_meetings": city_pages()}) is None
 
 
 def test_a_city_drive_folder():

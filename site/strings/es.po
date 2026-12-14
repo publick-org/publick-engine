@@ -1323,6 +1323,17 @@ msgstr "<a href=\"%(url)s\">Vea la grabación</a> de esta reunión en YouTube."
 msgid "<a href=\"/311/methodology/\">How the 311 numbers work</a>."
 msgstr "<a href=\"/311/methodology/\">Cómo funcionan los números del 311</a>."
 
+#. %(board)s is a city board's name, such as "Conservation Commission". %(source)s is the city, such as
+#. "City of Boston". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(board)s agendas and minutes:</strong> %(source)s, from the public folders linked on the"
+" <a href=\"%(url)s\">city's website</a>, from %(since)s on."
+msgstr ""
+"<strong>Agendas y actas de %(board)s:</strong> %(source)s, de las carpetas públicas enlazadas en "
+"el <a href=\"%(url)s\">sitio web de la ciudad</a>, desde %(since)s."
+
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
@@ -1443,6 +1454,17 @@ msgstr ""
 "<strong>Reuniones, agendas y actas (%(boards)s):</strong> el <a href=\"%(url)s\">portal de "
 "Reuniones Abiertas</a> de la Secretaría de Estado de Rhode Island, donde cada organismo público "
 "del estado presenta sus avisos y actas, desde %(since)s."
+
+#. %(boards)s lists city boards, such as "Zoning Board of Appeal, Licensing Board". %(source)s is the
+#. city, such as "City of Boston". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(boards)s minutes:</strong> %(source)s, from the documents linked on the boards' pages "
+"of the <a href=\"%(url)s\">city's website</a>, from %(since)s on."
+msgstr ""
+"<strong>Actas de %(boards)s:</strong> %(source)s, de los documentos enlazados en las páginas de "
+"las juntas del <a href=\"%(url)s\">sitio web de la ciudad</a>, desde %(since)s."
 
 #: site/pages/about/index.html
 #, python-format
