@@ -228,17 +228,12 @@ def tidy_case(name: str) -> str:
 
 
 def parse_time(value: str) -> str | None:
-    """'06:00 PM' -> '18:00'."""
-    value = value.strip().upper().replace(".", "")
-    for fmt in ("%I:%M %p", "%I:%M%p"):
-        try:
-            return datetime.strptime(value, fmt).strftime("%H:%M")
-        except ValueError:
-            pass
-    return None
+    """'06:00 PM' -> '18:00'; None for a part of a range that isn't a time and nothing else."""
+    return dates.parse_clock(dates.CLOCK.fullmatch(value.strip()))
 
 
 def parse_times(value: str) -> tuple[str | None, str | None]:
+    """'06:00 PM - 08:30 PM' -> ('18:00', '20:30')."""
     parts = [p for p in re.split(r"\s*-\s*", value or "") if p.strip()]
     start = parse_time(parts[0]) if parts else None
     end = parse_time(parts[1]) if len(parts) > 1 else None
