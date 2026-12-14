@@ -49,6 +49,10 @@ with two in the window, or none (a year typed wrong: "2242025" posted in Februar
 guessed at: undecided() lists them, for the reader to report.
 
   undecided(text, near=, window=)   figures run together that weren't read, with their readings
+
+A time of day is read here too, by every reader that finds one, in its own layout or as "6:30 PM":
+
+  parse_clock(text or match)   "18:30", or None
 """
 
 import re
@@ -230,6 +234,33 @@ def undecided(text: str | None, *, near: date, window: tuple[int, int]) -> list[
     text = text or ""
     return [(text[start:end], readings) for start, end, fits, readings in _compact(text, near, window)
             if len(fits) != 1]
+
+
+# A clock time with a.m. or p.m. ("6:00 PM", "6 p.m.", "6:30pm", "06:00 PM", "7:00 p. m."): its hour, its
+# minutes (or none), and "a" or "p".
+CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?", re.I)
+
+
+def parse_clock(time: str | re.Match | None, *, evening_before: int | None = None) -> str | None:
+    """A time of day as "HH:MM" on the 24-hour clock ("6:30 PM" -> "18:30"), or None where it isn't one.
+
+    `time` is a text, read by the first CLOCK in it, or a reader's own match of a time in its own
+    layout (a file's name, "630pm"; a title's end, "515"), whose groups are the hour, the minutes
+    (or None for none: "7 PM") and "a" or "p" (or None where the time doesn't say). The hour is a
+    12-hour clock's, 1 to 12, and the minutes under 60: "0:30 AM" and "13:00 PM" aren't times.
+    A time that doesn't say a.m. or p.m. is read as written, except that with `evening_before`, an
+    hour before it is p.m.: a school board's "Minutes 515" met at 5:15 PM (evening_before=8)."""
+    found = CLOCK.search(time) if isinstance(time, str) else time
+    if not found:
+        return None
+    hour, minute, half = int(found.group(1)), int(found.group(2) or 0), (found.group(3) or "").lower()
+    if not (1 <= hour <= 12 and minute < 60):
+        return None
+    if half:
+        hour = hour % 12 + (12 if half == "p" else 0)
+    elif evening_before is not None and hour < min(evening_before, 12):
+        hour += 12
+    return f"{hour:02d}:{minute:02d}"
 
 
 def without_dates(text: str | None, *, yearless: bool = False, short_dashed_years: bool = True) -> str:

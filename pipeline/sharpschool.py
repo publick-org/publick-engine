@@ -42,16 +42,8 @@ SOURCE = "sharpschool"
 MINUTES = re.compile(r"\bminutes?\b", re.I)
 # A start time at the end of the name: "515", "5:15", "5:15 PM", "530pm".
 TIME = re.compile(r"\s+(\d{1,2}):?(\d{2})\s*(?:([ap])\.?\s*m\.?)?\s*$", re.I)
-
-
-def start_time(hour: int, minute: int, half: str | None) -> str | None:
-    if not (1 <= hour <= 12 and minute < 60):
-        return None
-    if half:
-        hour = hour % 12 + (12 if half.lower() == "p" else 0)
-    elif hour < 8:
-        hour += 12
-    return f"{hour:02d}:{minute:02d}"
+# A school board meets after school: a start time without a.m. or p.m. before 8 is in the evening ("515").
+EVENING_BEFORE = 8
 
 
 def parse_name(name: str) -> dict | None:
@@ -67,7 +59,7 @@ def parse_name(name: str) -> dict | None:
     day_iso = found[0].day.isoformat()
     rest = " ".join(MINUTES.sub(" ", rest).split())
     clock = TIME.search(f" {rest}")
-    time = start_time(int(clock.group(1)), int(clock.group(2)), clock.group(3)) if clock else None
+    time = dates.parse_clock(clock, evening_before=EVENING_BEFORE)
     if time:
         rest = TIME.sub("", f" {rest}").strip()
     return {"date": day_iso, "kind": rest or "Meeting", "start_time": time, "special": "special" in words(rest).split()}
