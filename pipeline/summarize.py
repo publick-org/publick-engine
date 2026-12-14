@@ -153,7 +153,7 @@ ITEM_SECTIONS = ("consent", "hearing", "regular", "none")
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
 # that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()); and its
 # section (ITEM_SECTIONS) and that section's heading as the agenda writes it, which the fact check looks for in the
-# agenda where the section is consent (item_section_problems()).
+# agenda where the section is consent (item_section_problems()), and is given only for a consent item.
 ITEM_LABELS = """
   - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved. For an item that isn't this meeting's business, but an action an earlier meeting already took, which the agenda reprints with its outcome for the record (for example, orders adopted or denied under suspension of the rules at the last meeting), the phrase ends with that meeting's date and the outcome, in parentheses (for example "Sidewalk snow removal ordinance (October 14, 2026, adopted)"), or "earlier meeting" where the agenda gives no date (for example "Parking study (earlier meeting, approved)"): an outcome without it reads as a vote at this meeting. Not an item this meeting takes up after an earlier one put it off, continued, tabled, held or referred it, nor one it is asked to reconsider or approve again: those are this meeting's business, and have their own action.
   - action: what the agenda says happens to the item at this meeting, in one word. Go by the agenda's own markings (an action column, a note beside the item, a section's heading or note), never by what the item is about:
@@ -169,7 +169,7 @@ ITEM_LABELS = """
     hearing: listed under a heading of public hearings.
     regular: listed under any other heading (for example "New Business", "Action List", "Communications").
     none: the agenda doesn't list its items under headings.
-  - section_words: that section's heading, copied exactly as the agenda writes it, at most 12 words: for an item on a consent agenda, the consent agenda's own heading ("CONSENT AGENDA", "Consent Calendar"), not a subheading inside it, or where the agenda marks its consent items one by one, its words that say what the mark means ("* Denotes Consent Agenda item"). An empty string when the section is none."""
+  - section_words: for an item whose section is consent, the consent agenda's own heading, copied exactly as the agenda writes it, at most 12 words ("CONSENT AGENDA", "Consent Calendar"), not a subheading inside it, or where the agenda marks its consent items one by one, its words that say what the mark means ("* Denotes Consent Agenda item"). An empty string for any other section."""
 ITEM_LABEL_PROPERTIES = {"item": {"type": "string"}, "action": {"type": "string", "enum": list(ITEM_ACTIONS)},
                          "action_words": {"type": "string"}, "section": {"type": "string", "enum": list(ITEM_SECTIONS)},
                          "section_words": {"type": "string"}}
@@ -260,8 +260,10 @@ KINDS = {
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
         # tokens more an item: an agenda of 90 items or more (Lawrence's, Holyoke's) needs about 5,000. Only
         # what's written is paid for. 32,000, as minutes have: Worcester's City Council agenda of 2026-12-08 (15
-        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort.
-        "max_tokens": 32000,
+        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort. 64,000 since version
+        # 13, which gives each item its section: the same agenda, each of its 72 items an entry, ran past 32,000. The
+        # summary is streamed (summarize_pdf()), as a request for that many tokens must be.
+        "max_tokens": 64000,
         "system": "You summarize public meeting agendas from a city government for residents. Agendas are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES,
         "prompt": """This is the posted agenda for: {title}, {date}.
