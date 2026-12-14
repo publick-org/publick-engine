@@ -19,9 +19,10 @@ from pathlib import Path
 
 from pipeline.files import write_atomic
 from pipeline.http import FetchError
+# What the network's statewide run names its client with (pipeline.network).
+from pipeline.states import USER_AGENT as USER_AGENT
 from pipeline.states.ma import dls
 
-USER_AGENT = dls.USER_AGENT
 # When each file other than DLS's was last fetched.
 INDEX = "fetched.json"
 

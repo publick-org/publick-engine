@@ -23,4 +23,4 @@ def write_files(out_dir: Path, data: dict) -> None:
         amounts = [{**y["lines"], **{r["label"]: r["amount"] for r in y["summary"]}} for y in years]
         labels = list(dict.fromkeys(label for a in amounts for label in a))
         write_csv(folder / "city-budget.csv", ["fiscal_year", *labels],
-                  [[y["fiscal_year"], *(a.get(label) for label in labels)] for y, a in zip(years, amounts)])
+                  [[y["fiscal_year"], *(a.get(label) for label in labels)] for y, a in zip(years, amounts, strict=True)])

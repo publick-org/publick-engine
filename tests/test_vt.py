@@ -40,11 +40,16 @@ def run_extract(monkeypatch, folder, files):
     figures.load.cache_clear()
 
 
+def extract_fixture_figures(monkeypatch, folder):
+    """Extract the fixture files' figures into folder, in place of the engine's."""
+    run_extract(monkeypatch, folder / "figures", WORKBOOKS + ["sub-est2025_50.csv"])
+    return folder / "figures"
+
+
 @pytest.fixture
 def vt_figures(tmp_path, monkeypatch):
     """The fixture files' figures, in place of the engine's."""
-    run_extract(monkeypatch, tmp_path / "figures", WORKBOOKS + ["sub-est2025_50.csv"])
-    yield tmp_path / "figures"
+    yield extract_fixture_figures(monkeypatch, tmp_path)
     figures.load.cache_clear()
 
 
@@ -287,8 +292,19 @@ def test_graduation_and_attendance_are_expected_a_year_after_the_school_year(tmp
 
 # ---- The site ----
 
-@pytest.fixture
-def vt_site(vt_figures, tmp_path, data_dir, monkeypatch):
+@pytest.fixture(scope="module")
+def vt_site(tmp_path_factory, data_dir):
+    """Burlington's site, built once for the tests that read it: they mustn't change it."""
+    tmp_path = tmp_path_factory.mktemp("vt_site")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        try:
+            extract_fixture_figures(monkeypatch, tmp_path)
+            return build_vt_site(tmp_path, data_dir, monkeypatch)
+        finally:
+            figures.load.cache_clear()
+
+
+def build_vt_site(tmp_path, data_dir, monkeypatch):
     data = tmp_path / "data"
     shutil.copytree(data_dir, data)
     for name in ("finance", "schools"):

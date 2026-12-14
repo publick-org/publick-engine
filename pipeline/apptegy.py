@@ -85,7 +85,7 @@ def columns(page: str) -> dict[str, str]:
                 continue
             contents = [[n for n in c.get("nodes") or [] if isinstance(n, dict)] for c in cells]
             names = [heading(nodes[0]) if nodes else None for nodes in contents]
-            if all(len(nodes) == 1 and name for nodes, name in zip(contents, names)):
+            if all(len(nodes) == 1 and name for nodes, name in zip(contents, names, strict=True)):
                 above = names
                 continue
             for i, nodes in enumerate(contents):

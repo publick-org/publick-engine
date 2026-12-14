@@ -129,8 +129,6 @@ BLOCK_TAG = re.compile(r"</?(?:p|div|li|ul|ol|h[1-6]|br|section|header|article|t
 HEADING_LENGTH = 160
 # A Google Drive folder: a link to a meeting's files, never itself saved.
 DRIVE_FOLDER = re.compile(r"^https://drive\.google\.com/drive/(?:u/\d+/)?folders/", re.I)
-# "6:00 PM", "6 p.m.", "6:30pm": a meeting's time, where an entry gives one.
-TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?", re.I)
 # Words in a link's label that say which document it is, not which meeting.
 MOVED_FROM = re.compile(r"\b(?:rescheduled|moved|postponed)\s+from\b.*", re.I)
 DOCUMENT_WORDS = re.compile(r"\b(?:amended|revised|original|draft|approved|agenda|minutes)\b", re.I)
@@ -171,12 +169,8 @@ def label_date(label: str) -> dates.Found | None:
 
 
 def time_of(value: str) -> str | None:
-    """'6:00 PM' -> '18:00'."""
-    found = TIME.search(value)
-    if not found:
-        return None
-    hour, minute = int(found.group(1)) % 12 + (12 if found.group(3).lower() == "p" else 0), int(found.group(2) or 0)
-    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+    """A meeting's time, where an entry gives one ("6:00 PM", "6 p.m.", "6:30pm"): '6:00 PM' -> '18:00'."""
+    return dates.parse_clock(value)
 
 
 def links_in(fragment: str, page_url: str) -> list[dict]:

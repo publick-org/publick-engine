@@ -513,7 +513,7 @@ def one_letter_apart(a: str, b: str) -> bool:
     if a == b or abs(len(a) - len(b)) > 1:
         return False
     if len(a) == len(b):
-        return sum(x != y for x, y in zip(a, b)) == 1
+        return sum(x != y for x, y in zip(a, b, strict=True)) == 1
     short, long = sorted((a, b), key=len)
     return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
 
@@ -586,7 +586,7 @@ def one_figure_off(a: str, b: str) -> bool:
     """Whether two figures of the same length differ in one digit, or by two digits next to each other swapped."""
     if len(a) != len(b) or a == b:
         return False
-    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    diff = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
     return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
 
 
@@ -738,7 +738,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         on_page = [decision_page(located, (evidence or {}).get("quote"), at)
                    for evidence in record["decision_evidence"][:len(record.get("decisions") or [])]]
         outcomes = []
-        for i, (text, evidence) in enumerate(zip(record.get("decisions") or [], record["decision_evidence"])):
+        for i, (text, evidence) in enumerate(zip(record.get("decisions") or [], record["decision_evidence"], strict=False)):
             whole = {p["what"] for p in problems if p.get("entry") == i + 1 and p["field"] == "decisions"}
             found = anchored(text, evidence or {}, located, words, whole)
             if kind == "recording":
@@ -1355,7 +1355,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if is_vote(m, text) and m.group(0) not in whole and not any(tally_found(m, p) for p in passages):
             problems.append({"kind": "tally", "what": m.group(0)})
     # Who moved and seconded it: the passage, and the motion's start just before the quote.
-    movers = [who_moved(text, doc[max(0, s - MOTION_BEFORE):s] + p) for (s, _), p in zip(places, passages)]
+    movers = [who_moved(text, doc[max(0, s - MOTION_BEFORE):s] + p) for (s, _), p in zip(places, passages, strict=True)]
     problems += min(movers, key=len)
     ended = [result(p) for p in passages]
     # How the motion ended, where the quote doesn't say it failed (FAILED, below): failed everywhere the
@@ -1465,7 +1465,7 @@ def says_outcome(record: dict, text: str, outcomes: list[str | None]) -> list[di
     it's about was denied (or its motion didn't carry: outcomes, one for each decision), or no where it was
     approved: that decision being the one sharing the most of its words and numbers (at least two). A
     clause that says both, or neither, isn't checked."""
-    scored_decisions = [(subject_words(decision), outcome) for decision, outcome in zip(record.get("decisions") or [], outcomes)]
+    scored_decisions = [(subject_words(decision), outcome) for decision, outcome in zip(record.get("decisions") or [], outcomes, strict=False)]
     problems = []
     # A veto overridden isn't a no (unvetoed()), read in the whole sentence: its yes may be in another clause.
     for clause in clauses_of(unvetoed(text)):

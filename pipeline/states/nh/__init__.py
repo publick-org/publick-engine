@@ -21,6 +21,7 @@ from pipeline.states import Source, State
 STATE = State(
     code="NH",
     name="New Hampshire",
+    fips="33",
     sources={
         "tax_bill": Source("finance", ("dra_municipality",), "pipeline.states.nh.tax_bill"),
         "budget": Source("finance", ("dra_municipality",), "pipeline.states.nh.budget"),

@@ -116,7 +116,7 @@ def picks(m: dict, threshold: float | None) -> list[dict]:
     shown = (m.get("preview") or {}).get("items") or []
     translated = len(shown) == len(english) and not (m.get("preview") or {}).get("english")
     out = []
-    for i, (item, action) in enumerate(zip(english, actions)):
+    for i, (item, action) in enumerate(zip(english, actions, strict=True)):
         reasons = item_reasons(item, action, threshold)
         if reasons:
             out.append({"text": shown[i] if translated else item, "english": not translated, "reasons": reasons})

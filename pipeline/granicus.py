@@ -88,13 +88,7 @@ def page_url(settings: dict) -> str:
 
 
 def time_of(value: str) -> str | None:
-    found = TIME.search(value)
-    if not found:
-        return None
-    hour, minute, half = int(found.group(1)), found.group(2), found.group(3).upper()
-    if not 1 <= hour <= 12:
-        return None
-    return f"{hour % 12 + (12 if half == 'P' else 0):02d}:{minute}"
+    return dates.parse_clock(TIME.search(value))
 
 
 def parse_row(row: str, page: str) -> dict | None:

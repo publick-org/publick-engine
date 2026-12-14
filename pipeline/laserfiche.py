@@ -321,13 +321,7 @@ def kind_of(name: str) -> str | None:
 
 def start_time(text: str) -> str | None:
     """The first time in a text, as "18:30": "630pm", "1030am", "4:30 pm", "7 PM"."""
-    found = TIME.search(text)
-    if not found:
-        return None
-    hour, minute = int(found.group(1)), int(found.group(2) or 0)
-    if not (1 <= hour <= 12 and minute < 60):
-        return None
-    return f"{hour % 12 + (12 if found.group(3).lower() == 'p' else 0):02d}:{minute:02d}"
+    return dates.parse_clock(TIME.search(text))
 
 
 def board_words(name: str) -> str:
