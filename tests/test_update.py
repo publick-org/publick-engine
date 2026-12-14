@@ -244,6 +244,7 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's Granicus meetings": "no [granicus_meetings] in the config",
                        "Fetch the city's IQM2 meetings": "no [iqm2_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
+                       "Fetch council roll calls": "no [drupal_votes] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",
                        "Fetch 311 requests from an open data portal": "no [socrata_311] in the config",

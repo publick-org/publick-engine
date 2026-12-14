@@ -297,6 +297,21 @@ msgstr[1] ""
 "%(count)s votaciones nominales de estas actas no se muestran: su conteo y sus nombres no "
 "coinciden, o uno de los nombres no es de un miembro."
 
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"%(count)s roll call vote placed at this meeting isn't shown: its counts and names don't agree, or"
+" a name isn't one of the members, or it gives a count alone."
+msgid_plural ""
+"%(count)s roll call votes placed at this meeting aren't shown: their counts and names don't "
+"agree, or a name isn't one of the members, or they give a count alone."
+msgstr[0] ""
+"%(count)s votación nominal asignada a esta reunión no se muestra: sus cifras y nombres no "
+"coinciden, un nombre no es de un miembro, o solo da una cifra."
+msgstr[1] ""
+"%(count)s votaciones nominales asignadas a esta reunión no se muestran: sus cifras y nombres no "
+"coinciden, un nombre no es de un miembro, o solo dan una cifra."
+
 #. %(count)s is how many routine decisions (approving minutes, accepting reports) a meeting made, 1 or
 #. more.
 #: site/templates/digest.html
@@ -3592,6 +3607,12 @@ msgstr ""
 "Los distritos usan los límites de %(year)s de %(publisher)s. Las diferencias entre distritos "
 "reflejan con qué frecuencia los residentes informan problemas y también cómo responde la ciudad."
 
+#. a roll call's docket, by its number, such as "Docket 2208".
+#: site/templates/meeting.html
+#, python-format
+msgid "Docket %(docket)s"
+msgstr "Expediente %(docket)s"
+
 #: site/templates/alerts.html
 msgid "Done. You won't get any more alerts, and nothing about you is kept."
 msgstr ""
@@ -3771,6 +3792,21 @@ msgid ""
 msgstr ""
 "Cada solicitud tiene el último estado que le dio la ciudad. Una solicitud con el estado "
 "%(closed)s cuenta como cerrada; cualquier otro estado cuenta como abierta."
+
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"Each roll call as the city's <a href=\"%(url)s\">roll call record</a> gives it, by name, without "
+"AI."
+msgstr ""
+"Cada votación nominal tal como la da el <a href=\"%(url)s\">registro de votaciones nominales</a> "
+"de la ciudad, por nombre, sin IA."
+
+#: site/templates/meeting.html
+msgid "Each roll call as the city's roll call record gives it, by name, without AI."
+msgstr ""
+"Cada votación nominal tal como la da el registro de votaciones nominales de la ciudad, por "
+"nombre, sin IA."
 
 #: site/templates/meeting.html
 msgid ""
@@ -5026,6 +5062,10 @@ msgstr ""
 "En el año tributario %(year)s, el impuesto a la propiedad recaudó %(total)s en total. Los "
 "impuestos de educación van al Fondo de Educación del estado, que paga todos los distritos "
 "escolares de Vermont; la ciudad se queda con el impuesto municipal."
+
+#: site/templates/meeting.html
+msgid "In the city's roll call record"
+msgstr "En el registro de votaciones nominales de la ciudad"
 
 #: site/templates/meeting.html
 msgid "In the minutes"
@@ -6450,6 +6490,11 @@ msgstr "No indicada"
 #, python-format
 msgid "Not listed on the %(listing)s"
 msgstr "No aparece en el %(listing)s"
+
+#: site/templates/meeting.html
+msgctxt "roll call"
+msgid "Not present"
+msgstr "No presente"
 
 #: site/templates/meeting.html
 msgid "Not recorded in this vote"
@@ -9762,6 +9807,15 @@ msgstr ""
 "New Hampshire nombra cada tasa por su año tributario, que va del 1 de abril al 31 de marzo; el "
 "DRA fija la tasa de cada pueblo en el otoño."
 
+#: site/templates/meeting.html
+msgid ""
+"The record doesn't date its votes: each is placed at this meeting because its agenda lists the "
+"docket, so a vote on one the agenda doesn't list isn't here."
+msgstr ""
+"El registro no fecha sus votaciones: cada una se asigna a esta reunión porque su orden del día "
+"incluye el expediente, así que una votación sobre uno que el orden del día no incluye no aparece "
+"aquí."
+
 #: site/pages/data/index.html
 msgid ""
 "The start time the meeting's agenda gives on its first page, where it differs from start_time; "
@@ -11908,4 +11962,12 @@ msgid ""
 msgstr ""
 "“No consta en esta votación” es un miembro a quien las actas no nombran en ella. Las actas no "
 "dicen por qué: no quiere decir que estuviera ausente, ni que votara a favor o en contra."
+
+#: site/templates/meeting.html
+msgid ""
+"“Not recorded in this vote” is a member the record doesn't name in it. It doesn't say why: it "
+"doesn't mean absent, or a vote either way."
+msgstr ""
+"“No consta en esta votación” es un miembro a quien el registro no nombra en ella. No dice por "
+"qué: no significa ausente, ni un voto en un sentido u otro."
 
