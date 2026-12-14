@@ -42,7 +42,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from pipeline import meeting_sources
+from pipeline import data_format, meeting_sources
 
 # Hours within which a problem first found counts as new.
 NEW_HOURS = 24
@@ -97,7 +97,10 @@ KINDS = {
     "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
     "alerts_send": "not sent to the town's readers: the last send failed, or none was tried lately",
+    "newer_format": "saved by a newer engine than this one, which refuses to run on it",
 }
+# How a line of the alert's table begins for a data file in a format newer than the engine's (network.newer_formats()).
+NEWER_FORMAT_PREFIX = "data format: "
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
             "vendor_busy", "gate_error"}
@@ -374,6 +377,10 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     if governing:
         add(problem("governing_body|governing_body_unmatched", "Governing body", "governing_body_unmatched", REVIEW,
                     governing))
+    newer = data_format.newer(record.get("formats"))
+    if newer:
+        add(problem("data_format|newer_format", "Data format", "newer_format", MEETINGS,
+                    "; ".join(data_format.newer_text(*n) for n in newer)))
     for text in watched or []:
         kind = ("agenda_actions" if text.startswith("agenda item actions") else
                 "count_error" if text.startswith("couldn't count") else

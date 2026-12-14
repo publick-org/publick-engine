@@ -32,7 +32,10 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   fails. In "store" mode, a writer with no manifest fails too (its data would start from empty), unless the
   store has none of its files and no deleted manifest, and it's the recordings or publish writer (its first run
   since the town moved), or `--first` says it's the town's first run (the daily writer, with no snapshot
-  either). A pull that finishes leaves a mark in the folder
+  either). A town any of whose manifests says a file is in a format newer than this engine's (pipeline/data_format.py:
+  each push keeps in its manifest the formats its engine saves the writer's files in) fails too, in either mode,
+  before anything is downloaded, naming the file and both formats: an engine rolled back onto data a newer one saved
+  never runs on it. A pull that finishes leaves a mark in the folder
   (data/.town-data/), which push needs.
 - `push`: only by the run holding the writer's lock, from a folder a pull finished in, while the writer's
   manifest is still the one pulled. Upload the files the writer owns that differ from its manifest or that
@@ -66,7 +69,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-from pipeline import cost_log
+from pipeline import cost_log, data_format
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import TEMP_SUFFIX, write_atomic
 
@@ -476,6 +479,23 @@ def unfinished(manifest: dict | None) -> bool:
     return bool(manifest and manifest.get("first"))
 
 
+def formats(writer: str) -> dict[str, int]:
+    """The format of each kind of file the writer owns, as this engine saves it (pipeline/data_format.py): its
+    manifest keeps them, so an engine that can't read them is refused at its pull (refuse_newer())."""
+    return {kind: data_format.CURRENT[kind] for kind, path in sorted(data_format.FILES.items()) if owner(path) == writer}
+
+
+def refuse_newer(store: Store, manifests: dict) -> None:
+    """Refuse a town any of whose writers' manifests says a file is in a format this engine can't read (newer than
+    its own, saved by a newer engine): run on it, this engine would read a layout it doesn't know, or save its own
+    over the newer one. A manifest from before formats were kept says nothing: its files are format 1."""
+    found = [(w, *n) for w in WRITERS for n in data_format.newer((manifests[w][0] or {}).get("formats"))]
+    if found:
+        named = "; ".join(f"{w} manifest: {data_format.newer_text(*n)}" for w, *n in found)
+        raise TownDataError(f"town data: {store.prefix}'s data was saved by a newer engine than this one, which isn't "
+                            f"run on it ({named})")
+
+
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
          compare: bool = False) -> dict:
     """Read every writer's manifest and, store_only, download into data_dir the files whose sha256 it doesn't
@@ -484,6 +504,7 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     manifest, with no object in the store)."""
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
+    refuse_newer(store, manifests)
     if store_only and manifests[writer][0] is None:
         listed = {n for w, (m, _) in manifests.items() if w != writer for n in (m or {}).get("files", {})}
         if why := why_not_empty(store, writer, listed, first):
@@ -703,7 +724,8 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
         saved.update({n: old[n] for n in gone})
         gone = []
     holds(store, writer, run, given)  # Now (unless a time was given), after the uploads, which can take a while.
-    manifest = {"writer": writer, "town": store.town, "run": run, "saved_at": stamp(at), "files": saved}
+    manifest = {"writer": writer, "town": store.town, "run": run, "saved_at": stamp(at), "files": saved,
+                "formats": formats(writer)}
     try:
         answer = store.put(store.key("manifests", f"{writer}.json"),
                            (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode(), "application/json",

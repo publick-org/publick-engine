@@ -2433,3 +2433,34 @@ def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, 
     assert "salem-ma's run record can't be read by this engine" in capsys.readouterr().err
     rows = {r["folder"]: r for r in network.behind(root, at=at)}
     assert rows["salem-ma"]["problems"] == [network.NEWER_RECORD]
+
+
+def test_the_daily_alert_names_a_town_whose_data_a_newer_engine_saved(tmp_path, monkeypatch):
+    """A run record keeps the format of each kind of file its engine saves. Read by an engine that can't read one (it
+    was rolled back: its runs of the town are refused at the pull), the town is in the daily alert with the file and
+    both formats, though its last good update is recent."""
+    root = make_root(tmp_path)
+    for name in ("gloucester-ma", "manchester-nh", "salem-ma"):
+        write_record(root, name, finished_at="2026-10-02T10:00:00+00:00", last_good_at="2026-10-02T10:00:00+00:00",
+                     deployed=True, fetched=True, steps=[], formats=dict(data_format.CURRENT))
+    known = data_format.CURRENT["meetings"]
+    write_record(root, "salem-ma", finished_at="2026-10-02T10:00:00+00:00", last_good_at="2026-10-02T10:00:00+00:00",
+                 deployed=True, fetched=True, steps=[], formats={**data_format.CURRENT, "meetings": known + 1})
+    at = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+    rows = network.behind(root, 30, at)
+    named = f"meetings/meetings.json is in format {known + 1}, newer than this engine's {known}"
+    assert [(r["folder"], r["problems"]) for r in rows] == [("salem-ma", [f"data format: {named}"])]
+    causes = network.alert_causes(root, rows, at)
+    assert [(c["key"], c["town_count"]) for c in causes] == [("data_format|newer_format", 1)]
+    text = alerts.what_broke_text(causes) + "\n" + network.behind_text(rows, 30)
+    assert "**Data format**: saved by a newer engine than this one, which refuses to run on it" in text
+    assert "| salem-ma | " in text and named in text
+
+
+def test_a_fetching_run_records_the_formats_its_engine_saves(tmp_path, monkeypatch):
+    monkeypatch.setattr(network, "step", lambda name, *a, **k: {"name": name, "ok": True, "error": None, "seconds": 0})
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir()
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None)
+    record = data_format.load("run", root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD)
+    assert record["formats"] == data_format.CURRENT

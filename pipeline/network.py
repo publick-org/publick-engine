@@ -1034,6 +1034,9 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # the next send replaces it, so a send that stops being made, or saved, shows as overdue.
         if isinstance(previous.get(ALERTS_SEND), dict):
             result[ALERTS_SEND] = previous[ALERTS_SEND]
+        # The format of each kind of data file this run's engine saves (pipeline/data_format.py): an engine that can't
+        # read one is refused at the town's pull, and the daily alert names the town (alerts.town_problems()).
+        result["formats"] = dict(data_format.CURRENT)
         # The second bucket's steps are the run's report's alone (report()).
         data_format.save("run", record, {k: v for k, v in result.items() if k != "mirror"})
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
@@ -1831,6 +1834,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
         sending = alerts_send_problem(record, at)
+        newer = newer_formats(record)
         if sending and not follows_alerts(root, name):
             sending = None  # [alerts] follow taken out since: its last send says nothing now
         # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
@@ -1842,9 +1846,11 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if not launched(record) and not unlaunched and status is not ...:
             unlaunched = ["not launched"]  # kept in the bucket alone, its first fetches ended or failing
         if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections") and not watched and not governing and not sending):
+                and not empty and not record.get("corrections") and not watched and not governing and not sending
+                and not newer):
             continue
         problems = [NO_MEETINGS] if empty else []
+        problems += newer
         problems += unlaunched
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
         problems += [f"{r['label']} behind" for r in record.get("sources") or [] if r.get("stale")]
@@ -2048,6 +2054,13 @@ def town_platforms(data: Path, previous: dict, result: dict) -> dict[str, str]:
     return dict(sorted(seen.items()))
 
 
+def newer_formats(record: dict) -> list[str]:
+    """The town's data files its last run saved in a format this engine can't read (its record's formats,
+    pipeline/data_format.py), each named with both formats: a run of it on this engine is refused at its pull
+    (pipeline/town_data.py)."""
+    return [f"{alerts.NEWER_FORMAT_PREFIX}{data_format.newer_text(*n)}" for n in data_format.newer(record.get("formats"))]
+
+
 def town_alert_problems(root: Path, name: str, record: dict) -> list[dict]:
     """A town's problems by cause, from its run record and config (alerts.town_problems()). A config that can't
     be read leaves its sources' platforms unknown, rather than stopping the alert."""
@@ -2098,6 +2111,11 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
         if launch and UNREAD_RECORD not in row["problems"]:
             # A town not launched: why, and its first fetches, each its own cause; and what its record says, if any.
             problems = launch + (town_alert_problems(root, name, record) if record else [])
+        elif NEWER_RECORD in row["problems"]:
+            # Its folder's record is in a format this engine can't read: what it says isn't known.
+            problems = [alerts.problem("data_format|newer_format", "Data format", "newer_format", alerts.MEETINGS,
+                                       NEWER_RECORD)]
+            record = {}
         elif UNREAD_RECORD in row["problems"]:
             # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
             problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",
