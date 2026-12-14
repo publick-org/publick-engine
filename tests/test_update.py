@@ -394,3 +394,24 @@ def test_the_job_credentials_setting_goes_only_with_the_storage_keys(fake_steps,
     update.run("gloucester", sources="meetings")
     env = json.loads((tmp_path / "env.json").read_text())
     assert "STORAGE_CREDENTIALS" not in env and "STORAGE_SESSION_TOKEN" not in env
+
+
+def test_a_step_stopped_at_its_timeout_is_stopped_with_its_children(tmp_path):
+    """A child the step started (a vendor gate's acquire still waiting) doesn't outlive it."""
+    import os
+    import time
+    pid_file = tmp_path / "child"
+    script = ("import subprocess, sys, time; "
+              f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)")
+    code, timed_out = update.run_alone([sys.executable, "-c", script], dict(os.environ), 2)
+    assert timed_out and code is None
+    child = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the step's child outlived it")

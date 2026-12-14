@@ -2038,6 +2038,21 @@ def test_a_document_librarys_boards_gone_and_other_minutes_are_named_once(tmp_pa
     assert network.library_problems({"library_names": network.library_names(data, {}, at=at)}) == []
 
 
+def test_a_document_librarys_boards_with_no_meeting_are_named_from_the_first_count(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, boards_without_meetings=["Off Street Parking"],
+                         new_boards_without_meetings=["Off Street Parking"])
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == [
+        "document libraries: boards read with no meeting (no folders of years, or none of their files read): "
+        "Off Street Parking"]
+    # Named once: the next run's status names it, but not anew.
+    write_library_status(data, 0, boards_without_meetings=["Off Street Parking"], new_boards_without_meetings=[])
+    assert network.library_problems({"library_names": network.library_names(data, first, at=at)}) == []
+
+
 def test_a_boards_folders_are_known_by_its_page_not_its_label(tmp_path):
     from datetime import datetime, timezone
     data = tmp_path / "data"
@@ -2330,3 +2345,46 @@ def test_a_warning_names_a_few_towns_and_counts_the_rest():
     why = {"a": "TownDataError: refused"}
     assert network.named(["a", "b"], why) == "a (TownDataError: refused); b"
     assert network.named([str(i) for i in range(8)], {}) == "0; 1; 2; 3; 4 and 3 more"
+
+
+def test_a_run_of_named_steps_busy_again_builds_nothing(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    day = {"update": {"steps": [{"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}]},
+           "finished_at": "2026-12-14T09:00:00+00:00"}
+    (data / network.RUN_RECORD).write_text(json.dumps(day))
+    ran = []
+
+    def fake(name, cmd, env, cwd, timeout):
+        ran.append(name)
+        if name == "Fetch new data":
+            Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps({"sources": "steps", "steps": [
+                {"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}]}))
+        return {"name": name, "ok": True, "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=tmp_path / "reports",
+                              only_steps=("Fetch Open Meetings portal meetings",))
+    assert ran == ["Fetch new data"] and result["put_off"] and not result["ok"]
+    # The day's record stands; the report says the step was busy, for the worker to put it off again.
+    assert json.loads((data / network.RUN_RECORD).read_text()) == day
+    report = json.loads((tmp_path / "reports" / "gloucester-ma.json").read_text())
+    assert report["update"]["steps"][0]["error_kind"] == "vendor_busy"
+
+
+def test_a_run_of_named_steps_with_no_update_report_keeps_the_days_steps(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    day = [{"name": "Fetch meetings", "ok": False, "error_kind": "timeout"}]
+    (data / network.RUN_RECORD).write_text(json.dumps({"update": {"steps": day}}))
+    monkeypatch.setattr(network, "step", lambda name, *a: {"name": name, "ok": name != "Fetch new data",
+                                                            "error": None, "seconds": 0.0})
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
+                              only_steps=("Fetch Open Meetings portal meetings",))
+    # The step it was to run is failed, not busy: a crash isn't put off again as a busy vendor.
+    assert result["update"]["steps"] == day + [{"name": "Fetch Open Meetings portal meetings", "ok": False,
+                                                "error": "not run: the update stopped before reporting",
+                                                "error_kind": "reader_error"}]
+    assert not result.get("put_off")

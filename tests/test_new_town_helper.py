@@ -378,8 +378,8 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
             'vendor.css" rel="stylesheet"></head><body><img src="https://cityoflynn.hosted2.civiclive.com/'
             'UserFiles/Servers/Server_109726/Image/logo.svg"></body></html>')
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
-    # The engine reads it ([civiclive_meetings]); the helper doesn't set it up.
-    assert code == 2 and "a CivicLive website ([civiclive_meetings]" in town.stopped and "by hand" in town.stopped
+    # The engine reads it ([civiclive_meetings]), but its homepage links no page of boards: set up by hand.
+    assert code == 2 and "a CivicLive website whose page of boards the helper didn't find" in town.stopped and "by hand" in town.stopped
     # The report shows the homepage answered, and what it was.
     assert [(a.what, a.answer) for a in town.answers if a.what == "Homepage"] == [
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]
@@ -405,6 +405,34 @@ def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
     error = FetchError(f"{BASE}/: HTTP 500", 500)
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", error)])
     assert code == 2 and town.stopped.startswith("The city's homepage answered with an error") and "HTTP 500" in town.stopped
+
+
+def test_helper_writes_a_civiclive_sites_table_itself(tmp_path, network):
+    # A CivicLive homepage linking its page of boards ("Municipal Meetings", as Lynn's), and a "Boards & Commissions"
+    # page after it, not read once the first lists boards.
+    index = f"{BASE}/community/municipal_meetings_page"
+    home = ('<html><head><title>City of Beverly</title><link href="https://cdnsm1-hosted2.civiclive.com/bundle/css/'
+            'vendor.css" rel="stylesheet"></head><body><a href="/city_government/boards">Boards &amp; Commissions</a>'
+            '<a href="/community/municipal_meetings_page">Municipal Meetings</a></body></html>')
+    listing = "".join(f'<a href="{index}/{slug}">{label}</a>' for slug, label in (
+        ("planning_board", "Planning Board"), ("city_council", "City Council"), ("emergency", "Emergency Management")))
+    library = (FIXTURES / "civiclive_zoning_board_of_appeals.html").read_text()
+    pages = [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/")),
+             (r"/municipal_meetings_page$", Page(listing, index)),
+             (r"/municipal_meetings_page/(?:planning_board|city_council)$", Page(library)),
+             (r"/municipal_meetings_page/emergency$", Page("<p>Call the department.</p>")),
+             *city_pages()[1:]]
+    town, out, client = new_town.NewTown("Beverly", "MA", BASE, today=TODAY), tmp_path / "beverly-ma", FakeClient(pages)
+    assert new_town.run(town, client, network, out, checks=False) == 0 and not town.stopped
+    config = tomllib.loads((out / "config" / "beverly.toml").read_text())
+    assert config["civiclive_meetings"] == {"index_url": index, "source_name": "City of Beverly", "since": "2026-01-01",
+                                            "exclude": ["Emergency Management"]}
+    # [meetings] says where the meetings are, with nothing of a CivicPlus calendar's.
+    meetings = config["meetings"]
+    assert meetings["calendar_url"] == meetings["archive_url"] == index and meetings["archive_name"] == "city's website"
+    assert not {"base_url", "request_delay", "max_event_pages", "civicplus", "agenda_center"} & set(meetings)
+    assert [s["file"] for s in config["freshness"]["sources"]] == ["meetings/civiclive_status.json"]
+    assert f"{BASE}/city_government/boards" not in client.urls
 
 
 def test_helper_does_not_take_a_link_to_a_civiclive_site_for_the_citys():

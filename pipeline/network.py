@@ -820,6 +820,13 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
+def all_busy(steps: list[dict], only_steps: tuple[str, ...]) -> bool:
+    """Whether every step a run of named steps ran (its own update report's steps) found its vendor's turns all
+    taken (vendor_busy)."""
+    ran = [s for s in steps if s["name"] in only_steps]
+    return bool(ran) and len(ran) == len(set(only_steps)) and all(s.get("error_kind") == "vendor_busy" for s in ran)
+
+
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
              sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
              clock: float, only_steps: tuple[str, ...] = ()) -> dict:
@@ -893,15 +900,36 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             # As in town.yml: without a scorecard, the 311 data isn't kept.
             if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
                 restore(folder_311, before_311)
+        busy_again = False
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
+            # From this run's own report, before the day's other steps are merged in.
+            busy_again = bool(only_steps) and all_busy(result["update"].get("steps") or [], only_steps)
             if only_steps:
                 # A run of a few steps put off from the day's run: the day's other steps, as that run left them, stay
                 # in the record, so its failures still reach the daily alert.
                 earlier = (folder_record(town_dir / "data").get("update") or {}).get("steps") or []
                 ran = {s["name"]: s for s in result["update"]["steps"]}
                 result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
+        elif only_steps:
+            # No report (the update stopped before writing one): the day's run's other steps stay as they were, and
+            # the steps it was to run are recorded as failed, not as busy, so they aren't put off again for a crash.
+            earlier = folder_record(town_dir / "data").get("update") or {}
+            failed = {"ok": False, "error": "not run: the update stopped before reporting", "error_kind": "reader_error"}
+            result["update"] = {**earlier, "sources": "steps", "steps": [
+                {"name": s["name"], **failed} if s["name"] in only_steps else s for s in earlier.get("steps") or []]
+                + [{"name": n, **failed} for n in only_steps
+                   if n not in {s["name"] for s in earlier.get("steps") or []}]}
+        if busy_again:
+            # Every step put off came back busy again: nothing new to build or publish, and the record stays the
+            # day's run's. The worker puts the steps off again (publick.org's daily_aws.py busy).
+            result.update(put_off=True, ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
+            print(f"::notice::{name}: {', '.join(only_steps)} found their vendor busy again; nothing built or published.")
+            if reports:
+                reports.mkdir(parents=True, exist_ok=True)
+                (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            return result
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
@@ -1207,14 +1235,14 @@ def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dic
 # (meeting_sources.MeetingSource.reports_libraries: pipeline/fetch_civiclive_meetings.py's), which report the files whose
 # names they couldn't read (unread), boards' pages with no library (no_library), boards whose library couldn't be
 # read and since when (failing), boards gone from the list (vanished) or too many gone at once (cut_short), other
-# minutes for a meeting with minutes saved (minutes_not_replaced), and each board's folders with no year, not read
-# (boards, other_folders).
+# minutes for a meeting with minutes saved (minutes_not_replaced), boards read with no meeting
+# (boards_without_meetings), and each board's folders with no year, not read (boards, other_folders).
 LIBRARY_STATUS_FILES = tuple(s.status_file for s in alerts.meeting_sources.SOURCES if s.reports_libraries)
 # The daily alert names such a town when its unread files rose above their baseline as jumped() says (counted against
 # the files listed), when a board's page has no library, when a board's library has failed for LIBRARY_FAILING_DAYS or
 # more, when a board is newly gone from the list, when too many are gone at once, when other minutes are newly found
-# for a meeting with minutes saved, or for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a
-# few of the names.
+# for a meeting with minutes saved, when a board is newly read with no meeting (from the town's first count on), or
+# for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a few of the names.
 LIBRARY_FAILING_DAYS = 2
 LIBRARY_NEW_FOLDER_DAYS = 7
 LIBRARY_LISTED = 3
@@ -1257,6 +1285,8 @@ def library_names(data: Path, previous: dict, engine: str | None = None, at: dat
                        "cut_short": status.get("cut_short"),
                        "accepted": None if again else status.get("short_list_accepted"),
                        "minutes_not_replaced": [] if again else status.get("new_minutes_not_replaced") or [],
+                       # Boards read with no meeting, named from a town's first count on (no silent zero).
+                       "without_meetings": [] if again else status.get("new_boards_without_meetings") or [],
                        "names": {page: board.get("name", page) for page, board in boards.items()},
                        # A town's first count takes its folders as seen long before, so only those added later are named.
                        "other_folders": {f: seen.get(f, at.isoformat() if last else "") for f in folders}}
@@ -1301,6 +1331,9 @@ def library_problems(record: dict) -> list[str]:
         if counts.get("minutes_not_replaced"):
             problems.append(f"document libraries: other minutes for a meeting with minutes saved, not taken: "
                             f"{listed(counts['minutes_not_replaced'])}")
+        if counts.get("without_meetings"):
+            problems.append(f"document libraries: boards read with no meeting (no folders of years, or none of their "
+                            f"files read): {listed(counts['without_meetings'])}")
         names = counts.get("names") or {}
         new = []
         for key, first in (counts.get("other_folders") or {}).items():
