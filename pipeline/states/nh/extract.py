@@ -21,7 +21,8 @@ Download from:
     Cost per pupil by district (.csv), one per fiscal year
   Department of Education iPlatform (GRADUATION_PAGE), Performance Data >
   Dropouts and Completers > Cohort Counts By School, exported as CSV for each
-  school year: the export's address is GRADUATION_EXPORT with SchoolYear set.
+  school year: the export's address is (with SchoolYear set)
+    https://my.doe.nh.gov/iPlatform/Report/ExportReport/?reportPath=/BDMQ/iPlatform Reports/Performance Data/Dropouts and Completers/Cohort Counts By School&format=CSV&ReportID=30&ReportViewerEnablePaging=True&SchoolYear=<year>
 
 Then, from the engine's folder:
 
@@ -55,9 +56,6 @@ EDUCATION_STATISTICS = ("https://www.education.nh.gov/who-we-are/division-of-edu
 ASSESSMENT_PAGE = f"{EDUCATION_STATISTICS}/assessment-data"
 FINANCE_PAGE = f"{EDUCATION_STATISTICS}/financial-reports"
 GRADUATION_PAGE = "https://www.education.nh.gov/who-we-are/division-of-educator-and-analytic-resources/iplatform"
-GRADUATION_EXPORT = ("https://my.doe.nh.gov/iPlatform/Report/ExportReport/?reportPath=/BDMQ/iPlatform Reports/"
-                     "Performance Data/Dropouts and Completers/Cohort Counts By School&format=CSV&ReportID=30"
-                     "&ReportViewerEnablePaging=True&SchoolYear=<year>")
 POPULATION_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
 POPULATION_URL = ("https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/"
                   "sub-est{year}_33.csv")

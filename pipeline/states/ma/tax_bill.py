@@ -8,7 +8,6 @@ python -m pipeline.fetch_finance, for a town with a [finance] table.
 from __future__ import annotations
 
 import json
-import time  # noqa: F401 (tests pause dls_get's waits through it)
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,7 +17,6 @@ from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
 from pipeline.states.ma import dls
-from pipeline.states.ma.dls import REFUSED_WAITS, REPORT_URL, dls_get, export_url, not_a_workbook  # noqa: F401
 
 REPORT = "AverageSingleTaxBill.SingleFamTaxBill_wRange"
 TABLE = "tblSinglefamtaxbill"
@@ -33,10 +31,6 @@ RHYTHM = Rhythm(N_("Average tax bill (Mass. DLS)"), "finance/tax_bill.json", "Fe
 ))
 
 
-def report_url(municipality: str, fiscal_year: int) -> str:
-    return export_url(REPORT, TABLE, iclMuni=municipality, iclYear=fiscal_year)
-
-
 def parse_row(row: dict) -> dict | None:
     """A town's row of the report. None if the year has no certified figures."""
     bill = row.get("Single-Family Tax Bill")
@@ -49,12 +43,6 @@ def parse_row(row: dict) -> dict | None:
         "parcels": int(row["Single-Family Parcels"]) if row.get("Single-Family Parcels") else None,
         "state_rank": int(row["Rank"]) if row.get("Rank") not in (None, "") else None,
     }
-
-
-def parse_workbook(content: bytes) -> dict | None:
-    """Read the one data row of a town's report. None if the year has no certified figures."""
-    found = dls.rows(content)
-    return parse_row(found[0]) if found else None
 
 
 def client(config: dict) -> PoliteClient:
