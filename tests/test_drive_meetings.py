@@ -361,8 +361,8 @@ def test_cancelled_meetings_notices_and_copies(tmp_path):
 
 def test_a_folder_for_each_board(tmp_path):
     """A board's own folders, its agendas and minutes loose or in folders by kind and year: each file's kind
-    from its name, dated by its name. Of the folders their names date before since, the newest is read, and
-    each older one only while the one before held a file from since on."""
+    from its name, dated by its name. Of the folders their names date before since, the newest are read, and
+    older ones only while those before held a file from since on, up to OLDER_READ dates of them."""
     drive = MadeUpDrive({
         "finance": [("fmin", "Meeting Minutes", True), ("fpast", "Past Agendas", True),
                     ("f3", "Finance Committee Agenda_10.30.26.pdf")],
@@ -372,7 +372,7 @@ def test_a_folder_for_each_board(tmp_path):
         # A file put in an earlier year's folder is read, and so is the folder before it ...
         "old": [("f0", "Finance Committee Agenda 9.9.26.pdf")],
         "met": [("f8", "Finance Committee Agenda 9.10.26.pdf")],
-        # ... until one holds nothing from since on: the folders older than it aren't opened.
+        # ... but no more than OLDER_READ dates of them: the folders older than those aren't opened.
         "y24": [("f7", "Finance Committee Agenda 9.9.24.pdf")],
         "y23": [("f6", "Finance Committee Agenda 9.9.26.pdf")],
         "sy": [("f4", "Finance Committee Agenda incl Approval of Minutes 8.7.26.pdf"), ("deep", "October", True)],
@@ -407,7 +407,7 @@ def test_a_folder_for_each_board(tmp_path):
         ("Policy Committee", "2026-09-08", "agendas", "09.08.26 Policy COMMITTEE MEETING AGENDA.pdf")]
     assert all(m["source_url"].startswith("https://drive.google.com/drive/folders/") for m in store.values())
     opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
-    assert "y24" in opened and "y23" not in opened
+    assert "met" in opened and "y24" not in opened and "y23" not in opened
     # A file that says neither agenda nor minutes is left out and listed, as is an executive session's and a
     # folder too deep to read; one with no day in its name is listed as unreadable.
     assert status["left_out"] == ["Buildings & Grounds Executive Session Minutes 10-1-2026.pdf",
@@ -465,7 +465,7 @@ def test_a_board_folder_holding_only_an_earlier_years_folder(tmp_path):
     config["drive_meetings"] = {
         "source_name": "Example School Department", "posted_on": "the committee's Google Drive folder",
         "since": "2026-01-01", "body_folders": {"Finance Committee": "board"}}
-    fetch_drive_meetings.check(config)
+    meeting_sources.check(config)
     fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
     store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
     assert [(m["date"], [d["original_filename"] for d in m["agendas"]]) for m in store.values()] == [
@@ -484,4 +484,33 @@ def test_page_url_is_needed_unless_read_by_board():
         meeting_sources.check(config)
     config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", "body_folders": {"Board": ["a", "b"]}}
     meeting_sources.check(config)
+    for empty in ({}, {"Board": []}, {"Board": [""]}):
+        config["drive_meetings"]["body_folders"] = empty
+        with pytest.raises(SystemExit, match="needs page_url"):
+            meeting_sources.check(config)
+    config["drive_meetings"]["body_folders"] = {"Board": ["a", "b"]}
     assert "https://drive.google.com/drive/folders/a" in [s["url"] for s in meeting_sources.posted_by(config)]
+
+
+def test_old_folders_of_one_date_are_read_together_and_only_their_new_files_taken(tmp_path):
+    """"2025 Agendas" and "2025 Minutes" name the same year: both are read, whichever Drive lists first. From
+    folders named before since only the files from since on are taken; their older, undated or left-out files
+    aren't reported, and nothing older than OLDER_READ dates of folders is opened."""
+    drive = MadeUpDrive({
+        "board": [("a25", "2025 Agendas", True), ("m25", "2025 Minutes", True), ("y24", "2024", True),
+                  ("y23", "2023", True), ("y22", "2022", True)],
+        "a25": [("old", "Agenda 12-8-2025.pdf"), ("undated", "B & F Agenda 6_17_2.pdf"), ("slides", "Slides.pdf")],
+        "m25": [("new", "Minutes 1-12-2026.pdf"), ("deep", "October", True)],
+        "y24": [("y24f", "Minutes 2-2-2026.pdf")],
+        "y23": [("y23f", "Minutes 2-9-2026.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {"source_name": "Example", "posted_on": "the board's folder", "since": "2026-01-01",
+                                "body_folders": {"Board": "board"}}
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    assert sorted(d["original_filename"] for m in store.values() for d in m.get("minutes", [])) == [
+        "Minutes 1-12-2026.pdf", "Minutes 2-2-2026.pdf"]
+    assert status["left_out"] == [] and status["unreadable_names"] == []
+    opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
+    assert "y23" not in opened and "y22" not in opened

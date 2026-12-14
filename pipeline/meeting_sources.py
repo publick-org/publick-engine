@@ -121,7 +121,7 @@ class MeetingSource:
 
 SOURCES = (
     MeetingSource("drive", N_("school district's Google Drive"), "Fetch School Committee documents",
-                  "pipeline.fetch_drive_meetings", checker="pipeline.fetch_drive_meetings", platform="Google Drive",
+                  "pipeline.fetch_drive_meetings", platform="Google Drive",
                   operator="Google", default_page=lambda table: _first_board_folder(table),
                   # The board the folders are kept for ("School Committee"), else the district.
                   note=N_('on the <a href="%(url)s">%(name)s website</a>'), note_names=("body", "source_name")),
@@ -225,6 +225,13 @@ def operator(platform: str | None) -> str | None:
 
 def check(config: dict) -> None:
     """Stop a meeting source's table that can't work, as the config is loaded, not partway through a run."""
+    drive = config.get("drive_meetings")
+    # The page linked as who posts the meetings: only a table read by board (body_folders) may leave it out,
+    # for its first board's folder.
+    if isinstance(drive, dict) and not drive.get("page_url") and not _first_board_folder(drive):
+        raise SystemExit(f"[drive_meetings] in config/{config.get('slug', '')}.toml needs page_url, the page that "
+                         "links the folders, linked as who posts the meetings; only a table with body_folders, "
+                         "its first board naming a folder, may leave it out.")
     meetings = config.get("meetings", {})
     if meetings.get("civicplus", {}).get("agenda_text") and "agenda_center" in meetings:
         raise SystemExit(f"[meetings.civicplus] agenda_text in config/{config.get('slug', '')}.toml: a town with an "
@@ -247,17 +254,18 @@ def city_website(config: dict) -> str | None:
 def posted_by(config: dict, leave_out: tuple[str, ...] = ()) -> list[dict]:
     """Who posts the town's meetings from each of these sources it has but those left out, as its table names
     them (source_name, and the page to link), in the order they rank."""
-    return [{"name": config[s.table]["source_name"], "url": s.page(config[s.table])}
+    return [{"name": config[s.table]["source_name"],
+             "url": s.page(config[s.table]) if s.default_page else config[s.table][s.page_key]}
             for s in SOURCES if s.table in config and s.posted and s.source not in leave_out]
 
 
 def _first_board_folder(table: dict) -> str | None:
     """A [drive_meetings] table read by board (body_folders) without a page_url: its first board's first folder,
     the folder its meetings link (pipeline/fetch_drive_meetings.py)."""
-    boards = table.get("body_folders") or {}
-    folders = next(iter(boards.values()), None)
-    first = folders if isinstance(folders, str) else next(iter(folders or []), None)
-    return f"https://drive.google.com/drive/folders/{first}" if first else None
+    boards = table.get("body_folders")
+    folders = next(iter(boards.values()), None) if isinstance(boards, dict) else None
+    first = folders if isinstance(folders, str) else next(iter(folders), None) if isinstance(folders, list) else None
+    return f"https://drive.google.com/drive/folders/{first}" if isinstance(first, str) and first else None
 
 
 @dataclass(frozen=True)
@@ -331,7 +339,9 @@ def minutes_sources(config: dict) -> list[dict]:
         carries = source.documents and isinstance(table, dict) and table.get("minutes", True)
         url = source.page(table) if carries else None
         if url:
-            found.append({"note": source.note or N_('on the <a href="%(url)s">%(listing)s</a>'), "url": url,
+            # A page the table doesn't name (a board's Drive folder) is linked as its listing, not by its own note.
+            note = source.note if table.get(source.page_key) else None
+            found.append({"note": note or N_('on the <a href="%(url)s">%(listing)s</a>'), "url": url,
                           "listing": source.listing, "name": next((table[k] for k in source.note_names if table.get(k)), ""),
                           "since": table.get("since")})
     linked = set()
