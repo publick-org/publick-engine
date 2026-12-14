@@ -547,3 +547,47 @@ def test_an_api_that_reads_its_own_errors_is_not_held(clock):
 
 def test_a_retry_after_of_other_digits_is_none():
     assert http.asked_wait("\u00b2") is None and retry_after("\u00b2") is None
+
+
+def test_an_answer_whose_body_cant_be_read_is_kept_without_it():
+    assert http.answer_text(SimpleNamespace(text="x" * 400)) == "x" * 300
+    assert http.answer_text(SimpleNamespace()) is None and http.answer_text(SimpleNamespace(text=b"bytes")) is None
+
+    class Broken:
+        def __init__(self, error):
+            self.error = error
+
+        @property
+        def text(self):
+            raise self.error
+
+    assert http.answer_text(Broken(http.requests.ConnectionError("reset"))) is None
+    assert http.answer_text(Broken(RuntimeError("The content for this response was already consumed"))) is None
+    # Anything else is a fault of the caller's, and raised.
+    with pytest.raises(ZeroDivisionError):
+        http.answer_text(Broken(ZeroDivisionError("a bug")))
+
+
+def test_a_platform_that_cant_be_noted_is_warned_of_once_and_stops_no_fetch(tmp_path, monkeypatch, capsys):
+    from pipeline import platforms
+    notes = tmp_path / "platforms.txt"
+    monkeypatch.setenv(http.PLATFORMS_ENV, str(notes))
+    monkeypatch.setattr(http, "_platform_warned", False)
+    page = SimpleNamespace(headers={"content-type": "text/html"}, text="<html></html>")
+    monkeypatch.setattr(platforms, "of_page", lambda text: "civicplus")
+    http.note_platform("city.example", page)
+    assert notes.read_text() == "city.example\tcivicplus\n"
+
+    def broken(text):
+        raise ValueError("a pattern that fails")
+    monkeypatch.setattr(platforms, "of_page", broken)
+    http.note_platform("city.example", page)
+    http.note_platform("town.example", page)
+    out = capsys.readouterr().out
+    assert out.count("::warning::") == 1 and "city.example: the platform its pages show isn't noted (ValueError" in out
+    assert notes.read_text() == "city.example\tcivicplus\n"
+    # A page that isn't HTML, or no file to note in: nothing read.
+    http.note_platform("city.example", SimpleNamespace(headers={"content-type": "application/pdf"}, text=""))
+    monkeypatch.delenv(http.PLATFORMS_ENV)
+    http.note_platform("city.example", page)
+    assert capsys.readouterr().out == ""

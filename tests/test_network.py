@@ -1013,7 +1013,7 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
     assert network.fact_checks(tmp_path, now=datetime(2026, 12, 13, tzinfo=timezone.utc)) == {
         "summaries": 4, "ok": 1, "failed": 1, "weak": 1, "unchecked": 0, "not_yet": 1,
         "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1, "read_failures": 1,
-        "read_recently": 2, "read_failures_recently": 1}
+        "read": 2, "read_recently": 2, "read_failures_recently": 1}
     # A week later, none was read lately.
     later = network.fact_checks(tmp_path, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
     assert (later["read_failures"], later["read_recently"], later["read_failures_recently"]) == (1, 0, 0)
@@ -2240,3 +2240,93 @@ def test_a_run_of_named_steps_keeps_the_days_other_steps(tmp_path, monkeypatch):
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
                               only_steps=("Fetch Open Meetings portal meetings",))
     assert result["update"]["steps"] == [day[0], {"name": "Fetch Open Meetings portal meetings", "ok": True}]
+
+
+def test_run_record_counts_the_saved_pdfs_whose_check_failed(tmp_path):
+    meetings = tmp_path / "meetings"
+    meetings.mkdir()
+    doc = lambda has_text, at: {"file": "a.pdf", "has_text": has_text, "fetched_at": at}
+    (meetings / "meetings.json").write_text(json.dumps({
+        "a": {"agendas": [doc(True, "2026-12-10T09:00:00+00:00"), doc(None, "2026-12-11T09:00:00+00:00")],
+              "minutes": [doc(None, "2026-10-01T09:00:00+00:00"), doc(False, "2026-12-12T09:00:00+00:00")]},
+        # A document saved before has_text was kept isn't counted; nor is a record of another shape.
+        "b": {"agendas": [{"file": "b.pdf"}, "c.pdf"], "minutes": 3},
+        "c": "not a meeting"}))
+    now = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    assert network.fetched_reads(tmp_path, now) == {"read": 4, "read_failures": 2, "read_recently": 3,
+                                                    "read_failures_recently": 1}
+    assert network.fetched_reads(tmp_path / "nothing", now)["read"] == 0
+    (meetings / "meetings.json").write_text("{not json")
+    assert network.fetched_reads(tmp_path, now)["read"] == 0
+
+
+def test_a_town_whose_share_of_unreadable_documents_jumps_is_named():
+    def counts(read, failed, recent, failed_recently):
+        return {"read": read, "read_failures": failed, "read_recently": recent,
+                "read_failures_recently": failed_recently}
+    jump = network.read_failure_jump
+    # A town whose documents all read, then a week where half fail: named, against its own earlier share.
+    assert jump(counts(110, 5, 10, 5)) == (5, 10, 0.5, 0.0)
+    assert jump(counts(130, 22, 30, 12)) == (12, 30, 0.4, 0.1)
+    # A town that's always had many it can't read isn't named for having them again.
+    assert jump(counts(200, 40, 20, 5)) is None
+    # Too few to say, or nothing read lately.
+    assert jump(counts(100, 2, 4, 2)) is None and jump(counts(100, 2, 0, 0)) is None
+    # A move of exactly 20 points is one.
+    assert jump(counts(110, 13, 10, 3)) == (3, 10, 0.3, 0.1)
+    # Too few earlier documents for a share: named only where half or more of those read lately failed.
+    assert jump(counts(12, 5, 10, 3)) is None
+    assert jump(counts(12, 5, 10, 5)) == (5, 10, 0.5, None)
+    # A record from before the counts, or of another shape.
+    assert jump(None) is None and jump({}) is None and jump(counts("x", 0, 1, 1)) is None
+    record = {"fact_checks": counts(110, 7, 10, 5), "fetched_reads": counts(100, 0, 20, 0)}
+    assert network.read_failure_problems(record) == [
+        "documents read: in the last 7 days, failed a reading: 5 of 10 summaries' readings of their PDFs (50%, from 2% "
+        "before)"]
+    # Both at once: one line, as the alert keeps one a kind.
+    both = {"fact_checks": counts(110, 7, 10, 5), "fetched_reads": counts(5, 4, 4, 4)}
+    assert network.read_failure_problems(both) == [
+        "documents read: in the last 7 days, failed a reading: 5 of 10 summaries' readings of their PDFs (50%, from 2% "
+        "before); 4 of 4 PDFs saved (100%, too few before to compare)"]
+    assert network.watched_problems(record, "salem-ma") == network.read_failure_problems(record)
+    notes = network.read_failure_notes(record)
+    assert len(notes) == 1 and notes[0].startswith("5 of the 10 agendas and minutes read for a summary in the last 7 days")
+    assert network.read_failure_notes(None) == [] and network.read_failure_notes({}) == []
+    # The daily alert files it as a check to make, one cause for every town it reaches.
+    problems = alerts.town_problems(record, {}, network.read_failure_problems(record))
+    assert [(p["key"], p["subject"]) for p in problems] == [("read_failures|read_failures", "Documents read")]
+
+
+def test_a_record_the_bucket_cant_give_is_warned_of_with_why(tmp_path, monkeypatch, capsys):
+    from pipeline import town_data
+    names = ("salem-ma", "lynn-ma")
+    root = make_root(tmp_path, towns=names)
+    for name in names:
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    fetched = json.dumps({"finished_at": "2026-09-30T09:00:00+00:00"}).encode()
+    s3 = RecordsS3({"salem-ma/data/run.json": b"not json", "lynn-ma/data/run.json": fetched,
+                    "lynn-ma/data/published.json": b"{"})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    network.stored_records(root)
+    err = capsys.readouterr().err
+    assert "salem-ma (JSONDecodeError: " in err and "lynn-ma (JSONDecodeError: " in err
+    # An error that isn't a record's (a fault of the reader's own) isn't taken for one: it's raised.
+    def broken(*args, **kwargs):
+        raise ZeroDivisionError("a bug")
+    monkeypatch.setattr(network, "full_fetch_at", broken)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    with pytest.raises(ZeroDivisionError):
+        network.stored_records(root)
+    # Nothing is kept of the reading that raised: the next call reads again.
+    assert str(root.resolve()) not in network._STORED_RECORDS
+
+
+def test_a_warning_names_a_few_towns_and_counts_the_rest():
+    why = {"a": "TownDataError: refused"}
+    assert network.named(["a", "b"], why) == "a (TownDataError: refused); b"
+    assert network.named([str(i) for i in range(8)], {}) == "0; 1; 2; 3; 4 and 3 more"

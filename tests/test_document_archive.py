@@ -1486,3 +1486,33 @@ def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, buck
                                      "--hours", "1"])
     assert archive.main() == 0
     assert given["timeout"] == pytest.approx(3600 * share)
+
+
+def test_an_archived_pdf_whose_reading_fails_is_noted_on_its_record_and_counted(monkeypatch):
+    monkeypatch.setattr(archive, "ocr_available", lambda: False)
+    monkeypatch.setattr(pdftext, "_warned", pdftext.WARNINGS_MAX)  # no warning printed: the record keeps it
+    failures = {}
+    assert archive.text_of(b"%PDF-1.7 not a PDF", failures) == (None, None, None)
+    assert failures and all(isinstance(kind, str) for kind in failures.values())
+    good = {}
+    text, how, _ = archive.text_of(wordfile.text_pdf(["The Board of Health met on Tuesday.\n" * 20], "Test"), good)
+    assert text and how in ("layout", "text layer") and good == {}
+    counts = {"read": 0, "read_failures": 0}
+    record = {"read_failures": {"pypdf": "PdfReadError"}}
+    archive.read_record(record, failures, "2026-12-13T09:00:00-05:00", counts)
+    assert record["read_at"] == "2026-12-13T09:00:00-05:00" and record["read_failures"] == dict(sorted(failures.items()))
+    # A later reading that works clears what an earlier one noted.
+    archive.read_record(record, good, "2026-12-14T09:00:00-05:00", counts)
+    assert "read_failures" not in record and counts == {"read": 2, "read_failures": 1}
+
+
+def test_a_page_tree_that_cant_be_read_is_no_pages_and_noted(monkeypatch):
+    monkeypatch.setattr(pdftext, "_warned", pdftext.WARNINGS_MAX)
+    pdf = pdftext.Pdf(wordfile.text_pdf(["The Board of Health met."], "Test"), "minutes/1.pdf")
+
+    class Reader:
+        @property
+        def pages(self):
+            raise KeyError("/Kids")
+    monkeypatch.setattr(pdf, "reader", lambda: Reader())
+    assert archive.page_count(pdf) == 0 and pdf.failures == {"page count": "KeyError"}
