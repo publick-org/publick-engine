@@ -102,6 +102,9 @@ SOURCES = [
     # Each meeting source with a reader of its own (pipeline/meeting_sources.py), in its order there.
     *(Source(s.step, s.module, "meetings", secrets=STORAGE, table=s.table, dry_run=True)
       for s in meeting_sources.READERS),
+    # A council's roll call votes from the city website's feed, placed at the meetings its notices reader recorded
+    # (pipeline/fetch_drupal_votes.py): after the readers, for that reader's meetings.
+    Source("Fetch council roll calls", "pipeline.fetch_drupal_votes", "meetings", table="drupal_votes", dry_run=True),
     Source("Summarize agendas", "pipeline.summarize", "meetings", secrets=("ANTHROPIC_API_KEY", *STORAGE, *COSTS),
            table="summaries"),
     # The weekly digest's subject and top story, from the summaries just made (pipeline/digest_subject.py): only

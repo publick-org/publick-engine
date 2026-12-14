@@ -82,7 +82,7 @@ LAYERS = "defaults"
 TABLES = {"site", "town", "sections", "analytics", "digest", "alerts", "meetings", "archive", *meeting_sources.TABLES,
           "recordings", "seeclickfix", "socrata_311",
           "storage", "town_data", "runs", "document_archive", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
-          "permits", "freshness", "officials", "votes", "absences", "strings"}
+          "permits", "freshness", "officials", "votes", "drupal_votes", "absences", "strings"}
 # Merged into every town, not only one whose own file has the table: wording looked up by key.
 EVERY_TOWN = ("terms", "strings")
 # A number: an integer or a decimal, as TOML writes either.
@@ -384,6 +384,9 @@ def load_config(town: str) -> dict:
     recordings.check(config)
     # And a 311 source's.
     socrata.check(config)
+    # And a council roll call feed's (pipeline/drupal_votes.py).
+    from pipeline import drupal_votes
+    drupal_votes.check(config)
     # And the council districts beside a town's wards.
     from pipeline import fetch_districts
     fetch_districts.check(config)
