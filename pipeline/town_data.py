@@ -495,8 +495,8 @@ def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None
 
     The refusal is kept in the store (REFUSED: when, which writer's run, and each file with both formats), where the
     readers of every town's run record read it (pipeline/network.py's stored_records()), so the daily alert names the
-    town and why: a refused run writes no run record of its own. One that can't be saved is a warning; the town is
-    refused all the same."""
+    town and why: a refused run writes no run record of its own. It stays until that writer's next pull isn't refused
+    (clear_refusal()). One that can't be saved is a warning; the town is refused all the same."""
     found = [(w, *n) for w in WRITERS for n in data_format.newer((manifests[w][0] or {}).get("formats"))]
     if not found:
         return
@@ -510,6 +510,18 @@ def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None
                         f"run on it ({'; '.join(newer)})")
 
 
+def clear_refusal(store: Store, writer: str) -> None:
+    """End the writer's last refusal (REFUSED), if it has one: this pull of it wasn't refused. Another writer's is
+    left for that writer's next pull to end. One that can't be read or deleted is a warning, and stays listed."""
+    try:
+        body = store.get(store.key(REFUSED))
+        if body and json.loads(body).get("writer") == writer:
+            store.delete(store.key(REFUSED))
+    except (TownDataError, ValueError, AttributeError) as e:
+        print(f"::warning::town data: {store.prefix}'s refused pull couldn't be cleared ({e}): the daily alert may "
+              f"still list it.")
+
+
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
          compare: bool = False) -> dict:
     """Read every writer's manifest and, store_only, download into data_dir the files whose sha256 it doesn't
@@ -519,6 +531,7 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
     refuse_newer(store, manifests, writer)
+    clear_refusal(store, writer)
     if store_only and manifests[writer][0] is None:
         listed = {n for w, (m, _) in manifests.items() if w != writer for n in (m or {}).get("files", {})}
         if why := why_not_empty(store, writer, listed, first):

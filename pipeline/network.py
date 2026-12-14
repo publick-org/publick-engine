@@ -227,8 +227,8 @@ _STORED_RECORDS: dict[str, dict[str, dict]] = {}
 _UNREAD_RECORDS: dict[str, set[str]] = {}
 # The towns kept in their folders whose run record a newer engine saved (run_record()), with its file and formats.
 _NEWER_RECORDS: dict[str, dict[str, str]] = {}
-# The towns kept in the bucket alone whose last pull was refused for data a newer engine saved, since their last run
-# (pipeline/town_data.py's REFUSED), each file named with both formats, by network root.
+# The towns kept in the bucket alone whose last pull of a writer was refused for data a newer engine saved, and not
+# since (pipeline/town_data.py's REFUSED), each file named with both formats, by network root.
 _REFUSALS: dict[str, dict[str, list[str]]] = {}
 # The towns due() left out of its plan for that (unread_records()), by network root.
 _LEFT_OUT: dict[str, set[str]] = {}
@@ -380,6 +380,7 @@ def stored_records(root: Path) -> dict[str, dict]:
     _STORED_RECORDS[key] = records = {}
     _UNREAD_RECORDS[key] = unread = set()
     _REFUSALS[key] = refused = {}
+    _NEWER_RECORDS[key] = {}
     store_only = store_towns(root)
     if not store_only:
         return records
@@ -400,7 +401,7 @@ def stored_records(root: Path) -> dict[str, dict]:
         unread.update(store_only)
         return records
 
-    unpublished, why = [], {}
+    unpublished, unrefused, why = [], [], {}
     # What a town's record, or its publish record, can raise as it's read: the bucket's answer (TownDataError), a body
     # that isn't JSON or a time that isn't one (ValueError), or a record of another shape (TypeError, KeyError,
     # AttributeError, as with_published() and full_fetch_at() read it), or one a newer engine wrote (FormatError). Each
@@ -411,29 +412,18 @@ def stored_records(root: Path) -> dict[str, dict]:
     def reason(e: Exception) -> str:
         return f"{type(e).__name__}: {str(e)[:150]}"
 
-    def refusal(store) -> dict | None:
-        """The town's last pull refused for data in a newer format (town_data.REFUSED), if any can be read."""
+    def refusal(name: str, store) -> list[str] | None:
+        """The files the town's last refused pull named (town_data.REFUSED: it stays until that writer's next pull
+        isn't refused), if it has one. One that can't be read is warned of, as the town's alone."""
         try:
             body = store.get(store.key(town_data.REFUSED))
             found = json.loads(body) if body else None
             if isinstance(found, dict) and isinstance(found.get("newer"), list) and found["newer"]:
-                datetime.fromisoformat(found["at"])
-                return found
-        except unreadable:
-            pass
+                return [str(n) for n in found["newer"]]
+        except unreadable as e:
+            unrefused.append(name)
+            why.setdefault(name, reason(e))
         return None
-
-    def since_record(refused: dict | None, record: dict | None) -> list[str] | None:
-        """A refusal's files, if it came after the record's run: a run since that pulled the town ended it."""
-        if not refused:
-            return None
-        try:
-            if record and record.get("finished_at") and (datetime.fromisoformat(record["finished_at"])
-                                                         >= datetime.fromisoformat(refused["at"])):
-                return None
-        except (ValueError, TypeError):
-            pass
-        return [str(n) for n in refused["newer"]]
 
     def read(name: str) -> tuple[str, dict | None]:
         try:
@@ -442,7 +432,7 @@ def stored_records(root: Path) -> dict[str, dict]:
             why[name] = reason(e)
             return name, None
         found = read_record(name, store)
-        newer = since_record(refusal(store), found[1])
+        newer = refusal(name, store)
         if newer:
             refused[name] = newer
         return found
@@ -488,6 +478,9 @@ def stored_records(root: Path) -> dict[str, dict]:
         _UNREAD_RECORDS.pop(key, None)
         _REFUSALS.pop(key, None)
         raise
+    if unrefused:
+        warn(f"{len(unrefused)} towns' refused pulls couldn't be read from the town data bucket, so the daily alert "
+             f"may not say they're refused: {named(sorted(unrefused), why)}")
     if unpublished:
         warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
              f"daily runs' publishes are shown: {named(sorted(unpublished), why)}")
@@ -501,8 +494,8 @@ def stored_records(root: Path) -> dict[str, dict]:
 
 
 def refusals(root: Path) -> dict[str, list[str]]:
-    """The towns kept in the town data bucket alone whose last pull, since their last run, was refused for data a newer
-    engine saved (stored_records()): each file, with both formats."""
+    """The towns kept in the town data bucket alone whose last pull of a writer was refused for data a newer engine
+    saved, and not since (stored_records()): each file, with both formats."""
     stored_records(root)
     return _REFUSALS.get(str(root.resolve()), {})
 

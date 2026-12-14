@@ -2441,10 +2441,10 @@ def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, 
 
 
 
-def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(tmp_path, monkeypatch):
+def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(tmp_path, monkeypatch, capsys):
     """A pull refused for data a newer engine saved (pipeline/town_data.py) leaves its reason in the bucket, as the
     refused run writes no record: the daily alert lists the town with each file and both formats, under its own
-    cause, whatever its last record says, until a run of it finishes. The record itself may be the newer one."""
+    cause, whatever its last record says. The record itself may be the newer one."""
     from pipeline import town_data
     names = ("salem-ma", "lynn-ma", "beverly-ma")
     root = make_root(tmp_path, towns=names)
@@ -2462,10 +2462,8 @@ def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(
         # Its record is the newer engine's too: listed for the refusal, not as a record the bucket couldn't give.
         "lynn-ma/data/run.json": json.dumps({**good, "format": data_format.CURRENT["run"] + 1}).encode(),
         "lynn-ma/refused.json": refused,
-        # Refused, then run since (rolled forward): not listed.
-        "beverly-ma/data/run.json": json.dumps({**good, "finished_at": "2026-10-02T11:30:00+00:00",
-                                                 "last_good_at": "2026-10-02T11:30:00+00:00"}).encode(),
-        "beverly-ma/refused.json": refused})
+        # A refusal that can't be read: warned of, and the town is as its record says.
+        "beverly-ma/data/run.json": json.dumps(good).encode(), "beverly-ma/refused.json": b"{not json"})
     monkeypatch.setattr(town_data, "make_client", lambda: s3)
     for state in ("_STORED_RECORDS", "_STORE_TOWNS", "_UNREAD_RECORDS", "_REFUSALS", "_NEWER_RECORDS"):
         monkeypatch.setattr(network, state, {})
@@ -2478,3 +2476,4 @@ def test_the_daily_alert_names_a_town_whose_pull_was_refused_for_a_newer_format(
     text = alerts.what_broke_text(causes) + "\n" + network.behind_text(rows, 30)
     assert "**Data format**: saved by a newer engine than this one, which refuses to run on it" in text
     assert "| salem-ma | " in text and named in text
+    assert "1 towns' refused pulls couldn't be read from the town data bucket" in capsys.readouterr().err

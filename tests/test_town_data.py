@@ -993,3 +993,20 @@ def test_a_manifest_from_before_formats_were_kept_is_pulled(store, s3, tmp_path)
     manifest.pop("formats")
     s3.objects["nashua-nh/manifests/daily.json"] = json.dumps(manifest).encode()
     assert town_data.pull(store, tmp_path / "fresh", "daily", store_only=True)["pulled"] == len(DAILY)
+
+
+def test_a_refusal_ends_at_its_writer_s_next_pull_that_isn_t_refused(store, s3, tmp_path, monkeypatch):
+    newer = data_format.CURRENT["meetings"] + 1
+    with monkeypatch.context() as on_newer:
+        on_newer.setitem(data_format.CURRENT, "meetings", newer)
+        saved(store, s3, folder(tmp_path / "a", DAILY))
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert json.loads(s3.objects["nashua-nh/refused.json"])["writer"] == "daily"
+    # Rolled forward: the recordings writer's pull isn't refused, and leaves the daily writer's refusal; the daily
+    # writer's ends it.
+    monkeypatch.setitem(data_format.CURRENT, "meetings", newer)
+    town_data.pull(store, tmp_path / "c", "recordings", store_only=True, first=True)
+    assert "nashua-nh/refused.json" in s3.objects
+    town_data.pull(store, tmp_path / "d", "daily", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.objects
