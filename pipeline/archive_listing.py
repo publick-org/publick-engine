@@ -80,6 +80,7 @@ WINDOWS = (
     ("pipeline.fetch_meetings", "PAST_LINK_DAYS", "days"),
     ("pipeline.fetch_minutes", "DEFAULT_MAX_AGENDAS_PER_RUN", "pages"),
     ("pipeline.fetch_proudcity_meetings", "LISTING_PAGES", "pages"),
+    ("pipeline.fetch_drupal_meetings", "LISTING_PAGES", "pages"),
     ("pipeline.fetch_wordpress_meetings", "EVENT_PAGES", "pages"),
     ("pipeline.fetch_wordpress_meetings", "DOCUMENT_PAGES", "pages"),
 )

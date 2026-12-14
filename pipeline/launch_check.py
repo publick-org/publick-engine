@@ -47,7 +47,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import dnn, listings, proudcity, tribe
+from pipeline import dnn, drupal, listings, proudcity, tribe
 from pipeline.absences import NO_DOCUMENTS, NOT_HELD
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 
@@ -59,7 +59,7 @@ DEFAULT_MIN_SHARE = 0.7
 MIN_HELD = 5
 MAX_LISTED = 20
 # Sources whose documents_url is the meeting's own page, which every meeting has, agenda or not.
-PAGE_SOURCES = {tribe.SOURCE, proudcity.SOURCE, "legistar"}
+PAGE_SOURCES = {tribe.SOURCE, proudcity.SOURCE, drupal.SOURCE, "legistar"}
 
 
 def sources(meeting: dict) -> set[str]:

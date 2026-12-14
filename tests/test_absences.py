@@ -131,7 +131,7 @@ def test_a_fallback_listings_minutes_come_after_the_citys():
 def test_minutes_source_order_is_documented():
     """The board's own sources (pipeline/meeting_sources.py, in its order) before the city's systems, and the
     city's posting of a meeting before its Archive Center."""
-    assert absences.MINUTES_ORDER == ("drive", "finalsite", "page", "diligent", "boardbook", "opengov", "meetingdocs", "proudcity", "wordpress",
+    assert absences.MINUTES_ORDER == ("drive", "finalsite", "page", "diligent", "boardbook", "opengov", "meetingdocs", "proudcity", "drupal", "wordpress",
                                       "revize", "revize_calendar", "laserfiche", "civiclive",
                                       "civicweb", "granicus", "iqm2", "sharpschool", "agendacenter", "civicclerk", "legistar", "primegov", "filelist", "archive")
 

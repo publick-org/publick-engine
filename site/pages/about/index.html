@@ -126,6 +126,10 @@
   {# Translators: %(since)s is a month, such as "January 2024". #}
   <li>{% trans url=meeting_links.website, since=config.proudcity_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
+  {% if config.drupal_meetings is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans url=meeting_links.website, since=config.drupal_meetings.since | date("month") %}<strong>Meetings and agendas:</strong> the public notices on the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
   {% if config.civicweb_meetings is defined %}
   {# Translators: %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024". #}
   <li>{% trans source=config.civicweb_meetings.source_name, url=config.civicweb_meetings.page_url, since=config.civicweb_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> {{ source }}, from its <a href="{{ url }}">CivicWeb meeting portal</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>

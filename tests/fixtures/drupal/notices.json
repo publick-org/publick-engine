@@ -1,0 +1,971 @@
+{
+ "jsonapi": {
+  "version": "1.0",
+  "meta": {
+   "links": {
+    "self": {
+     "href": "http://jsonapi.org/format/1.0/"
+    }
+   }
+  }
+ },
+ "data": [
+  {
+   "type": "node--public_notice",
+   "id": "1fb7accf-689d-4645-a1e2-5873a91b4745",
+   "attributes": {
+    "drupal_internal__nid": 16553006,
+    "title": "City Council Meeting ",
+    "created": "2026-01-13T17:02:08+00:00",
+    "changed": "2026-12-09T15:17:52+00:00",
+    "path": {
+     "alias": "/public-notices/16553006",
+     "pid": 5615996,
+     "langcode": "en"
+    },
+    "field_address": {
+     "langcode": null,
+     "country_code": "US",
+     "administrative_area": "MA",
+     "locality": "Boston",
+     "dependent_locality": null,
+     "postal_code": "02201",
+     "address_line1": "Boston City Hall",
+     "address_line2": "Iannella Chamber",
+     "address_line3": "5th Floor"
+    },
+    "field_cancelled": false,
+    "field_intro_text": {
+     "value": "<p>All weekly City Council meetings are held at 12 p.m. (noon) in the Christopher A. Iannella Chamber on the fifth floor of Boston City Hall, unless otherwise noted.</p>\r\n\r\n<p><strong>Due to technical difficulties, additional information will be available once Legistar service has been restored.</strong></p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>All weekly City Council meetings are held at 12 p.m. (noon) in the Christopher A. Iannella Chamber on the fifth floor of Boston City Hall, unless otherwise noted.</p>\n<p><strong>Due to technical difficulties, additional information will be available once Legistar service has been restored.</strong></p>\n"
+    },
+    "field_public_notice_date": {
+     "value": "2026-12-09T12:00:00-05:00",
+     "end_value": null
+    }
+   },
+   "relationships": {
+    "field_contact": {
+     "data": [
+      {
+       "type": "taxonomy_term--contact",
+       "id": "f6a3db07-8406-4ce9-a1d2-be7c7b9c8dcd",
+       "meta": {
+        "drupal_internal__target_id": 441
+       }
+      }
+     ]
+    },
+    "field_drawer": {
+     "data": [
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "08ee3cca-6e0f-4e28-b3d8-8bdc7a988e8e",
+       "meta": {
+        "target_revision_id": 50612636,
+        "drupal_internal__target_id": 1340341
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "62f987ec-bfd6-4349-812c-3573ef42c8c1",
+       "meta": {
+        "target_revision_id": 50612641,
+        "drupal_internal__target_id": 1526721
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "98932c64-409d-4728-b105-48376dabffdb",
+       "meta": {
+        "target_revision_id": 50612646,
+        "drupal_internal__target_id": 1526726
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "de826d77-54e3-4676-9418-d2a60d94efe8",
+       "meta": {
+        "target_revision_id": 50612651,
+        "drupal_internal__target_id": 1526731
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "69346aeb-2564-47cb-85e2-e7d2c00292c4",
+       "meta": {
+        "target_revision_id": 50612656,
+        "drupal_internal__target_id": 1526736
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "b24f7ffd-c5c4-4736-ae0f-c1aacf90ef2e",
+       "meta": {
+        "target_revision_id": 50612661,
+        "drupal_internal__target_id": 1526741
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "21bd2665-640c-45bb-9d41-3a70d494201c",
+       "meta": {
+        "target_revision_id": 50612666,
+        "drupal_internal__target_id": 1526746
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "40642929-5f61-4e5f-bc11-25c52c775c0d",
+       "meta": {
+        "target_revision_id": 50612671,
+        "drupal_internal__target_id": 1526751
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "e1d4996f-4251-4fe8-ab6e-3d5cba74c3b2",
+       "meta": {
+        "target_revision_id": 50612676,
+        "drupal_internal__target_id": 1526756
+       }
+      }
+     ]
+    },
+    "field_links": {
+     "data": []
+    },
+    "field_multiple_neighborhoods": {
+     "data": [
+      {
+       "type": "taxonomy_term--neighborhoods",
+       "id": "d08c4a86-bc84-4567-ae9d-d21238411c0e",
+       "meta": {
+        "drupal_internal__target_id": 2266
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "node--public_notice",
+   "id": "966543d7-be71-4f65-b80c-f66443c59f8c",
+   "attributes": {
+    "drupal_internal__nid": 16642551,
+    "title": "City Council Committee on Arts, Culture, Entertainment, Tourism, and Special Events Hearing on Docket #0186",
+    "created": "2026-11-06T18:29:47+00:00",
+    "changed": "2026-12-03T21:04:49+00:00",
+    "path": {
+     "alias": "/public-notices/16642551",
+     "pid": 5748916,
+     "langcode": "en"
+    },
+    "field_address": {
+     "langcode": null,
+     "country_code": "US",
+     "administrative_area": "MA",
+     "locality": "Boston",
+     "dependent_locality": null,
+     "postal_code": "02201",
+     "address_line1": "Iannella Chamber, 5th Floor",
+     "address_line2": "Boston City Hall",
+     "address_line3": ""
+    },
+    "field_cancelled": true,
+    "field_intro_text": {
+     "value": "<p>A hearing to discuss the contracting, supplier‑diversity, and investment strategies associated with large upcoming civic or sporting events in the City of Boston.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>A hearing to discuss the contracting, supplier‑diversity, and investment strategies associated with large upcoming civic or sporting events in the City of Boston.</p>\n"
+    },
+    "field_public_notice_date": {
+     "value": "2026-12-08T14:00:00-05:00",
+     "end_value": null
+    }
+   },
+   "relationships": {
+    "field_contact": {
+     "data": [
+      {
+       "type": "taxonomy_term--contact",
+       "id": "f6a3db07-8406-4ce9-a1d2-be7c7b9c8dcd",
+       "meta": {
+        "drupal_internal__target_id": 441
+       }
+      }
+     ]
+    },
+    "field_drawer": {
+     "data": [
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "cbc630a9-2aff-4722-b3c7-6c56f79b0714",
+       "meta": {
+        "target_revision_id": 50447436,
+        "drupal_internal__target_id": 1510826
+       }
+      }
+     ]
+    },
+    "field_links": {
+     "data": [
+      {
+       "type": "paragraph--document",
+       "id": "d4713d1b-c9c7-4fdc-8b95-dd45905e8946",
+       "meta": {
+        "target_revision_id": 50447441,
+        "drupal_internal__target_id": 1510831
+       }
+      },
+      {
+       "type": "paragraph--document",
+       "id": "245f660a-8665-4936-9395-c14fd93ff919",
+       "meta": {
+        "target_revision_id": 50447446,
+        "drupal_internal__target_id": 1510866
+       }
+      },
+      {
+       "type": "paragraph--document",
+       "id": "22c8f586-a65c-4d19-af23-a691a1caec8a",
+       "meta": {
+        "target_revision_id": 50447451,
+        "drupal_internal__target_id": 1524241
+       }
+      }
+     ]
+    },
+    "field_multiple_neighborhoods": {
+     "data": [
+      {
+       "type": "taxonomy_term--neighborhoods",
+       "id": "d08c4a86-bc84-4567-ae9d-d21238411c0e",
+       "meta": {
+        "drupal_internal__target_id": 2266
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "node--public_notice",
+   "id": "3a2ee28b-8f64-496b-8f37-b67ea15162a1",
+   "attributes": {
+    "drupal_internal__nid": 16690681,
+    "title": "Zoning Board of Appeal Hearing",
+    "created": "2026-12-10T17:30:41+00:00",
+    "changed": "2026-12-10T22:11:53+00:00",
+    "path": {
+     "alias": "/public-notices/16690681",
+     "pid": 5775991,
+     "langcode": "en"
+    },
+    "field_address": {
+     "langcode": null,
+     "country_code": "US",
+     "administrative_area": "MA",
+     "locality": "BOSTON",
+     "dependent_locality": null,
+     "postal_code": "02201",
+     "address_line1": "1 CITY HALL SQUARE",
+     "address_line2": "RM 801",
+     "address_line3": ""
+    },
+    "field_cancelled": false,
+    "field_intro_text": {
+     "value": "<p><span><span><span><em><span><span><span><span><span><span><span><span><span>The December 15, 2026, hearing will be held virtually via video teleconference and telephone via the Zoom Webinar event platform.</span></span></span></span></span></span></span></span></span></em></span></span></span></p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p><span><span><span><em><span><span><span><span><span><span><span><span><span>The December 15, 2026, hearing will be held virtually via video teleconference and telephone via the Zoom Webinar event platform.</span></span></span></span></span></span></span></span></span></em></span></span></span></p>\n"
+    },
+    "field_public_notice_date": {
+     "value": "2026-12-15T09:30:00-05:00",
+     "end_value": null
+    }
+   },
+   "relationships": {
+    "field_contact": {
+     "data": [
+      {
+       "type": "taxonomy_term--contact",
+       "id": "e44997d5-2af1-419c-99b0-48824c3b1cbf",
+       "meta": {
+        "drupal_internal__target_id": 21
+       }
+      }
+     ]
+    },
+    "field_drawer": {
+     "data": [
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "2d6e97e2-bc9c-45cd-8c21-66a5472e5ca8",
+       "meta": {
+        "target_revision_id": 50848086,
+        "drupal_internal__target_id": 1528886
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "0fae3c5e-1f08-4c28-a280-4f2f050a402f",
+       "meta": {
+        "target_revision_id": 50848091,
+        "drupal_internal__target_id": 1528891
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "14035bf7-0678-4d74-b499-e15e992aaea3",
+       "meta": {
+        "target_revision_id": 50848096,
+        "drupal_internal__target_id": 1528896
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "abc6a2b8-d491-4f3f-ba11-9adfd02c1a39",
+       "meta": {
+        "target_revision_id": 50848101,
+        "drupal_internal__target_id": 1528901
+       }
+      },
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "cdfa26af-15d8-4642-8ef2-b96bdf336f1d",
+       "meta": {
+        "target_revision_id": 50848106,
+        "drupal_internal__target_id": 1528906
+       }
+      }
+     ]
+    },
+    "field_links": {
+     "data": [
+      {
+       "type": "paragraph--document",
+       "id": "a75bf872-1d11-4e67-be07-677af49e7b33",
+       "meta": {
+        "target_revision_id": 50848111,
+        "drupal_internal__target_id": 1528911
+       }
+      },
+      {
+       "type": "paragraph--document",
+       "id": "4214c498-4593-4b60-9fda-e5de8ad0d8fe",
+       "meta": {
+        "target_revision_id": 50848116,
+        "drupal_internal__target_id": 1529526
+       }
+      }
+     ]
+    },
+    "field_multiple_neighborhoods": {
+     "data": [
+      {
+       "type": "taxonomy_term--neighborhoods",
+       "id": "d08c4a86-bc84-4567-ae9d-d21238411c0e",
+       "meta": {
+        "drupal_internal__target_id": 2266
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "node--public_notice",
+   "id": "b111a345-55b0-45b4-bc45-f4e730fd8271",
+   "attributes": {
+    "drupal_internal__nid": 16691111,
+    "title": "South End Landmark District Commission Subcommittee Hearing",
+    "created": "2026-12-14T15:09:23+00:00",
+    "changed": "2026-12-14T15:23:34+00:00",
+    "path": {
+     "alias": "/public-notices/16691111",
+     "pid": 5785101,
+     "langcode": "en"
+    },
+    "field_address": {
+     "langcode": null,
+     "country_code": "US",
+     "administrative_area": "MA",
+     "locality": "Boston",
+     "dependent_locality": null,
+     "postal_code": "02108",
+     "address_line1": "Zoom",
+     "address_line2": "",
+     "address_line3": ""
+    },
+    "field_cancelled": false,
+    "field_intro_text": {
+     "value": "<p>The South End Landmark District will hold a virtual public subcommittee meeting on Thursday, December 17, 2026, at 3:30 p.m.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>The South End Landmark District will hold a virtual public subcommittee meeting on Thursday, December 17, 2026, at 3:30 p.m.</p>\n"
+    },
+    "field_public_notice_date": {
+     "value": "2026-12-17T15:30:00-05:00",
+     "end_value": null
+    }
+   },
+   "relationships": {
+    "field_contact": {
+     "data": [
+      {
+       "type": "taxonomy_term--contact",
+       "id": "7b2355bc-0e5b-4cf3-83cb-c0f31abd192f",
+       "meta": {
+        "drupal_internal__target_id": 34881
+       }
+      },
+      {
+       "type": "taxonomy_term--contact",
+       "id": "aef69f99-019a-4f9b-8bd6-77bca084f2a4",
+       "meta": {
+        "drupal_internal__target_id": 846
+       }
+      }
+     ]
+    },
+    "field_drawer": {
+     "data": [
+      {
+       "type": "paragraph--discussion_topic",
+       "id": "e7c99dc0-e89f-4906-be2d-f3531a2301df",
+       "meta": {
+        "target_revision_id": 51073601,
+        "drupal_internal__target_id": 1531996
+       }
+      }
+     ]
+    },
+    "field_links": {
+     "data": [
+      {
+       "type": "paragraph--document",
+       "id": "2cb69921-5890-43fd-a909-c9d489b21112",
+       "meta": {
+        "target_revision_id": 51073606,
+        "drupal_internal__target_id": 1532001
+       }
+      }
+     ]
+    },
+    "field_multiple_neighborhoods": {
+     "data": [
+      {
+       "type": "taxonomy_term--neighborhoods",
+       "id": "8b176151-4d31-4aca-b2cd-b6801252ee68",
+       "meta": {
+        "drupal_internal__target_id": 221
+       }
+      },
+      {
+       "type": "taxonomy_term--neighborhoods",
+       "id": "c8a79da9-2ada-4892-919e-45a4b07f3e95",
+       "meta": {
+        "drupal_internal__target_id": 276
+       }
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "included": [
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "08ee3cca-6e0f-4e28-b3d8-8bdc7a988e8e",
+   "attributes": {
+    "drupal_internal__id": 1340341,
+    "field_description": null,
+    "field_title": "APPROVAL OF THE DECEMBER 2, 2026 CITY COUNCIL MEETING MINUTES"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "62f987ec-bfd6-4349-812c-3573ef42c8c1",
+   "attributes": {
+    "drupal_internal__id": 1526721,
+    "field_description": {
+     "value": "<p>2296 Message and order authorizing the City of Boston to accept and expend a grant of Five Hundred Thousand Dollars ($500,000.00) from the Massachusetts Department of Transportation, to be administered by the Boston Transportation Department, for the purpose of construction of Wood Avenue Safety Improvements in the Hyde Park section of the City of Boston.</p>\r\n\r\n<p>2297 Message disapproving Docket #0162 \"Petition for a Special Law re: An Act Relative to Reorganization of the Boston School Committee\", passed by the City Council on December 2, 2026.</p>\r\n\r\n<p>2298 Message transmitting certain information under 17F regarding the status of the Boston Reparations Task Force’s research, reports and future work, Docket #1855, passed by the City Council on September 30, 2026.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>2296 Message and order authorizing the City of Boston to accept and expend a grant of Five Hundred Thousand Dollars ($500,000.00) from the Massachusetts Department of Transportation, to be administered by the Boston Transportation Department, for the purpose of construction of Wood Avenue Safety Improvements in the Hyde Park section of the City of Boston.</p>\n<p>2297 Message disapproving Docket #0162 \"Petition for a Special Law re: An Act Relative to Reorganization of the Boston School Committee\", passed by the City Council on December 2, 2026.</p>\n<p>2298 Message transmitting certain information under 17F regarding the status of the Boston Reparations Task Force’s research, reports and future work, Docket #1855, passed by the City Council on September 30, 2026.</p>\n"
+    },
+    "field_title": "COMMUNICATIONS FROM HER HONOR, THE MAYOR:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "98932c64-409d-4728-b105-48376dabffdb",
+   "attributes": {
+    "drupal_internal__id": 1526726,
+    "field_description": {
+     "value": "<p>2299 Communication was received from Council President Breadon regarding the reassignment of Docket #2243 to the Committee on Planning, Development, and Transportation.</p>\r\n\r\n<p>&nbsp;2300 Notice was received from the City Clerk in accordance with Chapter 6 of the Ordinances of 1979 regarding action taken by the Mayor on papers acted upon by the City Council at its meeting of November 18, 2026.</p>\r\n\r\n<p>2301 Notice was received from Ronald G. Marlow regarding his resignation as a Member of the Black Men and Boys Commission, effective December 3, 2026.</p>\r\n\r\n<p>2302 Notice was received from the Mayor of the reappointment of Sean Hennessey as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\r\n\r\n<p>2303 Notice was received from the Mayor of the appointment of Kenny Mascary as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\r\n\r\n<p>2304 Notice was received from the Mayor of the appointment of Haroon Rashid as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\r\n\r\n<p>2305 Notice was received from the Mayor of the reappointment of Suzanne Taylor as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\r\n\r\n<p>2306 Notice was received from the Mayor of the appointment of Amy Yandle as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\r\n\r\n<p>2307 Communication was received from the City Clerk transmitting the University Accountability Reports, 2026 2027 Statistics.</p>\r\n\r\n<p>2308 Communication was received from Councilors Mejia and Worrell regarding their request for approval of the Home Rule Petition regarding the reorganization of the Boston School Committee (Docket #0162).</p>\r\n\r\n<p>2309 Communication was received from Councilor Flynn regarding the surge of anti Asian hate in America and the murder of Jacky Jie Cai Liang.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>2299 Communication was received from Council President Breadon regarding the reassignment of Docket #2243 to the Committee on Planning, Development, and Transportation.</p>\n<p>&nbsp;2300 Notice was received from the City Clerk in accordance with Chapter 6 of the Ordinances of 1979 regarding action taken by the Mayor on papers acted upon by the City Council at its meeting of November 18, 2026.</p>\n<p>2301 Notice was received from Ronald G. Marlow regarding his resignation as a Member of the Black Men and Boys Commission, effective December 3, 2026.</p>\n<p>2302 Notice was received from the Mayor of the reappointment of Sean Hennessey as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\n<p>2303 Notice was received from the Mayor of the appointment of Kenny Mascary as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\n<p>2304 Notice was received from the Mayor of the appointment of Haroon Rashid as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\n<p>2305 Notice was received from the Mayor of the reappointment of Suzanne Taylor as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\n<p>2306 Notice was received from the Mayor of the appointment of Amy Yandle as a Member of the Freedom Trail Committee for a term expiring on January 7, 2030.</p>\n<p>2307 Communication was received from the City Clerk transmitting the University Accountability Reports, 2026 2027 Statistics.</p>\n<p>2308 Communication was received from Councilors Mejia and Worrell regarding their request for approval of the Home Rule Petition regarding the reorganization of the Boston School Committee (Docket #0162).</p>\n<p>2309 Communication was received from Councilor Flynn regarding the surge of anti Asian hate in America and the murder of Jacky Jie Cai Liang.</p>\n"
+    },
+    "field_title": "REPORTS OF PUBLIC OFFICERS AND OTHERS:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "de826d77-54e3-4676-9418-d2a60d94efe8",
+   "attributes": {
+    "drupal_internal__id": 1526731,
+    "field_description": {
+     "value": "<p>1099&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on June 3, 2026, Docket #1099, Ordinance to Require Quarterly Revenue Reports to be Provided to the City Council, submits a report recommending that the ordinance ought to pass in a new draft.</p>\r\n\r\n<p>1415&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on July 22, 2026, Docket #1415, Ordinance Mandating Annual Reporting of Streets Projects, submits a report recommending that the ordinance ought to pass in a new draft.</p>\r\n\r\n<p>1958&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on October 21, 2026, Docket #1958, Ordinance Establishing a \"Bad Landlords List\" and extending rental property code enforcement against chronic offenders and Scofflaw, submits a report recommending that the ordinance ought to pass in a new draft.</p>\r\n\r\n<p>1230&nbsp;&nbsp; &nbsp;The Committee on Planning, Development, and Transportation, to which was referred on June 24, 2026, Docket #1230, Petition of Surad Transportation Inc. of Boston for a license to operate motor vehicles for the carriage of passengers for hire over certain streets in Boston, submits a report that the petition ought to be rejected.</p>\r\n\r\n<p>2163&nbsp;&nbsp; &nbsp;The Committee on Ways and Means, to which was referred on November 18, 2026, Docket #2163, Order relative to the adoption of tax classification and residential exemption in the City of Boston in Fiscal Year 2027, submits a report that the order ought to pass.</p>\r\n\r\n<p>2210&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2210, message and order authorizing the City of Boston to accept and expend the amount of Nine Hundred Sixty Thousand Eight Hundred Nineteen Dollars and Thirty-Seven Cents ($960,819.37) in the form of a grant, the RESEA Program for Field CY26 Grant, awarded by the United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office of Workforce Development. The grant would fund individual reemployment needs of unemployment insurance claimants, as well as prevent and detect improper benefit payments, and application assistance for training and education resources and programs, submits a report that the order ought to pass.</p>\r\n\r\n<p>2211&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2211, message and order authorizing the City of Boston to accept and expend the amount of Eight Hundred Sixty-Two Thousand Three Hundred Fifty-Four Dollars and Forty-Six Cents ($862,354.46) in the form of a grant, the One Stop Career Center grant, awarded by MassHire Department of Career Services to be administered by the Office Workforce Development. The grant would fund comprehensive career services and resources to unemployed job seekers such as reviewing job postings, career counseling and job coaching, education/skills training, and job placement assistance, submits a report that the order ought to pass.</p>\r\n\r\n<p>2212&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2212, message and order authorizing the City of Boston to accept and expend the amount of Eight Hundred Twenty-Eight Thousand Nine Hundred Twelve Dollars and Sixty Cents ($828,912.60) in the form of a grant, the WIOA Dislocated Workers grant, awarded by United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office Workforce Development. The grant would fund a program to help dislocated workers get back to work as quickly as possible and overcome barriers to employment, submits a report that the order ought to pass.</p>\r\n\r\n<p>2219&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2219, message and order authorizing the City of Boston to accept and expend the amount of One Hundred Twenty Thousand Dollars ($120,000.00) in the form of a grant, Financial Empowerment Program, awarded by United Way, passed through the Boston Local Development Corporation, to be administered by the Office Workforce Development. The grant would fund financial education, credit/asset building, and employment services for residents at the Center for Working Families, submits a report that the order ought to pass.</p>\r\n\r\n<p>2221&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2221, message and order authorizing the City of Boston to accept and expend the amount of Seventy-Five Thousand Dollars ($75,000.00) in the form of a grant, the Boston Tax Help Coalition Santander Bank grant, awarded by Santander Bank, N.A., passed through the Boston Local Development Corporation, to be administered by the Office Workforce Development. The grant would fund the Boston Tax Help Coalition to provide pathways from poverty to financial empowerment by maximizing the impact of tax credits through free tax preparation, financial education, and economic stability opportunities, submits a report that the order ought to pass.</p>\r\n\r\n<p>2224&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2224, message and order authorizing the City of Boston to accept and expend the amount of Forty Thousand Four Hundred Twelve Dollars ($40,412.00) in the form of a grant, the Jobs for Veterans State Grant, awarded by United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office Workforce Development. The grant would fund enhanced employment services for eligible veterans, prioritizing disabled veterans, and those facing significant barriers to employment, with the goal of improving their job search outcomes and economic self-sufficiency, submits a report that the order ought to pass.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>1099&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on June 3, 2026, Docket #1099, Ordinance to Require Quarterly Revenue Reports to be Provided to the City Council, submits a report recommending that the ordinance ought to pass in a new draft.</p>\n<p>1415&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on July 22, 2026, Docket #1415, Ordinance Mandating Annual Reporting of Streets Projects, submits a report recommending that the ordinance ought to pass in a new draft.</p>\n<p>1958&nbsp;&nbsp; &nbsp;The Committee on Government Operations, to which was referred on October 21, 2026, Docket #1958, Ordinance Establishing a \"Bad Landlords List\" and extending rental property code enforcement against chronic offenders and Scofflaw, submits a report recommending that the ordinance ought to pass in a new draft.</p>\n<p>1230&nbsp;&nbsp; &nbsp;The Committee on Planning, Development, and Transportation, to which was referred on June 24, 2026, Docket #1230, Petition of Surad Transportation Inc. of Boston for a license to operate motor vehicles for the carriage of passengers for hire over certain streets in Boston, submits a report that the petition ought to be rejected.</p>\n<p>2163&nbsp;&nbsp; &nbsp;The Committee on Ways and Means, to which was referred on November 18, 2026, Docket #2163, Order relative to the adoption of tax classification and residential exemption in the City of Boston in Fiscal Year 2027, submits a report that the order ought to pass.</p>\n<p>2210&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2210, message and order authorizing the City of Boston to accept and expend the amount of Nine Hundred Sixty Thousand Eight Hundred Nineteen Dollars and Thirty-Seven Cents ($960,819.37) in the form of a grant, the RESEA Program for Field CY26 Grant, awarded by the United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office of Workforce Development. The grant would fund individual reemployment needs of unemployment insurance claimants, as well as prevent and detect improper benefit payments, and application assistance for training and education resources and programs, submits a report that the order ought to pass.</p>\n<p>2211&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2211, message and order authorizing the City of Boston to accept and expend the amount of Eight Hundred Sixty-Two Thousand Three Hundred Fifty-Four Dollars and Forty-Six Cents ($862,354.46) in the form of a grant, the One Stop Career Center grant, awarded by MassHire Department of Career Services to be administered by the Office Workforce Development. The grant would fund comprehensive career services and resources to unemployed job seekers such as reviewing job postings, career counseling and job coaching, education/skills training, and job placement assistance, submits a report that the order ought to pass.</p>\n<p>2212&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2212, message and order authorizing the City of Boston to accept and expend the amount of Eight Hundred Twenty-Eight Thousand Nine Hundred Twelve Dollars and Sixty Cents ($828,912.60) in the form of a grant, the WIOA Dislocated Workers grant, awarded by United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office Workforce Development. The grant would fund a program to help dislocated workers get back to work as quickly as possible and overcome barriers to employment, submits a report that the order ought to pass.</p>\n<p>2219&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2219, message and order authorizing the City of Boston to accept and expend the amount of One Hundred Twenty Thousand Dollars ($120,000.00) in the form of a grant, Financial Empowerment Program, awarded by United Way, passed through the Boston Local Development Corporation, to be administered by the Office Workforce Development. The grant would fund financial education, credit/asset building, and employment services for residents at the Center for Working Families, submits a report that the order ought to pass.</p>\n<p>2221&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2221, message and order authorizing the City of Boston to accept and expend the amount of Seventy-Five Thousand Dollars ($75,000.00) in the form of a grant, the Boston Tax Help Coalition Santander Bank grant, awarded by Santander Bank, N.A., passed through the Boston Local Development Corporation, to be administered by the Office Workforce Development. The grant would fund the Boston Tax Help Coalition to provide pathways from poverty to financial empowerment by maximizing the impact of tax credits through free tax preparation, financial education, and economic stability opportunities, submits a report that the order ought to pass.</p>\n<p>2224&nbsp;&nbsp; &nbsp;The Committee on Labor, Workforce, and Economic Development, to which was referred on December 2, 2026, Docket #2224, message and order authorizing the City of Boston to accept and expend the amount of Forty Thousand Four Hundred Twelve Dollars ($40,412.00) in the form of a grant, the Jobs for Veterans State Grant, awarded by United States Department of Labor, passed through the MassHire Department of Career Services, to be administered by the Office Workforce Development. The grant would fund enhanced employment services for eligible veterans, prioritizing disabled veterans, and those facing significant barriers to employment, with the goal of improving their job search outcomes and economic self-sufficiency, submits a report that the order ought to pass.</p>\n"
+    },
+    "field_title": "REPORTS OF COMMITTEES:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "69346aeb-2564-47cb-85e2-e7d2c00292c4",
+   "attributes": {
+    "drupal_internal__id": 1526736,
+    "field_description": {
+     "value": "<p>1340&nbsp;&nbsp; &nbsp;Order for a hearing to examine the civil rights implications of rapid transit inequities in the City of Boston.</p>\r\n\r\n<p>1341&nbsp;&nbsp; &nbsp;Resolution in support of evaluating an Orange Line extension along Blue Hill Avenue.&nbsp;</p>\r\n\r\n<p>2207&nbsp;&nbsp; &nbsp;Message and order authorizing the City of Boston to accept and expend the amount of Nineteen Million Eight Hundred Twenty-One Thousand Five Hundred Dollars ($19,821,500.00) in the form of a grant, Commonwealth Builder Program, awarded by the Massachusetts Housing Finance Agency to be administered by the Mayor's Office of Housing. The grant would fund the creation of workforce homeownership housing units and the long-term availability of those units to eligible moderate-income households.</p>\r\n\r\n<p>2220&nbsp;&nbsp; &nbsp;Message and order authorizing the City of Boston to accept and expend the amount of One Hundred Thousand Dollars ($100,000.00) in the form of a grant, Ivory Prize for Housing Affordability, awarded by Ivory Innovations to be administered by the Mayor's Office of Housing. The grant would fund housing acquisition projects that will allow for the preservation of affordable housing units in the City of Boston.</p>\r\n\r\n<p>0294&nbsp;&nbsp; &nbsp;Order for a hearing on the creation of a Boston School Building Authority.</p>\r\n\r\n<p>1236&nbsp;&nbsp; &nbsp;Petition for a Special Law re: An Act Authorizing the Sale of Alcoholic Beverages Till 3AM.</p>\r\n\r\n<p>1544&nbsp;&nbsp; &nbsp;Order for a hearing to discuss the future of Boston’s nighttime economy. &nbsp;</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>1340&nbsp;&nbsp; &nbsp;Order for a hearing to examine the civil rights implications of rapid transit inequities in the City of Boston.</p>\n<p>1341&nbsp;&nbsp; &nbsp;Resolution in support of evaluating an Orange Line extension along Blue Hill Avenue.&nbsp;</p>\n<p>2207&nbsp;&nbsp; &nbsp;Message and order authorizing the City of Boston to accept and expend the amount of Nineteen Million Eight Hundred Twenty-One Thousand Five Hundred Dollars ($19,821,500.00) in the form of a grant, Commonwealth Builder Program, awarded by the Massachusetts Housing Finance Agency to be administered by the Mayor's Office of Housing. The grant would fund the creation of workforce homeownership housing units and the long-term availability of those units to eligible moderate-income households.</p>\n<p>2220&nbsp;&nbsp; &nbsp;Message and order authorizing the City of Boston to accept and expend the amount of One Hundred Thousand Dollars ($100,000.00) in the form of a grant, Ivory Prize for Housing Affordability, awarded by Ivory Innovations to be administered by the Mayor's Office of Housing. The grant would fund housing acquisition projects that will allow for the preservation of affordable housing units in the City of Boston.</p>\n<p>0294&nbsp;&nbsp; &nbsp;Order for a hearing on the creation of a Boston School Building Authority.</p>\n<p>1236&nbsp;&nbsp; &nbsp;Petition for a Special Law re: An Act Authorizing the Sale of Alcoholic Beverages Till 3AM.</p>\n<p>1544&nbsp;&nbsp; &nbsp;Order for a hearing to discuss the future of Boston’s nighttime economy. &nbsp;</p>\n"
+    },
+    "field_title": "MATTERS RECENTLY HEARD:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "b24f7ffd-c5c4-4736-ae0f-c1aacf90ef2e",
+   "attributes": {
+    "drupal_internal__id": 1526741,
+    "field_description": {
+     "value": "<p>2310 Councilor Weber offered the following: Petition for a Special Law Regarding An Act Directing the City of Boston Police Department to Waive the Maximum Age Requirement for Police Officers for Angel Juarbe of West Roxbury.</p>\r\n\r\n<p>2311 Councilor Coletta Zapata offered the following: Petition for a Special Law regarding An Act Directing the City of Boston Police Department to Waive the Maximum Age Requirement for Police Officers for Willie Keith Alford.</p>\r\n\r\n<p>2312 Councilor Coletta Zapata offered the following: Order for a hearing to discuss the path forward for school communities impacted by Boston Public Schools closures.</p>\r\n\r\n<p>2313 Councilor Mejia offered the following: Order for a hearing to examine Boston Public Schools' technology and artificial intelligence (AI) policies and acceptable student use.</p>\r\n\r\n<p>2314 Councilor Worrell offered the following: Order for a hearing to explore recent findings and recommendations related to closing the racial wealth gap in Boston.</p>\r\n\r\n<p>2315 Councilor Mejia offered the following: Order requesting certain information under Section 17F regarding youth jobs that is outstanding following the administration's response (Docket #2237) to Docket #2051 (\"Order requesting certain information under Section 17F regarding youth jobs”).</p>\r\n\r\n<p>2316 Councilor Flynn offered the following: Order requesting certain information under Section 17F regarding the Blackstone Pool.</p>\r\n\r\n<p>2317 Councilor Weber and Culpepper offered the following: Resolution opposing the USDA's proposed change to the broad based categorical eligibility program for families looking to access food assistance and SNAP.</p>\r\n\r\n<p>2318 Councilor Murphy and Flynn offered the following: Resolution honoring Jacky Jie Cai Liang and reaffirming Boston's commitment to combating anti Asian hate.</p>\r\n\r\n<p>2319 Councilor Mejia offered the following: Resolution calling for systematic reform, democracy, transparency, and accountability in Boston Public Schools.</p>\r\n\r\n<p>2320 Councilor Worrell and FitzGerald offered the following: Resolution supporting the creation and sustaining of the Codman Square Cultural District.</p>\r\n\r\n<p>2321 Councilor Flynn offered the following: Resolution in support of a supplemental appropriation to restore the Office of Food Justice to its FY26 funding level.</p>\r\n\r\n<p>2322 Councilor Flynn offered the following: Resolution in support of revitalizing the Special Commission on Ending Family Homelessness.</p>\r\n\r\n<p>2323 Councilor Flynn offered the following: Resolution in support of reinstating the $2 million to renovate the Blackstone Pool from the FY26 30 Capital Plan.</p>\r\n\r\n<p>2324 Councilor Flynn offered the following: Resolution in support of reinstating the FY26 Operating Budget for the Office of Veterans Services in FY28.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>2310 Councilor Weber offered the following: Petition for a Special Law Regarding An Act Directing the City of Boston Police Department to Waive the Maximum Age Requirement for Police Officers for Angel Juarbe of West Roxbury.</p>\n<p>2311 Councilor Coletta Zapata offered the following: Petition for a Special Law regarding An Act Directing the City of Boston Police Department to Waive the Maximum Age Requirement for Police Officers for Willie Keith Alford.</p>\n<p>2312 Councilor Coletta Zapata offered the following: Order for a hearing to discuss the path forward for school communities impacted by Boston Public Schools closures.</p>\n<p>2313 Councilor Mejia offered the following: Order for a hearing to examine Boston Public Schools' technology and artificial intelligence (AI) policies and acceptable student use.</p>\n<p>2314 Councilor Worrell offered the following: Order for a hearing to explore recent findings and recommendations related to closing the racial wealth gap in Boston.</p>\n<p>2315 Councilor Mejia offered the following: Order requesting certain information under Section 17F regarding youth jobs that is outstanding following the administration's response (Docket #2237) to Docket #2051 (\"Order requesting certain information under Section 17F regarding youth jobs”).</p>\n<p>2316 Councilor Flynn offered the following: Order requesting certain information under Section 17F regarding the Blackstone Pool.</p>\n<p>2317 Councilor Weber and Culpepper offered the following: Resolution opposing the USDA's proposed change to the broad based categorical eligibility program for families looking to access food assistance and SNAP.</p>\n<p>2318 Councilor Murphy and Flynn offered the following: Resolution honoring Jacky Jie Cai Liang and reaffirming Boston's commitment to combating anti Asian hate.</p>\n<p>2319 Councilor Mejia offered the following: Resolution calling for systematic reform, democracy, transparency, and accountability in Boston Public Schools.</p>\n<p>2320 Councilor Worrell and FitzGerald offered the following: Resolution supporting the creation and sustaining of the Codman Square Cultural District.</p>\n<p>2321 Councilor Flynn offered the following: Resolution in support of a supplemental appropriation to restore the Office of Food Justice to its FY26 funding level.</p>\n<p>2322 Councilor Flynn offered the following: Resolution in support of revitalizing the Special Commission on Ending Family Homelessness.</p>\n<p>2323 Councilor Flynn offered the following: Resolution in support of reinstating the $2 million to renovate the Blackstone Pool from the FY26 30 Capital Plan.</p>\n<p>2324 Councilor Flynn offered the following: Resolution in support of reinstating the FY26 Operating Budget for the Office of Veterans Services in FY28.</p>\n"
+    },
+    "field_title": "MOTIONS, ORDERS, AND RESOLUTIONS:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "21bd2665-640c-45bb-9d41-3a70d494201c",
+   "attributes": {
+    "drupal_internal__id": 1526746,
+    "field_description": {
+     "value": "<p>2325 Councilor Breadon for Councilor Coletta Zapata offered the following: Order for the appointment of temporary employees Elaine Donovan, Stephan Marin, Samantha Perrachi, Gabriela Ramirez, and Elizabeth Sanchez in City Council, effective November 28, 2026.</p>\r\n\r\n<p>2326 Councilor Breadon for Councilor Durkan offered the following: Order for the appointment of temporary employees Holly Margulius, Vivian Tsitso, and Lily Sweeterman in City Council, effective November 28, 2026.</p>\r\n\r\n<p>2327 Councilor Breadon for Councilor Santana offered the following: Order for the appointment of temporary employees Ana Calderon, Juan Concepcion, Indus Johnson, Wilmer Quinones, Noah Risley, and Gabrielle Waiter in City Council, effective November 28, 2026.</p>\r\n\r\n<p>2328 Councilor Breadon for Councilor Santana offered the following: Order for the appointment of temporary employee Noah Risley in City Council, effective December 12, 2026.</p>\r\n\r\n<p>2329 Councilor Breadon for Councilor Mejia offered the following: Order for the appointment of temporary employees Nyla Fernandes and Brittany Perez in City Council, effective January 9, 2027.<br />\r\n&nbsp;</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>2325 Councilor Breadon for Councilor Coletta Zapata offered the following: Order for the appointment of temporary employees Elaine Donovan, Stephan Marin, Samantha Perrachi, Gabriela Ramirez, and Elizabeth Sanchez in City Council, effective November 28, 2026.</p>\n<p>2326 Councilor Breadon for Councilor Durkan offered the following: Order for the appointment of temporary employees Holly Margulius, Vivian Tsitso, and Lily Sweeterman in City Council, effective November 28, 2026.</p>\n<p>2327 Councilor Breadon for Councilor Santana offered the following: Order for the appointment of temporary employees Ana Calderon, Juan Concepcion, Indus Johnson, Wilmer Quinones, Noah Risley, and Gabrielle Waiter in City Council, effective November 28, 2026.</p>\n<p>2328 Councilor Breadon for Councilor Santana offered the following: Order for the appointment of temporary employee Noah Risley in City Council, effective December 12, 2026.</p>\n<p>2329 Councilor Breadon for Councilor Mejia offered the following: Order for the appointment of temporary employees Nyla Fernandes and Brittany Perez in City Council, effective January 9, 2027.<br><br>\n&nbsp;</p>\n"
+    },
+    "field_title": "PERSONNEL ORDERS:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "40642929-5f61-4e5f-bc11-25c52c775c0d",
+   "attributes": {
+    "drupal_internal__id": 1526751,
+    "field_description": {
+     "value": "<p>Legislative Calendar for December 9, 2026.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Legislative Calendar for December 9, 2026.</p>\n"
+    },
+    "field_title": "GREEN SHEETS:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "e1d4996f-4251-4fe8-ab6e-3d5cba74c3b2",
+   "attributes": {
+    "drupal_internal__id": 1526756,
+    "field_description": {
+     "value": "<p>2330&nbsp;&nbsp; &nbsp;Councilor Worrell offered the following: Resolution recognizing the Panama Culture and Folklore Group of Massachusetts and President Francisco Knights.</p>\r\n\r\n<p>2331&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Tom Kershaw.</p>\r\n\r\n<p>2332&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Dong Hui 'Sophia' Deng.</p>\r\n\r\n<p>2333&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Dan Murphy and the West End Civic Association.</p>\r\n\r\n<p>2334&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Holly Margulius.</p>\r\n\r\n<p>2335&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Pam Beale.</p>\r\n\r\n<p>2336&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Sant Belvi Haitian Adult Day Health Center.</p>\r\n\r\n<p>2337&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution in memory of Jeanne Ngondo Kasongo.</p>\r\n\r\n<p>2338&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Ivelisse Caraballo.</p>\r\n\r\n<p>2339&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Eddy Chrispin.</p>\r\n\r\n<p>2340&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Billy Higgins.</p>\r\n\r\n<p>2341&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution congratulating Black Bamboo Fusion Lounge.</p>\r\n\r\n<p>2342&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Adam Goldstein.</p>\r\n\r\n<p>2343&nbsp;&nbsp; &nbsp;Councilor Weber and City Council offered the following: Resolution recognizing Barbara Henry.</p>\r\n\r\n<p>2344&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Julie Fukuda.</p>\r\n\r\n<p>2345&nbsp;&nbsp; &nbsp;Councilors Culpepper and Breadon offered the following: Resolution recognizing Dr. Lee Pelton.</p>\r\n\r\n<p>2346&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Candice Alexander.</p>\r\n\r\n<p>2347&nbsp;&nbsp; &nbsp;Councilors Culpepper and Worrell offered the following: Resolution recognizing Representative Chynah Tyler.</p>\r\n\r\n<p>2348&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Madrugada.</p>\r\n\r\n<p>2349&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Idella Payne.</p>\r\n\r\n<p>2350&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Dr. Tia Lites.</p>\r\n\r\n<p>2351&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Alianza Civica Cultural Centromericana.</p>\r\n\r\n<p>2352&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Coach Dennis Wilson.</p>\r\n\r\n<p>2353&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Madison Park Development Corporation.</p>\r\n\r\n<p>2354&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution in memory of Ronald E. Armstead.</p>\r\n\r\n<p>2355&nbsp;&nbsp; &nbsp;Councilor Breadon offered the following: Resolution recognizing 26 retiring Boston Police Superior Officers.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>2330&nbsp;&nbsp; &nbsp;Councilor Worrell offered the following: Resolution recognizing the Panama Culture and Folklore Group of Massachusetts and President Francisco Knights.</p>\n<p>2331&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Tom Kershaw.</p>\n<p>2332&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Dong Hui 'Sophia' Deng.</p>\n<p>2333&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Dan Murphy and the West End Civic Association.</p>\n<p>2334&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Holly Margulius.</p>\n<p>2335&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Pam Beale.</p>\n<p>2336&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Sant Belvi Haitian Adult Day Health Center.</p>\n<p>2337&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution in memory of Jeanne Ngondo Kasongo.</p>\n<p>2338&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Ivelisse Caraballo.</p>\n<p>2339&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Eddy Chrispin.</p>\n<p>2340&nbsp;&nbsp; &nbsp;Councilor Mejia offered the following: Resolution recognizing Billy Higgins.</p>\n<p>2341&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution congratulating Black Bamboo Fusion Lounge.</p>\n<p>2342&nbsp;&nbsp; &nbsp;Councilor Durkan offered the following: Resolution recognizing Adam Goldstein.</p>\n<p>2343&nbsp;&nbsp; &nbsp;Councilor Weber and City Council offered the following: Resolution recognizing Barbara Henry.</p>\n<p>2344&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Julie Fukuda.</p>\n<p>2345&nbsp;&nbsp; &nbsp;Councilors Culpepper and Breadon offered the following: Resolution recognizing Dr. Lee Pelton.</p>\n<p>2346&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Candice Alexander.</p>\n<p>2347&nbsp;&nbsp; &nbsp;Councilors Culpepper and Worrell offered the following: Resolution recognizing Representative Chynah Tyler.</p>\n<p>2348&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Madrugada.</p>\n<p>2349&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Idella Payne.</p>\n<p>2350&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Dr. Tia Lites.</p>\n<p>2351&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Alianza Civica Cultural Centromericana.</p>\n<p>2352&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Coach Dennis Wilson.</p>\n<p>2353&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution recognizing Madison Park Development Corporation.</p>\n<p>2354&nbsp;&nbsp; &nbsp;Councilor Culpepper offered the following: Resolution in memory of Ronald E. Armstead.</p>\n<p>2355&nbsp;&nbsp; &nbsp;Councilor Breadon offered the following: Resolution recognizing 26 retiring Boston Police Superior Officers.</p>\n"
+    },
+    "field_title": "CONSENT AGENDA:"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "cbc630a9-2aff-4722-b3c7-6c56f79b0714",
+   "attributes": {
+    "drupal_internal__id": 1510826,
+    "field_description": {
+     "value": "<p><span><span><span><strong><em><span>Order for a hearing on equitable contracting and business opportunities for major civic sporting events in Boston.</span></em></strong></span></span></span></p>\r\n\r\n<p><span><span><span><span><span><span>This matter was sponsored by Councilor Ruthzee Louijeune, and was referred to the Committee on January 28, 2026.&nbsp;</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><strong><span><span>Public Testimony </span></span></strong></span></span></span><span><span><span><span><span><span>Written comments may be sent to the Committee or staff email (below) and will be made a part of the record and available to all Councilors.</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><strong><span><span>Staff Contact: </span></span></strong></span></span></span><span><span><span><span><span><span>Meghan Kavanagh</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><strong><span><span>Mail Address:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; Docket #0186 City Council, City Hall, 5th Floor, Boston, MA 02201</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><strong><span><span>Committee Email:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; ccc.ac@boston.gov&nbsp;&nbsp;</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><strong><span><span>Staff Email:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; meghan.kavanagh@boston.gov </span></span></span></span></span></span><span><span><span><strong><span><span>|</span></span></strong></span></span></span><span><span><span><span><span><span> </span></span></span></span></span></span><span><span><span><strong><span><span>Staff Telephone:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; (617) 635-3040</span></span></span></span></span></span></p>\r\n\r\n<p>&nbsp;</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p><span><span><span><strong><em><span>Order for a hearing on equitable contracting and business opportunities for major civic sporting events in Boston.</span></em></strong></span></span></span></p>\n<p><span><span><span><span><span><span>This matter was sponsored by Councilor Ruthzee Louijeune, and was referred to the Committee on January 28, 2026.&nbsp;</span></span></span></span></span></span></p>\n<p><span><span><span><strong><span><span>Public Testimony </span></span></strong></span></span></span><span><span><span><span><span><span>Written comments may be sent to the Committee or staff email (below) and will be made a part of the record and available to all Councilors.</span></span></span></span></span></span></p>\n<p><span><span><span><strong><span><span>Staff Contact: </span></span></strong></span></span></span><span><span><span><span><span><span>Meghan Kavanagh</span></span></span></span></span></span></p>\n<p><span><span><span><strong><span><span>Mail Address:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; Docket #0186 City Council, City Hall, 5th Floor, Boston, MA 02201</span></span></span></span></span></span></p>\n<p><span><span><span><strong><span><span>Committee Email:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; <a href=\"mailto:ccc.ac@boston.gov\">ccc.ac@boston.gov</a>&nbsp;&nbsp;</span></span></span></span></span></span></p>\n<p><span><span><span><strong><span><span>Staff Email:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; <a href=\"mailto:meghan.kavanagh@boston.gov\">meghan.kavanagh@boston.gov</a> </span></span></span></span></span></span><span><span><span><strong><span><span>|</span></span></strong></span></span></span><span><span><span><span><span><span> </span></span></span></span></span></span><span><span><span><strong><span><span>Staff Telephone:</span></span></strong></span></span></span><span><span><span><span><span><span>&nbsp; (617) 635-3040</span></span></span></span></span></span></p>\n<p>&nbsp;</p>\n"
+    },
+    "field_title": "Docket #0186"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "2d6e97e2-bc9c-45cd-8c21-66a5472e5ca8",
+   "attributes": {
+    "drupal_internal__id": 1528886,
+    "field_description": {
+     "value": "<p>Case: BOA-1411397 Address: 610 Chelsea Street Ward 1 Applicant: JTJD LLC</p>\r\n\r\n<p>Case: BOA- 1041086 Address: 24 Spalding Street Ward 11 Applicant: David Steeves</p>\r\n\r\n<p>Case: BOA- 1667294 Address: 31 Gay Head Street Ward 10 Applicant: Juana Paniagua</p>\r\n\r\n<p>Case: BOA-1537047 Address: 85 Mount Pleasant Avenue Ward 8 Applicant: Matthew Eckel, Esq</p>\r\n\r\n<p>Case: BOA- 1341467 Address: 3407-3409 Washington Street Ward 14 Applicant: Matthew Kiefer</p>\r\n\r\n<p>Case: BOA- 981180 Address: 199-201 Hampden Street Ward 8 Applicant: Evan Smith</p>\r\n\r\n<p>Case: BOA- 1666624 Address: 112 Queensberry Street Ward 21 Applicant: Nicholas J. Zozula, Esq</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Case: BOA-1411397 Address: 610 Chelsea Street Ward 1 Applicant: JTJD LLC</p>\n<p>Case: BOA- 1041086 Address: 24 Spalding Street Ward 11 Applicant: David Steeves</p>\n<p>Case: BOA- 1667294 Address: 31 Gay Head Street Ward 10 Applicant: Juana Paniagua</p>\n<p>Case: BOA-1537047 Address: 85 Mount Pleasant Avenue Ward 8 Applicant: Matthew Eckel, Esq</p>\n<p>Case: BOA- 1341467 Address: 3407-3409 Washington Street Ward 14 Applicant: Matthew Kiefer</p>\n<p>Case: BOA- 981180 Address: 199-201 Hampden Street Ward 8 Applicant: Evan Smith</p>\n<p>Case: BOA- 1666624 Address: 112 Queensberry Street Ward 21 Applicant: Nicholas J. Zozula, Esq</p>\n"
+    },
+    "field_title": "EXTENSIONS: 9:30AM"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "0fae3c5e-1f08-4c28-a280-4f2f050a402f",
+   "attributes": {
+    "drupal_internal__id": 1528891,
+    "field_description": {
+     "value": "<p>Case: BOA- 1910990 Address: 56 Glenway Street Ward 14 Applicant: Matt Henzy</p>\r\n\r\n<p>Case: BOA- 1822796 Address: 18 Hayes Street Ward 20 Applicant: Timothy Sheehan</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Case: BOA- 1910990 Address: 56 Glenway Street Ward 14 Applicant: Matt Henzy</p>\n<p>Case: BOA- 1822796 Address: 18 Hayes Street Ward 20 Applicant: Timothy Sheehan</p>\n"
+    },
+    "field_title": "BOARD FINAL ARBITER: 9:30 AM"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "14035bf7-0678-4d74-b499-e15e992aaea3",
+   "attributes": {
+    "drupal_internal__id": 1528896,
+    "field_description": {
+     "value": "<p>Case: BOA- 1823392 Address: 501 Boylston Street Ward 5 Applicant: Mary Kate Schneeweis Article(s) Article 32 Section 3 GCOD Dig Down, Lot Coverage, and Paving Projects Purpose : New Eversource Electric utility feed from the corner of Newbury St/Clarendon St to building with new Eversource Vault in Subbasement. New manhole will be added on owner's property per Eversource requirement.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Case: BOA- 1823392 Address: 501 Boylston Street Ward 5 Applicant: Mary Kate Schneeweis Article(s) Article 32 Section 3 GCOD Dig Down, Lot Coverage, and Paving Projects Purpose : New Eversource Electric utility feed from the corner of Newbury St/Clarendon St to building with new Eversource Vault in Subbasement. New manhole will be added on owner's property per Eversource requirement.</p>\n"
+    },
+    "field_title": "GROUNDWATER CONSERVATION OVERLAY DISTRICT: 9:30AM"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "abc6a2b8-d491-4f3f-ba11-9adfd02c1a39",
+   "attributes": {
+    "drupal_internal__id": 1528901,
+    "field_description": {
+     "value": "<p>Case: BOA- 1890420 Address: 18 Nantasket Avenue Ward 21 Applicant: Derric Small, Esq Article(s) Art. 51 Sec. 08 Use Regulations MFR use (4units) is forbidden in a 2f subdistrict Art. 51 Sec. 09 Dimensional Regulations Max number of stories has been exceeded Art. 51 Sec. 09 Dimensional Regulations Front yard setback Art. 51 Sec. 56^ Off street parking requirements Insufficient parking Art. 51 Sec. 51 57 Appl. of Dimensional Req. Insufficient rear yard setback of shallow lot Purpose: Updated scope 4/6/2026: Erect a 3 story, 4788sf building with 4 residential units and 5 off street parking spaces (4 covered and one in rear of building) on the 5,010sf vacant lot in accordance with the 2021 IBC with 780 CMR (10th edition Mass amendments) regulations.</p>\r\n\r\n<p>Case: BOA-1879201 Address: 650 VFW Parkway Ward 20 Applicant: Chase Berkeley Article(s) Art. 56 Sec. 08 Rear Yard Insufficient Purpose: Addition and remodel of existing one family cape style home. Increase number of bedrooms from three to five and add a family room.</p>\r\n\r\n<p>Case: BOA- 1917087 Address: 1698 Centre Street Ward 20 Applicant: Christopher Vance Article(s) Art. 09 Sec. 01 Reconstruction/Extension of Nonconforming Bldg. Article 67, Section 8 Use: Forbidden Article 67, Section 9 Lot Area Insufficient Article 67, Section 9 Floor Area Ratio Excessive Article 67, Section 9 Usable Open Space Insufficient Article 67, Section 9 Side Yard Insufficient Article 67, Section 9 Rear Yard Insufficient Purpose: CHANGE OCCUPANCY FROM 2 FAMILY TO PROFESSIONAL OFFICE (DENTAL OFFICE). THE PROPOSED PROJECT SEEKS TO CONSTRUCT AN ADDITION WITH A GROSS SQUARE FOOTAGE CONSISTING OF 326 SF AT THE FIRST FLOOR LEVEL. AT THE BASEMENT LEVEL, THE ADDITION IS AN UNCONDITIONED CRAWL SPACE. ON THE SECOND FLOOR, THE ADDITION IS AN UNENCLOSED DECK.</p>\r\n\r\n<p>Case: BOA- 1859879 Address: 3 Navarre Place Ward 18 Applicant: Ross Yellin Article(s) Article 67, Section 9 Lot Area Insufficient Article 67, Section 9 Lot Width Insufficient Article 67, Section 9 Lot Frontage Insufficient Article 67, Section 9 Front Yard Insufficient Article 67, Section 9 Rear Yard Insufficient Purpose: New construction of a single family residence on vacant land.</p>\r\n\r\n<p>Case: BOA- 1890573 Address: 797-801 River Street Ward 18 Applicant: Grimelly Peguero Article(s) Article 69 Section 11 Use Regulations [Nail School] Professional School = CONDITIONAL USE Purpose: Change Occupancy to include Nail School (Professional School). No work done on this permit. Work done on build out (ALT929732) attached hereto.</p>\r\n\r\n<p>Case: BOA-1887120 Address: 38 Fuller Street Ward 17 Applicant: Anthony Monahan Article(s) Art. 65 Sec. 08 Forbidden MFR use is forbidden in a1 family sub district Art. 65 Sec. 9 Residential Dimensional Reg.s Excessive F.A.R. .4 max Art. 65 Sec. 9 Residential Dimensional Reg.s Number of allowed stories has been exceeded 2.5 stories max. Art. 65 Sec. 9 Residential Dimensional Reg.s Insufficient side yard setback 12' min. req. Art. 65 Sec. 9 Residential Dimensional Reg.s Insufficient rear yard setback 50'min. req. Art. 65 Sec. 41 Off street parking requirements Insufficient parking Article 65, Section 39 Screening Buffering Req None proposed Purpose: Erect new 12 unit residential building, with 12 parking spaces&nbsp;</p>\r\n\r\n<p>Case: BOA- 1879738 Address: 20 Ericsson Street Ward 16 Applicant: Joe Consalvo Article(s) Article 65, Section 18 Use: Waterfront Service Dist. Private club is a forbidden use Purpose: Change occupancy to include yacht club. No work to be done. Work done on previous short form.</p>\r\n\r\n<p>Case: BOA- 1879853 Address: 28 Port Norfolk Street Ward 16 Applicant: Joao Gustavo Firmino Da Silva Article(s) Article 65, Section 9 Floor Area Ratio Excessive Article 65, Section 9 Rear Yard Insufficient Article 65, Section 9 Side Yard Insufficient Article 65, Section 32 Neighborhood Design Overlay Districts Art. 65 Sec. 38 Specific Design Req'ments Purpose: Build a new first floor addition and second floor deck to existing residential structure</p>\r\n\r\n<p>Case: BOA- 1902360 Address: 125-139 Harvard Street Ward 14 Applicant: Eileen Rosa Article(s) Article 60 Section 3 GM Neighborhood Use Regulations Applicable in Take-Out = FORBIDDEN Purpose: Change occupancy to include restaurant with take out. Install new 10 foot commercial hood.</p>\r\n\r\n<p>Case: BOA-1757827 Address: 155-157 Washington Street Ward 14 Applicant: Nicole Albert Article(s) Art. 50, Section 28 Use: Conditional Art Gallery – Conditional Purpose: Change of occupancy from 24 units and 3 retail stores to 24 units, 2 education centers, and 1art gallery. No work to be done.</p>\r\n\r\n<p>Case: BOA- 1896320 Address: 15 Hampstead Road Ward 11 Applicant: Bond Worthington Article(s) Art. 09 Sec. 01 Reconstruction/Extension of Nonconforming Bldg. Article 55, Section 9 Floor Area Ratio Excessive Article 55, Section 9 Front Yard Insufficient Article 55, Section 9 Side Yard Insufficient Purpose: HALF STORY ATTIC ADDITION AT THE REAR OF THE EXISTING BUILDING AND NEW FRONT DORMER</p>\r\n\r\n<p>Case: BOA- 1903191 Address: 11 Round Hill Street Ward 10 Applicant: Mark Little Article(s) Article 55,Section 9 Rear Yard Insufficient Article 55, Section 9 Bldg Height Excessive (Stories) Article 55, Section 9 Side Yard Insufficient Article 55, Section 9 Floor Area Ratio Excessive Purpose: ADD A FULL 2 SIDED DORMER TO THE TOP LEVEL AS PER PLANS This is currently a single family home with a separate garage.</p>\r\n\r\n<p>Case: BOA- 1478658 Address: 799 Columbia Road Ward 7 Applicant: Tai Nguyen Article(s) Art. 10 Sec. Limitation of parking area Limitation of Area of Accessory Uses. Off Street Parking not Permitted in a Front Yard.Article 65, Section 41 Off Street Parking Regulations Location of Off Street Parking. Off Street Parking not Permitted in a Front Yard.Article 65, Section 41 Off Street Parking Regulations Off Street Parking Design / Maneuverability Article 65, Section 9 Dimensional Regulations Usable Open Space Insufficient Purpose: Proposed Curb Cut. Off Street Parking of One Vehicle&nbsp;</p>\r\n\r\n<p>Case: BOA- 1833187 Address: 273 Bolton Street Ward 6 Applicant: Fintan Murtagh Article(s) Art 68 Sec 8 Dim reg app in res sub dist Excessive f.a.r -2.0 max (Proposed 2.25 -Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient usable open space per unit -200sf/unit (\"Usable open space\" 400sf required-Proposed patio 302.5sf -Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient lot size -2000sf min req. (Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient additional lot area per unit -1000sf/unit required (Violation still exists/11.5.26) Art 68 Sec 8 Dim reg app in res sub dist Insufficient rear yard setback -20' min req. (Violation still exists 11.5.2026) Art. 68 Sec. 33 Off Street parking Req. Insufficient parking (3 spaces provided; Violation corrected 11.5.2026) Art. 68 Sec. 33 Off Street parking Req. Footnote: 5. (e) Design/size of spaces with clear unobstructed maneuvering areas (tandem) -(Revised plans 11.5.2026 New violation triggered) Art. 68 Sec. 34 Appl. of Dim. Req. Insufficient rear yard setback of a shallow lot -15' min setback required (Violation still exists 11.5.2026) Art.68 Sec 29 Roof Structure Restrictions Max allowed height of pre-existing structure on the parcel has been exceeded (Violation still exists/11.5.2026) Article 68, Section 8 Dimensional Regulations Insufficient minimum side yard setback- 3' min req. (New variance triggered 11.5.2026) Article 68, Section 8 Dimensional Regulations Insufficient front yard setback (Revised Plans 11.5.2026-New violation triggered) Purpose: Build proposed 4 story residential unit building</p>\r\n\r\n<p>Case: BOA- 1849570 Address: 51-59 Stuart Street Ward 3 Applicant: Kai Feung, LLC by Media Vision, Inc. Article(s) Article 11, Section 7 Electronic Signs Requesting relief for an electronic sign with a conditional use Article 9 Section 1 Extension of Nonconforming Use Purpose: Change existing static off premise sign (authorized via BOA754123 and ALT753628) to include digital format per Article 11 7 within the Theatre District, which authorizes digital format pursuant to a Conditional Use Permit issued by the Board of Appeal.</p>\r\n\r\n<p>Case: BOA- 1902542 Address: 7-9 Chelsea Street Ward 1 Applicant: Jeffrey Drago, Esq Article(s) Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Max. building lot coverage. Required: 70% Proposed: 74.4% Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Minimum Rear Stepback, Abutting Residential 5th Story and Above (Feet): Required 7’Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Min. side yard required: 15' Proposed: varies 0' 3\" to 8'-11\" CFROD applicability Art. 32 Sec. 32 4 Groundwater Conservation Overlay District, Applicability Purpose: Combine parcels (0103873000), (0103871000), (0103870000) and (0103869000), to form one new 18,802 sf.ft lot to be known as 7 9 Chelsea Street and erect a new 84,270 square foot, mixed use, six story building containing 120 residential units and 5,492 square feet of retail space, per plans submitted.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Case: BOA- 1890420 Address: 18 Nantasket Avenue Ward 21 Applicant: Derric Small, Esq Article(s) Art. 51 Sec. 08 Use Regulations MFR use (4units) is forbidden in a 2f subdistrict Art. 51 Sec. 09 Dimensional Regulations Max number of stories has been exceeded Art. 51 Sec. 09 Dimensional Regulations Front yard setback Art. 51 Sec. 56^ Off street parking requirements Insufficient parking Art. 51 Sec. 51 57 Appl. of Dimensional Req. Insufficient rear yard setback of shallow lot Purpose: Updated scope 4/6/2026: Erect a 3 story, 4788sf building with 4 residential units and 5 off street parking spaces (4 covered and one in rear of building) on the 5,010sf vacant lot in accordance with the 2021 IBC with 780 CMR (10th edition Mass amendments) regulations.</p>\n<p>Case: BOA-1879201 Address: 650 VFW Parkway Ward 20 Applicant: Chase Berkeley Article(s) Art. 56 Sec. 08 Rear Yard Insufficient Purpose: Addition and remodel of existing one family cape style home. Increase number of bedrooms from three to five and add a family room.</p>\n<p>Case: BOA- 1917087 Address: 1698 Centre Street Ward 20 Applicant: Christopher Vance Article(s) Art. 09 Sec. 01 Reconstruction/Extension of Nonconforming Bldg. Article 67, Section 8 Use: Forbidden Article 67, Section 9 Lot Area Insufficient Article 67, Section 9 Floor Area Ratio Excessive Article 67, Section 9 Usable Open Space Insufficient Article 67, Section 9 Side Yard Insufficient Article 67, Section 9 Rear Yard Insufficient Purpose: CHANGE OCCUPANCY FROM 2 FAMILY TO PROFESSIONAL OFFICE (DENTAL OFFICE). THE PROPOSED PROJECT SEEKS TO CONSTRUCT AN ADDITION WITH A GROSS SQUARE FOOTAGE CONSISTING OF 326 SF AT THE FIRST FLOOR LEVEL. AT THE BASEMENT LEVEL, THE ADDITION IS AN UNCONDITIONED CRAWL SPACE. ON THE SECOND FLOOR, THE ADDITION IS AN UNENCLOSED DECK.</p>\n<p>Case: BOA- 1859879 Address: 3 Navarre Place Ward 18 Applicant: Ross Yellin Article(s) Article 67, Section 9 Lot Area Insufficient Article 67, Section 9 Lot Width Insufficient Article 67, Section 9 Lot Frontage Insufficient Article 67, Section 9 Front Yard Insufficient Article 67, Section 9 Rear Yard Insufficient Purpose: New construction of a single family residence on vacant land.</p>\n<p>Case: BOA- 1890573 Address: 797-801 River Street Ward 18 Applicant: Grimelly Peguero Article(s) Article 69 Section 11 Use Regulations [Nail School] Professional School = CONDITIONAL USE Purpose: Change Occupancy to include Nail School (Professional School). No work done on this permit. Work done on build out (ALT929732) attached hereto.</p>\n<p>Case: BOA-1887120 Address: 38 Fuller Street Ward 17 Applicant: Anthony Monahan Article(s) Art. 65 Sec. 08 Forbidden MFR use is forbidden in a1 family sub district Art. 65 Sec. 9 Residential Dimensional Reg.s Excessive F.A.R. .4 max Art. 65 Sec. 9 Residential Dimensional Reg.s Number of allowed stories has been exceeded 2.5 stories max. Art. 65 Sec. 9 Residential Dimensional Reg.s Insufficient side yard setback 12' min. req. Art. 65 Sec. 9 Residential Dimensional Reg.s Insufficient rear yard setback 50'min. req. Art. 65 Sec. 41 Off street parking requirements Insufficient parking Article 65, Section 39 Screening Buffering Req None proposed Purpose: Erect new 12 unit residential building, with 12 parking spaces&nbsp;</p>\n<p>Case: BOA- 1879738 Address: 20 Ericsson Street Ward 16 Applicant: Joe Consalvo Article(s) Article 65, Section 18 Use: Waterfront Service Dist. Private club is a forbidden use Purpose: Change occupancy to include yacht club. No work to be done. Work done on previous short form.</p>\n<p>Case: BOA- 1879853 Address: 28 Port Norfolk Street Ward 16 Applicant: Joao Gustavo Firmino Da Silva Article(s) Article 65, Section 9 Floor Area Ratio Excessive Article 65, Section 9 Rear Yard Insufficient Article 65, Section 9 Side Yard Insufficient Article 65, Section 32 Neighborhood Design Overlay Districts Art. 65 Sec. 38 Specific Design Req'ments Purpose: Build a new first floor addition and second floor deck to existing residential structure</p>\n<p>Case: BOA- 1902360 Address: 125-139 Harvard Street Ward 14 Applicant: Eileen Rosa Article(s) Article 60 Section 3 GM Neighborhood Use Regulations Applicable in Take-Out = FORBIDDEN Purpose: Change occupancy to include restaurant with take out. Install new 10 foot commercial hood.</p>\n<p>Case: BOA-1757827 Address: 155-157 Washington Street Ward 14 Applicant: Nicole Albert Article(s) Art. 50, Section 28 Use: Conditional Art Gallery – Conditional Purpose: Change of occupancy from 24 units and 3 retail stores to 24 units, 2 education centers, and 1art gallery. No work to be done.</p>\n<p>Case: BOA- 1896320 Address: 15 Hampstead Road Ward 11 Applicant: Bond Worthington Article(s) Art. 09 Sec. 01 Reconstruction/Extension of Nonconforming Bldg. Article 55, Section 9 Floor Area Ratio Excessive Article 55, Section 9 Front Yard Insufficient Article 55, Section 9 Side Yard Insufficient Purpose: HALF STORY ATTIC ADDITION AT THE REAR OF THE EXISTING BUILDING AND NEW FRONT DORMER</p>\n<p>Case: BOA- 1903191 Address: 11 Round Hill Street Ward 10 Applicant: Mark Little Article(s) Article 55,Section 9 Rear Yard Insufficient Article 55, Section 9 Bldg Height Excessive (Stories) Article 55, Section 9 Side Yard Insufficient Article 55, Section 9 Floor Area Ratio Excessive Purpose: ADD A FULL 2 SIDED DORMER TO THE TOP LEVEL AS PER PLANS This is currently a single family home with a separate garage.</p>\n<p>Case: BOA- 1478658 Address: 799 Columbia Road Ward 7 Applicant: Tai Nguyen Article(s) Art. 10 Sec. Limitation of parking area Limitation of Area of Accessory Uses. Off Street Parking not Permitted in a Front Yard.Article 65, Section 41 Off Street Parking Regulations Location of Off Street Parking. Off Street Parking not Permitted in a Front Yard.Article 65, Section 41 Off Street Parking Regulations Off Street Parking Design / Maneuverability Article 65, Section 9 Dimensional Regulations Usable Open Space Insufficient Purpose: Proposed Curb Cut. Off Street Parking of One Vehicle&nbsp;</p>\n<p>Case: BOA- 1833187 Address: 273 Bolton Street Ward 6 Applicant: Fintan Murtagh Article(s) Art 68 Sec 8 Dim reg app in res sub dist Excessive f.a.r -2.0 max (Proposed 2.25 -Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient usable open space per unit -200sf/unit (\"Usable open space\" 400sf required-Proposed patio 302.5sf -Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient lot size -2000sf min req. (Violation still exists/11.5.2026) Art 68 Sec 8 Dim reg app in res sub dist Insufficient additional lot area per unit -1000sf/unit required (Violation still exists/11.5.26) Art 68 Sec 8 Dim reg app in res sub dist Insufficient rear yard setback -20' min req. (Violation still exists 11.5.2026) Art. 68 Sec. 33 Off Street parking Req. Insufficient parking (3 spaces provided; Violation corrected 11.5.2026) Art. 68 Sec. 33 Off Street parking Req. Footnote: 5. (e) Design/size of spaces with clear unobstructed maneuvering areas (tandem) -(Revised plans 11.5.2026 New violation triggered) Art. 68 Sec. 34 Appl. of Dim. Req. Insufficient rear yard setback of a shallow lot -15' min setback required (Violation still exists 11.5.2026) Art.68 Sec 29 Roof Structure Restrictions Max allowed height of pre-existing structure on the parcel has been exceeded (Violation still exists/11.5.2026) Article 68, Section 8 Dimensional Regulations Insufficient minimum side yard setback- 3' min req. (New variance triggered 11.5.2026) Article 68, Section 8 Dimensional Regulations Insufficient front yard setback (Revised Plans 11.5.2026-New violation triggered) Purpose: Build proposed 4 story residential unit building</p>\n<p>Case: BOA- 1849570 Address: 51-59 Stuart Street Ward 3 Applicant: Kai Feung, LLC by Media Vision, Inc. Article(s) Article 11, Section 7 Electronic Signs Requesting relief for an electronic sign with a conditional use Article 9 Section 1 Extension of Nonconforming Use Purpose: Change existing static off premise sign (authorized via BOA754123 and ALT753628) to include digital format per Article 11 7 within the Theatre District, which authorizes digital format pursuant to a Conditional Use Permit issued by the Board of Appeal.</p>\n<p>Case: BOA- 1902542 Address: 7-9 Chelsea Street Ward 1 Applicant: Jeffrey Drago, Esq Article(s) Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Max. building lot coverage. Required: 70% Proposed: 74.4% Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Minimum Rear Stepback, Abutting Residential 5th Story and Above (Feet): Required 7’Article 53, Section 7.2 EB Neighborhood Business Dimensional Regulations Min. side yard required: 15' Proposed: varies 0' 3\" to 8'-11\" CFROD applicability Art. 32 Sec. 32 4 Groundwater Conservation Overlay District, Applicability Purpose: Combine parcels (0103873000), (0103871000), (0103870000) and (0103869000), to form one new 18,802 sf.ft lot to be known as 7 9 Chelsea Street and erect a new 84,270 square foot, mixed use, six story building containing 120 residential units and 5,492 square feet of retail space, per plans submitted.</p>\n"
+    },
+    "field_title": "HEARINGS: 9:30AM"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "cdfa26af-15d8-4642-8ef2-b96bdf336f1d",
+   "attributes": {
+    "drupal_internal__id": 1528906,
+    "field_description": {
+     "value": "<p>Case: BOA- 1871184 Address: 95 Bennett Street Ward 22 Applicant: Patrick McKenna Article(s) Art. 51 Sec. 09 Open Space insufficient Article 51, Section 19 Use: Forbidden Article 51, Section 9 Lot Area Insufficient Article 51, Section 9 Add'l Lot Area Insufficient Article 51, Section 9 Floor Area Ratio Excessive Article 51, Section 9 Bldg Height Excessive (Stories) Article 51, Section 9 Side Yard Insufficient Article 51, Section 9 Rear Yard Insufficient Purpose: Change of Occupancy from a 2 unit residential building to a 4 unit residential building by way of an addition/interior renovation and parking for 4 vehicles.</p>\r\n\r\n<p>Case: BOA-1845418 Address: 606 American Legion Highway Ward 18 Applicant: Darlene Etienne Article(s) Article 67 Section 30.3 ROS Neighborhood Screening and Buffering Requirements: Interior Article 67 Section 30.4 ROS Neighborhood Screening and Buffering Requirements: Article 67 Section 8 ROS Neighborhood Use Regulations Applicable in Table A. Local retail business - Forbidden use Article 67 Section 9 ROS Neighborhood Dimensional Regulations Applicable in Insufficient rear yard Article 67 Section 9 ROS Neighborhood Dimensional Regulations Applicable in Insufficient side yard Purpose: Legalized existing modular container addition to add 5 trailers to the existing store as storage and accessory office space. (SEE V779251)</p>\r\n\r\n<p>Case: BOA- 1839863 Address: 841-847 Morton Street Ward 14 Applicant: Puma Express LLC Article(s) Article 26 Section 2C Dimensional Regulations Applicable in Squares + Streets building width. Max. allowed: 150 Proposed: 260'-8 11/16\" Purpose: Demolish the existing structure under SF#, erect a mixed use building for fifty-two (52) residential units, thirty-five (35) parking spaces, ground level uses:1 core and shell Restaurant,1 core and shell Retail</p>\r\n\r\n<p>Case: BOA-1872039 Address: 1-5 Savin Hill Lane Ward 13 Applicant: James Baker Articles Art. 65 Sec. 08 Forbidden Applicant will need to seek relief for four units in a single family zone. Article 65, Section 9 Lot Frontage Insufficient Applicant will need to seek relief for Insufficient Lot Frontage. Article 65, Section 9 Floor Area Ratio Excessive Applicant will need to seek relief for Excessive Floor Area Ratio (FAR). Article 65, Section Rear Yard Insufficient Applicant will need to seek relief for Insufficient Rear Yard Setback. Article 65, Sec 65 41 Off Street Loading Req. Applicant will need to seek relief for Off Street Loading requirements. Article 25A Section4CFROD Applicability Applicant will need to seek relief for Coastal Flood Resilience Overlay District (CFROD).Art. 29, Section 4 Greenbelt Protection Overlay District Applicant will need to seek relief from the Greenbelt Protection Overlay District. Art. 65 Sec. 42Appl. of Dimensional Req'mnts Applicant will need to seek for Rear Yard of Through Lot abuts a street less than twenty (20) feet in width (Morrissey Blvd). Purpose: The owner seeks to raze the existing single family home and erect a new 2.5 story, 4 unit residential building with off street parking as per the attached plans. See ALT1684006 for combination of lots. 9th Edition [ePlan filed].</p>\r\n\r\n<p>Case: BOA- 1860459 Address: 16 Russell Street Ward 2 Applicant: Joakim Cedin &amp; Amy Zapatka Article(s) Article 62 Section 7.1 Charlestown Neighborhood Dimensional Regulations Section 62-7. - Dimensional Regulations Applicable in Residential Subdistricts. 1. Side yard insufficient 2. Rear yard Insufficient 3. Lot area Insufficient Purpose: RENOVATION &amp; 2-STORY VERTICAL ADDITION OVER THE EXISTING GARAGE SPACE. ADDING A COUPLE OUTDOOR DECK/BALCONIES. THE BUILDING IS AN EXISTING 3-STORY SINGLE FAMILY HOME. THERE IS NO CHANGE TO THE CURRENT FOOTPRINT &amp; NO CHANGE IN OCCUPANCY.</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p>Case: BOA- 1871184 Address: 95 Bennett Street Ward 22 Applicant: Patrick McKenna Article(s) Art. 51 Sec. 09 Open Space insufficient Article 51, Section 19 Use: Forbidden Article 51, Section 9 Lot Area Insufficient Article 51, Section 9 Add'l Lot Area Insufficient Article 51, Section 9 Floor Area Ratio Excessive Article 51, Section 9 Bldg Height Excessive (Stories) Article 51, Section 9 Side Yard Insufficient Article 51, Section 9 Rear Yard Insufficient Purpose: Change of Occupancy from a 2 unit residential building to a 4 unit residential building by way of an addition/interior renovation and parking for 4 vehicles.</p>\n<p>Case: BOA-1845418 Address: 606 American Legion Highway Ward 18 Applicant: Darlene Etienne Article(s) Article 67 Section 30.3 ROS Neighborhood Screening and Buffering Requirements: Interior Article 67 Section 30.4 ROS Neighborhood Screening and Buffering Requirements: Article 67 Section 8 ROS Neighborhood Use Regulations Applicable in Table A. Local retail business - Forbidden use Article 67 Section 9 ROS Neighborhood Dimensional Regulations Applicable in Insufficient rear yard Article 67 Section 9 ROS Neighborhood Dimensional Regulations Applicable in Insufficient side yard Purpose: Legalized existing modular container addition to add 5 trailers to the existing store as storage and accessory office space. (SEE V779251)</p>\n<p>Case: BOA- 1839863 Address: 841-847 Morton Street Ward 14 Applicant: Puma Express LLC Article(s) Article 26 Section 2C Dimensional Regulations Applicable in Squares + Streets building width. Max. allowed: 150 Proposed: 260'-8 11/16\" Purpose: Demolish the existing structure under SF#, erect a mixed use building for fifty-two (52) residential units, thirty-five (35) parking spaces, ground level uses:1 core and shell Restaurant,1 core and shell Retail</p>\n<p>Case: BOA-1872039 Address: 1-5 Savin Hill Lane Ward 13 Applicant: James Baker Articles Art. 65 Sec. 08 Forbidden Applicant will need to seek relief for four units in a single family zone. Article 65, Section 9 Lot Frontage Insufficient Applicant will need to seek relief for Insufficient Lot Frontage. Article 65, Section 9 Floor Area Ratio Excessive Applicant will need to seek relief for Excessive Floor Area Ratio (FAR). Article 65, Section Rear Yard Insufficient Applicant will need to seek relief for Insufficient Rear Yard Setback. Article 65, Sec 65 41 Off Street Loading Req. Applicant will need to seek relief for Off Street Loading requirements. Article 25A Section4CFROD Applicability Applicant will need to seek relief for Coastal Flood Resilience Overlay District (CFROD).Art. 29, Section 4 Greenbelt Protection Overlay District Applicant will need to seek relief from the Greenbelt Protection Overlay District. Art. 65 Sec. 42Appl. of Dimensional Req'mnts Applicant will need to seek for Rear Yard of Through Lot abuts a street less than twenty (20) feet in width (Morrissey Blvd). Purpose: The owner seeks to raze the existing single family home and erect a new 2.5 story, 4 unit residential building with off street parking as per the attached plans. See ALT1684006 for combination of lots. 9th Edition [ePlan filed].</p>\n<p>Case: BOA- 1860459 Address: 16 Russell Street Ward 2 Applicant: Joakim Cedin &amp; Amy Zapatka Article(s) Article 62 Section 7.1 Charlestown Neighborhood Dimensional Regulations Section 62-7. - Dimensional Regulations Applicable in Residential Subdistricts. 1. Side yard insufficient 2. Rear yard Insufficient 3. Lot area Insufficient Purpose: RENOVATION &amp; 2-STORY VERTICAL ADDITION OVER THE EXISTING GARAGE SPACE. ADDING A COUPLE OUTDOOR DECK/BALCONIES. THE BUILDING IS AN EXISTING 3-STORY SINGLE FAMILY HOME. THERE IS NO CHANGE TO THE CURRENT FOOTPRINT &amp; NO CHANGE IN OCCUPANCY.</p>\n"
+    },
+    "field_title": "RE-DISCUSSION: 11:30AM"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--discussion_topic",
+   "id": "e7c99dc0-e89f-4906-be2d-f3531a2301df",
+   "attributes": {
+    "drupal_internal__id": 1531996,
+    "field_description": {
+     "value": "<p><span><span><span><strong><span><span>APP # 26.0969 SE </span></span></strong></span></span></span><span><span><span><strong><span><span><span> </span></span></span></strong></span></span></span><span><span><span><strong><span><span><span><span>40 UPTON STREET</span></span></span></span></strong></span></span></span></p>\r\n\r\n<p><span><span><span><span><span><span>Applicant: Andreas Romero</span></span></span></span></span></span></p>\r\n\r\n<p><span><span><span><span><span><span>Proposed Work: At front, remove 8” stone curb and single cast-iron post to install lift. </span></span></span></span></span></span></p>\r\n\r\n<p>&nbsp;</p>\r\n",
+     "format": "filtered_html",
+     "processed": "<p><span><span><span><strong><span><span>APP # 26.0969 SE </span></span></strong></span></span></span><span><span><span><strong><span><span><span> </span></span></span></strong></span></span></span><span><span><span><strong><span><span><span><span>40 UPTON STREET</span></span></span></span></strong></span></span></span></p>\n<p><span><span><span><span><span><span>Applicant: Andreas Romero</span></span></span></span></span></span></p>\n<p><span><span><span><span><span><span>Proposed Work: At front, remove 8” stone curb and single cast-iron post to install lift. </span></span></span></span></span></span></p>\n<p>&nbsp;</p>\n"
+    },
+    "field_title": "Design Review"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "paragraph--document",
+   "id": "d4713d1b-c9c7-4fdc-8b95-dd45905e8946",
+   "attributes": {
+    "drupal_internal__id": 1510831,
+    "field_title": "Docket #0186"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "0c82ce6c-e339-422f-a334-d8f2254fccca",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 683441
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "paragraph--document",
+   "id": "245f660a-8665-4936-9395-c14fd93ff919",
+   "attributes": {
+    "drupal_internal__id": 1510866,
+    "field_title": "Official Filed Posting"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "48200533-555d-4088-a0de-675417ec7bd2",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 683451
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "paragraph--document",
+   "id": "22c8f586-a65c-4d19-af23-a691a1caec8a",
+   "attributes": {
+    "drupal_internal__id": 1524241,
+    "field_title": "Canceled Official Filed Posting"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "cfb6edc4-fd66-490c-84d0-5b15fd67be7f",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 686756
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "paragraph--document",
+   "id": "a75bf872-1d11-4e67-be07-677af49e7b33",
+   "attributes": {
+    "drupal_internal__id": 1528911,
+    "field_title": "Official Filed Posting"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "fe760c36-2ee6-4f0a-8d1f-bc94cf0363f2",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 688151
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "paragraph--document",
+   "id": "4214c498-4593-4b60-9fda-e5de8ad0d8fe",
+   "attributes": {
+    "drupal_internal__id": 1529526,
+    "field_title": "Revised Official Filed Posting"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "cab58476-e950-4430-ab87-a6db907a740e",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 688271
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "paragraph--document",
+   "id": "2cb69921-5890-43fd-a909-c9d489b21112",
+   "attributes": {
+    "drupal_internal__id": 1532001,
+    "field_title": "Official Filed Posting"
+   },
+   "relationships": {
+    "field_document": {
+     "data": {
+      "type": "file--document",
+      "id": "735424a6-cd4e-45ce-952d-e5c8a3723a39",
+      "meta": {
+       "display": null,
+       "description": "",
+       "drupal_internal__target_id": 688481
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "file--document",
+   "id": "0c82ce6c-e339-422f-a334-d8f2254fccca",
+   "attributes": {
+    "drupal_internal__fid": 683441,
+    "filename": "2026 contracting in tourism events (1).pdf",
+    "uri": {
+     "value": "public://file/2026/11/2026 contracting in tourism events (1).pdf",
+     "url": "/sites/default/files/file/2026/11/2026%20contracting%20in%20tourism%20events%20%281%29.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "file--document",
+   "id": "48200533-555d-4088-a0de-675417ec7bd2",
+   "attributes": {
+    "drupal_internal__fid": 683451,
+    "filename": "#0186 Hearing Notice.docx.pdf",
+    "uri": {
+     "value": "public://file/2026/11/#0186 Hearing Notice.docx.pdf",
+     "url": "/sites/default/files/file/2026/11/%230186%20Hearing%20Notice.docx.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "file--document",
+   "id": "cfb6edc4-fd66-490c-84d0-5b15fd67be7f",
+   "attributes": {
+    "drupal_internal__fid": 686756,
+    "filename": "#0186 Canceled.docx_0.pdf",
+    "uri": {
+     "value": "public://file/2026/12/#0186 Canceled.docx_0.pdf",
+     "url": "/sites/default/files/file/2026/12/%230186%20Canceled.docx_0.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "file--document",
+   "id": "fe760c36-2ee6-4f0a-8d1f-bc94cf0363f2",
+   "attributes": {
+    "drupal_internal__fid": 688151,
+    "filename": "BOAP.12.10.2026.pdf",
+    "uri": {
+     "value": "public://file/2026/12/BOAP.12.10.2026.pdf",
+     "url": "/sites/default/files/file/2026/12/BOAP.12.10.2026.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "file--document",
+   "id": "cab58476-e950-4430-ab87-a6db907a740e",
+   "attributes": {
+    "drupal_internal__fid": 688271,
+    "filename": "ZBA 12.15.2026 Agenda w. Advisory-Revised.pdf",
+    "uri": {
+     "value": "public://file/2026/12/ZBA 12.15.2026 Agenda w. Advisory-Revised.pdf",
+     "url": "/sites/default/files/file/2026/12/ZBA%2012.15.2026%20Agenda%20w.%20Advisory-Revised.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "file--document",
+   "id": "735424a6-cd4e-45ce-952d-e5c8a3723a39",
+   "attributes": {
+    "drupal_internal__fid": 688481,
+    "filename": "12_17_2026_SELDC_40 Upton Street Subcommittee Meeting Agenda (1).pdf",
+    "uri": {
+     "value": "public://file/2026/12/12_17_2026_SELDC_40 Upton Street Subcommittee Meeting Agenda (1).pdf",
+     "url": "/sites/default/files/file/2026/12/12_17_2026_SELDC_40%20Upton%20Street%20Subcommittee%20Meeting%20Agenda%20%281%29.pdf"
+    },
+    "filemime": "application/pdf"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--contact",
+   "id": "f6a3db07-8406-4ce9-a1d2-be7c7b9c8dcd",
+   "attributes": {
+    "drupal_internal__tid": 441,
+    "name": "City Council"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--contact",
+   "id": "e44997d5-2af1-419c-99b0-48824c3b1cbf",
+   "attributes": {
+    "drupal_internal__tid": 21,
+    "name": "Inspectional Services"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--contact",
+   "id": "7b2355bc-0e5b-4cf3-83cb-c0f31abd192f",
+   "attributes": {
+    "drupal_internal__tid": 34881,
+    "name": "Historic Preservation"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--contact",
+   "id": "aef69f99-019a-4f9b-8bd6-77bca084f2a4",
+   "attributes": {
+    "drupal_internal__tid": 846,
+    "name": "Landmarks Commission"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--neighborhoods",
+   "id": "d08c4a86-bc84-4567-ae9d-d21238411c0e",
+   "attributes": {
+    "drupal_internal__tid": 2266,
+    "name": "Citywide"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--neighborhoods",
+   "id": "8b176151-4d31-4aca-b2cd-b6801252ee68",
+   "attributes": {
+    "drupal_internal__tid": 221,
+    "name": "Downtown"
+   },
+   "relationships": {}
+  },
+  {
+   "type": "taxonomy_term--neighborhoods",
+   "id": "c8a79da9-2ada-4892-919e-45a4b07f3e95",
+   "attributes": {
+    "drupal_internal__tid": 276,
+    "name": "South End"
+   },
+   "relationships": {}
+  }
+ ],
+ "links": {}
+}

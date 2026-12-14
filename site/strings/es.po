@@ -1615,6 +1615,16 @@ msgstr ""
 "<strong>Cantidad grande:</strong> todavía no se usa. Hace falta un año de agendas de %(town)s con"
 " suficientes cantidades en dólares para saber qué es grande allí."
 
+#. %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>Meetings and agendas:</strong> the public notices on the city's <a "
+"href=\"%(url)s\">website</a>, where its boards post them, from %(since)s on."
+msgstr ""
+"<strong>Reuniones y agendas:</strong> los avisos públicos del <a href=\"%(url)s\">sitio web</a> "
+"de la ciudad, donde sus juntas los publican, desde %(since)s."
+
 #. %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
 #, python-format
