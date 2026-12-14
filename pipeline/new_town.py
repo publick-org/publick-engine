@@ -34,7 +34,11 @@ leaves the rest marked for a person:
    with a browser check ("Just a moment...") stops here: Publick never works
    around one, and asks the town to allow its crawler. So does a meeting
    platform the engine doesn't read, since that reader is its own piece of
-   work. Two or three minutes files are downloaded, to see whether they're
+   work. The school district's website (--school-site, or the homepage's link
+   to "... Public Schools") is asked for once: a browser check there is said
+   (Finalsite's, by the site's marks or its host's DNS names), never worked
+   around, and the config points to the town's own posting of the school
+   board, or states the gap (find_school_site()). Two or three minutes files are downloaded, to see whether they're
    scans, which the model transcribes at a cost every month. SeeClickFix's
    places named for the town are listed; the organization ID is a person's to
    confirm, since the issues listing that showed a city's activity now needs a
@@ -88,6 +92,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -105,7 +110,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -251,6 +256,8 @@ class NewTown:
     # (input(), when the helper runs at a terminal): choose_governing_body().
     governing: str | None = None
     ask: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
+    # The school district's website, when given (--school-site); else the one the city's homepage links.
+    school_url: str | None = None
 
     @property
     def slug(self) -> str:
@@ -922,6 +929,82 @@ def find_seeclickfix(town: NewTown, client) -> None:
         town.found(1, "SeeClickFix places", "; ".join(f"{p['name']} (place {p['id']}, {p['html_url']})" for p in candidates), url)
     if linked:
         town.found(1, "SeeClickFix on the city's site", linked.group(0), town.url)
+
+
+# ---- The school district's website ------------------------------------------------------
+
+# A homepage's link to the town's school district, by its label: "Methuen Public Schools", "School District",
+# "School Department" before a bare "Schools". Only a link to another site is taken: the district's own.
+SCHOOL_SITE_LINKS = (r"\bpublic\s+schools?\b|\bschool\s+(?:district|department|system)\b", r"\bschools\b")
+# A Finalsite site's host, or the name its host's DNS points to (methuenk12maus.finalsite.com,
+# clients.finalsitecdn.com): what says a district's site is Finalsite's when all it answers is a browser check.
+FINALSITE_HOST = re.compile(r"(?:^|\.)finalsite(?:cdn)?\.(?:com|net)\.?$", re.I)
+
+
+def school_site_link(page: str, page_url: str) -> str | None:
+    """The district's website, from the city homepage's links (SCHOOL_SITE_LINKS), or None."""
+    own = (urlsplit(page_url).hostname or "").removeprefix("www.")
+    links = [link for link in links_in(page, page_url) if urlsplit(link["url"]).scheme in ("http", "https")
+             and (urlsplit(link["url"]).hostname or "").removeprefix("www.") not in ("", own)]
+    for label in SCHOOL_SITE_LINKS:
+        found = next((link["url"] for link in links if re.search(label, link["text"], re.I)), None)
+        if found:
+            return found
+    return None
+
+
+def host_names(host: str) -> list[str]:
+    """The names DNS gives a host: its canonical name and its aliases (the CNAMEs it passes through)."""
+    try:
+        name, aliases, _ = socket.gethostbyname_ex(host)
+    except (OSError, UnicodeError):
+        return []
+    return [name, *aliases]
+
+
+def on_finalsite(url: str, page: str, names: list[str]) -> bool:
+    """Whether a site is Finalsite's: its page's marks (finalsite.SITE_MARK), or its host or its DNS names on
+    Finalsite's hosts. A browser check's page has none of the site's marks, so its host's names tell."""
+    return bool(re.search(finalsite.SITE_MARK, page or "", re.I)) or any(
+        FINALSITE_HOST.search(n) for n in [urlsplit(url).hostname or "", *names])
+
+
+def find_school_site(town: NewTown, client) -> None:
+    """The school district's website (given, or linked from the city's homepage), asked for once: whether it reads,
+    or answers with a browser check, and whether it's Finalsite's. Nothing gets past a check: it's said so, and the
+    config points to the town's own posting of the school board where its listings have one."""
+    url = town.school_url or school_site_link(town.site.get("home", ""), town.site.get("base_url") or town.url)
+    if not url:
+        town.found(1, "School district's website", "not linked from the homepage, so not checked (--school-site checks it)",
+                   town.url)
+        return
+    page, check, error = "", False, None
+    try:
+        response = client.get(url)
+        url, page = getattr(response, "url", "") or url, response.text
+        check = is_browser_check(response)
+    except BrowserCheck:
+        check = True
+    except NetworkBlock as e:
+        error = f"refuses automated readers outright ({e})"
+    except FetchError as e:
+        error = f"could not be read ({e})"
+    finalsite_site = on_finalsite(url, page, host_names(urlsplit(url).hostname or ""))
+    town.site["school_site"] = {"url": url, "check": check, "finalsite": finalsite_site}
+    platform = "Finalsite" if finalsite_site else "a platform the helper doesn't name"
+    if error:
+        town.found(1, "School district's website", f"{error}; {platform}", url)
+        return
+    town.found(1, "School district's website",
+               f"{platform}, " + ("behind a browser check: nothing on it reads" if check else "read"), url)
+    if not check:
+        return
+    board = school_board(town)
+    where = (f"the {town.kind}'s own listings post the {board}, which the config reads" if board else
+             f"the {town.kind}'s listings don't post the school board, so its meetings are a gap until the district "
+             "allows Publick's crawler or the clerk posts them")
+    town.note(1, f"The school district's website ({url}) is {platform} behind a browser check; never work around it: "
+              f"{where}.")
 
 
 # ---- Colors from the city's stylesheets ------------------------------------------------
@@ -1667,7 +1750,19 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.fill_in(1, "the School Committee's meetings: where the district posts them ("
                   + ", ".join(f"[{t}]" for t in meeting_sources.TABLES) + "), named in the Meetings section's "
                   "summary and in [freshness] sources; a platform the engine doesn't read is left out and said so "
-                  "(ADDING-A-TOWN.md, step 1).")
+                  "(ADDING-A-TOWN.md, step 1)." + school_site_gap(town))
+
+
+def school_site_gap(town: NewTown) -> str:
+    """What the district's website answered, when it was a browser check: the school board's meetings are read
+    from the clerk's posting where there is one, else left out and said so."""
+    found = town.site.get("school_site") or {}
+    if not found.get("check"):
+        return ""
+    platform = "Finalsite site" if found["finalsite"] else "site"
+    return (f" The district's {platform} ({found['url']}) answers with a browser check, so nothing on it reads: use "
+            f"the {town.kind} clerk's posting of the School Committee where there is one; otherwise its meetings are "
+            "left out, and the Meetings section's summary says so.")
 
 
 def config_proudcity(c: Config, town: NewTown, since: date) -> None:
@@ -2050,7 +2145,7 @@ def run(town: NewTown, client, network: Path, out: Path, checks: bool = True, fu
     except FetchError as e:
         town.stopped = f"The city's website could not be read: {e}"
         return 2
-    for step in (check_minutes, find_seeclickfix, find_colors):
+    for step in (check_minutes, find_seeclickfix, find_school_site, find_colors):
         try:
             step(town, client)
         except BrowserCheck as e:
@@ -2082,13 +2177,14 @@ def main() -> int:
     parser.add_argument("--network", type=Path, default=Path("."), help="the network repository (default: here)")
     parser.add_argument("--out", type=Path, help="where to write the town's folder (default: towns/<town>-<state>/)")
     parser.add_argument("--report", type=Path, help="where to write the report (default: new-town-<town>-<state>.md)")
+    parser.add_argument("--school-site", help="the school district's website (default: the one the homepage links)")
     parser.add_argument("--full", action="store_true", help="fetch every meeting from `since`, not four weeks")
     parser.add_argument("--no-checks", action="store_true", help="write the folder without step 6's checks")
     args = parser.parse_args()
     state = args.state.upper()
     if state not in STATES:
         raise SystemExit(f"{args.state}: the helper knows the New England states ({', '.join(STATES)}).")
-    town = NewTown(args.town, state, args.url, ask=input if sys.stdin.isatty() else None)
+    town = NewTown(args.town, state, args.url, ask=input if sys.stdin.isatty() else None, school_url=args.school_site)
     out = args.out or args.network / "towns" / town.folder
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} already exists: the helper starts a town, never changes one.")

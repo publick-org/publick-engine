@@ -1003,3 +1003,83 @@ def test_a_revize_sites_boards_pages_and_calendars_are_found(tmp_path, network):
     assert "base_url" not in config["meetings"] and "max_event_pages" not in config["meetings"]
     assert [s["file"] for s in config["freshness"]["sources"]] == [
         "meetings/revize_calendar_status.json", "meetings/revize_status.json"]
+
+
+# ---- The school district's website ---------------------------------------------------------
+
+SCHOOLS = "https://www.beverlyschools.org/"
+SCHOOLS_LINK = f'<a href="https://www.beverlyma.gov/311">Schools</a><a href="{SCHOOLS}">Beverly Public Schools</a>'
+
+
+def school_pages(answer) -> list:
+    """Beverly's pages, with a homepage that links its school district's website, which answers as given."""
+    home = (SAVED / "home_civicplus.html").read_text().replace("</body>", SCHOOLS_LINK + "</body>")
+    return [(r"beverlyschools\.org", answer), *city_pages(home)]
+
+
+def finalsite_check() -> Page:
+    """Methuen Public Schools' Finalsite site's answer since December 2026: Cloudflare's challenge, nothing of the site's."""
+    return Page((SAVED / "school_finalsite_check.html").read_bytes(), SCHOOLS, 403, {"cf-mitigated": "challenge"})
+
+
+@pytest.fixture
+def finalsite_dns(monkeypatch):
+    """The district's host points to Finalsite's, as Methuen's (www.methuen.k12.ma.us) does."""
+    monkeypatch.setattr(new_town, "host_names", lambda host: ["clients.finalsitecdn.com", host, "beverlyk12.finalsite.com"])
+
+
+def test_school_site_is_the_homepages_link_to_another_site():
+    page = SCHOOLS_LINK + '<a href="https://www.facebook.com/beverly">Follow us</a>'
+    assert new_town.school_site_link(page, BASE + "/") == SCHOOLS
+    # A bare "Schools" link to another site is taken when nothing names the district.
+    assert new_town.school_site_link('<a href="https://bps.example.org/">Schools</a>', BASE) == "https://bps.example.org/"
+    assert new_town.school_site_link('<a href="/schools">Public Schools</a>', BASE) is None
+
+
+def test_finalsite_behind_a_browser_check_with_no_school_board_listed_is_a_gap(tmp_path, network, finalsite_dns):
+    town, out, code = beverly(tmp_path, network, school_pages(finalsite_check()))
+    assert code == 0 and not town.stopped
+    assert town.site["school_site"] == {"url": SCHOOLS, "check": True, "finalsite": True}
+    found = next(a for a in town.answers if a.what == "School district's website")
+    assert found.answer == "Finalsite, behind a browser check: nothing on it reads" and found.source == SCHOOLS
+    # Beverly's saved Agenda Center lists no school board: the gap is said, in the report and the config.
+    assert new_town.school_board(town) is None
+    assert any("Finalsite behind a browser check" in text and "don't post the school board" in text
+               for _, text in town.notes)
+    left = [text for _, text in town.todo if "School Committee's meetings" in text]
+    assert left and "The district's Finalsite site (https://www.beverlyschools.org/) answers with a browser check" in left[0]
+    assert "clerk's posting of the School Committee" in left[0]
+    assert "behind a browser check" in new_town.report(town, town.todo)
+
+
+def test_finalsite_behind_a_check_points_to_the_towns_own_posting(finalsite_dns):
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY)
+    town.site.update(home=SCHOOLS_LINK, base_url=BASE,
+                     agenda_center=[{"category": "School Committee", "date": "2026-10-01", "minutes_url": None}])
+    new_town.find_school_site(town, FakeClient([(r"beverlyschools\.org", finalsite_check())]))
+    assert any("own listings post the School Committee, which the config reads" in text for _, text in town.notes)
+
+
+def test_the_real_clients_browser_check_is_caught(finalsite_dns):
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY, school_url=SCHOOLS)
+    new_town.find_school_site(town, FakeClient([(r"beverlyschools\.org", new_town.BrowserCheck(SCHOOLS))]))
+    assert town.site["school_site"] == {"url": SCHOOLS, "check": True, "finalsite": True}
+
+
+def test_a_finalsite_site_that_reads_is_said_to(tmp_path, network, monkeypatch):
+    monkeypatch.setattr(new_town, "host_names", lambda host: [])
+    page = Page((FIXTURES / "finalsite_board.html").read_bytes(), SCHOOLS)
+    town, out, _ = beverly(tmp_path, network, school_pages(page))
+    # Known from the page's own marks, with no DNS answer.
+    assert town.site["school_site"] == {"url": SCHOOLS, "check": False, "finalsite": True}
+    assert next(a for a in town.answers if a.what == "School district's website").answer == "Finalsite, read"
+    assert not any("browser check" in text for _, text in town.notes)
+    assert new_town.school_site_gap(town) == ""
+
+
+def test_a_school_site_on_another_platform_is_not_called_finalsite(tmp_path, network, monkeypatch):
+    monkeypatch.setattr(new_town, "host_names", lambda host: ["walthampublicschools.smartsiteshost.com", host])
+    page = Page((FIXTURES / "linkpage_waltham.html").read_bytes(), SCHOOLS)
+    town, _, _ = beverly(tmp_path, network, school_pages(page))
+    assert town.site["school_site"] == {"url": SCHOOLS, "check": False, "finalsite": False}
+    assert next(a for a in town.answers if a.what == "School district's website").answer.endswith(", read")
