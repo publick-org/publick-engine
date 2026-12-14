@@ -1415,3 +1415,43 @@ def test_a_title_naming_two_bodies_without_joining_them_isnt_a_joint_meeting():
     assert recordings.board_from_listings(title, "2026-12-07", meetings, "South Portland") is None
     assert recordings.joined("City Council & School Board Inauguration", ["city", "council"])
     assert recordings.joined("Joint Meeting of the City Council and School Committee", ["school", "committee"])
+
+
+@pytest.mark.parametrize("title, committee", [
+    ("11.24.2026 City Council - Public Works & Transportation", "City Council Committee on Public Works and Transportation"),
+    ("10.06.2026 City Council - Ordinances and Legislation", "City Council Committee on Ordinances and Legislation"),
+    ("12.10.2026 City Council -Ad Hoc Committee on School Transportation",
+     "City Council Ad Hoc Committee on School Transportation"),
+    ("11.18.2026 City Council—Finance", "City Council Committee on Finance"),
+    ("11.18.2026 City Council: Finance", "City Council Committee on Finance")])
+@pytest.mark.parametrize("council_meets", [False, True])
+def test_a_council_committee_titled_after_the_councils_name_and_a_mark(title, committee, council_meets):
+    """Fall River Government TV titles a council committee's meeting "City Council - Ordinances and Legislation", the
+    city listing it as the "City Council Committee on Ordinances and Legislation": its recording is the committee's,
+    whether or not the council meets that day too."""
+    day = "2026-11-18"
+    listed = [("a", committee, day), ("z", "City Council", "2026-01-01")] + ([("c", "City Council", day)] if council_meets else [])
+    assert recordings.board_from_listings(title, day, listed_meetings(*listed), "Fall River") == committee
+
+
+@pytest.mark.parametrize("title, other", [
+    # Another body, not listed under the council's name: a joint meeting's or the council's, not the other's.
+    ("11.18.2026 City Council - School Committee", "School Committee"),
+    ("11.18.2026 City Council - Planning Board", "Planning Board"),
+    # A kind of sitting after the mark: the council's own meeting.
+    ("11.18.2026 City Council: Budget Hearing", "City Council Budget Committee"),
+    ("11.18.2026 City Council - Public Safety Workshop", "City Council Public Safety Committee"),
+    ("11.18.2026 City Council - Regular Meeting", "City Council Committee on Finance"),
+    # Not a council: a "Council on Aging".
+    ("11.18.2026 Council on Aging - Transportation", "Council on Aging Transportation Committee")])
+def test_what_follows_the_councils_name_and_a_mark_is_a_committees_only_if_it_names_one_alone(title, other):
+    day = "2026-11-18"
+    meetings = listed_meetings(("a", other, day), ("c", "City Council", day), ("d", "Council on Aging", day))
+    assert recordings.board_from_listings(title, day, meetings, "Fall River") != other
+
+
+def test_committee_on_is_left_out_only_where_the_name_says_on():
+    assert recordings.name_score("Committee on Ordinances and Legislation",
+                                 recordings.words("Ordinances and Legislation"), bare=True) == 2
+    # "Board of Health" isn't read as "Health".
+    assert recordings.name_score("Board of Health", recordings.words("Health Meeting"), bare=True) is None

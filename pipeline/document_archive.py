@@ -76,8 +76,13 @@ can't give now is a failed try, and the last try keeps the agenda as it is. An A
 to max_texts_per_run a run: one that's a list of files or blank is downloaded again, as its packet; any other is
 marked checked.
 
-A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it. A file of a
-kind that isn't read (an old .doc, an image) isn't tried again; anything else that isn't a PDF is a failed try.
+A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it, and so are an
+older Word file (.doc) and an email saved as a file (.eml) (pipeline/oldfiles.py). A file of a kind that isn't read
+(an image, a spreadsheet, an encrypted .doc) is "unsupported": not tried again, and not counted as failed. A link
+that redirects to a sign-in page (an address naming a login, or a page asking for a password: not_public()) is
+"unavailable": the file isn't public, so it isn't failed, and is asked again only UNAVAILABLE_RECHECK_DAYS after.
+Anything else that isn't a PDF is a failed try. The summary gives how many links are left unsupported and unavailable, and "held_reasons": why each
+file downloaded this run was one the town's data already holds (held_reason()), a count for each reason.
 
 The manifests are read with the bucket's keys, from the bucket itself: a town without [storage], or a run without
 the keys, archives nothing, and a town whose data has no meetings.json is an error, not a town with nothing to
@@ -117,7 +122,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from pipeline import (agendacenter, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
-                      meeting_sources, pdftext, recordings, rhythms, wordfile)
+                      meeting_sources, oldfiles, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
@@ -154,6 +159,21 @@ MIN_TEXT = 200
 OCR_PAGES = 60
 OCR_DPI = 200
 OCR_SECONDS = 300
+
+
+class NotPublic(FetchError):
+    """A link that answered with a sign-in page, not its file: the file isn't public ("unavailable"), and isn't asked
+    for again."""
+
+
+# A failed entry's reason, for a link not tried again that isn't a failure: a file of a kind that isn't read, or one
+# that isn't public. An entry without one failed MAX_TRIES times ("given_up").
+UNSUPPORTED, UNAVAILABLE = "unsupported", "unavailable"
+# A link left unavailable is asked again after this many days: a file may be made public, or posted, since.
+UNAVAILABLE_RECHECK_DAYS = 30
+# The error wordfile.Unreadable gave a file of another kind before a .doc or an .eml was read (oldfiles.py): such an
+# entry, given up without a reason, is tried once more.
+OLD_UNREADABLE = "a file of a kind that isn't read"
 
 
 class HostDown(FetchError):
@@ -292,6 +312,29 @@ def held_files(store: dict) -> dict[str, str]:
     """The town's own file (agendas/<id>.pdf) for the sha256 of each document its data holds."""
     return {doc["sha256"]: f"{field}/{doc['file']}" for m in store.values() for _, field, _ in KINDS
             for doc in m.get(field) or [] if doc.get("sha256") and doc.get("file")}
+
+
+def held_by(store: dict) -> dict[str, list[tuple[str, str]]]:
+    """The meetings and kinds that hold each sha256 the town's data holds: [(meeting id, kind)]."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    for m in store.values():
+        for kind, field, _ in KINDS:
+            for doc in m.get(field) or []:
+                if doc.get("sha256") and doc.get("file"):
+                    found.setdefault(doc["sha256"], []).append((m.get("id"), kind))
+    return found
+
+
+def held_reason(holders: list[tuple[str, str]], meeting_id: str, kind: str) -> str:
+    """Why a downloaded file is one the town's data already holds, from the meetings and kinds that hold it:
+    "own_other_kind" (the meeting holds it as its other kind: a minutes link that gives the agenda),
+    "other_meeting" (another meeting holds it as the same kind: the same file posted for two meetings), or
+    "other_meeting_other_kind"."""
+    if any(m == meeting_id for m, _ in holders):
+        return "own_other_kind"
+    if any(k == kind for _, k in holders):
+        return "other_meeting"
+    return "other_meeting_other_kind"
 
 
 TRANSCRIPTS = "transcripts"
@@ -576,11 +619,18 @@ def _text_of(pdf: pdftext.Pdf, laid_out: str | None) -> tuple[str | None, str | 
 
 
 def retry_due(failed: dict | None, now: datetime) -> bool:
-    """Whether a link that failed (its manifest's "failed" entry) is tried again now."""
+    """Whether a link that failed (its manifest's "failed" entry) is tried again now. One left as unsupported isn't;
+    one left as unavailable is, UNAVAILABLE_RECHECK_DAYS after; one given up as a file of another kind before a .doc
+    or an .eml was read is, once."""
     if not failed:
         return True
+    if failed.get("reason") == UNAVAILABLE:
+        try:
+            return (now - datetime.fromisoformat(failed.get("at") or "")).days >= UNAVAILABLE_RECHECK_DAYS
+        except ValueError:
+            return True
     if failed.get("tries", 0) >= MAX_TRIES:
-        return False
+        return not failed.get("reason") and OLD_UNREADABLE in (failed.get("error") or "")
     try:
         last = datetime.fromisoformat(failed.get("at") or "")
     except ValueError:
@@ -633,6 +683,23 @@ def is_page(content: bytes) -> bool:
     return content[:256].lstrip()[:1] == b"<"
 
 
+# A sign-in address's path: a whole part of it that names a login (login, logon, signin, sign-in, sso, saml, oauth;
+# login.aspx too), as a site redirects a reader without access to a file.
+SIGN_IN_PATH = re.compile(r"(?i)(?:^|/)(?:log-?in|log-?on|sign-?in|sso|saml2?|oauth2?|authenticate)"
+                          r"(?:$|/|\.\w+$)")
+PASSWORD_INPUT = re.compile(rb"<input\b[^>]*\btype\s*=\s*[\"']?password\b", re.I)
+
+
+def not_public(url: str, where: str, content: bytes) -> bool:
+    """Whether a link's answer (content, from where, after any redirects) is a sign-in page instead of its file: a
+    page a redirect took it to, at an address whose path names a login (SIGN_IN_PATH) or asking for a password. A page
+    at the link's own address isn't (a site's template can carry a login form on every page, a 404's too), and a
+    file's own bytes (a PDF, a Word file) never are."""
+    if where == url or not is_page(content):
+        return False
+    return bool(SIGN_IN_PATH.search(urlsplit(where).path or "")) or bool(PASSWORD_INPUT.search(content[:262144]))
+
+
 def fetch_file(client, url: str) -> bytes:
     """A file's content from its address. Where Google answers with a page instead of the file: a large Drive file's
     confirmation form is followed once (the download a reader's browser offers after the same page); a sign-in (where
@@ -641,16 +708,18 @@ def fetch_file(client, url: str) -> bytes:
     response = client.get(url)
     content = response.content
     where = getattr(response, "url", None) or url
+    if not_public(url, where, content):
+        raise NotPublic(f"{url}: not public: it answered with a sign-in page ({urlsplit(where).hostname})")
     host = urlsplit(where).hostname or ""
     if host not in GOOGLE_HOSTS or not is_page(content):
         return content
     if host == GOOGLE_SIGN_IN:
-        raise FetchError(f"{url}: not public: Google asks to sign in")
+        raise NotPublic(f"{url}: not public: Google asks to sign in")
     confirmed = drive_confirmation(content.decode("utf-8", "replace"), where)
     if confirmed:
         answer = client.get(confirmed)
         if urlsplit(getattr(answer, "url", None) or confirmed).hostname == GOOGLE_SIGN_IN:
-            raise FetchError(f"{url}: not public: Google asks to sign in")
+            raise NotPublic(f"{url}: not public: Google asks to sign in")
         if not is_page(answer.content):
             return answer.content
         raise FetchError(f"{url}: Google's download of a large file, confirmed, still answered with a page")
@@ -739,7 +808,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 by_sha.setdefault(doc["sha256"], doc)
             if doc.get("text") and not doc.get("short_text"):
                 text_by_sha.setdefault(doc["sha256"], doc)
-    held = held_files(store)
+    held, holders = held_files(store), held_by(store)
 
     def failed_entry(item: dict) -> dict | None:
         return manifests.get(item["meeting"]["date"][:4], {}).get("failed", {}).get(item["key"])
@@ -753,11 +822,14 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     covers = check_covers(archive, both, by_url, failed_entry, max_texts, deadline)
     found = [w for w in both if w["key"] not in by_url]
     remaining = [w for w in found if not linked_only(config, w["url"])]
-    given_up = sum(1 for w in remaining if (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES)
     # A link that failed and isn't due again (retry_due) waits for a later run.
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
+    due_keys = {w["key"] for w in todo}
+    # Given up: failed MAX_TRIES times. Links left unsupported or unavailable are counted apart, at the end.
+    stopped = [w for w in remaining if w["key"] not in due_keys and (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES]
+    given_up = sum(1 for w in stopped if not failed_entry(w).get("reason"))
     counts = {"archived": 0, "already_archived": 0, "held": 0, "failed": 0, "refused": 0, "unreachable": 0, "skipped": 0,
-              "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
+              "waiting": 0, "retry_later": len(remaining) - len(stopped) - len(todo), "given_up": given_up, "ocr": 0,
               "no_text": 0, "linked_only": len(found) - len(remaining),
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
@@ -768,6 +840,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
     # Hosts not asked again this run: those that refused the reader, and those that couldn't be reached.
     refused_hosts, unreachable_hosts = set(), set()
+    held_reasons: dict[str, int] = {}
     saved_at, unsaved, downloads = clock(), 0, 0
 
     def save() -> None:
@@ -782,12 +855,19 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     def fail(item: dict, manifest: dict, e: Exception) -> None:
         nonlocal unsaved
         failed = manifest["failed"].setdefault(item["key"], {"tries": 0})
-        # The same address gives the same file of a kind that isn't read: it isn't tried again.
-        tries = MAX_TRIES if isinstance(e, wordfile.Unreadable) else failed["tries"] + 1
+        # The same address gives the same file of a kind that isn't read, or the same sign-in: it isn't tried again,
+        # and it isn't a failure.
+        reason = (UNSUPPORTED if isinstance(e, wordfile.Unreadable) else UNAVAILABLE if isinstance(e, NotPublic)
+                  else None)
+        tries = MAX_TRIES if reason else failed["tries"] + 1
         error = str(e) if isinstance(e, FetchError) else f"{type(e).__name__}: {e}"
         failed.update(tries=tries, error=error[:300], at=stamp, meeting=item["meeting"]["id"], kind=item["kind"])
-        counts["failed"] += 1
-        errors.append(f"{item['url']}: {error}")
+        failed.pop("reason", None)
+        if reason:
+            failed["reason"] = reason
+        else:
+            counts["failed"] += 1
+            errors.append(f"{item['url']}: {error}")
         changed.add(item["meeting"]["date"][:4])
         unsaved += 1
 
@@ -970,7 +1050,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     content, converted = page_document(client, item["url"])
                 else:
                     url = file_link(item["url"])
-                    content, converted = wordfile.as_pdf(fetch_file(client, url), url)
+                    content, converted = oldfiles.as_pdf(fetch_file(client, url), url)
                     if packet_wanted(item, url, converted):
                         # Its last try keeps the agenda as it is, where the packet can't be had.
                         last = (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES - 1
@@ -1006,7 +1086,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             record.update(sha256=sha, bytes=len(content), **({"converted_from": converted} if converted else {}))
             if sha in held:
                 record["held"] = held[sha]
+                record["held_reason"] = held_reason(holders.get(sha, []), meeting["id"], item["kind"])
                 counts["held"] += 1
+                held_reasons[record["held_reason"]] = held_reasons.get(record["held_reason"], 0) + 1
             elif sha in by_sha:
                 # Its withheld flag too, so a listing of a file whose text is given again gets it with the rest.
                 record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages", "withheld",
@@ -1063,7 +1145,12 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         manifests[year] = new_manifest(town, year)
         changed.add(year)
     save()
-    left = [w for w in remaining if w["key"] not in by_url and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES]
+    # Links still wanted: not given up, or due again (an earlier run's unreadable file, an unavailable one rechecked).
+    left = [w for w in remaining if w["key"] not in by_url and ((failed_entry(w) or {}).get("tries", 0) < MAX_TRIES
+                                                                 or retry_due(failed_entry(w), now))]
+    # Links not archived and not tried again that aren't failures: a file of a kind that isn't read, or one that
+    # isn't public.
+    reasons = [(failed_entry(w) or {}).get("reason") for w in remaining if w["key"] not in by_url]
     due = [failed_entry(w) for w in left if failed_entry(w) and not retry_due(failed_entry(w), now)]
     # Held files that failed and are tried again later.
     due += [f for m in manifests.values() for k, f in m.get("failed", {}).items()
@@ -1071,6 +1158,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
+            "unsupported": reasons.count(UNSUPPORTED), "unavailable": reasons.count(UNAVAILABLE),
+            "held_reasons": dict(sorted(held_reasons.items())),
             # The documents the archive lists in all, this run's and earlier runs'.
             "kept": sum(len(m["documents"]) for m in manifests.values()),
             # A run now would have documents to download: what this run's cap, deadline or bucket left.
@@ -1236,6 +1325,14 @@ def main() -> int:
                 if not step["ok"]:
                     print(f"::warning::Listing {config['slug']}: {name}: {step.get('error')}", flush=True)
             archive.write_listing(listing)
+        elif (refreshed := archive_listing.refresh(listing, config)) is not None:
+            # A reader taken out of the town's config (or put back) since the last pass: its step goes, and whether
+            # the listing is complete is worked out again from the readers the config has now.
+            listing = refreshed
+            try:
+                archive.write_listing(listing)
+            except FetchError as e:  # the night's downloads go on; the next run refreshes it again
+                print(f"::warning::{config['slug']}: the archive's listing couldn't be refreshed: {e}", flush=True)
         try:
             site = site_meetings(*held_meetings(args.data, config))
         except Exception as e:  # the town's data as the site reads it couldn't be: its records as they are

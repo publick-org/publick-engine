@@ -34,8 +34,11 @@ name_ignore_pattern, and other_pages read with it. A town whose
 [page_meetings] is one department's pages can read another body's this way: Manchester's are the Planning and
 Community Development department's, and each of the school district's
 document folders is a page with its own board and source_name. An Apptegy
-folder of years ("2025", "2026") is read through its years from since on, so
-a page needn't change each January. A short link
+folder of years ("2025", "2026", or school years, "2026-2027") is read through
+its years from since on, so a page needn't change each January or July; in
+each year, its folders named "Agendas" or "Minutes" are read too (Sutton
+Public Schools' School Committee folder: a school year's "Agendas" and
+"Minutes" folders, beside its subcommittees' and packets', which aren't). A short link
 (an Apptegy aptg.co link) is followed to the file it redirects to, with a HEAD
 request, once (apptegy.ShortLinks): where each leads is kept in
 meetings/page_status.json (short_links) and asked again only of a link not
@@ -111,13 +114,21 @@ def read(job: Run) -> dict:
     short_links = apptegy.ShortLinks(client, previous.get("short_links", {}), errors)
 
     def pages_of(page: str, url: str) -> list[tuple[str, str]]:
-        # An Apptegy folder of years: its years from since on, each a page read with it.
+        # An Apptegy folder of years: its years from since on, each a page read with it, and in each year
+        # its folders named for one kind of document ("Agendas", "Minutes": Sutton's school years).
         read = []
         for year_url in apptegy.year_folders(page, url, since):
             try:
-                read.append((client.get(year_url).text, year_url))
+                year_page = client.get(year_url).text
             except FetchError as e:
                 errors.append(str(e))
+                continue
+            read.append((year_page, year_url))
+            for kind_url in apptegy.kind_folders(year_page, year_url):
+                try:
+                    read.append((client.get(kind_url).text, kind_url))
+                except FetchError as e:
+                    errors.append(str(e))
         return read
 
     pages = [(settings["page_url"], None, settings),
