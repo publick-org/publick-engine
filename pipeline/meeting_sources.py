@@ -80,6 +80,10 @@ class MeetingSource:
     # False for a city's own website, which posts every board's; the pages then link it as the city's
     # website, at the page its checker module's page_url(table) gives.
     school: bool = True
+    # Where it lists a meeting when the town's table is the city's own (school = false in the table): a source a
+    # school district or a city can post on (a page of links, a Drive folder) is then named as the city's, not as
+    # a school board's. None for a source only a school district's table can be.
+    city_listing: str | None = None
     # Where its minutes are posted, for the note on the past meetings page that says where the minutes come
     # from (minutes_sources): a phrase with the link (%(url)s, the page page_key gives) and the name of who posts
     # them (%(name)s, the first of note_names its table gives). Without it, the note names its listing ("on the
@@ -106,6 +110,15 @@ class MeetingSource:
     # the page, or None.
     default_page: Callable[[dict], str | None] | None = None
 
+    def is_school(self, table: dict | None) -> bool:
+        """Whether the town's table is a school board's source: the source's own default, unless the table says
+        it's the city's (school = false), where the source can be (city_listing)."""
+        return self.school and not (self.city_listing and isinstance(table, dict) and table.get("school") is False)
+
+    def listing_in(self, table: dict | None) -> str:
+        """Where it lists a meeting, for the town's table: city_listing for a city's own table."""
+        return self.listing if self.is_school(table) else self.city_listing or self.listing
+
     def page(self, table: dict) -> str | None:
         """The page the About page links as who posts these meetings, from the town's table."""
         return table.get(self.page_key) or (self.default_page(table) if self.default_page else None)
@@ -121,14 +134,14 @@ class MeetingSource:
 
 SOURCES = (
     MeetingSource("drive", N_("school district's Google Drive"), "Fetch School Committee documents",
-                  "pipeline.fetch_drive_meetings", platform="Google Drive",
+                  "pipeline.fetch_drive_meetings", platform="Google Drive", city_listing=N_("city's Google Drive"),
                   operator="Google", default_page=lambda table: _first_board_folder(table),
                   # The board the folders are kept for ("School Committee"), else the district.
                   note=N_('on the <a href="%(url)s">%(name)s website</a>'), note_names=("body", "source_name")),
     MeetingSource("finalsite", N_("school district's website"), "Fetch school board meetings",
                   "pipeline.fetch_finalsite_meetings", "pipeline.finalsite", platform="Finalsite"),
     MeetingSource("page", N_("school district's website"), "Fetch school board documents",
-                  "pipeline.fetch_page_meetings", "pipeline.linkpage"),
+                  "pipeline.fetch_page_meetings", "pipeline.linkpage", city_listing=N_("city's website")),
     MeetingSource("diligent", N_("school district's meeting portal"), "Fetch Diligent Community meetings",
                   "pipeline.fetch_diligent_meetings", "pipeline.diligent",
                   platform="Diligent Community"),
@@ -189,7 +202,7 @@ DOCUMENTS = tuple(s.source for s in SOURCES if s.documents)
 DATES_ONLY = tuple(s.source for s in SOURCES if not s.documents)
 # Where each lists a meeting.
 LISTINGS = {s.source: s.listing for s in SOURCES}
-# The sources of a city's own boards, not named as a school board's.
+# The sources of a city's own boards, not named as a school board's, whatever the town's table says.
 CITY = tuple(s.source for s in SOURCES if not s.school)
 # The sources with a reader of their own: one update step each.
 READERS = tuple(s for s in SOURCES if s.module)
@@ -227,8 +240,30 @@ def operator(platform: str | None) -> str | None:
     return platform
 
 
+def city_sources(config: dict) -> tuple[str, ...]:
+    """The town's sources of its city's own boards: those that always are (CITY), and those whose table says it's
+    the city's (school = false)."""
+    return CITY + tuple(s.source for s in SOURCES if s.school and not s.is_school(config.get(s.table)))
+
+
+def listings(config: dict) -> dict[str, str]:
+    """Where each source lists a meeting, for the town: LISTINGS, with a city's own table's listing (city_listing)
+    for its source."""
+    return {s.source: s.listing_in(config.get(s.table)) for s in SOURCES}
+
+
 def check(config: dict) -> None:
     """Stop a meeting source's table that can't work, as the config is loaded, not partway through a run."""
+    for source in SOURCES:
+        table = config.get(source.table)
+        if not isinstance(table, dict) or "school" not in table:
+            continue
+        if not isinstance(table["school"], bool):
+            raise SystemExit(f"[{source.table}] school in config/{config.get('slug', '')}.toml must be true or false.")
+        if source.school and not source.city_listing and table["school"] is False:
+            raise SystemExit(f"[{source.table}] in config/{config.get('slug', '')}.toml: school = false (the city's own "
+                             "boards' source) is read only for "
+                             + ", ".join(f"[{s.table}]" for s in SOURCES if s.city_listing) + ".")
     drive = config.get("drive_meetings")
     # The page linked as who posts the meetings: only a table read by board (body_folders) may leave it out,
     # for its first board's folder.
@@ -248,7 +283,8 @@ def check(config: dict) -> None:
 
 def city_website(config: dict) -> str | None:
     """The page of the city's own website that posts every board's meetings, from the first source of the
-    town's that isn't a school board's (school=False), or None."""
+    town's that isn't a school board's (school=False), or None. A table that is the city's own (school = false) is
+    one department's page of some boards' minutes, not the website of every board's meetings, so isn't it."""
     for source in SOURCES:
         if not source.school and source.table in config:
             return importlib.import_module(source.checker).page_url(config[source.table])
@@ -343,10 +379,12 @@ def minutes_sources(config: dict) -> list[dict]:
         carries = source.documents and isinstance(table, dict) and table.get("minutes", True)
         url = source.page(table) if carries else None
         if url:
-            # A page the table doesn't name (a board's Drive folder) is linked as its listing, not by its own note.
-            note = source.note if table.get(source.page_key) else None
+            # A page the table doesn't name (a board's Drive folder) is linked as its listing, not by its own note,
+            # and so is a city's own table's (school = false: "on the city's website"), whose note is a district's.
+            note = source.note if table.get(source.page_key) and source.is_school(table) else None
             found.append({"note": note or N_('on the <a href="%(url)s">%(listing)s</a>'), "url": url,
-                          "listing": source.listing, "name": next((table[k] for k in source.note_names if table.get(k)), ""),
+                          "listing": source.listing_in(table),
+                          "name": next((table[k] for k in source.note_names if table.get(k)), ""),
                           "since": table.get("since")})
     linked = set()
     return [f for f in found if not (f["url"] in linked or linked.add(f["url"]))]

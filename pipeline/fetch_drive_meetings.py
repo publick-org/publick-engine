@@ -23,8 +23,9 @@ schedule before it happens is marked as no longer listed, not deleted.
 
 Other districts keep a folder per meeting instead (Lewiston's School
 Committee, with `meetings_folder`): one folder a school year ("2026-2027 School
-Committee"), and in it one folder a meeting, named by its date ("04 10-5-26",
-"01 September 8, 2025"). The meeting's agenda is in its folder ("00 10-5-26
+Committee") or a calendar year ("2026", Boston's Conservation Commission), and
+in it one folder a meeting, named by its date ("04 10-5-26", "01 September 8,
+2025", "23_December 9, 2026"). The meeting's agenda is in its folder ("00 10-5-26
 Amended Agenda.pdf"), and its minutes come later, in the packet of the meeting
 that approves them ("03a 9-21-26 Minutes.pdf"), so each set of minutes is
 attached by the date in its own name. A folder named "CANCELED MEETING 3/23/26"
@@ -115,6 +116,9 @@ OLDER_READ = 2
 KIND = re.compile(r"\b(?P<minutes>minutes)\b|\b(?P<agendas>agenda)\b", re.I)
 # A packet's place in the folder ("00 ", "03a "), left out when telling copies of one document apart.
 PACKET_NUMBER = re.compile(r"^\d+[a-z]?\s+", re.I)
+# A meeting folder's place in its year, joined to its date by an underscore ("23_December 9, 2026", the Boston
+# Conservation Commission's), which would hide the date's first word.
+MEETING_NUMBER = re.compile(r"^\d{1,3}[a-z]?_(?=[A-Za-z])", re.I)
 
 
 def list_folder(page: str) -> list[dict]:
@@ -171,13 +175,14 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
     root = list_folder(client.get(folder_url(settings["meetings_folder"], settings.get("resource_key"))).text)
     meetings, agendas, minutes, left_out, unreadable = {}, [], {}, [], []
     for year in root:
-        found = SCHOOL_YEAR.search(year["name"])
-        if not year["folder"] or not found or int(found.group(2)) < int(since[:4]):
+        # A school year ("2026-2027 School Committee") by the year it ends, or a calendar year ("2026").
+        ends = dates.folder_year(year["name"])
+        if not year["folder"] or ends is None or ends < int(since[:4]):
             continue
         for folder in list_folder(client.get(folder_url(year["id"])).text):
             if not folder["folder"]:
                 continue
-            day = find_date(folder["name"])
+            day = find_date(MEETING_NUMBER.sub("", folder["name"]))
             if day is None:
                 unreadable.append(folder["name"])
                 continue
