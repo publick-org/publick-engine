@@ -196,10 +196,13 @@ def node_url(settings: dict, rid: int) -> str:
 
 
 def shown_text(text: str, chars: int = TEXT_CHARS) -> str:
-    """The clerk's record as a meeting page shows it above the tallies: up to its first tally's yeas, cut at a
-    word with "…" past `chars`."""
+    """The clerk's record as a meeting page shows it above the tallies: up to the clause its first vote follows
+    (which is shown with that vote), cut at a word with "…" past `chars`."""
     m = next((g for g in GROUP.finditer(text) if LABELS[g.group(1).lower()] == "Yea"), None)
-    text = (text[:m.start()] if m else text).rstrip(" :;,")
+    if m:
+        before = text[:m.start()].rstrip(" :;,")
+        text = before[:CLAUSE_START.match(before).end()] or before
+    text = text.rstrip(" :;,")
     if len(text) > chars:
         text = text[:chars].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     return text

@@ -141,8 +141,8 @@
 {% set en = ' lang="en"' | safe if page_lang != "en" else "" %}
 <h2 id="city-roll-calls">{{ _("Roll call votes") }}</h2>
 <div class="roll-call-coverage small">
-<p>{% if m.city_roll_calls_page %}{% trans url=m.city_roll_calls_page %}Each roll call as the city's <a href="{{ url }}">roll call record</a> gives it, by name, without AI.{% endtrans %}{% else %}{{ _("Each roll call as the city's roll call record gives it, by name, without AI.") }}{% endif %}
-{{ _("The record doesn't date its votes: each is placed at this meeting because its agenda lists the docket, so a vote on one the agenda doesn't list isn't here.") }}</p>
+<p>{% if m.city_roll_calls_page %}{% trans url=m.city_roll_calls_page %}Each roll call as the city's <a href="{{ url }}">roll call record</a> gives it, by name, without AI.{% endtrans %}{% else %}{{ _("Each roll call as the city's roll call record gives it, by name, without AI.") }}{% endif %}{{ " " }}
+{{- _("The record doesn't date its votes: each is placed at this meeting because its agenda lists the docket, so a vote on one the agenda doesn't list isn't here.") }}</p>
 <p>{{ _("“Not recorded in this vote” is a member the record doesn't name in it. It doesn't say why: it doesn't mean absent, or a vote either way.") }}</p>
 </div>
 {% set fold = m.city_roll_calls | length > 3 %}
