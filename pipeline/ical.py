@@ -23,16 +23,28 @@ A meeting's id is its event's UID: the number a numbered UID starts with
 feed that gives its events a new UID each time it's read (Westbrook School
 Department's, on Apptegy) sets [ical_meetings] uid_changes, and its meetings'
 ids are their dates and boards (dated_id).
+
+An event can link its meeting's agenda and minutes (event_documents): as an attachment (ATTACH,
+named by its FILENAME: Montpelier Roxbury Public Schools' Google Calendar attaches each meeting's
+agenda as a Google Doc, "12-16-2026 MRPS School Board Meeting Agenda") or as a link in its
+description (Beverly's: <a href="https://drive.google.com/file/d/...">2026 11 18 Agenda</a>; the
+Stamford Board of Representatives' "Agenda", a PDF, replaced by "Minutes" and "Video" once the
+meeting is held). A link is the agenda when its name says agenda, the minutes when it says
+minutes, and neither when it says both or names a recording, a transcript or a video
+(Winooski's calendar attaches its meetings' Google Meet recordings and transcripts), or isn't a
+file that can be saved (finalsite.is_document: a PDF, a Google Doc or a Drive file).
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dateutil.rrule import rrulestr
 
+from pipeline import finalsite
 from pipeline.civicplus import clean_text, status_of, without_status
 from pipeline.meeting_names import abbreviated, abbreviations, find_board, name_words, singular, words
 
@@ -123,6 +135,7 @@ def parse_events(content: str, until: date | None = None, tz: tzinfo | None = No
             "uid": fields["UID"], "date": day, "start_time": time,
             "title": fields.get("SUMMARY", ""), "location": fields.get("LOCATION", ""), "url": fields.get("URL") or None,
             "cancelled": fields.get("STATUS", "").upper() == "CANCELLED",
+            "links": attachments(block) + description_links(fields.get("DESCRIPTION", "")),
         }
         replaces = when(fields.get("RECURRENCE-ID", ""), params.get("RECURRENCE-ID", {}))
         if replaces is not None:
@@ -150,6 +163,61 @@ def parse_events(content: str, until: date | None = None, tz: tzinfo | None = No
                            "recurring": True})
     events += changed.values()
     return events
+
+
+# An attachment's line: its parameters (a FILENAME with a colon in it is quoted: "... 2026/09/09 17:30 EDT -
+# Recording") and its address.
+ATTACH_LINE = re.compile(r'^ATTACH((?:;[^=;:]+=(?:"[^"]*"|[^;:"]*))*):(.+)$', re.I | re.M)
+ATTACH_PARAM = re.compile(r';([^=;:]+)=("[^"]*"|[^;:"]*)')
+# A link in an event's description: <a href="...">its name</a>.
+ANCHOR = re.compile(r"""<a\s[^>]*?href\s*=\s*["']\s*([^"'\s]+)\s*["'][^>]*>(.*?)</a\s*>""", re.I | re.S)
+AGENDA = re.compile(r"\bagendas?\b", re.I)
+MINUTES = re.compile(r"\bminutes\b", re.I)
+# A link that's none of a meeting's documents, whatever else its name says.
+NOT_A_DOCUMENT = re.compile(r"\b(?:recordings?|transcripts?|videos?)\b", re.I)
+GOOGLE_DOC_TYPE = "application/vnd.google-apps.document"
+
+
+def attachments(block: str) -> list[dict]:
+    """An event's attachments (ATTACH with an address), as {"url", "name" (its FILENAME), "type" (its FMTTYPE)}. A
+    Google Doc attached by its Drive address ("drive.google.com/open?id=<id>", FMTTYPE a Google document) is given
+    by the Doc's own, which exports as a PDF."""
+    found = []
+    for head, value in ATTACH_LINE.findall(block):
+        params = {k.upper(): v.strip('"') for k, v in ATTACH_PARAM.findall(head)}
+        url = value.strip()
+        if not re.match(r"https?://", url):
+            continue
+        key = finalsite.file_key(url)
+        if params.get("FMTTYPE", "").lower() == GOOGLE_DOC_TYPE and key and not finalsite.is_google_doc(url):
+            url = f"https://docs.google.com/document/d/{key}/edit"
+        found.append({"url": url, "name": params.get("FILENAME", ""), "type": params.get("FMTTYPE", "").lower()})
+    return found
+
+
+def description_links(description: str) -> list[dict]:
+    """The links in an event's description (HTML, as Google Calendar keeps it), as {"url", "name" (its text)}."""
+    return [{"url": url, "name": clean_text(re.sub(r"<[^>]+>", " ", text)), "type": ""}
+            for url, text in ANCHOR.findall(description) if re.match(r"https?://", url)]
+
+
+def event_documents(event: dict) -> dict:
+    """The agenda and minutes an event links (module docstring), as the meeting's agenda_url and agenda_id (for
+    fetch_meetings.fetch_agenda) and minutes_url; only those it links, so a link the calendar takes down later (an
+    agenda replaced by the minutes) leaves what the meeting has."""
+    found = {}
+    for kind, pattern, other in (("agenda", AGENDA, MINUTES), ("minutes", MINUTES, AGENDA)):
+        link = next((x for x in event.get("links", [])
+                     if pattern.search(x["name"]) and not other.search(x["name"])
+                     and not NOT_A_DOCUMENT.search(x["name"])
+                     and not x["type"].startswith(("image/", "video/", "audio/"))
+                     and finalsite.is_document(x["url"])), None)
+        if link:
+            found[f"{kind}_url"] = link["url"]
+            if kind == "agenda":
+                key = finalsite.file_key(link["url"]) or hashlib.sha256(link["url"].encode()).hexdigest()[:16]
+                found["agenda_id"] = f"{SOURCE}-{key}"
+    return found
 
 
 # A UID that's a number, alone or with more numbers, a host or a date after it: Beverly's (Edlio)
@@ -261,6 +329,7 @@ def to_meeting(event: dict, bodies: dict, board: str | None = None, committees: 
         "location_name": event["location"],
         "status": "cancelled" if event["cancelled"] else status_of(title),
         "special": special,
+        **event_documents(event),
     }
 
 

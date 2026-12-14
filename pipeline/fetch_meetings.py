@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, ical, identity, legistar,
+from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, finalsite, ical, identity, legistar,
                       meeting_sources, primegov, recording_meetings, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
@@ -921,7 +921,10 @@ def ical_calendar(config: dict) -> Calendar:
     days out, one request. A repeating event is each of its meetings in that time. With uid_changes
     (a feed whose UIDs change each time it's read), a meeting's id is its date and board
     (ical.dated_id), and one stored under a UID it was read with before moves to it. Titles in that
-    time that read like a meeting (ical.MEETING_LIKE) but are none of these are its unmatched."""
+    time that read like a meeting (ical.MEETING_LIKE) but are none of these are its unmatched. An upcoming
+    meeting's agenda, where its event links one (ical.event_documents), is saved, and saved again if it changes in
+    the AGENDA_RECHECK_DAYS before the meeting (a Google Doc is edited in place); a past meeting's agenda and
+    minutes links are the document archive's (pipeline/document_archive.py)."""
     settings = config["ical_meetings"]
     unmatched: list[str] = []
 
@@ -950,7 +953,16 @@ def ical_calendar(config: dict) -> Calendar:
                               "source_name": settings["source_name"]})
         return found
 
-    return Calendar(settings["source_name"], events, lambda m: m.get("source") == ical.SOURCE, unmatched=unmatched)
+    def details(client, meeting, storage, stamp):
+        fetch_agenda(client, meeting, {"agenda_id": meeting["agenda_id"],
+                                       "agenda_url": finalsite.download_url(meeting["agenda_url"])},
+                     storage, stamp, recheck=True)
+
+    def wants(meeting, store, today):
+        return bool(meeting.get("agenda_id") and meeting.get("agenda_url"))
+
+    return Calendar(settings["source_name"], events, lambda m: m.get("source") == ical.SOURCE, details, wants,
+                    unmatched=unmatched)
 
 
 def schedule_calendar(config: dict) -> Calendar:

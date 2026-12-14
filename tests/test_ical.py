@@ -26,9 +26,12 @@ def test_events():
     assert len(events) == 24
     # Long lines are folded in the feed; an escaped comma is a comma.
     regular = next(e for e in events if e["uid"].startswith("54210334@"))
+    links = regular.pop("links")
     assert regular == {"uid": "54210334@www.beverlyschools.org#20261014", "date": "2026-10-14", "start_time": "18:00",
                        "title": "Regular School Committee Meeting-BMS Library", "location": "",
                        "url": "https://www.beverlyschools.org/apps/events/54210334/", "cancelled": False}
+    # Its description links its Zoom meeting, which is no document.
+    assert len(links) == 1 and ical.event_documents({"links": links}) == {}
     holiday = next(e for e in events if e["title"].startswith("No School-Columbus"))
     assert holiday["start_time"] is None
 
@@ -384,3 +387,160 @@ def test_fetch_lists_a_repeating_events_meetings(beverly, tmp_path):
     # From since (September 1) to 90 days ahead.
     assert listed == [("2026-09-09", "18:00", "School Board"), ("2026-10-14", "18:00", "School Board"),
                       ("2026-11-11", "18:00", "School Board"), ("2026-12-09", "18:00", "School Board")]
+
+
+# ---- An event's agenda and minutes: attached, or linked in its description
+
+DOC_ID = "15eUNug5tiWTyvyIDqCPCwVvTrthZA0vx8QMFgLegrck"
+STEERING_PDF = "https://boardofreps.org/Data/Sites/43/userfiles/committees/steering/notices/2026/261214.pdf"
+STEERING_MINUTES = "https://boardofreps.org/Data/Sites/43/userfiles/committees/steering/reports/2026/261214.pdf"
+
+
+def feed(*events: list[str]) -> str:
+    """A feed of events, each its lines between BEGIN:VEVENT and END:VEVENT, folded at 75 characters as Google's are."""
+    lines = ["BEGIN:VCALENDAR"]
+    for event in events:
+        lines.append("BEGIN:VEVENT")
+        for line in event:
+            first, rest = line[:75], line[75:]
+            lines.append(first)
+            lines += [" " + rest[i:i + 74] for i in range(0, len(rest), 74)]
+        lines.append("END:VEVENT")
+    return "\r\n".join(lines + ["END:VCALENDAR", ""])
+
+
+# Montpelier Roxbury Public Schools' board meeting: its agenda attached as a Google Doc, by its Drive address.
+MONTPELIER = ["DTSTART;TZID=America/New_York:20261216T183000", "UID:4ta1qc0v8k2l3m4n5o6p7q8r9s@google.com",
+              "SUMMARY:MRPS School Board Meeting",
+              f"ATTACH;FILENAME=12-16-2026 MRPS School Board Meeting Agenda;FMTTYPE=application/vnd.google-apps.doc"
+              f"ument:https://drive.google.com/open?id={DOC_ID}"]
+# Winooski School District's: Google Meet's recording and transcript attached, a FILENAME with a colon quoted.
+WINOOSKI = ["DTSTART;TZID=America/New_York:20261014T180000", "UID:1o4b4qef9ngoopgpl46l5qghmc@google.com",
+            "SUMMARY:Regularly Scheduled Board Meeting WSD",
+            'ATTACH;FILENAME="Regularly Scheduled Board Meeting WSD - 2026/10/14 17:50 EDT - Recording";FMTTYPE=vid'
+            'eo/mp4:https://drive.google.com/file/d/1CMSkFNhynTYhARX5oBTnBphlGriJZ9yu/view?usp=drive_web',
+            'ATTACH;FILENAME="Regularly Scheduled Board Meeting WSD - 2026/10/14 17:50 EDT - Transcript";FMTTYPE=ap'
+            'plication/vnd.google-apps.document:https://docs.google.com/document/d/1jladVxEtiSpFcSkHoWV45YLHUx9Z409'
+            'pyO3WqPkRsv0/edit?usp=meet_tnfm_calendar',
+            "DESCRIPTION:Join with Google Meet: https://meet.google.com/szx-gwkh-oee"]
+# Beverly Public Schools' (Edlio): a Drive file linked in the description, its address after a space, and Zoom.
+BEVERLY = ["DTSTART;TZID=America/New_York:20261118T180000", "UID:56110231@www.beverlyschools.org",
+           "SUMMARY:Curriculum\\, Instruction & Student Life Meeting",
+           "DESCRIPTION:<a href=\"https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view?usp=sharin"
+           "g\">2026 11 18 Agenda</a><br><br><a href=' https://us06web.zoom.us/j/81812345678'>Zoom link</a>"]
+# Somerville Public Schools' (The Events Calendar): an image attached.
+SOMERVILLE = ["DTSTART;TZID=America/New_York:20261216T180000", "UID:934-1797000000-1797000000@www.somerville.k12.ma.us",
+              "SUMMARY:School Committee Finance and Facilities Subcommittee",
+              "ATTACH;FMTTYPE=image/jpeg:https://www.somerville.k12.ma.us/wp-content/uploads/2026/10/TEMPLATE-for-W"
+              "ebsite.jpg"]
+
+
+def steering(description: str) -> list[str]:
+    """The Stamford Board of Representatives' Steering Committee meeting of December 14, 2026, with a description."""
+    return ["DTSTART;TZID=America/New_York:20261214T190000", "UID:26865gg68oapfd4umhts78dtad@google.com",
+            "SUMMARY:BOR Steering Committee ", f"DESCRIPTION:{description}"]
+
+
+STEERING_AGENDA = steering(f'<a href="{STEERING_PDF}">Agenda</a>')
+STEERING_HELD = steering(f'<a href="{STEERING_MINUTES}">Minutes</a> and <a href="https://cityofstamford.granicus.c'
+                         f'om/player/clip/16500?view_id=14&amp;redirect=true">Video</a>')
+STAMFORD = {"board": "Board of Representatives", "committees": ["Board of Representatives Steering Committee"]}
+
+
+def documents(event: list[str], board: str = "School Board", committees: list[str] = (), bodies=None) -> dict:
+    found = ical.parse_events(feed(event), tz=TZ)
+    meeting = ical.to_meeting(found[0], bodies or {}, board, committees)
+    return {k: v for k, v in meeting.items() if k in ("agenda_url", "agenda_id", "minutes_url")}
+
+
+def test_an_attached_google_doc_is_the_agenda():
+    # Attached by its Drive address, it's linked and saved as the Doc it is (exported as a PDF).
+    assert documents(MONTPELIER) == {"agenda_url": f"https://docs.google.com/document/d/{DOC_ID}/edit",
+                                     "agenda_id": f"ical-{DOC_ID}"}
+
+
+def test_a_recording_a_transcript_an_image_or_a_meeting_link_is_no_document():
+    events = ical.parse_events(feed(WINOOSKI), tz=TZ)
+    # The quoted FILENAME's colon doesn't end it.
+    assert [x["name"] for x in events[0]["links"]] == [
+        "Regularly Scheduled Board Meeting WSD - 2026/10/14 17:50 EDT - Recording",
+        "Regularly Scheduled Board Meeting WSD - 2026/10/14 17:50 EDT - Transcript"]
+    assert documents(WINOOSKI, bodies=WSD) == {}
+    assert documents(SOMERVILLE, "School Committee", ["School Committee Finance and Facilities Subcommittee"]) == {}
+
+
+def test_a_drive_file_linked_in_the_description_is_the_agenda():
+    assert documents(BEVERLY, "School Committee", ["School Committee Curriculum, Instruction and Student Life "
+                                                   "Subcommittee"]) == {
+        "agenda_url": "https://drive.google.com/file/d/1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy/view?usp=sharing",
+        "agenda_id": "ical-1JBlrj-WcoXzHj5YGdV2eOkRrnibFN7yy"}
+
+
+def test_a_pdf_linked_as_the_agenda_then_the_minutes():
+    agenda = documents(STEERING_AGENDA, **STAMFORD)
+    assert agenda["agenda_url"] == STEERING_PDF and agenda["agenda_id"].startswith("ical-")
+    # Once the meeting is held, the link is the minutes, and the video is no document.
+    assert documents(STEERING_HELD, **STAMFORD) == {"minutes_url": STEERING_MINUTES}
+
+
+@pytest.mark.parametrize("name", ["Agenda & Minutes", "Agenda (recording)", "Schedule", ""])
+def test_a_link_named_for_both_or_neither_is_no_document(name):
+    assert documents(steering(f'<a href="{STEERING_PDF}">{name}</a>'), **STAMFORD) == {}
+
+
+def test_a_link_to_a_page_is_no_document():
+    assert documents(steering('<a href="https://www.boardofreps.org/steering-agendas-minutes.aspx">Agenda</a>'),
+                     **STAMFORD) == {}
+
+
+PDF = (FIXTURES / "finalsite_doc.pdf").read_bytes()
+
+
+class FeedAndFiles:
+    """Serves a feed, and any document as the same PDF."""
+
+    def __init__(self, text: str):
+        self.text, self.urls = text, []
+
+    def get(self, url):
+        self.urls.append(url)
+        return FakeResponse(self.text.encode() if url == ICAL_URL else PDF)
+
+
+@pytest.fixture
+def stamford(beverly):
+    beverly["meetings"].pop("agenda_center")
+    beverly["ical_meetings"] = {"ical_url": ICAL_URL, "page_url": "https://www.boardofreps.org/calendar.aspx",
+                                "source_name": "Stamford Board of Representatives", "since": "2026-12-01", **STAMFORD}
+    return beverly
+
+
+def test_an_upcoming_meetings_agenda_is_saved_and_kept_when_its_link_is_gone(stamford, tmp_path):
+    before = datetime(2026, 12, 12, 7, 0, tzinfo=TZ)
+    client = FeedAndFiles(feed(STEERING_AGENDA))
+    status = fetch_meetings.run(stamford, client, tmp_path, now=before)
+    assert status["errors"] == [] and STEERING_PDF in client.urls
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert meeting["agenda_url"] == STEERING_PDF and len(meeting["agendas"]) == 1
+    # After the meeting the calendar links its minutes instead: the meeting keeps its agenda, and is still listed.
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(STEERING_HELD)), tmp_path, now=datetime(2026, 12, 16, 7, 0,
+                                                                                                   tzinfo=TZ))
+    assert status["errors"] == [] and status["failed_calendars"] == []
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert (meeting["agenda_url"], meeting["minutes_url"], meeting["listed"]) == (STEERING_PDF, STEERING_MINUTES, True)
+    assert len(meeting["agendas"]) == 1
+
+
+def test_an_attached_doc_is_saved_as_its_pdf(stamford, tmp_path):
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    client = FeedAndFiles(feed(MONTPELIER))
+    fetch_meetings.run(stamford, client, tmp_path, now=datetime(2026, 12, 12, 7, 0, tzinfo=TZ))
+    assert f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf" in client.urls
+    assert len(next(iter(load_store(tmp_path).values()))["agendas"]) == 1
+
+
+def test_a_past_meetings_agenda_is_left_to_the_archive(stamford, tmp_path):
+    client = FeedAndFiles(feed(STEERING_AGENDA))
+    fetch_meetings.run(stamford, client, tmp_path, now=datetime(2026, 12, 15, 7, 0, tzinfo=TZ))
+    meeting = next(iter(load_store(tmp_path).values()))
+    assert meeting["agenda_url"] == STEERING_PDF and "agendas" not in meeting and client.urls == [ICAL_URL]
