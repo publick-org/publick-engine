@@ -2,7 +2,10 @@
 // "Find my ward using my location" finds the ward the visitor is in. Where the
 // town's ward file names the voting precincts in each ward, each ward's
 // polygons come with their precincts (pipeline/officials.py map_data): the
-// map draws the precinct lines faintly, and names the precinct with the ward.
+// map draws the precinct lines faintly, and names the precinct with the ward. A
+// town with council districts beside its wards (data-districts: their shapes, as
+// officials.py district_map_data gives them) has their lines drawn dashed, and
+// the district a point is in named, with its members, under the ward's.
 //
 // The location never leaves the browser: it's checked against the ward shapes
 // already loaded with the page, it isn't stored, and the map doesn't move to
@@ -20,10 +23,17 @@
   }
   var layers = {};
   var labels = [];
+  var districts = [];
 
-  fetch(node.getAttribute("data-wards"))
-    .then(function (r) { return r.json(); })
-    .then(draw)
+  // The districts' shapes, where the town has them: the map is drawn once both are loaded, or without
+  // the districts if theirs can't be.
+  var districtsUrl = node.getAttribute("data-districts");
+  var loadDistricts = districtsUrl
+    ? fetch(districtsUrl).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .catch(function () { return []; })
+    : Promise.resolve([]);
+  Promise.all([fetch(node.getAttribute("data-wards")).then(function (r) { return r.json(); }), loadDistricts])
+    .then(function (both) { districts = both[1]; draw(both[0]); })
     .catch(function () {});
 
   function latLngs(rings) {
@@ -76,9 +86,16 @@
         labels.push(L.tooltip({ permanent: true, direction: "center", className: "ward-label", interactive: false })
           .setLatLng(at).setContent(t("ward", { ward: w.ward })).addTo(map));
       }
-      fill.on("click", function (e) { show(w.ward, false, precinctAt(w, e.latlng.lng, e.latlng.lat)); });
+      fill.on("click", function (e) { show(w.ward, false, precinctAt(w, e.latlng.lng, e.latlng.lat), e.latlng.lng, e.latlng.lat); });
       layers[w.ward] = { fill: fill, shape: w };
       bounds.extend(fill.getBounds());
+    });
+    // Council districts: their lines dashed over the wards', for telling them apart; not clickable, so a tap
+    // still finds the ward, and the district with it.
+    districts.forEach(function (d) {
+      L.polyline(d.outline.map(function (line) {
+        return line.map(function (p) { return [p[1], p[0]]; });
+      }), { color: color, weight: 2, opacity: 0.9, dashArray: "6 6", interactive: false }).addTo(map);
     });
     map.fitBounds(bounds, { padding: [12, 12] });
     // Labels of small wards crowd each other when zoomed out: show only the
@@ -115,8 +132,9 @@
   document.addEventListener("publick:ward", function (e) { select(e.detail.ward); });
 
   // Shows a ward's members under the map, from the ward list on the page, and names the
-  // precinct the point is in, where the town's file has precincts.
-  function show(ward, found, precinct) {
+  // precinct the point is in, where the town's file has precincts, and the council district
+  // it's in, with its members from the district list, where the town has districts.
+  function show(ward, found, precinct, x, y) {
     select(ward);
     var item = document.querySelector('.ward-list > li[data-ward="' + ward + '"]');
     result.textContent = "";
@@ -129,6 +147,15 @@
     if (item) {
       var members = item.querySelector("ul, p");
       if (members) result.appendChild(members.cloneNode(true));
+    }
+    var district = districts.filter(function (d) { return contains(d, x, y); })[0];
+    if (district) {
+      var line = document.createElement("p");
+      line.textContent = t("in_district", { district: district.district });
+      result.appendChild(line);
+      var card = document.querySelector('.district-list > li[data-district="' + district.district + '"]');
+      var theirs = card && card.querySelector("ul, p");
+      if (theirs) result.appendChild(theirs.cloneNode(true));
     }
   }
 
@@ -178,7 +205,7 @@
         button.disabled = false;
         var x = pos.coords.longitude, y = pos.coords.latitude;
         var ward = Object.keys(layers).filter(function (k) { return contains(layers[k].shape, x, y); })[0];
-        if (ward) show(ward, true, precinctAt(layers[ward].shape, x, y));
+        if (ward) show(ward, true, precinctAt(layers[ward].shape, x, y), x, y);
         else message(t("outside"));
       }, function () {
         button.disabled = false;
