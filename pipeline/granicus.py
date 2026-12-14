@@ -20,7 +20,10 @@ AgendaViewer and MinutesViewer answer with a redirect, to the PDF on the city's 
 keeps (DocumentViewer.php), or to Google Docs' viewer of either (pipeline/wrapped_links.py reads the address
 back; the viewer is never asked for it). A city that writes its agendas in Granicus's agenda software has them
 published as web pages, each an .html file in Granicus's attachments store
-(granicus_production_attachments.s3.amazonaws.com/bristolct/<key>.html, Bristol's): html_document().
+(granicus_production_attachments.s3.amazonaws.com/bristolct/<key>.html, Bristol's): html_document(). Its PDFs
+are there too. That host, a bucket's name with underscores before S3's, is one no certificate check passes for (a
+wildcard, *.s3.amazonaws.com, matches no name with an underscore), so a file there is asked for by its path on S3's
+own host: asked_as().
 
 This module has the parts that need no network or storage; the run is pipeline/fetch_granicus_meetings.py.
 """
@@ -40,6 +43,9 @@ SOURCE = "granicus"
 HOST = re.compile(r"[a-z0-9-]+\.granicus\.com")
 # Where Granicus publishes the agendas and minutes written in its agenda software, as web pages.
 ATTACHMENTS = "granicus_production_attachments.s3.amazonaws.com"
+# A file in an S3 bucket addressed by the bucket's own host: the bucket, and S3's host ("s3.amazonaws.com",
+# "s3.us-east-1.amazonaws.com", "s3-external-1.amazonaws.com").
+S3_BUCKET_HOST = re.compile(r"(?P<bucket>[^.]+)\.(?P<s3>s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com)")
 
 ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 # A cell, by the column its headers attribute names first ("Date BOR-Regular-Board-Meeting" is the Date column's).
@@ -171,6 +177,17 @@ def html_document(url: str | None) -> bool:
     except ValueError:
         return False
     return host_of(url) == ATTACHMENTS and path.lower().endswith((".html", ".htm"))
+
+
+def asked_as(url: str) -> str:
+    """The address a document is asked for at: a file in an S3 bucket whose name isn't a host name's (an
+    underscore), addressed by the bucket's host, by its path on S3's host instead ("https://s3.amazonaws.com/
+    granicus_production_attachments/bristolct/<key>.html"), the same file; any other address as it is."""
+    parts = urlsplit(url)
+    found = S3_BUCKET_HOST.fullmatch(host_of(url))
+    if not found or "_" not in found["bucket"] or parts.port or parts.username:
+        return url
+    return parts._replace(netloc=found["s3"], path=f"/{found['bucket']}{parts.path or '/'}").geturl()
 
 
 def never_asked(url: str) -> bool:

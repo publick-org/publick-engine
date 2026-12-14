@@ -308,7 +308,9 @@ class Saver:
             if granicus.host_of(target) in self.failed_hosts:
                 return None, target
             self.asking = target
-            response = self.client.get(target, follow=False)
+            # A file in Granicus's attachments store by its path on S3's host (granicus.asked_as()); the record
+            # keeps the address the link gave.
+            response = self.client.get(granicus.asked_as(target), follow=False)
             if not 300 <= getattr(response, "status_code", 200) < 400:
                 return response, target
             following = response.headers.get("Location")

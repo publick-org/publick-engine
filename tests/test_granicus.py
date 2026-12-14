@@ -263,6 +263,7 @@ def test_a_page_that_is_not_a_pdf(town, tmp_path):
 
 
 ATTACHMENTS = "https://granicus_production_attachments.s3.amazonaws.com/cityofstamford"
+PATH_STYLE = "https://s3.amazonaws.com/granicus_production_attachments/cityofstamford"
 # Bristol's City Council agenda of Dec 8, 2026, as Granicus publishes it: a web page in its attachments store.
 AGENDA_PAGE = (FIXTURES / "granicus_bristol_agenda.html").read_bytes()
 
@@ -281,7 +282,9 @@ class HtmlAgendas(FakeGranicus):
         return super().target(url)
 
     def get(self, url, follow=True):
-        if url.startswith(ATTACHMENTS):
+        # The bucket's own host fails every certificate check (an underscore): its files are asked for by path.
+        assert not url.startswith(ATTACHMENTS), "asked by the bucket's host"
+        if url.startswith(PATH_STYLE):
             self.urls.append(url)
             return FakeResponse(self.page, {"Content-Type": "text/html"})
         return super().get(url, follow)
@@ -323,6 +326,18 @@ def test_html_document():
     assert not granicus.html_document(f"https://{HOST}/AgendaViewer.php?view_id=1&clip_id=194")
     assert not granicus.html_document("https://www.stamfordct.gov/agenda.html")
     assert not granicus.html_document(None)
+
+
+def test_asked_as():
+    key = "bristolct/764fd627b72f8738b1adebece6aa74920.html"
+    assert (granicus.asked_as(f"https://granicus_production_attachments.s3.amazonaws.com/{key}?x=1")
+            == f"https://s3.amazonaws.com/granicus_production_attachments/{key}?x=1")
+    assert (granicus.asked_as("https://a_b.s3.us-east-1.amazonaws.com/f.pdf")
+            == "https://s3.us-east-1.amazonaws.com/a_b/f.pdf")
+    # A bucket whose name is a host name's, and any other host, as they are.
+    for url in ("https://mybucket.s3.amazonaws.com/f.pdf", f"https://{HOST}/AgendaViewer.php?view_id=1&clip_id=2",
+                "https://www.boardofreps.org/Data/f.pdf", "https://s3.amazonaws.com/a_b/f.pdf"):
+        assert granicus.asked_as(url) == url
 
 
 def test_page_pdf_reads_the_charset():
