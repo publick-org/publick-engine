@@ -800,6 +800,12 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
+def all_busy(result: dict, only_steps: tuple[str, ...]) -> bool:
+    """Whether every step a run of named steps ran found its vendor's turns all taken (vendor_busy)."""
+    ran = [s for s in (result.get("update") or {}).get("steps") or [] if s["name"] in only_steps]
+    return bool(ran) and len(ran) == len(set(only_steps)) and all(s.get("error_kind") == "vendor_busy" for s in ran)
+
+
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
              sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
              clock: float, only_steps: tuple[str, ...] = ()) -> dict:
@@ -882,6 +888,18 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
                 earlier = (folder_record(town_dir / "data").get("update") or {}).get("steps") or []
                 ran = {s["name"]: s for s in result["update"]["steps"]}
                 result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
+        elif only_steps:
+            # No report (the update stopped before writing one): the day's run's steps stay as they were.
+            result["update"] = folder_record(town_dir / "data").get("update")
+        if only_steps and all_busy(result, only_steps):
+            # Every step put off came back busy again: nothing new to build or publish, and the record stays the
+            # day's run's. The worker puts the steps off again (publick.org's daily_aws.py busy).
+            result.update(put_off=True, ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
+            print(f"::notice::{name}: {', '.join(only_steps)} found their vendor busy again; nothing built or published.")
+            if reports:
+                reports.mkdir(parents=True, exist_ok=True)
+                (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            return result
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,

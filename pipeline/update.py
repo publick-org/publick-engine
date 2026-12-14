@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -209,6 +210,46 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
     return "reader_error", None
 
 
+def descendants(pid: int) -> list[int]:
+    """The processes a process started, and theirs, from /proc (Linux, where the workers run); [] elsewhere."""
+    parents: dict[int, list[int]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        parents.setdefault(int(fields[1]), []).append(int(stat.parent.name))
+    found, todo = [], [pid]
+    while todo:
+        for child in parents.get(todo.pop(), []):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
+def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | None, bool]:
+    """Run a step's command: (its exit status, whether it was stopped at `timeout`). A step stopped is stopped with
+    every process it started, so no child of it (a vendor gate's acquire still waiting for a turn, pipeline/http.py
+    VendorGate) goes on to take a turn for a step that's gone. It stays in the run's process group, so a worker that
+    stops the run stops it too."""
+    process = subprocess.Popen(cmd, env=env)
+    try:
+        return process.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        for pid in [process.pid, *descendants(process.pid)]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        process.wait()
+        return None, True
+    except BaseException:
+        # As subprocess.run: a step interrupted (Ctrl-C) is stopped, not left running.
+        process.kill()
+        process.wait()
+        raise
+
+
 def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None,
              held: dict | None = None) -> dict:
     """Run one step. A browser check or network block it met (pipeline/http.py notes each) is its error, whether
@@ -227,11 +268,9 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
                ANSWERED_ENV: str(answered_file), FAILED_SOURCES_ENV: str(sources_file),
                **({BROWSER_CHECK_HOLD_ENV: json.dumps(held)} if held else {})}
         timed_out = False
-        try:
-            code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
-            error = None if code == 0 else f"exited with status {code}"
-        except subprocess.TimeoutExpired:
-            error, timed_out = f"stopped after {timeout:g} seconds", True
+        code, timed_out = run_alone(command(source, town), env, timeout)
+        error = (f"stopped after {timeout:g} seconds" if timed_out
+                 else None if code == 0 else f"exited with status {code}")
         lines = set(noted.read_text(encoding="utf-8").splitlines()) - {""} if noted.exists() else set()
         answered = sorted(set(answered_file.read_text(encoding="utf-8").splitlines()) - {""}
                           if answered_file.exists() else set())

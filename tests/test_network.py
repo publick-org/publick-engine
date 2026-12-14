@@ -2240,3 +2240,42 @@ def test_a_run_of_named_steps_keeps_the_days_other_steps(tmp_path, monkeypatch):
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
                               only_steps=("Fetch Open Meetings portal meetings",))
     assert result["update"]["steps"] == [day[0], {"name": "Fetch Open Meetings portal meetings", "ok": True}]
+
+
+def test_a_run_of_named_steps_busy_again_builds_nothing(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    day = {"update": {"steps": [{"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}]},
+           "finished_at": "2026-12-14T09:00:00+00:00"}
+    (data / network.RUN_RECORD).write_text(json.dumps(day))
+    ran = []
+
+    def fake(name, cmd, env, cwd, timeout):
+        ran.append(name)
+        if name == "Fetch new data":
+            Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps({"sources": "steps", "steps": [
+                {"name": "Fetch Open Meetings portal meetings", "ok": False, "error_kind": "vendor_busy"}]}))
+        return {"name": name, "ok": True, "error": None, "seconds": 0.0}
+
+    monkeypatch.setattr(network, "step", fake)
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=tmp_path / "reports",
+                              only_steps=("Fetch Open Meetings portal meetings",))
+    assert ran == ["Fetch new data"] and result["put_off"] and not result["ok"]
+    # The day's record stands; the report says the step was busy, for the worker to put it off again.
+    assert json.loads((data / network.RUN_RECORD).read_text()) == day
+    report = json.loads((tmp_path / "reports" / "gloucester-ma.json").read_text())
+    assert report["update"]["steps"][0]["error_kind"] == "vendor_busy"
+
+
+def test_a_run_of_named_steps_with_no_update_report_keeps_the_days_steps(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    data = root / "towns" / "gloucester-ma" / "data"
+    data.mkdir()
+    day = [{"name": "Fetch meetings", "ok": False, "error_kind": "timeout"}]
+    (data / network.RUN_RECORD).write_text(json.dumps({"update": {"steps": day}}))
+    monkeypatch.setattr(network, "step", lambda name, *a: {"name": name, "ok": name != "Fetch new data",
+                                                            "error": None, "seconds": 0.0})
+    result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=None,
+                              only_steps=("Fetch Open Meetings portal meetings",))
+    assert result["update"]["steps"] == day

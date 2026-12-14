@@ -53,6 +53,7 @@ import sys
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pipeline import meeting_sources, update
 from pipeline.http import LISTING_ENV, gate_slug
@@ -169,6 +170,29 @@ def step_vendor(source: update.Source) -> str | None:
         return None
     vendor = getattr(importlib.import_module(module), "READER", None)
     return gate_slug(vendor.vendor) if vendor is not None and getattr(vendor, "vendor", None) else None
+
+
+def step_hosts(source: update.Source, config: dict) -> set[str]:
+    """The hosts a reader without a vendor of its own is set to read, as the gate names them: those of every web
+    address in its config tables (the city's listings' calendars and pages). Its requests are known by their hosts
+    (pipeline/http.py vendor_of), so only these can be held back."""
+    found: set[str] = set()
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, str) and value.startswith(("http://", "https://")):
+            host = urlsplit(value).hostname
+            if host:
+                found.add(gate_slug(host))
+
+    for table in source.tables():
+        walk(config.get(table))
+    return found
 
 
 def scratch_copy(config_dir: Path, data_dir: Path, into: Path) -> Path:
@@ -323,8 +347,10 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             if source.name not in due_names:
                 continue
             vendor = step_vendor(source)
-            if skip_vendors and (vendor in skip_vendors or vendor is None):
-                # A reader named by its hosts (the city's listings) may read any of them: it waits too.
+            if skip_vendors and (vendor in skip_vendors
+                                 or vendor is None and step_hosts(source, config) & set(skip_vendors)):
+                # A reader named by its hosts (the city's listings) waits when one of the hosts it's set to read is
+                # held back; a vendor held back elsewhere doesn't hold it up.
                 steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **(
                     {"timeouts": steps[source.name]["timeouts"]} if (steps.get(source.name) or {}).get("timeouts")
                     else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}

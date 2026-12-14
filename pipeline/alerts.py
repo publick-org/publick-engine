@@ -70,6 +70,7 @@ KINDS = {
     "timeout": "timed out",
     "connection": "couldn't connect",
     "vendor_busy": "not asked: other towns had every turn at its vendor (pipeline/http.py VENDOR_GATE_ENV)",
+    "gate_error": "not asked: the vendor gate failed (pipeline/http.py VENDOR_GATE_ENV)",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
     "documents_missing": "lists meetings but none of their documents (has the page changed?)",
     "no_new_items": "nothing new within its allowed age",
@@ -98,7 +99,7 @@ KINDS = {
 }
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
-            "vendor_busy"}
+            "vendor_busy", "gate_error"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
 PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
