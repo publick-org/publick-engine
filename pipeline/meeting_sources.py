@@ -142,6 +142,10 @@ SOURCES = (
     MeetingSource("proudcity", N_("city's website"), "Fetch the city website's meetings",
                   "pipeline.fetch_proudcity_meetings", "pipeline.proudcity", page_key="site_url", school=False,
                   platform="ProudCity"),
+    # A Drupal website's meeting notices, read through its JSON:API (pipeline/drupal.py): boston.gov's.
+    MeetingSource("drupal", N_("city's website"), "Fetch the city website's meeting notices",
+                  "pipeline.fetch_drupal_meetings", "pipeline.drupal", school=False, platform="Drupal",
+                  hosts_site=False),
     MeetingSource("wordpress", N_("city's website"), "Fetch the city's WordPress meetings",
                   "pipeline.fetch_wordpress_meetings", "pipeline.tribe", page_key="site_url", school=False,
                   platform="WordPress", hosts_site=False),

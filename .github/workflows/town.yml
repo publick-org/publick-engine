@@ -141,6 +141,16 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's meetings and agendas, from the meeting notices on the city's Drupal website.
+      - name: Fetch the city website's meeting notices
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_drupal_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # Every board's meetings from the city's WordPress calendar, and their agendas and minutes from its document library.
       - name: Fetch the city's WordPress meetings
         if: inputs.sources != '311'
