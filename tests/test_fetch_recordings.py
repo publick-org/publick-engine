@@ -184,7 +184,10 @@ def test_special_in_a_boards_own_name_gives_no_kind():
     ]}
     recording = {"board": "Special Education Advisory Council", "date": "2026-12-02",
                  "title": "Special Education Advisory Council 12/2/26"}
+    assert recordings.by_kind(recording, list(meetings.values())) is None
     assert recordings.match(recording, meetings) == (None, "2 meetings that day")
+    # The board's one video that day, naming no workshop, is the other meeting's (by_title()).
+    assert recordings.match(recording, meetings, alone=True) == ("a", "matched")
 
 
 def test_one_recording_of_a_sitting_is_its_main_meetings_whatever_kind_it_says():
@@ -195,6 +198,77 @@ def test_one_recording_of_a_sitting_is_its_main_meetings_whatever_kind_it_says()
     recording = {"board": "City Council", "date": "2026-11-02", "title": "Special City Council Meeting 11/2/26"}
     assert recordings.match(recording, meetings, alone=True)[0] == "regular"
     assert recordings.match(recording, meetings)[0] == "special"
+
+
+def caucus_meetings():
+    # Somerville's City Council of 2026-12-10: a caucus before the meeting, both regular, listed by start time.
+    return {m["id"]: m for m in [
+        meeting("legistar-4116", "City Council", "2026-12-10", title="City Council Caucus", start_time="18:30"),
+        meeting("meetingdocs-2026-12-10-city-council-meeting", "City Council", "2026-12-10",
+                title="City Council Meeting", start_time="19:00"),
+    ]}
+
+
+@pytest.mark.parametrize("title, expected", [
+    # The caucus is named.
+    ("City Council Caucus - December 10, 2026", "legistar-4116"),
+    # The board's one video that day: the caucus names what it doesn't.
+    ("Regular City Council Meeting - December 10, 2026", "meetingdocs-2026-12-10-city-council-meeting"),
+    ("Somerville City Council 12/10/26", "meetingdocs-2026-12-10-city-council-meeting"),
+])
+def test_a_boards_meetings_of_one_kind_are_told_apart_by_what_their_titles_name(title, expected):
+    recording = {"board": "City Council", "date": "2026-12-10", "title": title}
+    assert recordings.match(recording, caucus_meetings(), alone=True) == (expected, "matched")
+
+
+def test_a_title_naming_nothing_of_either_is_the_plain_meetings_only_if_its_sources_one_video_that_day():
+    # Two videos titled alike may be one of each meeting; one naming the caucus is its own either way.
+    recording = {"board": "City Council", "date": "2026-12-10", "title": "City Council 12/10/26"}
+    assert recordings.match(recording, caucus_meetings()) == (None, "2 meetings that day")
+    recording["title"] = "City Council Caucus 12/10/26"
+    assert recordings.match(recording, caucus_meetings())[0] == "legistar-4116"
+
+
+@pytest.mark.parametrize("other, main, title", [
+    # Something another meeting's title says too, worded otherwise: not the plain meeting's.
+    ("City Council Budget Workshop", "City Council Meeting", "City Council Budget Hearing 12/10/26"),
+    ("City Council Executive Session", "City Council Meeting", "City Council Exec Session 12/10/26"),
+    ("City Council Caucus", "City Council Meeting", "City Council Caucuses 12/10/26"),
+    ("City Council Public Hearing - 12 Main St", "City Council Meeting", "City Council Hearing - 12 Main Street"),
+    # A video of both meetings.
+    ("City Council Public Hearing", "City Council Caucus", "City Council Caucus and Public Hearing 12/10/26"),
+])
+def test_a_title_saying_something_of_another_meeting_is_left_unmatched(other, main, title):
+    meetings = caucus_meetings()
+    meetings["legistar-4116"]["title"] = other
+    meetings["meetingdocs-2026-12-10-city-council-meeting"]["title"] = main
+    recording = {"board": "City Council", "date": "2026-12-10", "title": title}
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+
+
+def test_a_title_naming_a_meeting_whose_wording_differs_only_by_a_plural_is_its():
+    meetings = caucus_meetings()
+    meetings["meetingdocs-2026-12-10-city-council-meeting"]["title"] = "City Council Public Hearing"
+    recording = {"board": "City Council", "date": "2026-12-10", "title": "City Council Public Hearings 12/10/26"}
+    assert recordings.match(recording, meetings)[0] == "meetingdocs-2026-12-10-city-council-meeting"
+    # Where both name something, one that names neither is left unmatched, alone or not.
+    recording["title"] = "Regular City Council Meeting 12/10/26"
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+    # A recording with no title says nothing of either.
+    assert recordings.match({"board": "City Council", "date": "2026-12-10"}, caucus_meetings(), alone=True) == (
+        None, "2 meetings that day")
+
+
+def test_a_title_is_matched_only_among_the_meetings_of_the_kind_it_gives():
+    meetings = {**caucus_meetings(), "special": meeting("special", "City Council", "2026-12-10",
+                                                        title="City Council Special Meeting", special=True)}
+    recording = {"board": "City Council", "date": "2026-12-10", "title": "Regular City Council Meeting 12/10/26"}
+    assert recordings.match(recording, meetings, alone=True)[0] == "meetingdocs-2026-12-10-city-council-meeting"
+    recording["title"] = "Special City Council Meeting 12/10/26"
+    assert recordings.match(recording, meetings)[0] == "special"
+    # Where the title gives no kind, the special meeting and the regular one name the same.
+    recording["title"] = "City Council Meeting 12/10/26"
+    assert recordings.match(recording, meetings, alone=True) == (None, "3 meetings that day")
 
 
 def test_a_short_name_of_the_board_is_read_only_as_a_word():
