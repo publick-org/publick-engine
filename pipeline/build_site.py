@@ -80,7 +80,7 @@ from pipeline import streets as streets_mod
 from pipeline import structured
 from pipeline import summarize
 from pipeline import translate
-from pipeline import votes
+from pipeline import drupal_votes, votes
 from pipeline import written_comment
 from pipeline.meeting_store import slugify
 from pipeline.i18n import N_, _, month_name, month_year, ngettext, pgettext, plain_date, weekday_name
@@ -1319,6 +1319,8 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
 
     # What's too long and what's been given up on, read once for every meeting.
     long_pages, stopped = summarize.too_long_pages(data_dir), summarize.stopped_early(data_dir)
+    # The roll calls placed at meetings from a city's roll call feed (pipeline/fetch_drupal_votes.py).
+    city_votes = drupal_votes.placed_votes(data_dir)
     status_path = data_dir / "meetings" / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else None
 
@@ -1392,6 +1394,15 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             m["roll_calls_read"] = found is not None
             if found:
                 m["roll_calls"], m["roll_calls_held"] = found
+        # A council's roll calls from the city's own record (pipeline/drupal_votes.py), placed at this meeting by its
+        # agenda, checked ones only, for a town that shows them, whether or not its minutes are here.
+        m["city_roll_calls"], m["city_roll_calls_held"] = [], 0
+        members = vote_members(m["body"]) if vote_members else []
+        if members:
+            ids = dict.fromkeys([m["id"], *(x["id"] for x in m.get("listings", []))])
+            found = {rc["id"]: rc for i in ids for rc in city_votes["meetings"].get(i, [])}
+            m["city_roll_calls"], m["city_roll_calls_held"] = drupal_votes.shown(list(found.values()), members)
+            m["city_roll_calls_page"] = city_votes["page_url"]
         m["minutes_too_large"] = bool(m["minutes_doc"]) and summarize.too_long(data_dir, m["minutes_doc"], long_pages)
         m["agenda_too_large"] = bool(m["agenda"]) and summarize.too_long(data_dir, m["agenda"], long_pages)
         # A document whose summary stopped early too many times waits for none (summarize.MAX_TRIES).
