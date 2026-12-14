@@ -108,8 +108,8 @@ def newer(formats) -> list[tuple[str, object, int]]:
 def newer_text(kind: str, found, known: int) -> str:
     """How a file of a kind in a format this engine can't read is named: its file, and both formats."""
     if isinstance(found, int) and not isinstance(found, bool):
-        return f"{FILES[kind]} is in format {found}, newer than this engine's {known}"
-    return f"{FILES[kind]} has format {found!r}, not a format number (this engine's is {known})"
+        return f"{FILES.get(kind, kind)} is in format {found}, newer than this engine's {known}"
+    return f"{FILES.get(kind, kind)} has format {found!r}, not a format number (this engine's is {known})"
 
 
 def upgraded(kind: str, data, name: str = ""):

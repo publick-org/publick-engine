@@ -962,6 +962,14 @@ def test_an_engine_rolled_back_onto_data_a_newer_one_saved_is_refused_at_its_pul
         f"manifest: meetings/meetings.json is in format {known + 1}, newer than this engine's {known})")
     assert not fresh.exists() or not any(fresh.rglob("*"))
     assert town_data.read_mark(fresh) is None
+    # Why, kept in the store for the daily alert, which reads every town's run record and this beside it.
+    assert json.loads(s3.objects["nashua-nh/refused.json"]) == {
+        "at": AT.isoformat(timespec="seconds"), "writer": "daily",
+        "newer": [f"daily manifest: meetings/meetings.json is in format {known + 1}, newer than this engine's {known}"]}
+    # A refusal that can't be kept is a warning: the town is refused all the same.
+    s3.broken.add(("put", "nashua-nh/refused.json"))
+    with pytest.raises(town_data.TownDataError, match="saved by a newer engine"):
+        town_data.pull(store, fresh, "daily", store_only=True)
     # Every writer of the town is refused: the recordings run too.
     with pytest.raises(town_data.TownDataError):
         town_data.pull(store, fresh, "recordings", store_only=True)

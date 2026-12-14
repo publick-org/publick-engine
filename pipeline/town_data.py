@@ -12,6 +12,7 @@ as the private store's: cost_log.town_prefix()). The bucket must be private: not
     <prefix>/manifests/<writer>.json   the sha256 and size of each file the writer owns, and the town's name
     <prefix>/locks/<writer>.json       held by the one run of that writer at work on the town
     <prefix>/snapshots/<date>.tar.gz   the whole folder, compressed, once a week; only ever created
+    <prefix>/refused.json              the last pull refused for data in a newer format, and why (refuse_newer())
 
 "both" runs from the folder (git's copy) and keeps the bucket's copy the same, so the two can be compared
 before a town moves; "store" runs from the bucket's copy alone. "store" without TOWN_DATA_BUCKET is an error,
@@ -74,6 +75,8 @@ from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 from pipeline.files import TEMP_SUFFIX, write_atomic
 
 MODES = ("both", "store")
+# Under the town's prefix: the last pull refused for data in a newer format (refuse_newer()).
+REFUSED = "refused.json"
 WRITERS = ("daily", "recordings", "publish")
 RECORDINGS_FILES = ("meetings/recordings.json", "meetings/recordings_status.json")
 PUBLISH_FILES = ("published.json",)  # pipeline/network.py's PUBLISHED_RECORD
@@ -485,15 +488,26 @@ def formats(writer: str) -> dict[str, int]:
     return {kind: data_format.CURRENT[kind] for kind, path in sorted(data_format.FILES.items()) if owner(path) == writer}
 
 
-def refuse_newer(store: Store, manifests: dict) -> None:
+def refuse_newer(store: Store, manifests: dict, writer: str, at: datetime | None = None) -> None:
     """Refuse a town any of whose writers' manifests says a file is in a format this engine can't read (newer than
     its own, saved by a newer engine): run on it, this engine would read a layout it doesn't know, or save its own
-    over the newer one. A manifest from before formats were kept says nothing: its files are format 1."""
+    over the newer one. A manifest from before formats were kept says nothing: its files are format 1.
+
+    The refusal is kept in the store (REFUSED: when, which writer's run, and each file with both formats), where the
+    readers of every town's run record read it (pipeline/network.py's stored_records()), so the daily alert names the
+    town and why: a refused run writes no run record of its own. One that can't be saved is a warning; the town is
+    refused all the same."""
     found = [(w, *n) for w in WRITERS for n in data_format.newer((manifests[w][0] or {}).get("formats"))]
-    if found:
-        named = "; ".join(f"{w} manifest: {data_format.newer_text(*n)}" for w, *n in found)
-        raise TownDataError(f"town data: {store.prefix}'s data was saved by a newer engine than this one, which isn't "
-                            f"run on it ({named})")
+    if not found:
+        return
+    newer = [f"{w} manifest: {data_format.newer_text(*n)}" for w, *n in found]
+    body = {"at": stamp(at or now()), "writer": writer, "newer": newer}
+    try:
+        store.put(store.key(REFUSED), (json.dumps(body, indent=1) + "\n").encode(), "application/json")
+    except TownDataError as e:
+        print(f"::warning::{e}: the daily alert won't say why {store.prefix} isn't run.")
+    raise TownDataError(f"town data: {store.prefix}'s data was saved by a newer engine than this one, which isn't "
+                        f"run on it ({'; '.join(newer)})")
 
 
 def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: bool = False,
@@ -504,7 +518,7 @@ def pull(store: Store, data_dir: Path, writer: str, store_only: bool, first: boo
     manifest, with no object in the store)."""
     (data_dir / MARK).unlink(missing_ok=True)
     manifests = {w: store.manifest(w) for w in WRITERS}
-    refuse_newer(store, manifests)
+    refuse_newer(store, manifests, writer)
     if store_only and manifests[writer][0] is None:
         listed = {n for w, (m, _) in manifests.items() if w != writer for n in (m or {}).get("files", {})}
         if why := why_not_empty(store, writer, listed, first):

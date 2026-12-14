@@ -225,6 +225,11 @@ def town_state(root: Path, name: str) -> str:
 _STORED_RECORDS: dict[str, dict[str, dict]] = {}
 # The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
 _UNREAD_RECORDS: dict[str, set[str]] = {}
+# The towns kept in their folders whose run record a newer engine saved (run_record()), with its file and formats.
+_NEWER_RECORDS: dict[str, dict[str, str]] = {}
+# The towns kept in the bucket alone whose last pull was refused for data a newer engine saved, since their last run
+# (pipeline/town_data.py's REFUSED), each file named with both formats, by network root.
+_REFUSALS: dict[str, dict[str, list[str]]] = {}
 # The towns due() left out of its plan for that (unread_records()), by network root.
 _LEFT_OUT: dict[str, set[str]] = {}
 
@@ -244,6 +249,7 @@ def run_record(root: Path, name: str) -> dict:
         if name not in _UNREAD_RECORDS[str(root.resolve())]:
             warn(f"{name}'s run record can't be read by this engine: {e}")
             _UNREAD_RECORDS[str(root.resolve())].add(name)
+            _NEWER_RECORDS.setdefault(str(root.resolve()), {})[name] = data_format.newer_text("run", e.found, e.known)
         return {}
 
 
@@ -364,7 +370,7 @@ def named(names: list[str], why: dict[str, str], shown: int = 5) -> str:
 
 def stored_records(root: Path) -> dict[str, dict]:
     """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
-    process: about two thousand small reads at a thousand towns (run.json and published.json). Its warnings go to stderr, as the readers' output
+    process: about three thousand small reads at a thousand towns (run.json, published.json and a refused pull's record). Its warnings go to stderr, as the readers' output
     is a matrix or an issue's body. A town whose config can't be read is left to its own job, which fails on it;
     a town whose record can't be read from the bucket (or every such town, without the bucket or its keys) is read
     from its folder, which may be old, with a warning."""
@@ -373,6 +379,7 @@ def stored_records(root: Path) -> dict[str, dict]:
         return _STORED_RECORDS[key]
     _STORED_RECORDS[key] = records = {}
     _UNREAD_RECORDS[key] = unread = set()
+    _REFUSALS[key] = refused = {}
     store_only = store_towns(root)
     if not store_only:
         return records
@@ -404,9 +411,44 @@ def stored_records(root: Path) -> dict[str, dict]:
     def reason(e: Exception) -> str:
         return f"{type(e).__name__}: {str(e)[:150]}"
 
+    def refusal(store) -> dict | None:
+        """The town's last pull refused for data in a newer format (town_data.REFUSED), if any can be read."""
+        try:
+            body = store.get(store.key(town_data.REFUSED))
+            found = json.loads(body) if body else None
+            if isinstance(found, dict) and isinstance(found.get("newer"), list) and found["newer"]:
+                datetime.fromisoformat(found["at"])
+                return found
+        except unreadable:
+            pass
+        return None
+
+    def since_record(refused: dict | None, record: dict | None) -> list[str] | None:
+        """A refusal's files, if it came after the record's run: a run since that pulled the town ended it."""
+        if not refused:
+            return None
+        try:
+            if record and record.get("finished_at") and (datetime.fromisoformat(record["finished_at"])
+                                                         >= datetime.fromisoformat(refused["at"])):
+                return None
+        except (ValueError, TypeError):
+            pass
+        return [str(n) for n in refused["newer"]]
+
     def read(name: str) -> tuple[str, dict | None]:
         try:
             store = town_data.Store(store_only[name], client=client)
+        except unreadable as e:
+            why[name] = reason(e)
+            return name, None
+        found = read_record(name, store)
+        newer = since_record(refusal(store), found[1])
+        if newer:
+            refused[name] = newer
+        return found
+
+    def read_record(name: str, store) -> tuple[str, dict | None]:
+        try:
             body = store.get(store.key("data", RUN_RECORD))
             if not body:
                 # No record: a town whose first fetch hasn't saved one (its daily manifest, if any, doesn't list it),
@@ -444,6 +486,7 @@ def stored_records(root: Path) -> dict[str, dict]:
         # A fault of this code's: raised, and nothing kept, so a later call reads again rather than finding none.
         _STORED_RECORDS.pop(key, None)
         _UNREAD_RECORDS.pop(key, None)
+        _REFUSALS.pop(key, None)
         raise
     if unpublished:
         warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
@@ -455,6 +498,13 @@ def stored_records(root: Path) -> dict[str, dict]:
     records.update({n: r for n, r in found.items() if r is not None})
     unread.update(failed)
     return records
+
+
+def refusals(root: Path) -> dict[str, list[str]]:
+    """The towns kept in the town data bucket alone whose last pull, since their last run, was refused for data a newer
+    engine saved (stored_records()): each file, with both formats."""
+    stored_records(root)
+    return _REFUSALS.get(str(root.resolve()), {})
 
 
 def unread_records(root: Path) -> set[str]:
@@ -1034,9 +1084,6 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         # the next send replaces it, so a send that stops being made, or saved, shows as overdue.
         if isinstance(previous.get(ALERTS_SEND), dict):
             result[ALERTS_SEND] = previous[ALERTS_SEND]
-        # The format of each kind of data file this run's engine saves (pipeline/data_format.py): an engine that can't
-        # read one is refused at the town's pull, and the daily alert names the town (alerts.town_problems()).
-        result["formats"] = dict(data_format.CURRENT)
         # The second bucket's steps are the run's report's alone (report()).
         data_format.save("run", record, {k: v for k, v in result.items() if k != "mirror"})
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
@@ -1822,11 +1869,21 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     unread = unread_records(root)
     statuses = first_fetches_statuses(root, [t for t in town_dirs(root) if t not in unread
                                              and not launched(run_record(root, t))])
+    refused = refusals(root)
     for name in town_dirs(root):
         record = run_record(root, name)
+        if name in refused:
+            # Its runs are refused at their pull for data a newer engine saved (pipeline/town_data.py's refuse_newer()):
+            # whatever its last record says, it isn't run until an engine that reads its data is.
+            rows.append({"folder": name, "last_good_at": last_good(record) if record else None,
+                         "last_run_at": record.get("finished_at") if record else None,
+                         "problems": [f"{alerts.NEWER_FORMAT_PREFIX}{n}" for n in refused[name]]})
+            continue
         if name in unread:
-            # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none.
-            why = UNREAD_RECORD if name in store_towns(root) else NEWER_RECORD
+            # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none. Or kept
+            # in its folder, whose record a newer engine saved (run_record()).
+            newer = _NEWER_RECORDS.get(str(root.resolve()), {}).get(name)
+            why = f"{NEWER_RECORD} ({newer})" if newer else UNREAD_RECORD
             rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [why]})
             continue
         last = last_good(record)
@@ -1834,7 +1891,6 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         watched = watched_problems(record, name)
         governing = alerts.governing_text(record.get("governing_body"))
         sending = alerts_send_problem(record, at)
-        newer = newer_formats(record)
         if sending and not follows_alerts(root, name):
             sending = None  # [alerts] follow taken out since: its last send says nothing now
         # A town not yet launched: why, and where its first fetches stand if they stopped or seem stuck.
@@ -1846,11 +1902,9 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if not launched(record) and not unlaunched and status is not ...:
             unlaunched = ["not launched"]  # kept in the bucket alone, its first fetches ended or failing
         if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections") and not watched and not governing and not sending
-                and not newer):
+                and not empty and not record.get("corrections") and not watched and not governing and not sending):
             continue
         problems = [NO_MEETINGS] if empty else []
-        problems += newer
         problems += unlaunched
         problems += [s["name"] for s in record.get("steps", []) if not s["ok"]]
         problems += [f"{r['label']} behind" for r in record.get("sources") or [] if r.get("stale")]
@@ -2054,13 +2108,6 @@ def town_platforms(data: Path, previous: dict, result: dict) -> dict[str, str]:
     return dict(sorted(seen.items()))
 
 
-def newer_formats(record: dict) -> list[str]:
-    """The town's data files its last run saved in a format this engine can't read (its record's formats,
-    pipeline/data_format.py), each named with both formats: a run of it on this engine is refused at its pull
-    (pipeline/town_data.py)."""
-    return [f"{alerts.NEWER_FORMAT_PREFIX}{data_format.newer_text(*n)}" for n in data_format.newer(record.get("formats"))]
-
-
 def town_alert_problems(root: Path, name: str, record: dict) -> list[dict]:
     """A town's problems by cause, from its run record and config (alerts.town_problems()). A config that can't
     be read leaves its sources' platforms unknown, rather than stopping the alert."""
@@ -2108,14 +2155,14 @@ def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours
             continue
         record = run_record(root, name)
         launch = [launch_problem(p) for p in row["problems"] if p.startswith(LAUNCH_PREFIXES)]
-        if launch and UNREAD_RECORD not in row["problems"]:
+        if launch and UNREAD_RECORD not in row["problems"] and not any(
+                p.startswith((alerts.NEWER_FORMAT_PREFIX, NEWER_RECORD)) for p in row["problems"]):
             # A town not launched: why, and its first fetches, each its own cause; and what its record says, if any.
             problems = launch + (town_alert_problems(root, name, record) if record else [])
-        elif NEWER_RECORD in row["problems"]:
-            # Its folder's record is in a format this engine can't read: what it says isn't known.
+        elif any(p.startswith((alerts.NEWER_FORMAT_PREFIX, NEWER_RECORD)) for p in row["problems"]):
+            # Refused for data a newer engine saved, or its folder's record is one: what its record says isn't why.
             problems = [alerts.problem("data_format|newer_format", "Data format", "newer_format", alerts.MEETINGS,
-                                       NEWER_RECORD)]
-            record = {}
+                                       "; ".join(p.removeprefix(alerts.NEWER_FORMAT_PREFIX) for p in row["problems"]))]
         elif UNREAD_RECORD in row["problems"]:
             # The bucket couldn't give the record, so what its folder has (none, or an old one) says nothing.
             problems = [alerts.problem("unread_record|unread_record", "Town data bucket", "unread_record",

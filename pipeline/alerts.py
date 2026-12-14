@@ -42,7 +42,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from pipeline import data_format, meeting_sources
+from pipeline import meeting_sources
 
 # Hours within which a problem first found counts as new.
 NEW_HOURS = 24
@@ -377,10 +377,6 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     if governing:
         add(problem("governing_body|governing_body_unmatched", "Governing body", "governing_body_unmatched", REVIEW,
                     governing))
-    newer = data_format.newer(record.get("formats"))
-    if newer:
-        add(problem("data_format|newer_format", "Data format", "newer_format", MEETINGS,
-                    "; ".join(data_format.newer_text(*n) for n in newer)))
     for text in watched or []:
         kind = ("agenda_actions" if text.startswith("agenda item actions") else
                 "count_error" if text.startswith("couldn't count") else
