@@ -1,0 +1,97 @@
+# The setup the engine's workflows, and the network's (publick.org), share: Python, the engine's locked requirements
+# installed by hash, and where asked Node and Playwright's Chromium. A workflow calls it from the engine's checkout:
+# the engine's own as ./.github/actions/setup, a town's or the network's as ./.publick-engine/.github/actions/setup,
+# so the setup is the one of the engine version that runs. The requirements files are read from that same checkout.
+#
+# A change here changes what towns' runs install, so it is released (release.yml's UNRELEASED doesn't match it).
+name: Set up the engine
+description: Python, the engine's locked requirements, and optionally Node and Chromium.
+
+inputs:
+  requirements:
+    description: >-
+      The engine's lock files to install, separated by spaces, by their names in the engine (requirements.txt,
+      requirements-dev.txt, ...); empty installs none. A job that holds the bucket's keys and needs only boto3 installs
+      requirements-keys.txt alone.
+    default: requirements.txt
+  cache:
+    description: >-
+      Whether to keep pip's downloads in GitHub's cache, keyed on the files installed. A job that runs code from an
+      untrusted pull request passes false, so it neither reads nor writes the cache that other jobs install from.
+    default: "true"
+  browser:
+    description: >-
+      Whether to install Playwright's Chromium (Playwright comes from requirements-dev.txt) and its system packages.
+      The system packages come from Ubuntu's archive; when it can't be reached, that part only warns.
+    default: "false"
+  node:
+    description: The Node version to set up, such as "22"; empty sets up none.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # The engine's checkout, relative to the workspace (setup-python's cache reads its paths from there), and the
+    # lock files to install in it.
+    - name: Find the engine's requirements
+      id: engine
+      shell: bash
+      env:
+        REQUIREMENTS: ${{ inputs.requirements }}
+      run: |
+        engine=$(realpath -s --relative-to="$GITHUB_WORKSPACE" "$GITHUB_ACTION_PATH/../../..")
+        files=()
+        set -f  # The names as given: a pattern isn't expanded.
+        for name in $REQUIREMENTS; do
+          if [[ ! "$name" =~ ^requirements(-[a-z0-9-]+)?\.txt$ ]] || [ ! -f "$engine/$name" ]; then
+            echo "::error::$name is not one of the engine's lock files."
+            exit 1
+          fi
+          files+=("$engine/$name")
+        done
+        {
+          echo "files=${files[*]}"
+          echo "cache-paths<<EOF"
+          printf '%s\n' "${files[@]}"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+        # With nothing to install there's nothing to cache, and setup-python fails on a cache with no files to key it.
+        cache: ${{ inputs.cache == 'true' && steps.engine.outputs.files != '' && 'pip' || '' }}
+        cache-dependency-path: ${{ steps.engine.outputs.cache-paths }}
+
+    - if: inputs.node != ''
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node }}
+        # No npm cache: nothing calls for one, and a job that runs untrusted code mustn't share one.
+        package-manager-cache: false
+
+    - name: Install the requirements
+      if: steps.engine.outputs.files != ''
+      shell: bash
+      env:
+        FILES: ${{ steps.engine.outputs.files }}
+      run: |
+        args=()
+        for f in $FILES; do args+=(-r "$f"); done
+        pip install --require-hashes "${args[@]}"
+
+    - name: Install the browser
+      if: inputs.browser == 'true'
+      shell: bash
+      run: python -m playwright install chromium
+
+    # Chromium's system packages, from Ubuntu's archive. The runner image already has the libraries Chromium needs, so
+    # this adds fonts for other alphabets; the pages and the share cards use the sites' own fonts. When the archive
+    # can't be reached, or it takes over five minutes, this warns without stopping the job.
+    - name: Install the browser's system packages
+      if: inputs.browser == 'true'
+      shell: bash
+      run: |
+        if ! timeout -k 30 300 python -m playwright install-deps chromium; then
+          echo "::warning::The browser's system packages weren't installed; the job goes on without them."
+        fi

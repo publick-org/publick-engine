@@ -8,7 +8,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the shared setup action's own pins.
+    directories: [/, /.github/actions/setup]
     schedule:
       interval: monthly
     groups:

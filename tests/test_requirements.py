@@ -1,5 +1,5 @@
-"""The locked requirements: requirements.txt, requirements-recordings.txt, requirements-dev.txt, requirements-mcp.txt
-and requirements-mcp-lambda.txt, each made by pip-compile from its .in file with every package's hashes, so an install
+"""The locked requirements: requirements.txt, requirements-recordings.txt, requirements-dev.txt, requirements-mcp.txt,
+requirements-mcp-lambda.txt and requirements-keys.txt, each made by pip-compile from its .in file with every package's hashes, so an install
 gets exactly what was tested."""
 
 import re
@@ -9,9 +9,10 @@ import pytest
 from conftest import ROOT
 
 LOCKS = ("requirements.txt", "requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt",
-         "requirements-mcp-lambda.txt")
+         "requirements-mcp-lambda.txt", "requirements-keys.txt")
 # The locks installed with requirements.txt (pip install -r requirements.txt -r requirements-dev.txt), whose .in files
-# take in requirements.in. The MCP server's Lambda package (requirements-mcp-lambda.txt) is installed alone.
+# take in requirements.in. The MCP server's Lambda package (requirements-mcp-lambda.txt) and the jobs that hold the
+# bucket's keys (requirements-keys.txt) install theirs alone.
 WITH_MAIN = ("requirements-recordings.txt", "requirements-dev.txt", "requirements-mcp.txt")
 
 
@@ -63,10 +64,12 @@ def test_a_package_in_two_locks_is_the_same_in_both(lock):
 @pytest.mark.parametrize("one,other", [("requirements-dev.txt", "requirements-recordings.txt"),
                                        ("requirements-dev.txt", "requirements-mcp.txt"),
                                        ("requirements-recordings.txt", "requirements-mcp.txt"),
-                                       ("requirements-mcp.txt", "requirements-mcp-lambda.txt")])
+                                       ("requirements-mcp.txt", "requirements-mcp-lambda.txt"),
+                                       ("requirements.txt", "requirements-keys.txt")])
 def test_the_other_locks_agree_on_what_they_share(one, other):
     """Installed together with requirements.txt where a run needs both (CI installs the development and MCP locks); the
-    Lambda package's lock is made at the MCP lock's versions (-c requirements-mcp.txt), which the tests run with."""
+    Lambda package's lock is made at the MCP lock's versions (-c requirements-mcp.txt), which the tests run with, and the
+    keys-only lock at requirements.txt's (-c requirements.txt)."""
     a, b = hashes(one), hashes(other)
     shared = set(a) & set(b)
     assert {n: sorted(a[n]) for n in shared} == {n: sorted(b[n]) for n in shared}
