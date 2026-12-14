@@ -872,7 +872,8 @@ def test_officials_outline_leaves_out_shared_edges():
     ({"members": [{"name": "A", "seat": "Ward 9", "ward": 9}]}, "isn't in the ward file"),
     ({"members": [{"name": "A", "seat": "At-large", "term_ends": "January 2028"}]}, "must be a month"),
     ({"members": [{"name": "A"}]}, "needs a name and a seat"),
-    ({"members": [{"name": "A", "seat": "At-large", "district": 2}]}, "unknown district"),
+    # A council district's seat needs the districts' boundary file (tests/test_districts.py).
+    ({"members": [{"name": "A", "seat": "District 2", "district": 2}]}, r"has no \[officials.districts\]"),
     ({"members": [{"name": "A", "seat": "District C", "wards": [1, 9]}]}, "isn't in the ward file"),
     ({"members": [{"name": "A", "seat": "Ward 1", "ward": 1, "wards": [1]}]}, "both ward and wards"),
 ])

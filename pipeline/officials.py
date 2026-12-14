@@ -6,6 +6,9 @@ city publishes them as data. The ward boundaries are the town's ward file in
 data/static/ (the same file 311 uses), simplified for the page's map. Where
 the file names the voting precincts within each ward (Massachusetts's and
 Rhode Island's files do), the page names a reader's precinct with their ward.
+A town whose council districts don't follow its wards has them beside the wards,
+from a boundary file of their own (pipeline/fetch_districts.py): the page lists
+each district's members, and names a reader's district with their ward.
 
 A list kept by hand goes out of date at each election, so a town's config
 names its next municipal election ([officials] next_election). The list is
@@ -34,7 +37,9 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
-MEMBER_FIELDS = {"name", "seat", "ward", "wards", "role", "term_ends", "email", "phone", "url"}
+from pipeline import fetch_districts
+
+MEMBER_FIELDS = {"name", "seat", "ward", "wards", "district", "role", "term_ends", "email", "phone", "url"}
 BODY_FIELDS = {"name", "board", "url", "note", "members", "incoming"}
 INCOMING_FIELDS = {"takes_office", "members"}
 # Days after a list is due a check (the election, or new terms) before it counts as behind.
@@ -88,9 +93,9 @@ def areas(config: dict) -> str:
 
 
 def at_large(config: dict) -> bool:
-    """Every seat is elected by the whole town: there are no wards to map. Readers know whether
-    their town has wards, so the page shows no map and doesn't say why."""
-    return not any(m.get("ward") is not None or m.get("wards")
+    """Every seat is elected by the whole town: there are no wards (or council districts) to map. Readers
+    know whether their town has wards, so the page shows no map and doesn't say why."""
+    return not any(m.get("ward") is not None or m.get("wards") or m.get("district") is not None
                    for b in config.get("officials", {}).get("bodies", []) for m in b.get("members", []))
 
 
@@ -106,18 +111,22 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
     except (KeyError, ValueError):
         raise SystemExit(f'[officials] checked in {where} must be the date the list was last checked, like "2026-10-01".') from None
     wards = sorted(ward_names(data_dir, config), key=ward_key)
+    districts = sorted(fetch_districts.names(data_dir, config), key=ward_key)
+    if fetch_districts.settings(config) is not None and not districts:
+        print(f"::warning::The district file {data_dir / fetch_districts.FILE} is missing; the Officials page has no "
+              "council districts until pipeline.fetch_districts runs.")
     boards = boards or {}
     today = today or date.today()  # noqa: DTZ011 (the site's build gives its day; the translation check, the runner's)
-    bodies, by_ward, citywide = [], defaultdict(list), []
+    bodies, by_ward, by_district, citywide = [], defaultdict(list), defaultdict(list), []
     for body in table["bodies"]:
         unknown = set(body) - BODY_FIELDS
         if unknown or not body.get("name") or not body.get("members"):
             raise SystemExit(f"Each [[officials.bodies]] in {where} needs a name and members"
                              + (f"; unknown {', '.join(sorted(unknown))}" if unknown else "") + ".")
-        sitting = [checked_member(m, body["name"], wards, config) for m in body["members"]]
+        sitting = [checked_member(m, body["name"], wards, config, districts) for m in body["members"]]
         coming = incoming(body, where)
         if coming:
-            arriving = [checked_member(m, body["name"], wards, config) for m in coming["members"]]
+            arriving = [checked_member(m, body["name"], wards, config, districts) for m in coming["members"]]
             continuing(body, sitting, arriving, coming["takes_office"], where)
             if today >= coming["takes_office"]:
                 print(f"::warning::The {body['name']}'s incoming members took office on {coming['takes_office']}: "
@@ -126,7 +135,10 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
         members = []
         for m, seat_wards in sitting:
             linked = sorted(seat_wards, key=ward_key) if wards else []
+            # A council district's seat (district = "3"), linked to the district's card where the file has it.
+            district = str(m["district"]) if "district" in m else None
             member = {**m, "wards": [{"ward": w, "id": f"ward-{slugify(w)}"} for w in linked],
+                      "district": district, "district_id": f"district-{slugify(district)}" if district in districts else None,
                       "term_ends": str(m["term_ends"]) if "term_ends" in m else None,
                       "id": slugify(m["name"]),
                       # The member's row: someone on two bodies (the mayor) has a row on each.
@@ -135,7 +147,10 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
             for ward in linked:
                 by_ward[ward].append({"body": body["name"], "body_id": slugify(body["name"]),
                                       "order": (len(bodies), len(linked)), **member})
-            if not seat_wards and "wards" not in m:
+            if district in districts:
+                by_district[district].append({"body": body["name"], "body_id": slugify(body["name"]),
+                                              "order": (len(bodies),), **member})
+            if not seat_wards and "wards" not in m and district is None:
                 citywide.append({"body": body["name"], **member})
         board = body.get("board", body["name"])
         bodies.append({**body, "id": slugify(body["name"]), "members": members, "board_url": boards.get(board),
@@ -157,14 +172,20 @@ def load(config: dict, data_dir: Path, boards: dict[str, str] | None = None, tod
         # In a ward, each body's member for that ward alone comes before its member for a district of wards.
         "wards": [{"ward": w, "id": f"ward-{slugify(w)}", "members": sorted(by_ward.get(w, []), key=lambda m: m["order"])}
                   for w in wards],
+        # Every council district in the district file ([officials.districts]), with the members it elects:
+        # beside the wards, for a town whose districts don't follow them.
+        "districts": [{"district": d, "id": f"district-{slugify(d)}",
+                       "members": sorted(by_district.get(d, []), key=lambda m: m["order"])} for d in districts],
         # Members elected by the whole town (the mayor, at-large seats), who represent every ward too: the
         # address box names them with a ward's own.
         "citywide": citywide,
     }
 
 
-def checked_member(m: dict, body: str, wards: list[str], config: dict) -> tuple[dict, list[str]]:
-    """A member of the body as the config gives them, checked, with the wards their seat is elected by."""
+def checked_member(m: dict, body: str, wards: list[str], config: dict,
+                   districts: list[str] = ()) -> tuple[dict, list[str]]:
+    """A member of the body as the config gives them, checked, with the wards their seat is elected by.
+    districts are the council districts in the town's district file, if it has one."""
     where = f"config/{config['slug']}.toml"
     unknown = set(m) - MEMBER_FIELDS
     if unknown or not m.get("name") or not m.get("seat"):
@@ -180,6 +201,17 @@ def checked_member(m: dict, body: str, wards: list[str], config: dict) -> tuple[
         if wards and ward not in wards:
             raise SystemExit(f"{m['name']} ({body}) is for ward {ward}, which isn't in the ward file "
                              f"{wards_file(config)} ({', '.join(wards) or 'none'}).")
+    # A seat elected by a council district beside the wards ([officials.districts]): one in the district file.
+    if "district" in m:
+        if "ward" in m or "wards" in m:
+            raise SystemExit(f"{m['name']} ({body}) in {where} has a district and a ward; a council district's seat "
+                             "has its district alone.")
+        if fetch_districts.settings(config) is None:
+            raise SystemExit(f"{m['name']} ({body}) in {where} is for district {m['district']}, and the town has no "
+                             "[officials.districts], the council districts' boundary file.")
+        if districts and str(m["district"]) not in districts:
+            raise SystemExit(f"{m['name']} ({body}) is for district {m['district']}, which isn't in the district file "
+                             f"{fetch_districts.FILE} ({', '.join(districts)}).")
     if "term_ends" in m and not re.fullmatch(r"\d{4}-\d{2}", str(m["term_ends"])):
         raise SystemExit(f'term_ends for {m["name"]} in {where} must be a month, like "2028-01".')
     return m, seat_wards
@@ -315,6 +347,22 @@ def map_data(data_dir: Path, config: dict, places: int = 5) -> list[dict]:
     return [{"ward": w, "polygons": polygons[w], "outline": outline(polygons[w]),
              **({"precincts": precincts[w]} if named else {})}
             for w in sorted(polygons, key=ward_key)]
+
+
+def district_map_data(data_dir: Path, config: dict, places: int = 5) -> list[dict]:
+    """Each council district's shape for the page's map, as map_data gives each ward's: its polygons,
+    for finding the district a point is in, and its outline. Empty for a town without districts."""
+    path = fetch_districts.path(data_dir, config)
+    if path is None:
+        return []
+    polygons = defaultdict(list)
+    for f in json.loads(path.read_text(encoding="utf-8"))["features"]:
+        g = f["geometry"]
+        for poly in [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]:
+            polygons[f["properties"]["district"]].append(
+                [[[round(x, places), round(y, places)] for x, y, *_ in ring] for ring in poly])
+    return [{"district": d, "polygons": polygons[d], "outline": outline(polygons[d])}
+            for d in sorted(polygons, key=ward_key)]
 
 
 def outline(polygons: list) -> list[list]:
