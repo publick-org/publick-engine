@@ -57,7 +57,7 @@ from pipeline.http import (
     ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
     PLATFORMS_ENV, RATE_LIMITED_KIND, REFUSED_AS, parse_note,
 )
-from pipeline.network import STATE_DIR_ENV, STATES
+from pipeline.network import FOLLOW_ON_STEPS, STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
 
 
@@ -382,6 +382,14 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
                    and (not only or s.name in only)):
         rhythm = by_step.get(source.name)
         cadence = rhythm.cadence if rhythm else "continuous"
+        fetched = [s for s in steps if s["name"] not in FOLLOW_ON_STEPS]
+        if (only and source.name in FOLLOW_ON_STEPS and fetched
+                and all(s.get("error_kind") == "vendor_busy" for s in fetched)):
+            # A run of named steps whose every other step found its vendor busy fetched nothing to summarize: its
+            # follow-on steps aren't run, nor do they spend the run's share of the summaries' allowance.
+            steps.append({"name": source.name, "ok": True, "required": source.required, "error": None, "seconds": 0,
+                          "cadence": cadence, "skipped": "nothing fetched: its vendor was busy"})
+            continue
         if config is not None and source.tables() and not any(t in config for t in source.tables()):
             # The town doesn't have this source (most towns have no 311, permits file, or Drive folders).
             steps.append({"name": source.name, "ok": True, "required": source.required, "error": None, "seconds": 0,
