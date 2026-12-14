@@ -247,18 +247,40 @@ def position(item: dict) -> int:
 KIND_LABELS = {"agenda": "Agenda", "minutes": "Minutes"}
 
 
+# A file that replaces another of its meeting's: "2026-10-26 BOSC Agenda - Revised", "November 9, 2026 - Amended".
+REVISED = re.compile(r"\b(?:revised|amended|updated|corrected)\b", re.I)
+
+
+def newest_first(dated: list[tuple[int, str]]) -> bool:
+    """Whether a folder lists its files newest first, from its files' (position, date): Sutton Public Schools'
+    folders do, Manchester School District's list them oldest first. Read from the dates, not assumed: the
+    direction most pairs of differently dated files run in, oldest first where they don't say."""
+    ordered = sorted(dated)
+    later = earlier = 0
+    for i, (_, first) in enumerate(ordered):
+        for _, second in ordered[i + 1:]:
+            later += second > first
+            earlier += second < first
+    return earlier > later
+
+
 def folder_links(items: list[dict], wanted, kind: str | None = None) -> str:
     """A folder's files that wanted(label) keeps (a reader's agendas and minutes) as a list of links,
-    labelled with their names, newest first where the folder lists them oldest first, by position. In a
-    folder of one kind of document (kind, folder_kind()), a file named by its date (named_by_date():
-    "November 9, 2026", "November 9, 2026 - Revised") is labelled with that kind too ("November 9, 2026
-    Agenda"); a file whose name says anything else is read by its name. Its other files (memos, handouts) are left out."""
+    labelled with their names, newest meeting first. Of a meeting's files (the same date), a revised or
+    amended one comes first, then the newer: the one the folder lists after the other where it lists
+    oldest first, before it where it lists newest first (newest_first()), so a reader taking the first
+    of each kind takes the meeting's latest whatever order the folder keeps. In a folder of one kind of
+    document (kind, folder_kind()), a file named by its date (named_by_date(): "November 9, 2026",
+    "November 9, 2026 - Revised") is labelled with that kind too ("November 9, 2026 Agenda"); a file
+    whose name says anything else is read by its name. Its other files (memos, handouts) are left out."""
     def label(item: dict) -> str:
         name = str(item["file_name"])
         return f"{name} {KIND_LABELS[kind]}" if kind in KIND_LABELS and named_by_date(name) else name
 
-    files = sorted(((item, label(item)) for item in items if item.get("file_name") and item.get("url")),
-                   key=lambda f: position(f[0]), reverse=True)
+    files = [(item, label(item)) for item in items if item.get("file_name") and item.get("url")]
+    days = {id(item): day.isoformat() if (day := dates.find_date(name)) else "" for item, name in files}
+    newer = -1 if newest_first([(position(item), days[id(item)]) for item, _ in files if days[id(item)]]) else 1
+    files.sort(key=lambda f: (days[id(f[0])], bool(REVISED.search(f[1])), newer * position(f[0])), reverse=True)
     return "<ul>" + "".join(f'<li><a href="{html.escape(str(f["url"]))}">{html.escape(name)}</a></li>'
                             for f, name in files if wanted(name)) + "</ul>"
 

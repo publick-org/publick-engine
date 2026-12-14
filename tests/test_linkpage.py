@@ -1112,9 +1112,9 @@ def test_an_apptegy_years_folders_of_agendas_and_minutes():
 def test_a_file_named_by_its_date_alone_is_the_kind_its_folder_says():
     links = linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_AGENDAS], {}))
     # The handout's name says what it is, and it isn't an agenda.
-    # A date with a version's word ("Revised") is still named by its date.
-    assert [label for _, label in links] == ["June 1, 2026 Agenda", "October 5, 2026 Agenda", "October 26, 2026 Agenda",
-                                             "June 1, 2026 - Revised Agenda"]
+    # Newest meeting first; a date with a version's word ("Revised") is still named by its date, and comes first.
+    assert [label for _, label in links] == ["October 26, 2026 Agenda", "October 5, 2026 Agenda",
+                                             "June 1, 2026 - Revised Agenda", "June 1, 2026 Agenda"]
     assert [label for _, label in linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_MINUTES], {}))] == [
         "October 5, 2026 Minutes"]
     # A folder that doesn't say what it holds gives its files no kind: a date alone isn't read.
@@ -1125,6 +1125,26 @@ def test_a_file_named_by_its_date_alone_is_the_kind_its_folder_says():
         nuxt_page("24536539", [mansd_file("2026-9-14 BOSC Agenda", 30), mansd_file("2026-9-14 Memo", 31)],
                   name="Full Board Agendas"), {}))] == ["2026-9-14 BOSC Agenda"]
 
+
+
+@pytest.mark.parametrize("listed", ["newest first", "oldest first"])
+def test_a_meetings_latest_file_is_first_whatever_order_the_folder_keeps(listed):
+    # Two agendas of one meeting, neither revised, and other meetings', in a folder listing newest first
+    # (as Sutton's do) or oldest first (as Manchester's do): the one listed as newer comes first, either way.
+    files = [("October 26, 2026", "oct26"), ("October 5, 2026", "oct5-second"), ("October 5, 2026", "oct5-first"),
+             ("September 14, 2026", "sep14")]
+    if listed == "oldest first":
+        files.reverse()
+    items = [sutton_file(name, file, i + 1) for i, (name, file) in enumerate(files)]
+    links = linkpage.LINK.findall(apptegy.folder_links(items, lambda name: "agenda", "agenda"))
+    assert [url.split("/")[-1].split(".")[0] for url, _ in links] == ["oct26", "oct5-second", "oct5-first", "sep14"]
+    # A revised one comes first wherever it's listed.
+    revised = [sutton_file("October 5, 2026 - Revised", "oct5-revised", 1 if listed == "oldest first" else 9), *items]
+    links = linkpage.LINK.findall(apptegy.folder_links(revised, lambda name: "agenda", "agenda"))
+    assert [url.split("/")[-1].split(".")[0] for url, _ in links][1] == "oct5-revised"
+    found, _ = linkpage.meetings(apptegy.folder_links(revised, lambda name: "agenda", "agenda"), SUTTON_AGENDAS,
+                                 {"since": "2026-01-01", "one_meeting_a_day": True}, "School Committee")
+    assert next(m for m in found if m["date"] == "2026-10-05")["agenda_url"].endswith("oct5-revised.pdf?disposition=inline")
 
 def test_a_school_committees_folder_of_school_years(config, tmp_path):
     town = copy.deepcopy(config)
@@ -1143,6 +1163,8 @@ def test_a_school_committees_folder_of_school_years(config, tmp_path):
     assert school["2026-10-05"]["minutes_url"].endswith("Minutes-10-05-26.pdf?disposition=inline")
     assert school["2026-10-05"]["agendas"] and school["2026-10-05"]["minutes"]
     assert school["2026-10-26"]["agendas"] and not school["2026-10-26"].get("minutes_url")
+    # The revised agenda is the meeting's, though Sutton lists it last.
+    assert school["2026-06-01"]["agenda_url"].endswith("01---Agenda-06-01-26-Revised.pdf?disposition=inline")
 
 def test_a_page_with_settings_of_its_own(config, tmp_path):
     town = copy.deepcopy(config)
