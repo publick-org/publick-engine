@@ -1696,7 +1696,7 @@ def clip(text: str, limit: int = 140) -> str:
 
 
 def preview_source(meeting: dict) -> tuple[dict | None, str | None]:
-    """The summary preview_line() takes its line from, and its kind: the minutes', or else the recording's,
+    """The summary line_and_source() takes its line from, and its kind: the minutes', or else the recording's,
     or else the agenda's."""
     minutes, agenda, recording = meeting.get("minutes_summary"), meeting.get("preview"), meeting.get("recording_summary")
     if minutes and minutes.get("is_minutes", True) and (minutes.get("headline") or minutes.get("decisions")):
@@ -1708,16 +1708,12 @@ def preview_source(meeting: dict) -> tuple[dict | None, str | None]:
     return None, None
 
 
-def preview_line(meeting: dict) -> str | None:
-    """One line for meeting lists: what the meeting is about, never the board,
-    date, or time (those are already shown). Prefers the AI headline; older
-    summaries without one fall back to their own items or decisions."""
-    return line_and_source(meeting)[0]
-
-
 def line_and_source(meeting: dict) -> tuple[str | None, str | None]:
-    """preview_line()'s line, and the document it's from: "recording", "minutes" or "agenda", for a list of past
-    meetings to say a line from the agenda is what was planned, not what happened."""
+    """A meeting's preview_line and the document it's from ("recording", "minutes" or "agenda").
+
+    The line is for meeting lists: what the meeting is about, never the board, date, or time (those are already
+    shown). It prefers the AI headline; older summaries without one fall back to their own items or decisions. The
+    document lets a list of past meetings say a line from the agenda is what was planned, not what happened."""
     minutes, agenda, recording = meeting.get("minutes_summary"), meeting.get("preview"), meeting.get("recording_summary")
     if recording and recording.get("headline") and not (minutes and minutes.get("is_minutes", True)):
         return (in_english(recording["headline"]) if recording.get("english") else recording["headline"]), "recording"
