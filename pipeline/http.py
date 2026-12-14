@@ -82,7 +82,7 @@ ANSWERED_ENV = "PUBLICK_ANSWERED_HOSTS"
 FAILED_SOURCES_ENV = "PUBLICK_FAILED_SOURCES"
 
 # A source's kind of error when it still lists meetings but its documents can no longer be read: links it can't
-# read, or none at all where its own history says there would be (pipeline/meetingdocs.py documents_missing()).
+# read, or none at all where its own history says there would be (pipeline/documents_missing.py).
 DOCUMENTS_MISSING = "documents_missing"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
@@ -109,11 +109,11 @@ DOCUMENT_NAME = re.compile(r"\.(pdf|docx?)\b", re.I)
 
 
 # The addresses of a document on the platforms the readers read (CivicPlus's Agenda Center, Archive Center and
-# Document Center, CivicClerk's file stream, a file named .pdf or .doc): a listing pass answers these with a stub
+# Document Center, CivicClerk's file stream, an IQM2 portal's FileOpen, a file named .pdf or .doc): a listing pass answers these with a stub
 # before asking, and before waiting the host's turn (PoliteClient._send). Any other document is stubbed once its
 # answer's headers show it is one (Session.send).
 DOCUMENT_ADDRESS = re.compile(r"GetMeetingFileStream|/AgendaCenter/ViewFile/|/ArchiveCenter/ViewFile/|"
-                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|"
+                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|/Citizens/FileOpen\.aspx|"
                               r"\.pdf($|\?)|\.docx?($|\?)", re.I)
 
 
@@ -601,14 +601,19 @@ class Lane:
 VENDOR_GATE_ENV = "PUBLICK_VENDOR_GATE"
 # The longest an acquire may take, its wait included, before the vendor is taken as busy.
 VENDOR_GATE_TIMEOUT = 20 * 60
-# A request not sent because its vendor had no room within the gate's wait: the source's error, as a fetch's.
+# A request not sent because its vendor had no room within the gate's wait: the source's error, as a fetch's. The gate
+# command says so by exiting VENDOR_BUSY_EXIT; any other failure of the gate (its store refusing, a missing table,
+# the command not answering) is GATE_ERROR_KIND, which a worker doesn't put off for later as a busy vendor.
 VENDOR_BUSY_KIND = "vendor_busy"
+VENDOR_BUSY_EXIT = 75
+GATE_ERROR_KIND = "gate_error"
 
 
 class VendorGate:
     """The process's turns at each vendor (VENDOR_GATE_ENV), each taken before its first request to the vendor and
     held until the process ends, so a step holds the vendors it reads while it runs, and no longer. A vendor that
-    had no room is busy for the rest of the process: its later requests fail at once, without waiting again."""
+    had no room (the gate's VENDOR_BUSY_EXIT), or whose gate failed (GATE_ERROR_KIND), is so for the rest of the process:
+    its later requests fail at once, without asking again."""
 
     def __init__(self, command: list[str], runner=subprocess.run, timeout: float = VENDOR_GATE_TIMEOUT):
         self.command = command
@@ -629,12 +634,16 @@ class VendorGate:
                 if done.returncode == 0:
                     self.held.add(key)
                     return
-                self.busy[key] = "no turn free at this vendor within the wait"
+                if done.returncode == VENDOR_BUSY_EXIT:
+                    self.busy[key] = ("no turn free at this vendor within the wait", VENDOR_BUSY_KIND)
+                else:
+                    self.busy[key] = (f"the vendor gate failed (exit status {done.returncode})", GATE_ERROR_KIND)
             except subprocess.TimeoutExpired:
-                self.busy[key] = f"the vendor gate didn't answer within {self.timeout:.0f}s"
+                self.busy[key] = (f"the vendor gate didn't answer within {self.timeout:.0f}s", GATE_ERROR_KIND)
             except OSError as e:
-                self.busy[key] = f"the vendor gate couldn't be run ({e.strerror or e})"
-        raise FetchError(f"{key}: {self.busy[key]}", None, VENDOR_BUSY_KIND)
+                self.busy[key] = (f"the vendor gate couldn't be run ({e.strerror or e})", GATE_ERROR_KIND)
+        why, kind = self.busy[key]
+        raise FetchError(f"{key}: {why}", None, kind)
 
     def release_all(self) -> None:
         for key in sorted(self.held):

@@ -87,6 +87,57 @@ def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
     assert "PFAS" not in json.dumps(line)
 
 
+def test_the_log_names_the_app_but_nothing_else_it_sent(handler, capsys):
+    initialize = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "claude-ai\u0007", "version": "0.1.0", "title": "x"}})
+    answer(handler, body=initialize, headers={"user-agent": "Claude-User/1.0 (+https://example.com/bot)"})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["rpc"] == "initialize" and line["client"] == "claude-ai" and line["agent"] == "Claude-User"
+    assert "0.1.0" not in json.dumps(line) and "example.com" not in json.dumps(line)
+
+    answer(handler, body=rpc("tools/call", {"name": "list_towns", "arguments": {}}),
+           headers={"user-agent": "python-httpx/0.28.1"})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["agent"] == "python-httpx" and "client" not in line
+
+    long_name = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                   "clientInfo": {"name": "n" * 500, "version": "1"}})
+    answer(handler, body=long_name, headers={"user-agent": "  "})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["client"] == "n" * 40 and "agent" not in line
+
+    answer(handler, body=rpc("initialize", {"clientInfo": {"name": 7}}))
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert "client" not in line
+
+
+@pytest.mark.parametrize("sent,logged", [
+    ("Claude Desktop 0.12.3 (jane-macbook)", "Claude Desktop"),
+    ("Visual Studio Code", "Visual Studio Code"),
+    ("jane.doe@gmail.com", None),
+    ("MyBot(+mailto:jane@x.org)", None),
+    ("https://example.com/me", "https"),
+    ("1.0", None),
+    ("", None),
+])
+def test_only_an_apps_name_is_kept(sent, logged):
+    assert ml._name(sent) == logged
+
+
+@pytest.mark.parametrize("sent,logged", [
+    ("Claude-User/1.0 (+https://example.com/bot)", "Claude-User"),
+    ("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)",
+     "Claude-User"),
+    ("Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)", "ChatGPT-User"),
+    ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", "Mozilla"),
+    ("python-httpx/0.28.1", "python-httpx"),
+    ("jane.doe@gmail.com", None),
+    ("", None),
+])
+def test_the_agent_is_the_product_a_user_agent_names(sent, logged):
+    assert ml._agent(sent) == logged
+
+
 @pytest.mark.parametrize("host,path", [
     ("publick.org", "/mcp/ny"),             # a state with no towns
     ("publick.org", "/mcp/mass"),           # not a state's code

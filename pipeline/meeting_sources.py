@@ -4,7 +4,7 @@ A town's city calendar, Agenda Center, CivicClerk, Legistar, PrimeGov and file l
 pipeline/fetch_meetings.py from [meetings]. The sources here are the others: a school district's
 website or portal, the state's Open Meetings portal, a city's events calendar or website (ProudCity's,
 a WordPress site's The Events Calendar, or a Revize site's pages and calendar), a town's Laserfiche
-repository, a city's CivicLive website or Granicus video site, a calendar feed, or a page of the year's dates. Each is a [<source>_meetings]
+repository, a city's CivicLive website, Granicus video site or IQM2 portal, a calendar feed, or a page of the year's dates. Each is a [<source>_meetings]
 table, and each meeting it lists carries its `source`.
 
 This list is the one place a source is named. The daily update's steps (pipeline/update.py), the
@@ -156,6 +156,9 @@ SOURCES = (
                   platform="Diligent Community"),
     MeetingSource("granicus", N_("city's meeting portal"), "Fetch the city's Granicus meetings",
                   "pipeline.fetch_granicus_meetings", "pipeline.granicus", school=False, platform="Granicus"),
+    MeetingSource("iqm2", N_("city's meeting portal"), "Fetch the city's IQM2 meetings",
+                  "pipeline.fetch_iqm2_meetings", "pipeline.iqm2", school=False, platform="Granicus IQM2",
+                  operator="Granicus"),
     MeetingSource("sharpschool", N_("school district's website"), "Fetch the school district's minutes library",
                   "pipeline.fetch_sharpschool_meetings", "pipeline.sharpschool",
                   platform="SharpSchool"),

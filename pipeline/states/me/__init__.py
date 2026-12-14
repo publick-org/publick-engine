@@ -25,6 +25,7 @@ from pipeline.states import Source, State
 STATE = State(
     code="ME",
     name="Maine",
+    fips="23",
     sources={
         "tax_bill": Source("finance", ("mrs_municipality", "megis_geocode", "single_family_use"),
                            "pipeline.states.me.tax_bill", optional=True),

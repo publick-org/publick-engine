@@ -86,7 +86,7 @@ def cover(text: str) -> bool:
     labels = sum(1 for line in lines if DOCUMENTS_LABEL.match(line))
     files = [line for line in lines if FILE_NAME.match(line)]
     # A heading: a line that's none of the above, or the text after an item's number.
-    headings = [(n, m.group(2) if m else line) for n, (line, m) in enumerate(zip(lines, numbered))
+    headings = [(n, m.group(2) if m else line) for n, (line, m) in enumerate(zip(lines, numbered, strict=True))
                 if (m and m.group(2)) or not (m or DOCUMENTS_LABEL.match(line) or FILE_NAME.match(line))]
     first_item = next((n for n, m in enumerate(numbered) if m), len(lines))
     first_file = next((n for n, line in enumerate(lines) if FILE_NAME.match(line)), len(lines))

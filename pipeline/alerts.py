@@ -70,6 +70,7 @@ KINDS = {
     "timeout": "timed out",
     "connection": "couldn't connect",
     "vendor_busy": "not asked: other towns had every turn at its vendor (pipeline/http.py VENDOR_GATE_ENV)",
+    "gate_error": "not asked: the vendor gate failed (pipeline/http.py VENDOR_GATE_ENV)",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
     "documents_missing": "lists meetings but none of their documents (has the page changed?)",
     "no_new_items": "nothing new within its allowed age",
@@ -84,6 +85,7 @@ KINDS = {
     "filed_by_title": "a jump in those filed by their title, to check",
     "library_names": "names not read, pages without a library, boards failing, or folders not read, to check",
     "count_error": "couldn't be counted",
+    "read_failures": "a jump in documents that couldn't be read, to check",
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
@@ -98,7 +100,7 @@ KINDS = {
 }
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
-            "vendor_busy"}
+            "vendor_busy", "gate_error"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
 PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
@@ -106,7 +108,7 @@ PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http",
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
 # How a line names what a check to make is about.
 REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
-            "count_error": "Watched counts", "library_names": "Document libraries"}
+            "count_error": "Watched counts", "library_names": "Document libraries", "read_failures": "Documents read"}
 # The kinds of refusal a step's result lists the addresses of, each under its own name (pipeline/browser_checks.py).
 REFUSALS = ("browser_check", "network_block")
 # The steps that put the site up.
@@ -375,7 +377,8 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     for text in watched or []:
         kind = ("agenda_actions" if text.startswith("agenda item actions") else
                 "count_error" if text.startswith("couldn't count") else
-                "library_names" if text.startswith("document libraries") else "filed_by_title")
+                "library_names" if text.startswith("document libraries") else
+                "read_failures" if text.startswith("documents read") else "filed_by_title")
         add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
     return list(found.values())
 

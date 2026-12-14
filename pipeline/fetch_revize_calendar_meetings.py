@@ -170,8 +170,12 @@ def read(job: Run) -> dict:
     # Each calendar of meetings by itself: one with no events, where an earlier run had some, is emptied until it has
     # events again (its count kept as it was, in calendar_events_before).
     counts = {c.strip().lower(): calendar["by_calendar"][c.strip().lower()] for c in settings["calendars"]}
-    before = {**previous.get("calendar_events", {}), **previous.get("calendar_events_before", {})}
-    if not before and previous.get("meetings_listed") and not calendar["in_calendars"]:
+    # The last run's counts, each checked: a table or count of the wrong kind (a status edited by hand) is read as
+    # none, and noted, rather than stop every run.
+    notes: list[str] = []
+    before = {c: revize.count_of(n) for key in ("calendar_events", "calendar_events_before")
+              for c, n in revize.kept_table(previous, key, lambda n: True, notes).items()}
+    if not before and revize.count_of(previous.get("meetings_listed")) and not calendar["in_calendars"]:
         before = {c: previous["meetings_listed"] for c in counts}  # a status from before calendars were counted
     emptied = sorted(c for c, n in counts.items() if not n and before.get(c))
     for meeting in store.values():
@@ -181,7 +185,7 @@ def read(job: Run) -> dict:
                 and meeting.get("listed", True)):
             merge(meeting, {"listed": False}, stamp, track=True)
 
-    errors, waiting = [], Waiting()
+    errors, waiting = notes, Waiting()
     tries = revize.Tries(previous.get("failed_files"), today)
     errors += tries.notes
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60), tries)

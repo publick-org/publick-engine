@@ -21,7 +21,8 @@ Download from:
     Cost per pupil by district (.csv), one per fiscal year
   Department of Education iPlatform (GRADUATION_PAGE), Performance Data >
   Dropouts and Completers > Cohort Counts By School, exported as CSV for each
-  school year: the export's address is GRADUATION_EXPORT with SchoolYear set.
+  school year: the export's address is (with SchoolYear set)
+    https://my.doe.nh.gov/iPlatform/Report/ExportReport/?reportPath=/BDMQ/iPlatform Reports/Performance Data/Dropouts and Completers/Cohort Counts By School&format=CSV&ReportID=30&ReportViewerEnablePaging=True&SchoolYear=<year>
 
 Then, from the engine's folder:
 
@@ -46,6 +47,9 @@ from pathlib import Path
 
 import openpyxl
 
+from pipeline import census
+from pipeline.states import nh
+
 FIGURES_DIR = Path(__file__).resolve().parent / "figures"
 
 DRA_PAGE = ("https://www.revenue.nh.gov/about-dra/municipal-and-property-division/"
@@ -55,12 +59,6 @@ EDUCATION_STATISTICS = ("https://www.education.nh.gov/who-we-are/division-of-edu
 ASSESSMENT_PAGE = f"{EDUCATION_STATISTICS}/assessment-data"
 FINANCE_PAGE = f"{EDUCATION_STATISTICS}/financial-reports"
 GRADUATION_PAGE = "https://www.education.nh.gov/who-we-are/division-of-educator-and-analytic-resources/iplatform"
-GRADUATION_EXPORT = ("https://my.doe.nh.gov/iPlatform/Report/ExportReport/?reportPath=/BDMQ/iPlatform Reports/"
-                     "Performance Data/Dropouts and Completers/Cohort Counts By School&format=CSV&ReportID=30"
-                     "&ReportViewerEnablePaging=True&SchoolYear=<year>")
-POPULATION_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
-POPULATION_URL = ("https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/"
-                  "sub-est{year}_33.csv")
 
 # The state's own name for its totals, used as the key next to each town's or district's.
 STATE = "State"
@@ -75,8 +73,7 @@ FILES = {
                    "source_url": ASSESSMENT_PAGE},
     "cost_per_pupil": {"source": "New Hampshire Department of Education, Bureau of School Finance",
                        "source_url": FINANCE_PAGE},
-    "population": {"source": "U.S. Census Bureau, Population Estimates Program (city and town totals)",
-                   "source_url": POPULATION_PAGE},
+    "population": {"source": census.SOURCE, "source_url": census.PAGE},
 }
 
 
@@ -239,13 +236,12 @@ def cost_per_pupil(text: str) -> tuple[int, dict]:
 def population(text: str) -> dict[int, dict]:
     """{year: {town: estimate}} for New Hampshire's towns and cities ('Manchester city' -> 'Manchester')."""
     out: dict[int, dict] = {}
-    for r in csv.DictReader(io.StringIO(text)):
-        if r["SUMLEV"] != "061" or not r["NAME"].endswith((" town", " city")):
+    for census_town, _, years in census.towns(text):
+        if not census_town.endswith((" town", " city")):
             continue
-        name = r["NAME"].rsplit(" ", 1)[0]
-        for key, value in r.items():
-            if key.startswith("POPESTIMATE") and key[11:].isdigit():
-                out.setdefault(int(key[11:]), {})[name] = int(value)
+        name = census_town.rsplit(" ", 1)[0]
+        for year, estimate in years.items():
+            out.setdefault(year, {})[name] = estimate
     return out
 
 
@@ -293,7 +289,7 @@ def read(path: Path) -> tuple[str, dict[int, dict]]:
     if re.search(r"COST PER PUPIL BY DISTRICT", text[:3000], re.I):
         year, rows = cost_per_pupil(text)
         return "cost_per_pupil", {year: rows}
-    if text.startswith("SUMLEV,"):
+    if census.is_estimates(text):
         return "population", population(text)
     raise SystemExit(f"{path}: not a file this command knows. See the list at the top of pipeline/states/nh/extract.py.")
 
@@ -311,18 +307,6 @@ def merge(saved: dict, kind: str, years: dict[int, dict]) -> None:
             saved["years"][key] = dict(sorted(rows.items()))
 
 
-def fetch_population(now: datetime) -> str:
-    """The newest Census city and town estimates for New Hampshire (census.gov allows scripts)."""
-    import requests
-    for year in range(now.year, now.year - 3, -1):
-        response = requests.get(POPULATION_URL.format(year=year), timeout=60,
-                                headers={"User-Agent": "publick.org (+https://publick.org)"})
-        if response.ok and response.text.startswith("SUMLEV,"):
-            print(f"Census estimates, vintage {year}")
-            return response.content.decode("latin-1")
-    raise SystemExit("No Census city and town estimates found for the last three years.")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("files", nargs="*", type=Path, help="downloaded DRA and Department of Education files")
@@ -337,7 +321,7 @@ def main() -> int:
         found.setdefault(kind, []).append(years)
         print(f"{path.name}: {kind}, {', '.join(str(y) for y in sorted(years))}")
     if args.population:
-        found.setdefault("population", []).append(population(fetch_population(now)))
+        found.setdefault("population", []).append(population(census.fetch(nh.STATE.fips, now)))
     for kind, batches in found.items():
         saved = load(kind)
         for years in batches:

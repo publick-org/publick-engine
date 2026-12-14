@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town
+from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town, revize
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -378,8 +378,8 @@ def test_helper_names_a_civiclive_site(tmp_path, network):
             'vendor.css" rel="stylesheet"></head><body><img src="https://cityoflynn.hosted2.civiclive.com/'
             'UserFiles/Servers/Server_109726/Image/logo.svg"></body></html>')
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
-    # The engine reads it ([civiclive_meetings]); the helper doesn't set it up.
-    assert code == 2 and "a CivicLive website ([civiclive_meetings]" in town.stopped and "by hand" in town.stopped
+    # The engine reads it ([civiclive_meetings]), but its homepage links no page of boards: set up by hand.
+    assert code == 2 and "a CivicLive website whose page of boards the helper didn't find" in town.stopped and "by hand" in town.stopped
     # The report shows the homepage answered, and what it was.
     assert [(a.what, a.answer) for a in town.answers if a.what == "Homepage"] == [
         ("Homepage", f'HTTP 200, {len(home)} characters, titled "Home & City of Lynn"')]
@@ -396,6 +396,14 @@ def test_helper_names_a_granicus_video_site(tmp_path, network):
                          '<a href="https://boston.legistar.com/Calendar.aspx">Calendar</a>')
 
 
+def test_helper_names_an_iqm2_portal(tmp_path, network):
+    # A homepage that links the City Clerk's IQM2 portal (as Providence's City Council's site does).
+    home = ('<html><head><title>City</title></head><body><a href="https://providenceri.iqm2.com/Citizens/Default.aspx">'
+            'Agendas and minutes</a></body></html>')
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "a Granicus IQM2 portal ([iqm2_meetings]" in town.stopped and "by hand" in town.stopped
+
+
 def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
     timeout = FetchError(f"{BASE}: HTTPSConnectionPool(host='www.beverlyma.gov', port=443): Read timed out.")
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", timeout)])
@@ -405,6 +413,34 @@ def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
     error = FetchError(f"{BASE}/: HTTP 500", 500)
     town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", error)])
     assert code == 2 and town.stopped.startswith("The city's homepage answered with an error") and "HTTP 500" in town.stopped
+
+
+def test_helper_writes_a_civiclive_sites_table_itself(tmp_path, network):
+    # A CivicLive homepage linking its page of boards ("Municipal Meetings", as Lynn's), and a "Boards & Commissions"
+    # page after it, not read once the first lists boards.
+    index = f"{BASE}/community/municipal_meetings_page"
+    home = ('<html><head><title>City of Beverly</title><link href="https://cdnsm1-hosted2.civiclive.com/bundle/css/'
+            'vendor.css" rel="stylesheet"></head><body><a href="/city_government/boards">Boards &amp; Commissions</a>'
+            '<a href="/community/municipal_meetings_page">Municipal Meetings</a></body></html>')
+    listing = "".join(f'<a href="{index}/{slug}">{label}</a>' for slug, label in (
+        ("planning_board", "Planning Board"), ("city_council", "City Council"), ("emergency", "Emergency Management")))
+    library = (FIXTURES / "civiclive_zoning_board_of_appeals.html").read_text()
+    pages = [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/")),
+             (r"/municipal_meetings_page$", Page(listing, index)),
+             (r"/municipal_meetings_page/(?:planning_board|city_council)$", Page(library)),
+             (r"/municipal_meetings_page/emergency$", Page("<p>Call the department.</p>")),
+             *city_pages()[1:]]
+    town, out, client = new_town.NewTown("Beverly", "MA", BASE, today=TODAY), tmp_path / "beverly-ma", FakeClient(pages)
+    assert new_town.run(town, client, network, out, checks=False) == 0 and not town.stopped
+    config = tomllib.loads((out / "config" / "beverly.toml").read_text())
+    assert config["civiclive_meetings"] == {"index_url": index, "source_name": "City of Beverly", "since": "2026-01-01",
+                                            "exclude": ["Emergency Management"]}
+    # [meetings] says where the meetings are, with nothing of a CivicPlus calendar's.
+    meetings = config["meetings"]
+    assert meetings["calendar_url"] == meetings["archive_url"] == index and meetings["archive_name"] == "city's website"
+    assert not {"base_url", "request_delay", "max_event_pages", "civicplus", "agenda_center"} & set(meetings)
+    assert [s["file"] for s in config["freshness"]["sources"]] == ["meetings/civiclive_status.json"]
+    assert f"{BASE}/city_government/boards" not in client.urls
 
 
 def test_helper_does_not_take_a_link_to_a_civiclive_site_for_the_citys():
@@ -915,3 +951,55 @@ def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
     monkeypatch.setattr(new_town, "PdfReader", lambda stream: type("R", (), {"pages": [Page(), Page()]})())
     pages, text, error = new_town.read_pdf(b"%PDF-1.4")
     assert pages == 2 and text is None and isinstance(error, KeyError)
+
+
+def revize_pages(calendar: list) -> list:
+    """A Revize city's homepage, its Agendas & Minutes list (two boards' pages, one in its menu, and a page that isn't
+    a board's), its City Council's page (linked from the homepage), and its calendar's events."""
+    def board(heading):
+        return Page(f'<html><body><h1 id="page-title">{heading}</h1><div id="post"><!--Agenda Minutes List Starts-->'
+                    '<a name="agendas_minutes_rz12"></a></div></body></html>')
+    home = (f'<html><head><base href="{BASE}/" /></head><body><script>RZ.webspace = "beverly";\n'
+            "RZ.protocolRelativeRevizeBaseUrl='//cms2.revize.com'</script>"
+            '<nav><a href="government/council/agendas_minutes.php">City Council Agendas &amp; Minutes</a>'
+            '<a href="government/agendas___minutes/index.php">Agendas and Minutes</a></nav></body></html>')
+    listing = (f'<html><head><base href="{BASE}/" /></head><body><aside id="flyout-wrap"><a href="government/'
+               'agendas___minutes/zba.php">Zoning Board of Appeals (ZBA)</a></aside><div id="post"><a href="government/'
+               'agendas___minutes/planning_board.php">Planning Board</a><a href="government/agendas___minutes/about.php">'
+               'About</a></div></body></html>')
+    return [
+        (r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/")),
+        (r"council/agendas_minutes\.php$", board("City Council Agendas &amp; Minutes")),
+        (r"agendas___minutes/index\.php$", Page(listing)),
+        (r"planning_board\.php$", board("Agendas and Minutes")),
+        (r"zba\.php$", board("Zoning Board of Appeals")),
+        (r"about\.php$", Page("<html><body><div id='post'>About</div></body></html>")),
+        (r"calendar_data_handler\.php\?webspace=beverly&relative_revize_url=//cms2\.revize\.com", Page(json.dumps(calendar))),
+    ]
+
+
+def test_a_revize_sites_boards_pages_and_calendars_are_found(tmp_path, network):
+    def event(day, title, calendar):
+        return {"id": day + title, "title": title, "start": f"{day}T18:00:00", "primary_calendar_name": calendar}
+    calendar = ([event(f"2026-{m:02d}-10", "Planning Board Meeting", "Official Meetings") for m in range(3, 11)]
+                + [event(f"2026-{m:02d}-12", "Special City Council Meeting - AMENDED", "Official Meetings") for m in (4, 9)]
+                + [event(f"2026-{m:02d}-01", "Summer Concert", "City Events") for m in range(1, 12)]
+                + [event("2024-01-01", "Old Board Meeting", "Old Calendar")])
+    town, out, code = beverly(tmp_path, network, revize_pages(calendar))
+    assert code == 0 and not town.stopped
+    config = tomllib.loads((out / "config" / "beverly.toml").read_text())
+    pages = config["revize_meetings"]
+    # The homepage's own board's page, then the list's: named as the list or the page names each, without initials.
+    assert pages["boards"] == {"City Council": "government/council/agendas_minutes.php",
+                               "Planning Board": "government/agendas___minutes/planning_board.php",
+                               "Zoning Board of Appeals": "government/agendas___minutes/zba.php"}
+    # The list is read on each run, for a board's page the city adds later.
+    assert pages["index"] == ["government/agendas___minutes/index.php"]
+    revize.check({**config, "slug": "beverly"})
+    events = config["revize_calendar_meetings"]
+    assert (events["webspace"], events["server"], events["calendars"]) == ("beverly", "cms2.revize.com", ["Official Meetings"])
+    # The bodies its meetings' titles name, by how many events: each its own until a person maps it.
+    assert events["bodies"] == {"Planning Board": "Planning Board", "City Council": "City Council"}
+    assert "base_url" not in config["meetings"] and "max_event_pages" not in config["meetings"]
+    assert [s["file"] for s in config["freshness"]["sources"]] == [
+        "meetings/revize_calendar_status.json", "meetings/revize_status.json"]

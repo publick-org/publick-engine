@@ -404,12 +404,15 @@ def test_a_client_of_one_service_takes_that_services_turn(monkeypatch):
     assert calls == [["gate", "acquire", "google-drive", gate.holder]]
 
 
-@pytest.mark.parametrize("answer,said", [
-    (75, "no turn free at this vendor within the wait"),
-    (subprocess.TimeoutExpired("gate", 1200), "the vendor gate didn't answer within"),
-    (FileNotFoundError(2, "No such file or directory"), "the vendor gate couldn't be run (No such file or directory)"),
+@pytest.mark.parametrize("answer,said,kind", [
+    (75, "no turn free at this vendor within the wait", http.VENDOR_BUSY_KIND),
+    # The gate failing isn't the vendor busy: a worker puts off a busy vendor's step for later, not a broken gate's.
+    (1, "the vendor gate failed (exit status 1)", http.GATE_ERROR_KIND),
+    (subprocess.TimeoutExpired("gate", 1200), "the vendor gate didn't answer within", http.GATE_ERROR_KIND),
+    (FileNotFoundError(2, "No such file or directory"), "the vendor gate couldn't be run (No such file or directory)",
+     http.GATE_ERROR_KIND),
 ])
-def test_a_busy_vendor_is_not_asked_and_not_waited_for_again(monkeypatch, tmp_path, answer, said):
+def test_a_busy_vendor_is_not_asked_and_not_waited_for_again(monkeypatch, tmp_path, answer, said, kind):
     gate, calls = gated(monkeypatch, {"www.salem.gov": answer})
     errors = tmp_path / "errors"
     monkeypatch.setenv(http.FETCH_ERRORS_ENV, str(errors))
@@ -417,9 +420,9 @@ def test_a_busy_vendor_is_not_asked_and_not_waited_for_again(monkeypatch, tmp_pa
     for _ in range(2):
         with pytest.raises(FetchError) as e:
             c.get("https://www.salem.gov/agendas?key=secret")
-        assert e.value.kind == http.VENDOR_BUSY_KIND and said in str(e.value)
+        assert e.value.kind == kind and said in str(e.value)
     assert c.request_count == 0 and len(calls) == 1  # asked the gate once
-    assert errors.read_text().splitlines()[0] == f"{http.VENDOR_BUSY_KIND}\t\thttps://www.salem.gov/agendas"
+    assert errors.read_text().splitlines()[0] == f"{kind}\t\thttps://www.salem.gov/agendas"
     gate.release_all()
     assert [cmd[1] for cmd in calls] == ["acquire"]  # nothing held, nothing to let go
 
@@ -547,3 +550,47 @@ def test_an_api_that_reads_its_own_errors_is_not_held(clock):
 
 def test_a_retry_after_of_other_digits_is_none():
     assert http.asked_wait("\u00b2") is None and retry_after("\u00b2") is None
+
+
+def test_an_answer_whose_body_cant_be_read_is_kept_without_it():
+    assert http.answer_text(SimpleNamespace(text="x" * 400)) == "x" * 300
+    assert http.answer_text(SimpleNamespace()) is None and http.answer_text(SimpleNamespace(text=b"bytes")) is None
+
+    class Broken:
+        def __init__(self, error):
+            self.error = error
+
+        @property
+        def text(self):
+            raise self.error
+
+    assert http.answer_text(Broken(http.requests.ConnectionError("reset"))) is None
+    assert http.answer_text(Broken(RuntimeError("The content for this response was already consumed"))) is None
+    # Anything else is a fault of the caller's, and raised.
+    with pytest.raises(ZeroDivisionError):
+        http.answer_text(Broken(ZeroDivisionError("a bug")))
+
+
+def test_a_platform_that_cant_be_noted_is_warned_of_once_and_stops_no_fetch(tmp_path, monkeypatch, capsys):
+    from pipeline import platforms
+    notes = tmp_path / "platforms.txt"
+    monkeypatch.setenv(http.PLATFORMS_ENV, str(notes))
+    monkeypatch.setattr(http, "_platform_warned", False)
+    page = SimpleNamespace(headers={"content-type": "text/html"}, text="<html></html>")
+    monkeypatch.setattr(platforms, "of_page", lambda text: "civicplus")
+    http.note_platform("city.example", page)
+    assert notes.read_text() == "city.example\tcivicplus\n"
+
+    def broken(text):
+        raise ValueError("a pattern that fails")
+    monkeypatch.setattr(platforms, "of_page", broken)
+    http.note_platform("city.example", page)
+    http.note_platform("town.example", page)
+    out = capsys.readouterr().out
+    assert out.count("::warning::") == 1 and "city.example: the platform its pages show isn't noted (ValueError" in out
+    assert notes.read_text() == "city.example\tcivicplus\n"
+    # A page that isn't HTML, or no file to note in: nothing read.
+    http.note_platform("city.example", SimpleNamespace(headers={"content-type": "application/pdf"}, text=""))
+    monkeypatch.delenv(http.PLATFORMS_ENV)
+    http.note_platform("city.example", page)
+    assert capsys.readouterr().out == ""

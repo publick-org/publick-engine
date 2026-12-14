@@ -95,6 +95,15 @@ def test_all_steps_run_and_pass(fake_steps):
     assert result["ok"] and [s["name"] for s in result["steps"]] == [s.name for s in update.SOURCES]
 
 
+def test_only_named_steps_run(fake_steps):
+    """A step put off because its vendor was busy is run again on its own, later (publick.org's daily workers)."""
+    result = update.run("gloucester", only=("Fetch Open Meetings portal meetings",))
+    assert [s["name"] for s in result["steps"]] == ["Fetch Open Meetings portal meetings"]
+    assert result["sources"] == "steps" and result["ok"]
+    with pytest.raises(ValueError, match="no update step named Fetch nothing"):
+        update.run("gloucester", only=("Fetch nothing",))
+
+
 def test_failing_source_does_not_stop_the_rest(fake_steps):
     fake_steps["Fetch meetings"] = "fail"
     result = update.run("gloucester")
@@ -206,6 +215,7 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's CivicWeb meetings": "no [civicweb_meetings] in the config",
                        "Fetch the city's CivicLive meetings": "no [civiclive_meetings] in the config",
                        "Fetch the city's Granicus meetings": "no [granicus_meetings] in the config",
+                       "Fetch the city's IQM2 meetings": "no [iqm2_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",
@@ -258,6 +268,7 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
         "Fetch the city website's meetings", "Fetch the city's WordPress meetings", "Fetch the town's Laserfiche documents",
         "Fetch the city website's agendas and minutes pages", "Fetch the city website's calendar",
             "Fetch the city's CivicLive meetings", "Fetch the city's CivicWeb meetings", "Fetch the city's Granicus meetings",
+            "Fetch the city's IQM2 meetings",
         "Fetch the school district's minutes library", "Summarize agendas", "Move saved documents to storage", "Fetch 311 requests",
         "Fetch 311 requests from an open data portal", "Compute 311 scorecard"}
     assert given["Summarize agendas"] == sorted(["ANTHROPIC_API_KEY", *storage])
@@ -385,3 +396,24 @@ def test_the_job_credentials_setting_goes_only_with_the_storage_keys(fake_steps,
     update.run("gloucester", sources="meetings")
     env = json.loads((tmp_path / "env.json").read_text())
     assert "STORAGE_CREDENTIALS" not in env and "STORAGE_SESSION_TOKEN" not in env
+
+
+def test_a_step_stopped_at_its_timeout_is_stopped_with_its_children(tmp_path):
+    """A child the step started (a vendor gate's acquire still waiting) doesn't outlive it."""
+    import os
+    import time
+    pid_file = tmp_path / "child"
+    script = ("import subprocess, sys, time; "
+              f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)")
+    code, timed_out = update.run_alone([sys.executable, "-c", script], dict(os.environ), 2)
+    assert timed_out and code is None
+    child = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the step's child outlived it")

@@ -44,7 +44,6 @@ every Rhode Island town.
 from __future__ import annotations
 
 import argparse
-import csv
 import io
 import json
 import re
@@ -52,12 +51,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pipeline import census
+from pipeline.states import ri
+
 FIGURES_DIR = Path(__file__).resolve().parent / "figures"
 
 DMF_PAGE = "https://municipalfinance.ri.gov/"
-POPULATION_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
-POPULATION_URL = ("https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/"
-                  "sub-est{year}_44.csv")
 
 # The key for the statewide total row, next to each municipality's.
 STATE = "State"
@@ -81,8 +80,7 @@ FILES = {
                  "source_url": DMF_PAGE},
     "levy": {"source": "Rhode Island Division of Municipal Finance, Tax Levy by Class of Property",
              "source_url": DMF_PAGE},
-    "population": {"source": "U.S. Census Bureau, Population Estimates Program (city and town totals)",
-                   "source_url": POPULATION_PAGE},
+    "population": {"source": census.SOURCE, "source_url": census.PAGE},
 }
 # The rates file's columns, and the assessed value and levy files' (in their order), as saved.
 RATE_CLASSES = ("residential", "commercial", "personal_property", "motor_vehicles")
@@ -149,7 +147,7 @@ def rates(text: str) -> dict[str, dict]:
             print(f"  {name}: row not read, as the file has it: {line.strip()}", file=sys.stderr)
             continue
         values = [None if w == "-" else float(w.replace("$", "")) for w in rest] + [None] * (4 - len(rest))
-        record = dict(zip(RATE_CLASSES, values))
+        record = dict(zip(RATE_CLASSES, values, strict=True))
         if revaluation & set(notes):
             record["revalued"] = True
         out[name] = record
@@ -172,7 +170,7 @@ def by_class(text: str) -> dict[str, dict]:
             print(f"  {name}: row not read, as the file has it: {line.strip()}", file=sys.stderr)
             continue
         values = [money(w) for w in numbers[len(numbers) - columns:]][:len(VALUE_CLASSES)]
-        out[name] = dict(zip(VALUE_CLASSES, values))
+        out[name] = dict(zip(VALUE_CLASSES, values, strict=True))
     return out
 
 
@@ -180,15 +178,14 @@ def population(text: str) -> dict[int, dict]:
     """{year: {municipality: estimate}} from the Census Bureau's city and town totals for Rhode Island
     ('South Kingstown town' -> 'South Kingstown')."""
     out: dict[int, dict] = {}
-    for r in csv.DictReader(io.StringIO(text)):
-        if r["SUMLEV"] != "061" or not r["NAME"].endswith((" town", " city")):
+    for census_town, _, years in census.towns(text):
+        if not census_town.endswith((" town", " city")):
             continue
-        name = r["NAME"].rsplit(" ", 1)[0]
+        name = census_town.rsplit(" ", 1)[0]
         if name not in MUNICIPALITIES:
             continue
-        for key, value in r.items():
-            if key.startswith("POPESTIMATE") and key[11:].isdigit():
-                out.setdefault(int(key[11:]), {})[name] = int(value)
+        for year, estimate in years.items():
+            out.setdefault(year, {})[name] = estimate
     return out
 
 
@@ -237,21 +234,9 @@ def read(path: Path) -> tuple[str, dict[int, dict]]:
         raise SystemExit(f"{path}: not a file this command knows (a DMF tax rates, net assessed value, "
                          "or tax levy table). See the list at the top of pipeline/states/ri/extract.py.")
     text = content.decode("utf-8-sig", errors="replace")
-    if text.startswith("SUMLEV,"):
+    if census.is_estimates(text):
         return "population", population(text)
     raise SystemExit(f"{path}: not a file this command knows. See the list at the top of pipeline/states/ri/extract.py.")
-
-
-def fetch_population(now: datetime) -> str:
-    """The newest Census city and town estimates for Rhode Island (census.gov allows scripts)."""
-    import requests
-    for year in range(now.year, now.year - 3, -1):
-        response = requests.get(POPULATION_URL.format(year=year), timeout=60,
-                                headers={"User-Agent": "publick.org (+https://publick.org)"})
-        if response.ok and response.text.startswith("SUMLEV,"):
-            print(f"Census estimates, vintage {year}")
-            return response.content.decode("latin-1")
-    raise SystemExit("No Census city and town estimates found for the last three years.")
 
 
 def main() -> int:
@@ -269,7 +254,7 @@ def main() -> int:
         print(f"{path.name}: {kind}, {'' if kind == 'population' else 'fiscal year '}"
               f"{', '.join(str(y) for y in sorted(years))}")
     if args.population:
-        found.setdefault("population", []).append(population(fetch_population(now)))
+        found.setdefault("population", []).append(population(census.fetch(ri.STATE.fips, now)))
     for kind, batches in found.items():
         saved = load(kind)
         for years in batches:

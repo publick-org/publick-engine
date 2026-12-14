@@ -2,12 +2,17 @@
 # and variables, f-strings without placeholders), syntax errors, and the standard library's XML parsers
 # (S313-S319: their parse calls; not every entry point, such as ET.XML), which expand a document's
 # entities: XML from other servers is read with defusedxml.
+# PLE2515: a zero-width space in a string is written "\u200b", so it can be seen.
+# B905: each zip() says whether its iterables must be the same length: strict=True where they are (a
+# difference raises), strict=False where the shortest is meant to end it, as with zip(points, points[1:]).
 # Run it with: ruff check .
 target-version = "py312"
 
 [lint]
-select = ["F", "E9", "S313", "S314", "S315", "S316", "S317", "S318", "S319"]
+select = ["F", "E9", "S313", "S314", "S315", "S316", "S317", "S318", "S319", "PLE2515", "B905"]
 
 [lint.per-file-ignores]
 # The tests read the feeds the engine itself builds.
 "tests/**" = ["S313", "S314", "S315", "S316", "S317", "S318", "S319"]
+# Its one zip() is left for a separate change to that file.
+"pipeline/network.py" = ["B905"]

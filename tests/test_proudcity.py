@@ -247,7 +247,7 @@ def test_changed_since_the_last_run_less_two_days():
 def test_rendered_titles_are_plain_text():
     assert wordpress.rendered({"rendered": "Holyoke Gas &#038; Electric Commission Meeting &#8211; November 10, 2026"}) \
         == "Holyoke Gas & Electric Commission Meeting – November 10, 2026"
-    assert wordpress.rendered("​H​olyoke ​License ​B​oard") == "Holyoke License Board"
+    assert wordpress.rendered("\u200bH\u200bolyoke \u200bLicense \u200bB\u200board") == "Holyoke License Board"
 
 
 # ---- The listing --------------------------------------------------------------------------

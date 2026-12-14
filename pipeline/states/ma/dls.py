@@ -47,8 +47,6 @@ REFUSAL_HEADERS = ("Server", "Content-Type", "Content-Length", "Location", "Retr
 # was fetched. Exports older than MAX_AGE_DAYS are fetched again by refresh().
 STORE_ENV = "PUBLICK_STATE_DIR"
 MAX_AGE_DAYS = 7
-# Who the network's statewide requests say they're from.
-USER_AGENT = "publick.org (+https://publick.org/status/)"
 
 # Set by refresh(): the store being filled, and the exports it has used so far.
 _refresh: dict | None = None
@@ -111,7 +109,7 @@ def rows(content: bytes) -> list[dict]:
     if start is None:
         return []
     header = [str(h or "").strip() for h in table[start]]
-    return [dict(zip(header, r)) for r in table[start + 1:] if str(r[0] or "").strip() not in ("", "Totals:")]
+    return [dict(zip(header, r, strict=False)) for r in table[start + 1:] if str(r[0] or "").strip() not in ("", "Totals:")]
 
 
 def store_dir() -> Path | None:

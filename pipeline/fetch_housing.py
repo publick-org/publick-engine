@@ -111,7 +111,7 @@ def parse_bps(text: str, state: str, code: str, column: int = 5) -> dict | None:
         units = [int(row[18]), int(row[21]), int(row[24]), int(row[27])]
         return {
             "units": sum(units),
-            "by_size": dict(zip(["1 unit", "2 units", "3-4 units", "5+ units"], units)),
+            "by_size": dict(zip(["1 unit", "2 units", "3-4 units", "5+ units"], units, strict=True)),
             "months_reported": int(row[15]),
         }
     return None

@@ -529,7 +529,7 @@ def decision_labels(shown: dict, raw: dict | None, n: int, english: bool) -> lis
             # A translation's own titles (in_language()), as the fact check leaves them.
             values = shown.get(field) if shown.get("translated") else None
         lists.append(values if isinstance(values, list) and len(values) == n else [None] * n)
-    return list(zip(*lists))
+    return list(zip(*lists, strict=True))
 
 
 # What was discussed, as a recording's summary gives each matter: its short name, a colon, then what was said
@@ -633,7 +633,7 @@ def decisions_shown(shown: dict, english: dict | None, raw: dict | None, recordi
                      title if title and (checked_titles or title_supported(title, text)) else None,
                      main if isinstance(main, bool) else None, topic if topic in summarize.TOPICS else None,
                      moment=moment)
-            for text, (page, quote), outcome, (title, main, topic), moment in zip(texts, cited, outcomes, labels, at)]
+            for text, (page, quote), outcome, (title, main, topic), moment in zip(texts, cited, outcomes, labels, at, strict=False)]
 
 
 # Hosts whose links open a viewer, not the PDF itself, so a link to a page (#page=3) does nothing there.
@@ -817,7 +817,7 @@ def has_public_hearing(preview: dict | None) -> bool:
         return named
     if hearings.held_items(preview):
         return True
-    return bool(preview.get("not_shown")) and not any(hearings.put_off(i, a) for i, a in zip(items, actions)) and named
+    return bool(preview.get("not_shown")) and not any(hearings.put_off(i, a) for i, a in zip(items, actions, strict=True)) and named
 
 
 def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
@@ -829,7 +829,7 @@ def agenda_groups(preview: dict | None) -> list[tuple[str, list[str]]] | None:
     if not items or len(actions) != len(items):
         return None
     actions = [a if a in summarize.ITEM_ACTIONS else "unstated" for a in actions]
-    groups = [(group, [item for item, a in zip(items, actions) if a == group]) for group in summarize.ITEM_ACTIONS]
+    groups = [(group, [item for item, a in zip(items, actions, strict=True) if a == group]) for group in summarize.ITEM_ACTIONS]
     groups = [(group, entries) for group, entries in groups if entries]
     if 2 * sum(a != "unstated" for a in actions) < len(items) or len(groups) < 2:
         return None
@@ -1056,7 +1056,7 @@ def shown_in_english(shown: dict, english: dict) -> dict:
     if len(decisions) == len(texts):
         out["decisions"] = [Decision(text, d.page, d.quote, d.outcome, title if isinstance(title, str) else None, d.main,
                                      d.topic, d.corrected, d.moment) if isinstance(d, Decision) else text
-                            for text, d, title in zip(texts, decisions, titles)]
+                            for text, d, title in zip(texts, decisions, titles, strict=True)]
     return out
 
 
@@ -1273,6 +1273,32 @@ def withheld_summaries(meetings: list[dict], withheld: list[dict]) -> set[tuple[
 LISTED_AHEAD_DAYS = 30
 
 
+def board_other_names(meetings: list[dict], boards) -> tuple[dict[str, set[str]], list[str]]:
+    """The other names (as slugs) each board's listings gave it that are no board's own, each under one board only,
+    so its /meetings/boards/<name>/ page sends readers to one board; and a line for each name two boards' listings gave.
+
+    Two boards' meetings can each list one name: their listings both use it, or a join folded a board into a meeting
+    of one board while another's listings already name it. The name goes to the board with the most meetings listing
+    it, then the one that listed it most recently, then the board whose slug sorts first, so a build picks the same
+    board from the same meetings whatever order they're read in."""
+    uses: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
+    for m in meetings:
+        # A name with no letters or digits in it slugs to "": it has no address of its own.
+        for name in {slugify(n) for n in m.get("body_names", [])} - set(boards) - {""}:
+            count, last = uses[name].get(m["body_slug"], (0, ""))
+            uses[name][m["body_slug"]] = (count + 1, max(last, m["date"]))
+    other_names: dict[str, set[str]] = defaultdict(set)
+    shared = []
+    for name, by_board in sorted(uses.items()):
+        top = max(by_board.values())
+        board = min(b for b, use in by_board.items() if use == top)
+        other_names[board].add(name)
+        if len(by_board) > 1:
+            shared.append(f"meetings of {len(by_board)} boards ({', '.join(sorted(by_board))}) name a board \"{name}\": "
+                          f"/meetings/boards/{name}/ sends readers to {board}'s page")
+    return other_names, shared
+
+
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
                   vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None,
@@ -1415,11 +1441,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m["decisions_from"] = decisions_kind(m, ms_en, english["recording_summary"])
         sorted_decisions = {"decided": [], "recommended": [], "procedural": []}
         if m["decisions_from"] == "minutes":
-            for d, shown in zip(ms_en.get("decisions", []), ms.get("decisions", [])):
+            for d, shown in zip(ms_en.get("decisions", []), ms.get("decisions", []), strict=False):
                 sorted_decisions[decision_kind(d)].append(shown)
         elif m["decisions_from"] == "recording":
             rs_en, rs = english["recording_summary"], m["recording_summary"]
-            for d, shown in zip(rs_en.get("decisions", []), rs.get("decisions", [])):
+            for d, shown in zip(rs_en.get("decisions", []), rs.get("decisions", []), strict=False):
                 sorted_decisions[decision_kind(d)].append(shown)
         m["decisions"] = sorted_decisions
         # Whether the decisions are shown in English on another language's page.
@@ -1481,11 +1507,11 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
     # A board its listings name another way ("South Kingstown 250th Committee" and "250th Committee") is
     # one board, under its name as first recorded (pipeline/identity.py); the page another of its names
     # had sends readers to the board's.
-    other_names = defaultdict(set)
-    for m in meetings:
-        for name in m.get("body_names", []):
-            if slugify(name) not in boards:
-                other_names[m["body_slug"]].add(slugify(name))
+    other_names, shared = board_other_names(meetings, boards)
+    # Said in the build's log, not as a warning: a name two boards share stays shared in every build after.
+    if i18n.language() == "en":
+        for line in shared:
+            print(line)
     board_list = sorted(
         ({"slug": s, "name": ms[-1]["body"], "name_en": ms[-1]["body"], "url": ms[0]["body_url"],
           # A board with only meetings beyond that keeps its next one listed.
@@ -3146,7 +3172,7 @@ def export_summary(record: dict | None, kind: str, withheld: bool, recording: di
         out["decisions"] = [{"kind": decision_kind(d), "text": d} for d in texts]
         times = record.get("decision_times") or []
         if kind == "recording" and recording and len(times) == len(texts):
-            for decision, time in zip(out["decisions"], times):
+            for decision, time in zip(out["decisions"], times, strict=True):
                 at = moments.moment(recording, time)
                 if at:
                     decision["moment"] = at

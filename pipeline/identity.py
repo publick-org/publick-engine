@@ -11,7 +11,14 @@ way for every source, never by which source listed it first:
          plurals ("Historic Districts Commission"), or "Sub Committee" written apart. A joint
          meeting's board is every board it names (joint_boards): "School Committee and City
          Council Joint Meeting", posted under the City Council, and "Joint Meeting - City
-         Council" on the school district's page are one meeting of both.
+         Council" on the school district's page are one meeting of both. A listing that says only
+         that it's a joint meeting ("Joint Meeting", on a board's own page, which names no other
+         board) is the joint meeting's that day naming its board, where the town's listings that day
+         name one such joint meeting, two or more boards' (unnamed_joint): Fall River's City
+         Council page lists its "Joint Meeting" of December 8, and its calendar the "Joint Meeting
+         of the City Council and School Committee". Decided from the listings themselves, so it's
+         the same whichever is found first; one placed before the other was found moves to the
+         joint meeting's board, and is joined as any meeting moved to a board is (join_moved).
   kind   the words of its title, beyond its boards' names, that tell one meeting of a board
          from another on a day (listing_kind): special, hearing, workshop, executive, joint,
          committee, subcommittee, walk; and a Drive file's own variant ("Governance Workshop").
@@ -219,6 +226,45 @@ def joint_boards(m: dict, known: dict[str, str], town: str = "") -> list[str]:
     # "City Council" inside "City Council Finance Committee" is the committee's name, not a second board.
     found = {k for k in found if not any(k != o and f" {k} " in f" {o} " for o in found)}
     return sorted(found) if len(found) >= 2 else []
+
+
+def says_only_joint(x: Listing) -> bool:
+    """Whether a listing, of one board, says it's a joint meeting and names no other body: its kind (listing_kind) is
+    "joint", with "special" at most, and its title, beyond its board's name, has no word for a kind of body (BODY_KINDS).
+    "Joint Meeting", and its reposts ("Joint Meeting - Revised", "Joint Meeting Cancelled", "Joint Meeting
+    (Remote)"); not "Joint Committee on Ordinances" or "Joint Meeting with the Somerset Board of Selectmen", which
+    name a body, known to the town or not."""
+    if len(x.boards) != 1 or "joint" not in x.kind or not x.kind <= {"joint", "special"}:
+        return False
+    title = x.record.get("posted_title") or x.record.get("title") or ""
+    rest = {PLURALS.get(w, w) for w in words(title).split()} - set(words(x.record["body"]).split())
+    return not rest & BODY_KINDS
+
+
+def unnamed_joint(listings: list[Listing]) -> list[tuple[Listing, str]]:
+    """Give each listing that says only that it's a joint meeting (says_only_joint), of one board, the boards of the
+    one joint meeting that day the town's listings name with its board (two or more boards'), where a time both give
+    agrees; where they name none, or two, or its time is another's, it stays its board's. listings: every listing the
+    store has, read before any is changed, so it's the same whichever was found first. Returns each listing given
+    another board, with the board it had (for update()'s log)."""
+    moved = []
+    joints: dict[tuple[str, str], dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    for x in listings:
+        if len(x.boards) > 1:
+            for b in x.boards:
+                joints[(x.date, b)][x.board].add(x.time)
+    for x in [x for x in listings if says_only_joint(x)]:
+        found = joints.get((x.date, x.board), {})
+        if len(found) != 1:
+            continue
+        board, times = next(iter(found.items()))
+        if x.time and x.time not in times and times - {None}:
+            continue
+        moved.append((x, x.board))
+        x.board, x.boards = board, board.split(" + ")
+        # Its "joint" is said by its boards now, as a joint listing's is (listing_kind).
+        x.kind = x.kind - {"joint"}
+    return moved
 
 
 def listing_kind(m: dict, board_words: set[str] | None = None) -> frozenset[str]:
@@ -620,7 +666,7 @@ def known_boards(store: dict, town: str) -> dict[str, str]:
 
 
 def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,
-           items=None) -> dict:
+           items=None, joint_moves: list | None = None) -> dict:
     """The identities of every listing in the store: those kept in ledger, with every other listing
     placed by the rules above. ledger None is a town whose meetings were published before identities
     were kept: each meeting identified now keeps the address its first recorded listing had. times:
@@ -637,6 +683,10 @@ def assign(store: dict, ledger: dict | None, town: str = "", times: dict[str, st
     for m in store.values():
         names.setdefault(board_key(m["body"], town), set()).add(m["body"])
     listing = {i: Listing(m, known, town, (times or {}).get(i)) for i, m in store.items()}
+    moved_joint = unnamed_joint(list(listing.values()))
+    if joint_moves is not None:
+        # (listing id, date, the board it had, the joint meeting's board)
+        joint_moves[:] = [(x.id, x.date, before, x.board) for x, before in moved_joint]
     meetings: dict[str, dict] = {}
     placed: dict[str, str] = {}
     # Kept meetings every listing of which has moved to another board (join_moved), and the board each was kept for
@@ -1031,19 +1081,40 @@ def update(data_dir: Path, store: dict, town: str, previous: dict | None = None,
     has found to be one ([[meetings.joins]], join()), joined once the new listings are placed, so each
     joined meeting's board is the one its listings now give."""
     ledger = load(data_dir)
+    kept = json.loads(json.dumps(ledger)) if ledger else None
     times = agenda_times({**(previous or {}), **store}, data_dir)
     items = AgendaItems(with_ids({**(previous or {}), **store}), data_dir)
     if ledger is None:
         ledger = assign(previous or {}, None, town, times, items)
-    ledger = assign(store, ledger, town, times, items)
+    moves: list = []
+    ledger = assign(store, ledger, town, times, items, joint_moves=moves)
     before = json.dumps(ledger, sort_keys=True)
     for problem in join(ledger, joins or []):
         print(f"::warning::{problem}")
     if json.dumps(ledger, sort_keys=True) != before:
         # Placed again, as the next run would, so a join is kept as it'll stay (its listings in order).
-        ledger = assign(store, ledger, town, times, items)
+        ledger = assign(store, ledger, town, times, items, joint_moves=moves)
+    log_joint_moves(kept, ledger, town, moves)
     save(data_dir, ledger)
     return ledger
+
+
+def log_joint_moves(kept: dict | None, ledger: dict, town: str, moves: list) -> None:
+    """A line in the run's log for each listing that says only that it's a joint meeting (unnamed_joint) and is now
+    the joint meeting's, where the identities kept before this run didn't have it under that board: on the first run
+    with the rule, every such listing; after, only those new to it. Each names the town, the day, the listing, its
+    board and the joint meeting's, and the meeting's address. moves: the run's last assign()'s joint_moves."""
+    held = {i: (mid, e) for mid, e in ledger["meetings"].items() for i in e["listings"]}
+    before = {i: e for e in (kept or {}).get("meetings", {}).values() for i in e["listings"]}
+    for listing_id, day, board, joint in moves:
+        mid, entry = held.get(listing_id, (None, {}))
+        if joint not in {entry.get("board"), *entry.get("also_boards", [])}:
+            continue
+        was = before.get(listing_id)
+        if was and joint in {was["board"], *was.get("also_boards", [])}:
+            continue
+        print(f"Identity: {town} {day}: {listing_id}, a joint meeting posted under {board}, is the joint meeting of "
+              f"{joint} at {mid}")
 
 
 def meetings(store: dict, ledger: dict | None, town: str = "", times: dict[str, str] | None = None,

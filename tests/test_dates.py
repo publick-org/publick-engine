@@ -1,6 +1,7 @@
 """Tests for reading dates in text (pipeline/dates.py): every way the readers' titles, file names,
 labels and pages write one, and figures that only look like one."""
 
+import re
 from datetime import date
 
 import pytest
@@ -288,3 +289,28 @@ def test_a_date_with_no_year_led_by_its_weekday():
     # Months before near, in the year its weekday fits; the found text starts at the weekday.
     found = dates.weekday_date("Annual Meeting: Thurs. May 14", near=date(2026, 11, 9))
     assert found.day == date(2026, 5, 14) and found.start == len("Annual Meeting: ")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("6:00 PM", "18:00"), ("6:00PM", "18:00"), ("06:00 pm", "18:00"), ("Workshop, 6 p.m.", "18:00"),
+    ("7:00 p. m.", "19:00"), ("Policy Subcommittee 9:30am", "09:30"), ("12:00 PM", "12:00"), ("12:30 a.m.", "00:30"),
+    # Not a 12-hour clock's time: an hour past 12 or 0, minutes past 59, or the seconds of a file's timestamp
+    # ("4:29:10 PM", whose "29:10 PM" is read first).
+    ("13:00 PM", None), ("0:30 AM", None), ("7:75 PM", None), ("Created 11/9/2026 4:29:10 PM", None),
+    ("Business Meeting", None), ("", None),
+])
+def test_parse_clock(text, expected):
+    assert dates.parse_clock(text) == expected
+
+
+def test_a_readers_own_match():
+    # A file's name: "630pm", with no colon; and a reader's match without a.m. or p.m.
+    assert dates.parse_clock(re.search(r"(\d{1,2}):?(\d{2})\s*([ap])", "Agenda 9-17-2026 630pm")) == "18:30"
+    assert dates.parse_clock(re.search(r"(\d{1,2})(?::(\d{2}))?\s*([ap])", "Agenda 7pm")) == "19:00"
+    unmarked = re.compile(r"(\d{1,2}):?(\d{2})()$")
+    assert dates.parse_clock(unmarked.search("Minutes 515")) == "05:15"
+    # A school board's evening: an hour before 8 without a.m. or p.m. is p.m.; 8 on is as written.
+    assert dates.parse_clock(unmarked.search("Minutes 515"), evening_before=8) == "17:15"
+    assert dates.parse_clock(unmarked.search("Minutes 830"), evening_before=8) == "08:30"
+    assert dates.parse_clock(unmarked.search("Minutes 1200"), evening_before=8) == "12:00"
+    assert dates.parse_clock(None) is None

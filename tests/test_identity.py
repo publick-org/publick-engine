@@ -303,7 +303,7 @@ def test_where_the_board_it_names_has_no_meeting_that_day_or_several_the_old_add
     # The Curriculum subcommittee still has listings (another day's), so it's another board, not one renamed.
     others = [record("ical-1", SC_CURRICULUM, date="2026-12-09", time="18:00", source="ical")]
     others += [school_event(f"ical-{n}", SC_CURRICULUM, "2026-10-09T08:52:37", start_time=t)
-               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"))]
+               for n, t in zip(range(2, 2 + curriculum_days), ("17:00", "19:00"), strict=False)]
     ledger = {"meetings": {SC_CURRICULUM_ADDRESS: {"date": DEC_2, "board": identity.board_key(SC_FINANCE),
                                                 "listings": [finance["id"]]}}}
     store = store_of(finance, *others)
@@ -1240,3 +1240,122 @@ def test_a_town_s_joins_are_applied_when_its_meetings_are_saved(tmp_path, capsys
     meeting_store.save_store(tmp_path, store, {"meetings": {"joins": JOIN + [{"meeting": "x", "join": "y"}]}})
     assert grouping(identity.load(tmp_path)) == {"2026-10-27-finance-committee": ["6436", "agendacenter-4497"]}
     assert "::warning::[[meetings.joins]] y into x: no meeting has the address x, y" in capsys.readouterr().out
+
+
+# ---- A joint meeting posted under one board, its other board unnamed ------------------------
+
+def fall_river_december_8():
+    """Fall River's December 8: its City Council page lists a "Joint Meeting" row and a "Regular Meeting" row, under
+    the council alone and with no time; its calendar lists the joint meeting with the School Committee at 5:30 (twice)
+    and the council's own at 5:55. The School Committee is known from another day."""
+    kw = {"date": "2026-12-08"}
+    return [
+        record("revize-704", "City Council", source="revize", title="Joint Meeting", seen="2026-12-01T07:00:00", **kw),
+        record("revize-706", "City Council", source="revize", title="Regular Meeting", seen="2026-12-01T07:00:01", **kw),
+        record("cal-2422", "City Council", time="17:30", source="revize_calendar", seen="2026-12-01T07:00:02",
+               title="Joint Meeting of the City Council and School Committee @ 5:30 p.m.", **kw),
+        record("cal-2437", "City Council", time="17:30", source="revize_calendar", seen="2026-12-01T07:00:03",
+               title="Joint Meeting of the City Council and School Committee @ 5:30 p.m.", **kw),
+        record("cal-2443", "City Council", time="17:55", source="revize_calendar", seen="2026-12-01T07:00:04",
+               title="City Council Meetings @ 5:55 P.M.", **kw),
+        record("sc-1", "School Committee", time="18:00", source="page", seen="2026-11-01T07:00:00", date="2026-11-01"),
+    ]
+
+
+JOINT = ["cal-2422", "cal-2437", "revize-704"]
+REGULAR = ["cal-2443", "revize-706"]
+
+
+def groups(ledger):
+    return sorted(sorted(g) for g in grouping(ledger).values())
+
+
+def test_a_listing_saying_only_joint_meeting_is_the_joint_meeting_whatever_the_order():
+    records = fall_river_december_8()
+    for batches in ([records], [records[:2] + records[-1:], records[2:5]], [records[2:], records[:2]]):
+        _, ledger = arrive(*batches)
+        assert groups(ledger) == [JOINT, REGULAR, ["sc-1"]], batches
+
+
+def test_the_joint_meeting_identified_first_keeps_its_address_and_the_others_leads_to_it():
+    records = fall_river_december_8()
+    _, before = arrive(records[:2] + records[-1:])
+    address = next(mid for mid, e in before["meetings"].items() if e["listings"] == ["revize-704"])
+    _, after = arrive(records[:2] + records[-1:], records[2:5])
+    held = [mid for mid, e in after["meetings"].items() if sorted(e["listings"]) == JOINT][0]
+    others = after["meetings"][held].get("addresses", []) + [held]
+    assert address in others
+
+
+def test_a_board_listing_found_after_the_join_is_placed_as_if_found_with_it():
+    records = fall_river_december_8()
+    agenda = record("agendacenter-9", "City Council", source="agendacenter", title="City Council Agenda",
+                    date="2026-12-08", seen="2026-12-02T07:00:00")
+    _, together = arrive([*records, agenda])
+    _, later = arrive(records, [agenda])
+    assert groups(together) == groups(later)
+
+
+def test_both_boards_rows_of_a_joint_meeting_join_it_whatever_the_order():
+    records = fall_river_december_8()
+    school = record("district-5", "School Committee", source="page", title="Joint Meeting", date="2026-12-08",
+                    seen="2026-12-01T08:00:00")
+    for batches in ([[*records, school]], [records, [school]], [[school, *records[2:]], records[:2]]):
+        _, ledger = arrive(*batches)
+        assert sorted(JOINT + ["district-5"]) in groups(ledger), batches
+    # Both boards' rows placed apart before any joint meeting was listed: when it is, the first row joins it, and the
+    # second, which could now be either of two meetings, is shown on its own and says so (rule 4), never joined wrong.
+    _, ledger = arrive([school, *records[:2], records[-1]], records[2:5])
+    assert groups(ledger) == [["cal-2422", "cal-2437", "district-5"], REGULAR, ["revize-704"], ["sc-1"]]
+    assert next(e for e in ledger["meetings"].values() if e["listings"] == ["revize-704"])["unplaced"]
+
+
+@pytest.mark.parametrize("title", ["Joint Committee on Ordinances", "Joint Meeting with Somerset Board of Selectmen"])
+def test_a_title_saying_more_than_joint_meeting_stays_its_boards(title):
+    records = fall_river_december_8()
+    records[0] = {**records[0], "title": title}
+    _, ledger = arrive(records)
+    assert ["revize-704"] in groups(ledger)
+
+
+def test_two_joint_meetings_of_the_board_that_day_leave_it_apart():
+    records = fall_river_december_8()
+    extra = [record("pb-1", "Planning Board", time="19:00", source="page", date="2026-11-02"),
+             record("cal-9", "City Council", time="19:00", source="revize_calendar", date="2026-12-08",
+                    title="Joint Meeting of the City Council and Planning Board")]
+    _, ledger = arrive([*records, *extra])
+    assert ["revize-704"] in groups(ledger)
+
+
+def test_a_time_both_give_must_agree():
+    records = fall_river_december_8()
+    records[0] = {**records[0], "start_time": "19:00"}
+    _, ledger = arrive(records)
+    entry = next(e for e in ledger["meetings"].values() if e["listings"] == ["revize-704"])
+    # Its own board's meeting at 7, not the School Committee's joint meeting at 5:30.
+    assert entry["board"] == "city council"
+
+
+@pytest.mark.parametrize("repost", ["Joint Meeting - Revised", "Joint Meeting Cancelled", "Joint Meeting (Remote)"])
+def test_a_repost_of_the_joint_meeting_goes_with_it_whatever_the_order(repost):
+    records = fall_river_december_8()
+    again = record("revize-705", "City Council", source="revize", title=repost, date="2026-12-08",
+                   seen="2026-12-01T07:30:00")
+    for batches in ([[*records, again]], [[*records[:2], again, records[-1]], records[2:5]]):
+        _, ledger = arrive(*batches)
+        assert sorted(JOINT + ["revize-705"]) in groups(ledger), batches
+
+
+def test_the_run_logs_each_listing_moved_to_a_joint_meeting_once(tmp_path, capsys):
+    """The daily run's identity pass names each listing the rule makes a joint meeting's, on the run it first
+    happens, so it can be checked across towns; the next run, already kept so, says nothing."""
+    records = fall_river_december_8()
+    (tmp_path / "meetings").mkdir()
+    identity.update(tmp_path, store_of(*records[:2], records[-1]), "Fall River")
+    assert "Identity:" not in capsys.readouterr().out
+    identity.update(tmp_path, store_of(*records), "Fall River")
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("Identity:")]
+    assert lines == ["Identity: Fall River 2026-12-08: revize-704, a joint meeting posted under city council, is the "
+                     "joint meeting of city council + school committee at 2026-12-08-city-council"]
+    identity.update(tmp_path, store_of(*records), "Fall River")
+    assert "Identity:" not in capsys.readouterr().out

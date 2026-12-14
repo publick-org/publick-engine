@@ -8,6 +8,7 @@ from conftest import FIXTURES
 from fakes import FakeResponse
 from pipeline import build_site, fetch_finance, fetch_labor
 from pipeline.states.ma import budget as ma_budget
+from pipeline.states.ma import dls
 from pipeline.states.ma import housing as ma_housing
 from pipeline.states.ma import schools as ma_schools
 from pipeline.states.ma import tax_bill as ma_tax_bill
@@ -17,7 +18,7 @@ NOW = datetime(2026, 9, 26, 12, tzinfo=ZoneInfo("America/New_York"))
 
 
 def test_parse_tax_bill_workbook():
-    record = ma_tax_bill.parse_workbook((FIXTURES / "dls_tax_bill.xlsx").read_bytes())
+    record = ma_tax_bill.parse_row(dls.rows((FIXTURES / "dls_tax_bill.xlsx").read_bytes())[0])
     assert record == {"fiscal_year": 2026, "average_bill": 9502, "average_value": 1020656, "parcels": 7226, "state_rank": 79}
 
 
@@ -110,7 +111,7 @@ def test_budget_rejects_error_page():
     import pytest
     from pipeline.http import FetchError
     with pytest.raises(FetchError):
-        ma_budget.rows(b"<html>ORA-01722</html>")
+        dls.rows(b"<html>ORA-01722</html>")
 
 
 def test_money_format():
@@ -170,12 +171,12 @@ def test_dls_error_page_is_reported():
     import pytest
     from pipeline.http import FetchError
     with pytest.raises(FetchError, match="not a workbook: 'Access denied'"):
-        ma_tax_bill.parse_workbook(b"<html><title>Access denied</title></html>")
+        dls.rows(b"<html><title>Access denied</title></html>")
 
 
 def test_dls_download_retried_when_empty(monkeypatch):
     """DLS can answer an export's download link with nothing if the file isn't written yet."""
-    monkeypatch.setattr(ma_tax_bill.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dls.time, "sleep", lambda s: None)
     sheet = (FIXTURES / "dls_tax_bill.xlsx").read_bytes()
 
     class Response:
@@ -192,14 +193,14 @@ def test_dls_download_retried_when_empty(monkeypatch):
             return Response(b"" if len(self.urls) < 3 else sheet, link)
 
     client = Client()
-    assert ma_tax_bill.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1") == sheet
+    assert dls.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1") == sheet
     assert len(client.urls) == 3 and client.urls[1].endswith("/rdExport-1/file")
 
 
 def test_dls_empty_reply_is_an_error_with_details(monkeypatch):
     import pytest
     from pipeline.http import FetchError
-    monkeypatch.setattr(ma_tax_bill.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dls.time, "sleep", lambda s: None)
 
     class Response:
         content, url, status_code = b"", "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1", 200
@@ -210,7 +211,7 @@ def test_dls_empty_reply_is_an_error_with_details(monkeypatch):
             return Response()
 
     with pytest.raises(FetchError, match=r"0 bytes.*HTTP 200 from https://dls-gw.*Server: Microsoft-IIS/10.0"):
-        ma_tax_bill.dls_get(Client(), Response.url)
+        dls.dls_get(Client(), Response.url)
 
 
 def test_housing_outside_massachusetts_skips_state_sources(tmp_path):

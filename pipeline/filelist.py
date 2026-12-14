@@ -225,11 +225,6 @@ def month_url(calendar_url: str, month: date) -> str:
     return f"{calendar_url.rstrip('/')}/{month.year}/{month:%B}/"
 
 
-def to_time(value: str) -> str:
-    """'7:00 PM' -> '19:00'."""
-    return datetime.strptime(re.sub(r"\s+", " ", value.strip().upper()), "%I:%M %p").strftime("%H:%M")
-
-
 def parse_month(page: str, base_url: str, boards: list[str] | None = None, aliases: dict | None = None) -> list[dict]:
     """Every meeting in a month's list view (the calendar view repeats them), with the
     PDFs listed under it: each link's address and label."""
@@ -252,8 +247,8 @@ def parse_month(page: str, base_url: str, boards: list[str] | None = None, alias
                 "source": SOURCE,
                 "source_url": urljoin(base_url, link.group(1)),
                 "date": day,
-                "start_time": to_time(times[0]) if times else None,
-                "end_time": to_time(times[1]) if len(times) > 1 else None,
+                "start_time": dates.parse_clock(times[0]) if times else None,
+                "end_time": dates.parse_clock(times[1]) if len(times) > 1 else None,
                 "links": [{"url": urljoin(base_url, html.unescape(url)), "text": text(label)}
                           for url, label in LINK.findall(article[link.end():])],
             }
