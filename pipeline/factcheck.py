@@ -150,7 +150,7 @@ from pathlib import Path
 
 from datetime import date, timedelta
 
-from pipeline import dates as written_dates, i18n, translate
+from pipeline import consent, dates as written_dates, i18n, translate
 from pipeline import streets as streets_mod
 from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 
@@ -183,13 +183,17 @@ RECORDING_VERSION = 3
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
 # characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
 ITEM_ACTION_VERSION = 2
+# What only an agenda's item sections (summarize.ITEM_SECTIONS) are checked for (item_section_problems()): an agenda
+# with item sections is checked again when it changes, and no other summary is. 1: a consent section's heading words
+# found in the agenda, and naming a consent agenda (pipeline/consent.py on_consent()).
+ITEM_SECTION_VERSION = 1
 # What only an agenda's comment (how to comment in writing or remotely, summarize.COMMENT_LABELS) is checked for
 # (comment_problems()): an agenda with one is checked again when it changes. 1: its deadline, address and remote comment,
 # against the agenda's text layer only.
 COMMENT_VERSION = 1
 
 # What's noted, not failed (see check() and shown()).
-NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action", "comment")
+NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action", "section", "comment")
 
 FIELDS = {"agenda": ("headline", "summary", "items"), "minutes": ("headline", "summary", "decisions"),
           "recording": ("headline", "summary", "decisions", "discussion")}
@@ -756,6 +760,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
                 (evidence or {}).get("quote") or "" for evidence in record["decision_evidence"]])]
     if kind == "agenda":
         problems += item_action_problems(record, doc, meeting_date, pages)
+        problems += item_section_problems(record, doc, pages)
         problems += comment_problems(record, doc, meeting_date)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
@@ -765,6 +770,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             **({"pages": on_page} if on_page is not None else {}),
             **({"recording_version": RECORDING_VERSION} if kind == "recording" else {}),
             **({"item_action_version": ITEM_ACTION_VERSION} if kind == "agenda" and record.get("item_actions") else {}),
+            **({"item_section_version": ITEM_SECTION_VERSION} if kind == "agenda" and record.get("item_sections") else {}),
             **({"comment_version": COMMENT_VERSION} if kind == "agenda" and record.get("comment") else {})}
 
 
@@ -1626,12 +1632,14 @@ def current(record: dict, agendas: list[str] | None = None) -> bool:
     checked before it had the model's transcription, not since given one. A recording's, also made
     with this RECORDING_VERSION, against the agendas its meeting has now (agendas: their sha256s, as
     pipeline/summarize.py's meeting_agendas() gives them), where they're given. An agenda's with item actions, also
-    with this ITEM_ACTION_VERSION, and one with a comment (summarize.COMMENT_LABELS) with this COMMENT_VERSION."""
+    with this ITEM_ACTION_VERSION, one with item sections with this ITEM_SECTION_VERSION, and one with a comment (summarize.COMMENT_LABELS) with this COMMENT_VERSION."""
     fc = record.get("fact_check") or {}
     if record.get("kind") == "recording" and (fc.get("recording_version") != RECORDING_VERSION
                                               or (agendas is not None and fc.get("agendas", []) != agendas)):
         return False
     if record.get("item_actions") and fc.get("item_action_version") != ITEM_ACTION_VERSION:
+        return False
+    if record.get("item_sections") and fc.get("item_section_version") != ITEM_SECTION_VERSION:
         return False
     if record.get("comment") and fc.get("comment_version") != COMMENT_VERSION:
         return False
@@ -1808,6 +1816,24 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
                 or (action == "vote" and proposes_put_off(words, meeting_date)
                     and SAYS_ACTION["hearing"].search(items[i] if i < len(items) else ""))):
             out.append({"field": "item_actions", "entry": i + 1, "kind": "action", "what": f"{action}: {words}"})
+    return out
+
+
+def item_section_problems(record: dict, doc: str, pages: list[str] | None = None) -> list[dict]:
+    """Each agenda item whose consent section (summarize.ITEM_SECTIONS) the agenda's text doesn't bear out: the heading
+    words the summary gives for it don't name a consent agenda (pipeline/consent.py on_consent(): not "Items Removed
+    from Consent Agenda"), or aren't in the agenda (found as in_agenda() finds an item's action words). Only consent is
+    checked: it's the one section the page shows. Noted ("section"), never failed: the item is shown, and isn't folded
+    with the consent agenda's (shown())."""
+    sections, said = record.get("item_sections") or [], record.get("item_section_words") or []
+    text = letters_only(doc)
+    out = []
+    for i, section in enumerate(sections):
+        if section != "consent":
+            continue
+        words = said[i] if i < len(said) else ""
+        if not consent.on_consent(words) or not in_agenda(words, text, pages):
+            out.append({"field": "item_sections", "entry": i + 1, "kind": "section", "what": f"{section}: {words}"})
     return out
 
 
@@ -2164,7 +2190,7 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     on a page they can't read."""
     if not display or not record or not record.get("fact_check"):
         # An item's action, and how to comment, are shown only where the agenda's words for them were found.
-        unchecked = ("item_actions", "comment")
+        unchecked = ("item_actions", "item_sections", "comment")
         return ({k: v for k, v in display.items() if k not in unchecked} if display and any(k in display for k in unchecked)
                 else display)
     fc = record["fact_check"]
@@ -2230,6 +2256,15 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
                                if j + 1 not in hidden.get("items", set())]
     else:
         out.pop("item_actions", None)
+    # And each one's section (summarize.split_items), beside the items shown: "none" where the check didn't find a
+    # consent section's heading (item_section_problems()); none at all for an agenda with no text to look in.
+    sections = record.get("item_sections") or []
+    if sections and fc["source"] != "none" and len(sections) == len(record.get("items") or []) == len(out.get("items") or []):
+        doubted = {p.get("entry") for p in fc["problems"] if p["field"] == "item_sections"}
+        out["item_sections"] = ["none" if j + 1 in doubted else s for j, s in enumerate(sections)
+                                if j + 1 not in hidden.get("items", set())]
+    else:
+        out.pop("item_sections", None)
     # How the agenda says to comment in writing or remotely, each part only where the check found it (comment_shown()).
     out.pop("comment", None)
     if kind == "agenda" and (comment := comment_shown(record, fc)):

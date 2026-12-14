@@ -1153,6 +1153,7 @@ def test_agendas_are_saved_with_each_items_action_and_the_agendas_words():
                                "Community updates"]
     assert result["item_actions"] == ["referred", "vote", "information", "unstated"]
     assert result["item_action_words"] == ["refer O&A", "FCV", "Info only", ""]
+    assert "item_sections" not in result and "item_section_words" not in result
     # Agendas saved before, with their items as phrases, and minutes, pass through as they are.
     older = {"items": ["ADA compliance"]}
     assert summarize.split_items(older) == older
@@ -1372,3 +1373,19 @@ def test_the_about_page_names_each_model_whose_summaries_are_shown():
     assert models_shown("claude-haiku-5-5", records) == ["claude-haiku-5-5", "claude-sonnet-5"]
     assert models_shown("claude-haiku-5-5", []) == ["claude-haiku-5-5"]
     assert model_name("claude-haiku-5-5") == "Claude Haiku 5.5"
+
+
+def test_agendas_are_saved_with_each_items_section_and_its_headings_words():
+    result = summarize.split_items({"headline": "h", "items": [
+        {"item": "Teacher hires", "action": "vote", "action_words": "", "section": "consent",
+         "section_words": "CONSENT AGENDA"},
+        {"item": "Latin curriculum", "action": "vote", "action_words": "Decision:", "section": "regular",
+         "section_words": "CURRICULUM REVISION"},
+        {"item": "Community updates", "action": "unstated", "action_words": "", "section": "agenda",
+         "section_words": ""}]})
+    assert result["item_sections"] == ["consent", "regular", "none"]
+    assert result["item_section_words"] == ["CONSENT AGENDA", "CURRICULUM REVISION", ""]
+    # The schema asks for both, in the order the prompt gives them.
+    props = summarize.KINDS["agenda"]["schema"]["properties"]["items"]["items"]
+    assert props["required"] == ["item", "action", "action_words", "section", "section_words"]
+    assert props["properties"]["section"]["enum"] == list(summarize.ITEM_SECTIONS)

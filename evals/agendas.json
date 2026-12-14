@@ -1,5 +1,5 @@
 {
-  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it. Where read by hand, comment: how the agenda says to comment in writing or remotely (summarize.COMMENT_LABELS), each part null where the agenda gives none and left out where it reads either way: deadline (YYYY-MM-DD HH:MM, or YYYY-MM-DD without a time), send_to, remote (whether it takes public comment remotely); comment_agenda, the agenda's words for it. A document may also give short_headline: a pattern (match) its summary's short headline should find, for the main matter it shouldn't drop, and why; every summary's short headline is measured against the length a list's row shows (pipeline/evaluate_short_headlines.py). An item may also give says: a pattern its phrase must find, for an earlier meeting's outcome the agenda reprints for the record, which its phrase ends with, in parentheses, with that meeting's date; a phrase without it is unlabeled, and fails the run.",
+  "about": "Agendas whose items' actions were read by hand from the agenda, for the agenda prompt's item actions (pipeline/evaluate_agendas.py). Each expected item: match, a pattern for the item's text (the first item it finds, not one unless finds); action, the actions right for it (summarize.ITEM_ACTIONS), more than one where the agenda reads either way; agenda, the agenda's words for it. Where read by hand, comment: how the agenda says to comment in writing or remotely (summarize.COMMENT_LABELS), each part null where the agenda gives none and left out where it reads either way: deadline (YYYY-MM-DD HH:MM, or YYYY-MM-DD without a time), send_to, remote (whether it takes public comment remotely); comment_agenda, the agenda's words for it. A document may also give short_headline: a pattern (match) its summary's short headline should find, for the main matter it shouldn't drop, and why; every summary's short headline is measured against the length a list's row shows (pipeline/evaluate_short_headlines.py). An item may also give says: a pattern its phrase must find, for an earlier meeting's outcome the agenda reprints for the record, which its phrase ends with, in parentheses, with that meeting's date; a phrase without it is unlabeled, and fails the run. An item may also give consent: whether the agenda lists it on its consent agenda, read from the agenda's headings (summarize.ITEM_SECTIONS), graded by the section the page would show for it; an item shown as consent that isn't fails the run.",
   "documents": [
     {
       "name": "gloucester-council-2026-11-24",
@@ -166,6 +166,54 @@
         {"match": "13\\.28", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\bdenied\\)\\s*$", "agenda": "16. BUSINESS UNDER SUSPENSION OF RULES - Items brought forth under suspension at the November 24, 2026 City Council meeting. 16c. ORDER of Councilor Kathleen M. Toomey – That the Tax Rate for Fiscal Year 2027 (FY27) be set at $13.28 for Residential Property and $26.85 for Commercial, Industrial and Personal Property. – Item #24c CC Order denied on a roll call vote of 4 Yeas and 7 Nays"},
         {"match": "12\\.87", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\badopted\\)\\s*$", "agenda": "16e. ORDER of Councilor John P. Fresolo – That the Tax Rate for Fiscal Year 2027 (FY27) be set at $12.87 for Residential Property and $28.35 for Commercial, Industrial and Personal Property. – Item #24e CC Order adopted on a roll call vote of 6 Yeas and 5 Nays"},
         {"match": "[Tt]ax [Tt]ables|443,061,368|16\\.22", "action": ["information", "unstated"], "says": "(?i)\\((?:nov(?:ember|\\.)? 24|11/24)[^)]*\\badopted\\)\\s*$", "agenda": "16b. ORDER of Councilor Tony Economou – That the City Council of the City of Worcester shall hereby use the Fiscal Year 2027 (FY27) Version 2 Tax Tables ... – Item #24b CC Order adopted on a roll call vote of 10 Yeas and 1 Nay"}
+      ]
+    },
+    {
+      "name": "manchester-nh-aldermen-2026-12-15",
+      "url": "https://files.publick.org/manchester-nh/agendas/civicclerk-5486.pdf",
+      "sha256": "5d4f35a2d902d5ad8a49fb71cf6d928ec3f887d373e024f1184acf5f833db09f",
+      "title": "Board of Mayor and Aldermen",
+      "date": "2026-12-15",
+      "items": [
+        {"match": "[Rr]evaluation", "action": ["information"], "consent": false, "agenda": "PRESENTATION 2. Presentation from the Assessor's Office regarding Manchester's 2026 Revaluation."},
+        {"match": "1170 Page|[Ss]idewalk [Pp]etition", "action": ["vote"], "consent": true, "agenda": "CONSENT AGENDA ... Approve Under Supervision of the Department of Highways, subject to funding 4. 50/50 Sidewalk Petition: 1170 Page Street (residential)"},
+        {"match": "Comcast", "action": ["information"], "consent": true, "agenda": "CONSENT AGENDA ... Information to be Received and Filed 5. Communication from Comcast regarding price adjustments as of December 9."},
+        {"match": "Job Corps", "action": ["information"], "consent": true, "agenda": "CONSENT AGENDA ... Information to be Received and Filed 7. Communication from the US Department of Labor ... New Hampshire Job Corps Center"},
+        {"match": "[Ss]ick [Ll]eave", "action": ["information", "vote"], "consent": true, "agenda": "CONSENT AGENDA ... REPORTS OF COMMITTEES ... 9. Recommending that Ordinance Amendment: \"Amending Section 33.081 Sick Leave (D) ...\" be received and filed. (Unanimous vote)"},
+        {"match": "Water Works|Accountant", "action": ["vote"], "consent": true, "agenda": "CONSENT AGENDA ... COMMITTEE ON HUMAN RESOURCES/INSURANCE 19. Recommending that the request from the Water Works Director for the following changes to the department's complement ... be approved."},
+        {"match": "Maple Street|parallel parking", "action": ["vote"], "consent": true, "agenda": "CONSENT AGENDA ... COMMITTEE ON PUBLIC SAFETY, HEALTH AND TRAFFIC 22. Recommending that the request from Keach-Nordstrom Associates ... to stripe three (3) parallel parking spaces located within the Maple Street public right-of-way be approved."},
+        {"match": "[Ee]conomic [Rr]evitalization|East Side Plaza", "action": ["vote"], "consent": false, "agenda": "REGULAR BUSINESS ... 28. Communication from Jodie Nazaka, Economic Development Director, requesting the East Side Plaza property at 891 Hanover Street be designated as an Economic Revitalization Zone. Ladies and Gentlemen, what is your pleasure?"},
+        {"match": "Merrymaking", "action": ["vote"], "consent": false, "agenda": "REGULAR BUSINESS ... 29. Communication from the Economic Development Director regarding an application from Merrymaking on West Merrimack for $5,000 ... Ladies and Gentlemen, what is your pleasure?"},
+        {"match": "Motorola|portable", "action": ["vote"], "consent": false, "agenda": "REGULAR BUSINESS ... 32. Communication from Ryan Cashin, Fire Chief, requesting authorization to enter into a contract with Motorola for portable safety radio equipment. Ladies and Gentlemen, what is your pleasure?"}
+      ]
+    },
+    {
+      "name": "rockport-select-board-2026-12-01",
+      "url": "https://files.publick.org/rockport-ma/agendas/laserfiche-372528-39e85747.pdf",
+      "sha256": "39e85747d8ec0564aa75e664b6129e45befd903b9ba471eb7dea83932731c106",
+      "title": "Select Board",
+      "date": "2026-12-01",
+      "items": [
+        {"match": "YMCA", "action": ["vote"], "consent": false, "agenda": "C. YMCA Presentation on Ben Beyea Youth Center & Consider Vote on YMCA Property Use License"},
+        {"match": "[Pp]osition [Aa]djust", "action": ["vote"], "consent": true, "agenda": "D. Consent Agenda 2. Position Adjustments, if any"},
+        {"match": "[Cc]omfort [Dd]og", "action": ["vote"], "consent": true, "agenda": "D. Consent Agenda 3. Acceptance of Comfort Dog Donations, if any"},
+        {"match": "Long Beach", "action": ["vote"], "consent": true, "agenda": "D. Consent Agenda 4. Approval of Name and Address change for 106 Long Beach"},
+        {"match": "[Tt]rail [Ss]tewards", "action": ["vote"], "consent": false, "agenda": "E. Action List 1. Consider Approval of Cape Ann Trail Stewards 2027 Race"},
+        {"match": "HVAC|Amanti", "action": ["vote"], "consent": false, "agenda": "E. Action List 3. Consider Approval of HVAC Maintenance Contract with Amanti & Sons"}
+      ]
+    },
+    {
+      "name": "bristol-ct-board-of-education-2026-12-02",
+      "url": "https://files.publick.org/bristol-ct/agendas/boardbook-774093-agenda-261d6ca3.pdf",
+      "sha256": "261d6ca304026b63e63cdfc7230130dd904a17954b51615900126b01128a5699",
+      "title": "Board of Education Meeting",
+      "date": "2026-12-02",
+      "items": [
+        {"match": "[Hh]ire", "unless": "Pupil", "action": ["vote"], "consent": true, "agenda": "8. CONSENT AGENDA 8.1. PERSONNEL 8.1.a. Teacher Hires"},
+        {"match": "[Gg]rant", "action": ["vote"], "consent": true, "agenda": "8. CONSENT AGENDA ... 8.2. GRANTS 8.2.a. Postsecondary Readiness Assessment Grant 8.2.b. Title III EL Grant"},
+        {"match": "Latin", "action": ["vote"], "consent": false, "agenda": "11. CURRICULUM REVISION 11.1. Decision: Latin Historical Poetry, new curriculum"},
+        {"match": "Women's History|Women’s History", "action": ["vote"], "consent": false, "agenda": "11. CURRICULUM REVISION 11.2. Decision: Women's History, new curriculum"},
+        {"match": "[Mm]eeting [Dd]ates", "action": ["vote"], "consent": false, "agenda": "12. OLD BUSINESS 12.1. Approval of the 2027 Regular Board of Education Meeting Dates"}
       ]
     }
   ]

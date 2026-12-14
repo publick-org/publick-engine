@@ -1768,3 +1768,77 @@ def test_a_decision_with_a_failed_motion_that_agrees_with_its_outcome_passes():
     ):
         assert factcheck.against_itself(text, outcome) is None, text
     assert factcheck.against_itself("Motion to deny the Wing Stop sign failed, 0-3.", "other") is None
+
+
+MANCHESTER_AGENDA = """PRESENTATION
+2. Presentation from the Assessor's Office regarding Manchester's 2026 Revaluation.
+CONSENT AGENDA
+Approve Under Supervision of the Department of Highways, subject to funding
+4. 50/50 Sidewalk Petition: 1170 Page Street (residential)
+REPORTS OF COMMITTEES
+COMMITTEE ON COMMUNITY IMPROVEMENT
+10. Recommending that the Amending Resolution for CIP C300040726 Seabrook Station be approved.
+LADIES AND GENTLEMEN, HAVING READ THE CONSENT AGENDA, A MOTION WOULD BE IN ORDER THAT THE CONSENT AGENDA BE APPROVED.
+REGULAR BUSINESS
+23. Nominations: Water Commission
+Items Removed from the Consent Agenda
+24. Sidewalk petition at 12 Elm Street
+"""
+
+
+def section_record(sections, words):
+    items = ["2026 revaluation presentation", "Sidewalk petition at 1170 Page Street", "Seabrook Station transfer",
+             "Water Commission nomination", "Sidewalk petition at 12 Elm Street"][:len(sections)]
+    return {"kind": "agenda", "headline": "Revaluation.", "summary": "", "items": items,
+            "item_actions": ["information", "vote", "vote", "vote", "vote"][:len(sections)],
+            "item_action_words": ["PRESENTATION", "Approve Under Supervision", "be approved", "Nominations:",
+                                  "Items Removed from the Consent Agenda"][:len(sections)],
+            "item_sections": sections, "item_section_words": words}
+
+
+def test_an_items_consent_section_stands_where_its_heading_is_the_agendas():
+    """A consent section is held to the heading the summary gives for it: in the agenda, and a consent agenda's, under
+    a subheading of it too (Manchester's Board of Mayor and Aldermen, 2026-12-15). Other sections aren't checked."""
+    record = section_record(["regular", "consent", "consent", "regular", "regular"],
+                            ["PRESENTATION", "CONSENT AGENDA", "CONSENT AGENDA", "REGULAR BUSINESS",
+                             "Items Removed from the Consent Agenda"])
+    record["fact_check"] = factcheck.check(record, "agenda", [MANCHESTER_AGENDA])
+    assert [p for p in record["fact_check"]["problems"] if p["field"] == "item_sections"] == []
+    assert factcheck.shown(record, record, "agenda")["item_sections"] == record["item_sections"]
+    # The heading as the agenda numbers it in its outline stands too.
+    numbered = section_record(["consent", "consent"], ["8. CONSENT AGENDA", "CONSENT AGENDA"])
+    numbered["fact_check"] = factcheck.check(numbered, "agenda", ["8. CONSENT AGENDA\n1. Sidewalk petition\n"])
+    assert [p for p in numbered["fact_check"]["problems"] if p["field"] == "item_sections"] == []
+    # A heading not in the agenda, a subheading that doesn't name the consent agenda, the heading of items taken off
+    # it, and none at all: each item is shown, its section "none". Noted, never failed.
+    record = section_record(["consent", "consent", "consent", "consent", "consent"],
+                            ["Consent Calendar", "COMMITTEE ON COMMUNITY IMPROVEMENT", "CONSENT AGENDA", "",
+                             "Items Removed from the Consent Agenda"])
+    record["fact_check"] = factcheck.check(record, "agenda", [MANCHESTER_AGENDA])
+    assert record["fact_check"]["result"] == "ok"
+    assert [(p["entry"], p["kind"]) for p in record["fact_check"]["problems"] if p["field"] == "item_sections"] == [
+        (1, "section"), (2, "section"), (4, "section"), (5, "section")]
+    shown = factcheck.shown(record, record, "agenda")
+    assert shown["items"] == record["items"] and shown["item_sections"] == ["none", "none", "consent", "none", "none"]
+    # Checked again when the section check's version changes; none shown for an agenda with no text to look in.
+    assert record["fact_check"]["item_section_version"] == factcheck.ITEM_SECTION_VERSION
+    assert factcheck.current(record)
+    assert not factcheck.current({**record, "fact_check": {**record["fact_check"], "item_section_version": 0}})
+    # An agenda summarized before items had sections isn't checked again for them.
+    older = {k: v for k, v in record.items() if k not in ("item_sections", "item_section_words")}
+    older["fact_check"] = {k: v for k, v in record["fact_check"].items() if k != "item_section_version"}
+    assert factcheck.current(older)
+    unread = {**record, "fact_check": {**record["fact_check"], "source": "none"}}
+    assert "item_sections" not in factcheck.shown(unread, unread, "agenda")
+    assert "item_sections" not in factcheck.shown({k: v for k, v in record.items() if k != "fact_check"}, None, "agenda")
+
+
+def test_an_item_held_back_takes_its_section_with_it():
+    record = section_record(["regular", "consent", "consent"], ["PRESENTATION", "CONSENT AGENDA", "CONSENT AGENDA"])
+    record["fact_check"] = {"version": factcheck.VERSION, "source": "pdf", "result": "failed",
+                            "item_action_version": factcheck.ITEM_ACTION_VERSION,
+                            "item_section_version": factcheck.ITEM_SECTION_VERSION,
+                            "problems": [{"field": "items", "entry": 2, "kind": "amount", "what": "$1"}]}
+    shown = factcheck.shown(record, record, "agenda")
+    assert shown["items"] == [record["items"][0], record["items"][2]]
+    assert shown["item_sections"] == ["regular", "consent"] and shown["item_actions"] == ["information", "vote"]

@@ -27,12 +27,37 @@ def test_rows_leave_an_agenda_without_a_consent_heading_as_it_is():
     assert consent.rows(off, "vote", off["items"]) == [{"item": i} for i in off["items"]]
 
 
+def test_rows_fold_the_items_the_summary_lists_in_the_consent_section():
+    """Where the agenda summary gives each item's section, the consent agenda is folded by it, whatever its items'
+    action words: a consent agenda whose items each carry a note ("be approved"), under subheadings."""
+    p = {**preview(["PRESENTATION", "be approved", "be approved", "Nominations:", "be approved"]),
+         "item_sections": ["regular", "consent", "consent", "regular", "consent"]}
+    assert consent.rows(p, "vote", p["items"]) == [{"item": "Item 1"}, {"consent": ["Item 2", "Item 3", "Item 5"]},
+                                                   {"item": "Item 4"}]
+    # The section, not the words: an item whose words are a consent heading but whose section isn't consent isn't
+    # folded, and one consent item alone isn't either.
+    p = {**preview(["Consent Agenda", "Consent Agenda", "FCV"]), "item_sections": ["regular", "consent", "none"]}
+    assert consent.rows(p, "vote", p["items"]) == [{"item": i} for i in p["items"]]
+    # Only votes: a consent agenda's referrals stay in their own group, and its votes fold around them.
+    p = {**preview(["refer B&F", "", "", ""], ["referred", "vote", "vote", "vote"]),
+         "item_sections": ["consent", "consent", "consent", "regular"]}
+    voted = ["Item 2", "Item 3", "Item 4"]
+    assert consent.rows(p, "vote", voted) == [{"consent": ["Item 2", "Item 3"]}, {"item": "Item 4"}]
+    # Sections that don't line up with the items shown fall back to the action words.
+    p = {**preview(["Consent Agenda", "Consent Agenda", "FCV"]), "item_sections": ["consent"]}
+    assert consent.rows(p, "vote", p["items"]) == [{"consent": ["Item 1", "Item 2"]}, {"item": "Item 3"}]
+    # Sections with no action words beside them (a translation's preview) still fold.
+    p = {"items": ["A", "B"], "item_actions": ["vote", "vote"], "item_sections": ["consent", "consent"]}
+    assert consent.rows(p, "vote", ["A", "B"]) == [{"consent": ["A", "B"]}]
+
+
 def test_a_consent_heading_by_its_shape():
     for words in ("Consent Agenda", "*CONSENT AGENDA *Denotes all items on Consent Agenda", "Consent Items:",
                   "APPROVAL OF CONSENT ITEMS", "Approval of the Consent Agenda", "The Consent Agenda:", "Consent",
-                  "Consent Calendar", "Consent Agenda: (Motion Needed)"):
+                  "Consent Calendar", "Consent Agenda: (Motion Needed)", "D. Consent Agenda", "8. CONSENT AGENDA",
+                  "VII. Consent Calendar", "Items on the Consent Agenda", "* Denotes Consent Agenda item"):
         assert consent.on_consent(words), words
-    for words in ("Non-Consent Agenda", "NON-CONSENT ITEMS", "by unanimous consent", "Consent Items Held for Discussion", "Items Separated from Consent Agenda",
+    for words in ("Non-Consent Agenda", "NON-CONSENT ITEMS", "Non Consent Agenda", "D. New Business", "by unanimous consent", "Consent Items Held for Discussion", "Items Separated from Consent Agenda",
                   "Items Removed from Consent Agenda", "", None, "FCV"):
         assert not consent.on_consent(words), words
 
@@ -120,3 +145,35 @@ def test_the_opened_row_gives_the_towns_own_definition(tmp_path, monkeypatch):
     opened = row[row.index("</summary>"):row.index("<ul")]
     assert "a councilor or a resident asks" in opened and "Any member can ask" not in opened
     assert "<a " not in row[:row.index("</summary>")]
+
+
+def test_the_consent_agenda_folded_by_its_items_sections_on_the_page(tmp_path):
+    """An agenda whose consent items each carry a note of their own ("be approved"), folded by the section the summary
+    gives each, which the fact check found in the agenda."""
+    from conftest import BUILT_AT, DATA_DIR
+    data = tmp_path / "data"
+    shutil.copytree(DATA_DIR, data)
+    changed = 0
+    for path in sorted((data / "summaries").glob("*.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") == "agenda" and rec.get("items"):
+            rec["items"] = (["Confirm the police chief"] + [f"Routine grant {n}" for n in range(1, 13)]
+                            + ["Special permit for Day Court", "Referred item"])
+            rec["item_actions"] = ["vote"] * 14 + ["referred"]
+            rec["item_action_words"] = ["Nominations:"] + ["be approved"] * 13 + ["refer B&F"]
+            rec["item_sections"] = ["regular"] + ["consent"] * 12 + ["regular", "consent"]
+            rec["item_section_words"] = ["REGULAR BUSINESS"] + ["CONSENT AGENDA"] * 12 + ["REGULAR BUSINESS", "CONSENT AGENDA"]
+            rec["fact_check"] = {"version": factcheck.VERSION, "source": "pdf", "result": "ok", "problems": [],
+                                 "item_action_version": factcheck.ITEM_ACTION_VERSION,
+                                 "item_section_version": factcheck.ITEM_SECTION_VERSION}
+            path.write_text(json.dumps(rec))
+            changed += 1
+    assert changed
+    build_site.build("gloucester", tmp_path / "site", data_dir=data, now=BUILT_AT)
+    pages = [p.read_text() for p in (tmp_path / "site" / "meetings").glob("20*/index.html")
+             if "Routine grant 12" in p.read_text() and 'class="decision-rows"' not in p.read_text()]
+    assert pages
+    vote = pages[0][pages[0].index('<h3 id="agenda-items">Up for a vote</h3>'):]
+    vote = vote[:vote.index("</ul>", vote.index("Special permit for Day Court"))]
+    assert vote.count('<li class="consent-items"><details>') == 1 and "12 items, voted on together" in vote
+    assert vote.index("Confirm the police chief") < vote.index("consent-items") < vote.index("Special permit for Day Court")
