@@ -145,7 +145,10 @@ def new_names(field: str, names: Iterable[str], previous: dict) -> dict:
     status keeps them: all of them under `field`, and under new_<field> those the last run didn't report, which
     the command line warns about once."""
     names = set(names)
-    return {field: sorted(names), f"new_{field}": sorted(names - set(previous.get(field, [])))}
+    # A list of names, as a run saves it: anything else (a status edited by hand) is read as none.
+    kept = previous.get(field)
+    kept = {n for n in kept if isinstance(n, str)} if isinstance(kept, list) else set()
+    return {field: sorted(names), f"new_{field}": sorted(names - kept)}
 
 
 def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | None) -> int:
