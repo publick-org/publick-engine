@@ -2038,6 +2038,21 @@ def test_a_document_librarys_boards_gone_and_other_minutes_are_named_once(tmp_pa
     assert network.library_problems({"library_names": network.library_names(data, {}, at=at)}) == []
 
 
+def test_a_document_librarys_boards_with_no_meeting_are_named_from_the_first_count(tmp_path):
+    from datetime import datetime, timezone
+    data = tmp_path / "data"
+    at = datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    write_library_status(data, 0, boards_without_meetings=["Off Street Parking"],
+                         new_boards_without_meetings=["Off Street Parking"])
+    first = {"library_names": network.library_names(data, {}, at=at)}
+    assert network.library_problems(first) == [
+        "document libraries: boards read with no meeting (no folders of years, or none of their files read): "
+        "Off Street Parking"]
+    # Named once: the next run's status names it, but not anew.
+    write_library_status(data, 0, boards_without_meetings=["Off Street Parking"], new_boards_without_meetings=[])
+    assert network.library_problems({"library_names": network.library_names(data, first, at=at)}) == []
+
+
 def test_a_boards_folders_are_known_by_its_page_not_its_label(tmp_path):
     from datetime import datetime, timezone
     data = tmp_path / "data"

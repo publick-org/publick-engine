@@ -1214,14 +1214,14 @@ def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dic
 # (meeting_sources.MeetingSource.reports_libraries: pipeline/fetch_civiclive_meetings.py's), which report the files whose
 # names they couldn't read (unread), boards' pages with no library (no_library), boards whose library couldn't be
 # read and since when (failing), boards gone from the list (vanished) or too many gone at once (cut_short), other
-# minutes for a meeting with minutes saved (minutes_not_replaced), and each board's folders with no year, not read
-# (boards, other_folders).
+# minutes for a meeting with minutes saved (minutes_not_replaced), boards read with no meeting
+# (boards_without_meetings), and each board's folders with no year, not read (boards, other_folders).
 LIBRARY_STATUS_FILES = tuple(s.status_file for s in alerts.meeting_sources.SOURCES if s.reports_libraries)
 # The daily alert names such a town when its unread files rose above their baseline as jumped() says (counted against
 # the files listed), when a board's page has no library, when a board's library has failed for LIBRARY_FAILING_DAYS or
 # more, when a board is newly gone from the list, when too many are gone at once, when other minutes are newly found
-# for a meeting with minutes saved, or for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a
-# few of the names.
+# for a meeting with minutes saved, when a board is newly read with no meeting (from the town's first count on), or
+# for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a few of the names.
 LIBRARY_FAILING_DAYS = 2
 LIBRARY_NEW_FOLDER_DAYS = 7
 LIBRARY_LISTED = 3
@@ -1264,6 +1264,8 @@ def library_names(data: Path, previous: dict, engine: str | None = None, at: dat
                        "cut_short": status.get("cut_short"),
                        "accepted": None if again else status.get("short_list_accepted"),
                        "minutes_not_replaced": [] if again else status.get("new_minutes_not_replaced") or [],
+                       # Boards read with no meeting, named from a town's first count on (no silent zero).
+                       "without_meetings": [] if again else status.get("new_boards_without_meetings") or [],
                        "names": {page: board.get("name", page) for page, board in boards.items()},
                        # A town's first count takes its folders as seen long before, so only those added later are named.
                        "other_folders": {f: seen.get(f, at.isoformat() if last else "") for f in folders}}
@@ -1308,6 +1310,9 @@ def library_problems(record: dict) -> list[str]:
         if counts.get("minutes_not_replaced"):
             problems.append(f"document libraries: other minutes for a meeting with minutes saved, not taken: "
                             f"{listed(counts['minutes_not_replaced'])}")
+        if counts.get("without_meetings"):
+            problems.append(f"document libraries: boards read with no meeting (no folders of years, or none of their "
+                            f"files read): {listed(counts['without_meetings'])}")
         names = counts.get("names") or {}
         new = []
         for key, first in (counts.get("other_folders") or {}).items():
