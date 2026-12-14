@@ -97,7 +97,10 @@ KINDS = {
     "unread_record": "run record couldn't be read from the town data bucket",
     "governing_body_unmatched": "matches no board in the town's listings, so no meeting leads its home page",
     "alerts_send": "not sent to the town's readers: the last send failed, or none was tried lately",
+    "newer_format": "saved by a newer engine than this one, which refuses to run on it",
 }
+# How a line of the alert's table begins for a data file in a format newer than the engine's (network.newer_formats()).
+NEWER_FORMAT_PREFIX = "data format: "
 # Kinds that are a source failing: they can be a platform's failure.
 FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
             "vendor_busy", "gate_error"}

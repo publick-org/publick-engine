@@ -47,7 +47,7 @@ DATA = {"meetings": MEETINGS, "recordings": {"youtube-1": {"id": "youtube-1", "s
 
 
 def test_every_kind_has_a_format_and_a_file_layout():
-    assert set(data_format.CURRENT) == set(DATA) == set(data_format.UPGRADES)
+    assert set(data_format.CURRENT) == set(DATA) == set(data_format.UPGRADES) == set(data_format.FILES)
     for kind, data in DATA.items():
         assert json.loads(data_format.dumps(kind, data)) == data_format.stamped(kind, data)
 
