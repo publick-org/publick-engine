@@ -78,9 +78,13 @@
   <li>{% trans calendar=meeting_links.calendar %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a>. Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
   {% endif %}
   {% endif %}
-  {% if config.drive_meetings is defined %}
+  {% if config.drive_meetings is defined and not config.drive_meetings.get("page_url") %}
+  {# A table read by board (body_folders) with no page of its own: its first board's folder (MeetingSource.page()). #}
+  {# Translators: %(boards)s lists boards, such as "Finance Committee, Policy Committee". %(source)s is who keeps the folders, such as "Beverly Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans boards=config.drive_meetings.body_folders.keys() | join(", "), source=config.drive_meetings.source_name, url=source_page("drive"), since=config.drive_meetings.since | date("month") %}<strong>{{ boards }} agendas and minutes:</strong> {{ source }}, from its public folders on <a href="{{ url }}">Google Drive</a>, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.drive_meetings is defined %}
   {# Translators: %(source)s names where the documents are kept, such as "the School Committee's Google Drive". %(since)s is a month, such as "January 2024". #}
-  <li>{% trans source=config.drive_meetings.source_name, url=config.drive_meetings.page_url, since=config.drive_meetings.since | date("month") %}<strong>School Committee agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">School Committee website</a>, from {{ since }} on.{% endtrans %}</li>
+  <li>{% trans source=config.drive_meetings.source_name, url=source_page("drive"), since=config.drive_meetings.since | date("month") %}<strong>School Committee agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">School Committee website</a>, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
   {% if config.finalsite_meetings is defined %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s names where the meetings are posted, such as "the school district's website". %(since)s is a month, such as "January 2024". #}

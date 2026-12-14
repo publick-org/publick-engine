@@ -1421,6 +1421,17 @@ msgstr ""
 "<strong>Actas (%(board)s):</strong> %(source)s, de la biblioteca de actas de su <a "
 "href=\"%(url)s\">sitio web</a>, desde %(since)s."
 
+#. %(boards)s lists boards, such as "Finance Committee, Policy Committee". %(source)s is who keeps the
+#. folders, such as "Beverly Public Schools". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(boards)s agendas and minutes:</strong> %(source)s, from its public folders on <a "
+"href=\"%(url)s\">Google Drive</a>, from %(since)s on."
+msgstr ""
+"<strong>Agendas y actas (%(boards)s):</strong> %(source)s, a partir de sus carpetas públicas en "
+"<a href=\"%(url)s\">Google Drive</a>, desde %(since)s."
+
 #. %(boards)s lists boards, such as "School Committee". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
 #, python-format
