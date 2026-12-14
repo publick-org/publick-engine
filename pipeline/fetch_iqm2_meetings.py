@@ -85,6 +85,9 @@ STALLED_RUNS = 3
 # Documents missing or not a PDF this many in a row, with none saved between, end the run's downloads: the portal's
 # fault more likely than theirs (a maintenance page served for every file), so the last isn't marked.
 MISSES_IN_A_ROW = 3
+# Documents that failed before and fail again, this many in a row with none saved between, end the run's downloads
+# too, the last not marked: so a portal's outage doesn't push a whole run's worth further into their wait.
+REPEATS_IN_A_ROW = 10
 # The meetings are saved after this many documents, so a run stopped for time keeps them.
 SAVE_EVERY = 10
 DOCUMENTS = (("agendas", "agenda", "agenda_url"), ("minutes", "minutes", "minutes_url"))
@@ -173,7 +176,7 @@ def read_calendar(client, settings: dict, window: tuple[date, date], since: date
                               f"asks for it again ({runs} of {UNREAD_RUNS})")
                 found["history_unread"] = {"from": first.isoformat(), "runs": runs}
                 break
-            errors.append(f"history from {first} to {last} has rows that couldn't be read in {runs} runs ({names}); "
+            errors.append(f"history from {first} to {last} has rows that couldn't be read in {runs} run{'s' if runs > 1 else ''} ({names}); "
                           "passed, and kept in the status")
             passed.extend({**r, "span": [first.isoformat(), last.isoformat()]} for r in span_unread)
         oldest = first
@@ -237,8 +240,8 @@ class Saver:
         self.stopped: str | None = None
         self.not_pdf: list[str] = []
         self.added = self.asked = 0
-        # Documents missing or not a PDF since the last one saved.
-        self.misses = 0
+        # Documents missing or not a PDF since the last one saved: first failures, and documents that failed before.
+        self.misses = self.repeats = 0
         self.waiting = Waiting()
 
     def wants(self, meeting: dict, field: str, link: str) -> bool:
@@ -274,6 +277,12 @@ class Saver:
             self.misses += 1
             if self.misses >= MISSES_IN_A_ROW:
                 self.stop(f"{self.misses} documents in a row missing or not a PDF, the last {error}", meeting, errors)
+                return
+        else:
+            self.repeats += 1
+            if self.repeats >= REPEATS_IN_A_ROW:
+                self.stop(f"{self.repeats} documents in a row that failed before failed again, the last {error}",
+                          meeting, errors)
                 return
         self.mark(url, error, errors)
 
@@ -323,7 +332,7 @@ class Saver:
             self.not_pdf.append(url)
             self.fail(url, f"{url}: not a PDF", meeting, errors)
             return
-        self.misses = 0
+        self.misses = self.repeats = 0
         self.failed_documents.pop(url, None)
         self.stalled.pop(url, None)
         sha = hashlib.sha256(content).hexdigest()

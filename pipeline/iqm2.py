@@ -67,7 +67,7 @@ MEETING_START = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|c
 MEETING_END = re.compile(r"(?:\s+(?:regular|special|emergency|annual|joint))*\s+meeting$", re.I)
 # A Type's first words naming the meeting of a body ("Special Meeting of the City Council", "Regular Meeting -
 # Ordinance Committee"), left out so the body's name is what's left.
-MEETING_OF = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|continued|organizational|joint)\s+)*"
+MEETING_OF = re.compile(r"^(?:(?:regular|special|emergency|annual|adjourned|continued|organizational)\s+)*"
                         r"meeting\s*(?:of(?:\s+the)?\b|-|:)\s*", re.I)
 # The words for an occasion of a committee's meeting, left out of its name: not "Joint", "Annual" (bodies of
 # their own, or part of their names).

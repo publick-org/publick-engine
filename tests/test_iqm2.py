@@ -707,3 +707,15 @@ def test_a_meeting_of_a_body_named_after_meeting_of():
         == "Providence School Board Finance Committee"
     assert iqm2.portal_name({"board": "City Council", "type": "Special Meeting - Ordinance Committee"}) \
         == "City Council Ordinance Committee"
+
+
+def test_documents_that_fail_again_end_the_downloads_after_a_bound(town, tmp_path, monkeypatch):
+    # A portal's outage answering every file with a page: documents that failed before don't trip the first-failure
+    # brake, but REPEATS_IN_A_ROW of them end the downloads, the last not pushed further into its wait.
+    monkeypatch.setattr(fetch_iqm2_meetings, "REPEATS_IN_A_ROW", 2)
+    town["iqm2_meetings"]["max_documents_per_run"] = 2
+    run(town, tmp_path, FakeIQM2(missing={"13190", "12428"}))
+    town["iqm2_meetings"]["max_documents_per_run"] = 30
+    status, store, client = run(town, tmp_path, FakeIQM2(missing={"13190", "12428"}), now=NOW + timedelta(days=7))
+    assert "failed before failed again" in status["stopped"]
+    assert sorted(v["tries"] for v in status["failed_documents"].values()) == [1, 2]
