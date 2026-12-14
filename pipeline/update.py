@@ -227,6 +227,14 @@ def descendants(pid: int) -> list[int]:
     return found
 
 
+def signal_each(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | None, bool]:
     """Run a step's command: (its exit status, whether it was stopped at `timeout`). A step stopped is stopped with
     every process it started, so no child of it (a vendor gate's acquire still waiting for a turn, pipeline/http.py
@@ -236,11 +244,17 @@ def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | N
     try:
         return process.wait(timeout=timeout), False
     except subprocess.TimeoutExpired:
-        for pid in [process.pid, *descendants(process.pid)]:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        # Stopped first, the step and then each process found under it, until none new is found, so none can start
+        # another before all are killed.
+        stopped = [process.pid]
+        signal_each(stopped, signal.SIGSTOP)
+        for _ in range(10):
+            new = [p for p in descendants(process.pid) if p not in stopped]
+            if not new:
+                break
+            signal_each(new, signal.SIGSTOP)
+            stopped += new
+        signal_each(stopped, signal.SIGKILL)
         process.wait()
         return None, True
     except BaseException:

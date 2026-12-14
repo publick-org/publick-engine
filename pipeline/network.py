@@ -879,7 +879,8 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             # As in town.yml: without a scorecard, the 311 data isn't kept.
             if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
                 restore(folder_311, before_311)
-        if update_report.exists():
+        reported = update_report.exists()
+        if reported:
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
             if only_steps:
@@ -891,7 +892,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         elif only_steps:
             # No report (the update stopped before writing one): the day's run's steps stay as they were.
             result["update"] = folder_record(town_dir / "data").get("update")
-        if only_steps and all_busy(result, only_steps):
+        if only_steps and reported and all_busy(result, only_steps):
             # Every step put off came back busy again: nothing new to build or publish, and the record stays the
             # day's run's. The worker puts the steps off again (publick.org's daily_aws.py busy).
             result.update(put_off=True, ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))

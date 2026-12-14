@@ -71,7 +71,7 @@ from pipeline import wordfile
 from pipeline.civicplus import is_zoom_link
 from pipeline.finalsite import recording
 from pipeline import http
-from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError
+from pipeline.http import GATE_ERROR_KIND, VENDOR_BUSY_KIND, BrowserCheck, FetchError
 from pipeline.meeting_names import words
 from pipeline.meeting_store import add_document, pdf_has_text, save_document
 
@@ -155,7 +155,7 @@ def site_of(page: str) -> dict | None:
 
 def stop_if_refused(error: FetchError) -> None:
     """Raise a refusal, a browser check, or a vendor's turn not given again, to stop the run: never read around one."""
-    if refused(error) or error.kind == VENDOR_BUSY_KIND:
+    if refused(error) or error.kind in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
         raise error
 
 

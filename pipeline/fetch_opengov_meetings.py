@@ -292,16 +292,18 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             meeting["portal_body"] = portal[body]
             if bodies[body] != meeting["body"]:
                 moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[body]})
-        elif any(body.startswith(opengov.normalize(p)) for p in opengov.prefixes(settings)):
+        elif any(body.lower().startswith(opengov.normalize(p).lower()) for p in opengov.prefixes(settings)):
             moved.append({"id": meeting["id"], "from": meeting["body"], "to": None, "portal_body": body})
             other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
         else:
             # A body under none of the town's prefixes can't be what its feed listed: the page misread (its "Public
             # Body Name" cell changed), not the meeting another body's. Kept as recorded, and tried again.
-            errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's prefixes; "
-                          "kept as recorded")
-            tries[meeting_id] = {"n": (tried or {}).get("n", 0) + 1, "last": today.isoformat()}
+            n = (tried or {}).get("n", 0) + 1
+            if n <= TRIES:
+                errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's "
+                              "prefixes; kept as recorded")
+            tries[meeting_id] = {"n": n, "last": today.isoformat()}
             failing.add(meeting_id)
             del pages[meeting_id]
     return {"found": found, "pages": pages, "other": other, "unread": unread, "moved": moved, "failing": failing,
