@@ -52,8 +52,11 @@ def compound(streams: dict[str, bytes]) -> bytes:
     return header + fat_sector + b"".join(sectors[1:])
 
 
-def word97(pieces: list[tuple[str, bool]], flags: int = oldfiles.F_WHICH_TABLE, nfib: int = 0x00C1) -> bytes:
-    """A Word 97 .doc whose main text is the pieces, each kept one byte a character (cp1252) or two (UTF-16)."""
+def word97(pieces: list[tuple[str, bool]], flags: int = oldfiles.F_WHICH_TABLE, nfib: int = 0x00C1,
+           repeat: int = 1) -> bytes:
+    """A Word 97 .doc whose main text is the pieces, each kept one byte a character (cp1252) or two (UTF-16); with
+    repeat, its piece table lists them that many times over, reading the same bytes again, and its ccpText is the
+    largest there is."""
     fib = bytearray(struct.pack("<HH", 0xA5EC, nfib) + b"\0" * 6 + struct.pack("<H", flags) + b"\0" * 20)
     fib += struct.pack("<H", 14) + b"\0" * 28
     longs = [0] * 22
@@ -70,6 +73,11 @@ def word97(pieces: list[tuple[str, bool]], flags: int = oldfiles.F_WHICH_TABLE, 
             fcs.append(len(body))
             body += text.encode("utf-16-le")
         cps.append(cps[-1] + len(text))
+    if repeat > 1:
+        cps = [i * cps[-1] for i in range(len(fcs) * repeat + 1)] if len(fcs) == 1 else cps
+        fcs = fcs * repeat
+        longs[oldfiles.CCP_TEXT_LONG] = 0x7FFFFFFF
+        struct.pack_into("<i", body, 32 + 2 + 28 + 2 + oldfiles.CCP_TEXT_LONG * 4, 0x7FFFFFFF)
     plc = struct.pack(f"<{len(cps)}i", *cps) + b"".join(struct.pack("<HIH", 0, fc, 0) for fc in fcs)
     clx = b"\x01" + struct.pack("<h", 2) + b"\0\0" + b"\x02" + struct.pack("<I", len(plc)) + plc
     table = b"\0" * 16 + clx
@@ -190,3 +198,39 @@ def test_field_codes_are_left_out_in_linear_time():
     assert oldfiles.without_field_codes("a\x13 PAGE \x14b\x15c\x13 X \x13 Y \x15\x14d\x15") == "abcd"
     many = "\x13\x14" * 200_000 + "x" * 200_000
     assert oldfiles.without_field_codes(many) == "x" * 200_000
+
+
+def test_a_fat_that_lists_one_sector_again_and_again_is_unreadable_not_a_blowup():
+    doc = bytearray(AGENDA_DOC)
+    # Every DIFAT slot in the header names sector 0, and the header says there are four billion FAT sectors.
+    struct.pack_into("<I", doc, 0x2C, 0xFFFFFFFF)
+    struct.pack_into("<109I", doc, 0x4C, *([0] * 109))
+    with pytest.raises(wordfile.Unreadable, match="twice"):
+        oldfiles.as_pdf(bytes(doc), "https://town.example/a")
+
+
+def test_pieces_that_read_the_stream_again_and_again_give_no_more_than_the_stream():
+    # Many pieces, each the same bytes, and a ccpText far past them: the text is at most the stream's length.
+    text = "Agenda item.\r" * 300
+    doc = word97([(text, True)], repeat=2000)
+    word = oldfiles.compound_streams(doc, ("WordDocument",))["WordDocument"]
+    assert len(oldfiles.doc_text(doc)) <= len(word) < 2 * len(text) + 0x800
+
+
+@pytest.mark.parametrize("body", [
+    # A message nested too deep for the parser.
+    b"".join(b"Content-Type: multipart/mixed; boundary=b%d\n\n--b%d\n" % (i, i) for i in range(1000)),
+    # An HTML body with a character reference too long to be a number.
+    b"Content-Type: text/html\n\n<p>&#" + b"9" * 5000 + b";</p>\n",
+])
+def test_an_email_that_cant_be_read_is_unreadable_not_a_crash(body):
+    with pytest.raises(wordfile.Unreadable):
+        oldfiles.as_pdf(b"From: clerk@town.example\nSubject: Agenda\nMIME-Version: 1.0\n" + body,
+                        "https://town.example/a")
+
+
+def test_an_html_bodys_text_is_read_in_linear_time():
+    assert oldfiles.html_paragraphs("<html><head><title>x</title><style>p{}</style></head><body>"
+                                    "<p>Call to  order</p><ul><li>Budget</li></ul>Adjourn<br>&amp; end</body>") == [
+        "Call to order", "Budget", "Adjourn", "& end"]
+    assert oldfiles.html_paragraphs("<script>" + "<" * 200_000) == []

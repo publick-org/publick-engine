@@ -11,7 +11,8 @@ before, or another Office file (an Excel .xls, an Outlook .msg) stays a file of 
 (wordfile.Unreadable), as does one whose structure doesn't hold together.
 
 An .eml is a message's headers and body (RFC 5322). Its text is its subject, sender and date, then its first
-text/plain part, or, without one, its first text/html part's paragraphs (pipeline/htmlfile.py). Attachments aren't
+text/plain part, or, without one, its first text/html part's paragraphs (html_paragraphs(), the standard library's parser: an
+email's HTML is any HTML, and a parser reads it in linear time). Attachments aren't
 read: a message whose only text is in an attachment has nothing kept, and is a file of a kind that isn't read.
 
 Only the archive (pipeline/document_archive.py) reads these; the daily readers keep to wordfile.as_pdf().
@@ -21,10 +22,11 @@ from __future__ import annotations
 
 import email
 import email.policy
+import html.parser
 import re
 import struct
 
-from pipeline import htmlfile, wordfile
+from pipeline import wordfile
 
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # Sector numbers with a meaning of their own in a Compound File's allocation table.
@@ -72,8 +74,13 @@ def compound_streams(content: bytes, wanted: tuple[str, ...]) -> dict[str, bytes
         entries = struct.unpack(f"<{size // 4}I", sector(next_difat))
         fat_sectors += [s for s in entries[:-1] if s not in (FREE, END_OF_CHAIN)]
         next_difat = entries[-1]
+    # A FAT sector listed twice, or more of them than the file has sectors, isn't a FAT that holds together: one
+    # sector listed again and again would make a table far larger than the file.
+    fat_sectors = fat_sectors[:fat_count]
+    if len(set(fat_sectors)) != len(fat_sectors) or len(fat_sectors) > len(content) // size:
+        raise Broken("the FAT lists a sector twice, or more sectors than the file has")
     fat = []
-    for s in fat_sectors[:fat_count]:
+    for s in fat_sectors:
         fat += struct.unpack(f"<{size // 4}I", sector(s))
 
     def chain(start: int, table: list[int]) -> list[int]:
@@ -161,7 +168,9 @@ def doc_text(content: bytes) -> str:
     if pieces < 1 or ccp_text < 0:
         raise Broken("a Word file's piece table is empty")
     cps = struct.unpack_from(f"<{pieces + 1}i", plc, 0)
-    out, left = [], ccp_text
+    # The text is no longer than the stream it's kept in (one byte a character at least): a ccpText past that, with
+    # pieces that read the same bytes again and again, would make a text far larger than the file.
+    out, left = [], min(ccp_text, len(word))
     for n in range(pieces):
         if left <= 0:
             break
@@ -256,7 +265,7 @@ def message_paragraphs(content: bytes) -> list[str]:
             text = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
         if not isinstance(text, str):
             continue
-        body = text.splitlines() if preference == "plain" else htmlfile.paragraphs(text)
+        body = text.splitlines() if preference == "plain" else html_paragraphs(text)
         if any(line.strip() for line in body):
             break
         body = None
@@ -264,6 +273,47 @@ def message_paragraphs(content: bytes) -> list[str]:
         return []
     head = [f"{name}: {message[name]}" for name in ("Subject", "From", "Date") if message[name]]
     return [*head, "", *body]
+
+
+# The tags that end a line of an HTML body's text, and those whose content isn't text.
+BLOCK_TAGS = {"p", "br", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "blockquote",
+              "pre", "hr", "section", "article", "header", "footer"}
+HIDDEN_TAGS = {"script", "style", "head", "title"}
+
+
+class _Text(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lines, self.line, self.hidden = [], [], 0
+
+    def end_line(self):
+        self.lines.append(" ".join("".join(self.line).split()))
+        self.line = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in HIDDEN_TAGS:
+            self.hidden += 1
+        elif tag in BLOCK_TAGS:
+            self.end_line()
+
+    def handle_endtag(self, tag):
+        if tag in HIDDEN_TAGS:
+            self.hidden = max(self.hidden - 1, 0)
+        elif tag in BLOCK_TAGS:
+            self.end_line()
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.line.append(data)
+
+
+def html_paragraphs(text: str) -> list[str]:
+    """An HTML body's lines of text, a block (a paragraph, a list item, a row) a line, empty ones left out."""
+    parser = _Text()
+    parser.feed(text)
+    parser.close()
+    parser.end_line()
+    return [line for line in parser.lines if line]
 
 
 def as_pdf(content: bytes, url: str) -> tuple[bytes, str | None]:
@@ -279,7 +329,11 @@ def as_pdf(content: bytes, url: str) -> tuple[bytes, str | None]:
             raise wordfile.Unreadable(f"{url}: a Word (.doc) file with no text")
         return wordfile.text_pdf(found, "Publick (from a Word document)"), "doc"
     if is_message(content):
-        found = message_paragraphs(content)
+        try:
+            found = message_paragraphs(content)
+        # A message nested too deep for the parser, or a character reference too long to be a number.
+        except (RecursionError, ValueError, LookupError, TypeError) as e:
+            raise wordfile.Unreadable(f"{url}: an email (.eml) that can't be read ({type(e).__name__})") from None
         if not any(p.strip() for p in found):
             raise wordfile.Unreadable(f"{url}: an email (.eml) with no text of its own")
         return wordfile.text_pdf(found, "Publick (from an email)"), "eml"
