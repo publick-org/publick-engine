@@ -250,7 +250,8 @@ KINDS = {
         # of meetings since version 11's are made again. Version 13: each item's section (ITEM_SECTIONS) and its
         # heading's words, for the page to fold a consent agenda by them, not by the item's action words (Manchester's
         # Board of Mayor and Aldermen agenda of 2026-12-15 lists twenty items under its "CONSENT AGENDA" heading, each
-        # with a note of its own). remake_since: today, so the upcoming meetings' agendas are made again; an older
+        # with a note of its own), each item listed its own entry, and an item's note never given for its neighbor's.
+        # remake_since: today, so the upcoming meetings' agendas are made again; an older
         # agenda's page folds by its action words.
         "version": 13,
         "remake_since": "2026-12-14",
@@ -268,7 +269,7 @@ KINDS = {
 Return:
 - headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out. Nor is an earlier meeting's action the agenda reprints with its outcome for the record: leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
 - summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items, not an earlier meeting's action the agenda reprints for the record. Do not repeat the board's name, the date, the time, or the place.
-- items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
+- items: each agenda item, in order: one entry for each item the agenda lists, its consent agenda's included. Don't combine separate items into one. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
 - location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
 - comment: what the agenda says about commenting in writing or remotely. Each part is an empty string where the agenda doesn't say it:""" + COMMENT_LABELS,
