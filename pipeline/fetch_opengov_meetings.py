@@ -167,6 +167,7 @@ LONGEST_GAP_DAYS = 300
 # down for a few runs, or a page the parser can't read until it's mended, isn't asked each run, nor lost.
 TRIES = 3
 RETRY_DAYS = 7
+RECHECK_EVERY_DAYS = 3
 
 
 def town_feeds(client, settings: dict, since: str, today, history: dict, not_meetings: dict) -> dict:
@@ -291,10 +292,29 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             meeting["portal_body"] = portal[body]
             if bodies[body] != meeting["body"]:
                 moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[body]})
-        else:
+        elif any(body.lower().startswith(opengov.normalize(p).lower()) for p in opengov.prefixes(settings)):
             moved.append({"id": meeting["id"], "from": meeting["body"], "to": None, "portal_body": body})
             other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
+        else:
+            # A body under none of the town's prefixes can't be what its feed listed: most likely the page misread
+            # (its "Public Body Name" cell changed), not the meeting another body's. Never dropped: tried again on
+            # TRIES runs, then kept as recorded, its board's own name taken for its body, read for its documents as
+            # any meeting is, and listed under moved (to its own board) for a person to look at.
+            n = (tried or {}).get("n", 0) + 1
+            if n < TRIES:
+                errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's "
+                              "prefixes; kept as recorded, tried again")
+                tries[meeting_id] = {"n": n, "last": today.isoformat()}
+                failing.add(meeting_id)
+                del pages[meeting_id]
+            else:
+                tries.pop(meeting_id, None)
+                meeting["portal_body"] = next((k for k, v in settings["bodies"].items() if v == meeting["body"]), "")
+                moved.append({"id": meeting["id"], "from": meeting["body"], "to": meeting["body"],
+                              "portal_body": body, "kept": "its page names a body under none of the town's prefixes"})
+                errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's prefixes; "
+                              f"kept as the {meeting['body']}'s")
     return {"found": found, "pages": pages, "other": other, "unread": unread, "moved": moved, "failing": failing,
             "tries": {i: n for i, n in tries.items() if i in unread or i in unchecked}, "waited": waited,
             # Not read this run, to place them: nor are they for their documents, until they're placed.
@@ -308,10 +328,13 @@ def read(job: Run) -> dict:
     settings = job.settings
     since = str(settings["since"])
     recent = (now.date() - timedelta(days=settings.get("recheck_days", 90))).isoformat()
-    every = settings.get("recheck_every_days", 1)
     # Pages found not to be meetings (an annual calendar, an announcement): not read again.
     not_meetings = {int(k): v for k, v in previous.get("not_meetings", {}).items()}
     town_wide = bool(opengov.prefixes(settings))
+    # A meeting more than a week past is looked at again every recheck_every_days: by default each run for a town
+    # read body by body, as before, and every RECHECK_EVERY_DAYS for one read by prefix, whose many bodies' meetings
+    # waiting for minutes would otherwise make its run the longest at the portal's one turn.
+    every = settings.get("recheck_every_days", RECHECK_EVERY_DAYS if town_wide else 1)
 
     errors, pages, failing, waited, waiting = [], {}, set(), set(), Waiting()
     # A town read by prefix reads at most max_pages_per_run pages a run, newest first, to place meetings, and at most
@@ -459,7 +482,9 @@ def read(job: Run) -> dict:
     return status
 
 
-READER = Reader("opengov_meetings", None, "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
+# Its own vendor name: the vendor gate (pipeline/http.py VendorGate) and the archive's held-back vendors know the
+# portal's reader by it, not by a host every vendor-less reader may share. Its ClerkBase dockets are read under it too.
+READER = Reader("opengov_meetings", "opengov", "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
                 hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"),
                 unplaced=("new_other_body_names", "A public body {name} has meetings on the Open Meetings portal under "
                           "the town's prefix, and isn't in [opengov_meetings] bodies: its meetings are left out. "

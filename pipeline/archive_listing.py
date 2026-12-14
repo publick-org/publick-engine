@@ -34,8 +34,8 @@ page gone, one link that failed) are kept with the step as warnings. A step isn'
 MIN_STEP_SECONDS left. The minutes step waits for the meetings step it reads against (NEEDS). A reader's blocks (the
 *_blocked of its status file: a portal it holds off asking) go into the scratch copy, and nothing else of its
 status, so it reads from the start. A Laserfiche reader whose documents are linked only (download = false) isn't
-run: the archive wouldn't download what it lists. While any vendor is held back, a reader named by its hosts (the
-city's listings) waits too, since it may read any host.
+run: the archive wouldn't download what it lists. A reader named by its hosts (the city's listings, with no vendor of
+its own) waits while one of the hosts its config tables give as web addresses is held back (step_hosts).
 
 Its limits: a reader killed for time saves nothing, so a reader that needs more than the pass's share on its own
 isn't read back; after MAX_TIMEOUTS nights it's tried weekly, and its step's error says so. A document's address
@@ -53,6 +53,7 @@ import sys
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pipeline import meeting_sources, update
 from pipeline.http import LISTING_ENV, gate_slug
@@ -169,6 +170,31 @@ def step_vendor(source: update.Source) -> str | None:
         return None
     vendor = getattr(importlib.import_module(module), "READER", None)
     return gate_slug(vendor.vendor) if vendor is not None and getattr(vendor, "vendor", None) else None
+
+
+def step_hosts(source: update.Source, config: dict) -> set[str]:
+    """The hosts a reader without a vendor of its own is set to read, as the gate names them: those of every web
+    address (a string starting http:// or https://) in its config tables (the city's listings' calendars and pages).
+    Its requests are known by their hosts (pipeline/http.py vendor_of), so only these can be held back. A host the
+    config gives otherwise (a bare server name, a platform's client name a reader builds an address from) isn't
+    found."""
+    found: set[str] = set()
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, str) and value.startswith(("http://", "https://")):
+            host = urlsplit(value).hostname
+            if host:
+                found.add(gate_slug(host))
+
+    for table in source.tables():
+        walk(config.get(table))
+    return found
 
 
 def scratch_copy(config_dir: Path, data_dir: Path, into: Path) -> Path:
@@ -323,8 +349,10 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             if source.name not in due_names:
                 continue
             vendor = step_vendor(source)
-            if skip_vendors and (vendor in skip_vendors or vendor is None):
-                # A reader named by its hosts (the city's listings) may read any of them: it waits too.
+            if skip_vendors and (vendor in skip_vendors
+                                 or vendor is None and step_hosts(source, config) & set(skip_vendors)):
+                # A reader named by its hosts (the city's listings) waits when one of the hosts it's set to read is
+                # held back; a vendor held back elsewhere doesn't hold it up.
                 steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **(
                     {"timeouts": steps[source.name]["timeouts"]} if (steps.get(source.name) or {}).get("timeouts")
                     else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}

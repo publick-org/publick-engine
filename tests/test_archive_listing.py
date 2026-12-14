@@ -521,12 +521,20 @@ def test_a_readers_blocks_go_with_it_and_nothing_else_of_its_status(tmp_path):
         "downloads_blocked": blocked}
 
 
-def test_a_reader_named_by_its_hosts_waits_while_any_vendor_is_held_back(tmp_path):
+def test_a_reader_named_by_its_hosts_waits_only_while_one_of_its_hosts_is_held_back(tmp_path):
     town = make_town(tmp_path)
-    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
-                                   "2025-01-01", NOW, skip_vendors=("legistar",),
+    config = {"slug": "gloucester", **CITY}
+    [host] = listing.step_hosts(next(s for s in listing.sources(config) if s.name == "Fetch meetings"), config)
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {},
+                                   "2025-01-01", NOW, skip_vendors=(host,),
                                    run_step=lambda *a: pytest.fail("no step should run"))
     assert found["steps"]["Fetch meetings"]["not_run"] and not found["complete"]
+    # A vendor held back that the reader isn't set to read (another reader's, "opengov") doesn't hold it up.
+    ran = []
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {},
+                                   "2025-01-01", NOW, skip_vendors=("opengov",),
+                                   run_step=lambda source, *a: ran.append(source.name) or {"ok": True})
+    assert "Fetch meetings" in ran and not found["steps"]["Fetch meetings"].get("not_run")
 
 
 def test_a_sources_listings_keep_their_own_settings():
