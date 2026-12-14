@@ -280,26 +280,33 @@ def year_folders(top: list[dict], years: Callable[[int], bool], board: str = "",
     return found
 
 
-def group_board(name: str, board: str, town: str = "") -> tuple[str, str]:
+def group_board(name: str, board: str, town: str = "") -> tuple[str, str] | None:
     """The board a folder of a library's top folder holding folders of years is of, by its name, and its own name, for
-    its meetings' ids: its page's `board` ("", no name of its own) for a folder named only with words that say what a
-    folder of meetings holds, the board's name or the town's ("Minutes", "Archive", "Human Rights Commission" on that
-    board's page); a committee as a file's name gives one (committee_of: "Ways And Means Committee" on the City
-    Council's page is the "City Council Ways And Means Committee"); else a board of its own, named as the folder is
-    ("Library Board of Trustees", "Grand Army of the Republic (GAR)" on the Library and GAR Trustees' page)."""
+    its meetings' ids ("" for its page's board's), or None for a committee with no name of its own ("Joint Committee"):
+    - its page's `board` for a name that, but for words that say what a folder of meetings holds and the town's, is
+      nothing or the board's name or initials ("Minutes", "Archive", "Council", "ZBA"), or names no body and shares no
+      word with the board's ("Special Meetings", "Budget", "Workshops");
+    - a committee as a file's name gives one (committee_of: "Ways And Means Committee" on the City Council's page is
+      the "City Council Ways And Means Committee");
+    - else, a name with a word for a body (fetch_meetings.BOARD_WORD: "Library Board of Trustees") or that shares a
+      word with the board's ("Grand Army of the Republic (GAR)" on the Library and GAR Trustees' page), a board of its
+      own, named as the folder is."""
+    from pipeline.fetch_meetings import BOARD_WORD
     name = " ".join(name.split())
     town_words = set(words(town).split())
-    rest = set(words(name).split()) - town_words - (YEAR_FOLDER_WORDS - set(words(board).split()) - JOINING - {"board"})
-    # "Board" alone ("Board Meetings") is the page's board's.
-    if not rest - JOINING - {"board"} or rest == set(words(board).split()) - town_words:
+    board_words = set(words(board).split()) - town_words
+    rest = set(words(name).split()) - town_words - JOINING - (YEAR_FOLDER_WORDS - {"board"})
+    initials = "".join(w[0] for w in words(board).split() if w not in JOINING and w not in town_words)
+    if not rest or rest <= board_words or rest == {initials}:
         return board, ""
-    committee = committee_of(name, board, town)
-    if committee and committee[1]:
-        return committee[0], committee[1]
-    if committee and committee[0]:
-        # A committee sharing a word with its page's board: the board's.
-        return board, ""
-    return name, name
+    if re.search(r"\bcom+it+e+s?\b|\bsub-?\s*com+it+e+s?\b", name, re.I):
+        committee = committee_of(name, board, town)
+        if committee is None:
+            return None
+        return (committee[0], committee[1]) if committee[1] else (board, "")
+    if BOARD_WORD.search(name) or distinct_words(name, town) & distinct_words(board, town):
+        return name, name
+    return board, ""
 
 
 def folder_kind(name: str) -> str | None:

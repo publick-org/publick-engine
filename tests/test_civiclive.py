@@ -1280,17 +1280,24 @@ def test_a_top_folder_holding_folders_of_years_is_its_boards(config, tmp_path):
     answers = grouped_library(folder_answers(), {
         "Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]},
         "Grand Army of the Republic (GAR)": {"2026": ["Grand Army of the Republic May 19, 2026"],
-                                             "Meeting Minutes - Grand Army of the Republic": ["Minutes"]}})
+                                             "Meeting Minutes - Grand Army of the Republic": ["Minutes"]},
+        # Folders of the page's board's own, not boards: "Special Meetings", "Trustees".
+        "Special Meetings": {"2026": ["Meeting Agenda June 2, 2026"]},
+        "Trustees": {"2026": ["Meeting Agenda June 9, 2026"]}})
+    # The Assessors' page, as Lynn's Library and GAR Trustees'.
+    config = lynn(config, pages={"Assessors": "Library and GAR Trustees"})
     status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
     store = load(tmp_path)
     library = store["civiclive-2026-05-13-assessors-library-board-of-trustees"]
     assert library["body"] == "Library Board of Trustees" and library["slug"] == "2026-05-13-library-board-of-trustees"
     gar = store["civiclive-2026-05-19-assessors-grand-army-of-the-republic-gar"]
     assert gar["body"] == "Grand Army of the Republic (GAR)"
+    assert store["civiclive-2026-06-02-assessors"]["body"] == store["civiclive-2026-06-09-assessors"]["body"] == (
+        "Library and GAR Trustees")
     # Neither is reported as another board's file, nor the page as one with no meeting; the folder that isn't a
     # year's, in a group, is named.
     assert status["misfiled"] == fetch_civiclive_meetings.run(config, FakeSite(), tmp_path / "x", now=NOW)["misfiled"]
-    assert "Assessors" not in status["boards_without_meetings"]
+    assert "Library and GAR Trustees" not in status["boards_without_meetings"]
     assert status["boards"]["assessors"]["other_folders"] == [
         "Grand Army of the Republic (GAR)/Meeting Minutes - Grand Army of the Republic"]
 
@@ -1343,3 +1350,30 @@ def test_a_library_kept_before_groups_were_read_is_read_again_for_them(config, t
     # The next day, not a week on; and the meetings there were are as they were.
     assert status["meetings_created"] == 1 and "civiclive-2026-05-13-assessors-library-board-of-trustees" in after
     assert all(after[i]["slug"] == m["slug"] and after[i].get("agendas") == m.get("agendas") for i, m in before.items())
+
+
+def test_a_folder_of_a_year_moved_into_a_group_keeps_its_meetings(config, tmp_path):
+    answers = grouped_library(folder_answers(), {"Library Board of Trustees": {"2026": ["Meeting Agenda May 13, 2026"]}})
+    # First at the top, as the page's board's.
+    group = answers["139685"]["d"]["DataObject"][0]
+    year = answers[str(group["ItemId"])]["d"]["DataObject"][0]
+    answers["139685"] = {"d": {"DataObject": [year]}}
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    assert "civiclive-2026-05-13-assessors" in load(tmp_path)
+    # Moved into a group: the same meeting.
+    answers["139685"] = {"d": {"DataObject": [group]}}
+    answers[str(group["ItemId"])] = {"d": {"DataObject": [year]}}
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
+    assert status["meetings_created"] == 0 and load(tmp_path)["civiclive-2026-05-13-assessors"]["listed"]
+
+
+def test_a_group_that_cant_be_read_keeps_its_meetings_and_the_board_is_read(config, tmp_path):
+    groups = {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}}
+    fetch_civiclive_meetings.run(config, FakeSite(grouped_library(folder_answers(), groups)), tmp_path, now=NOW)
+    answers = grouped_library(folder_answers(), groups)
+    group_id = str(answers["139685"]["d"]["DataObject"][0]["ItemId"])
+    answers[group_id] = {"d": None}
+    for day in (21, 28):
+        status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        assert "assessors" not in status["failing"]
+        assert load(tmp_path)["civiclive-2026-05-13-assessors-library-board-of-trustees"]["listed"]
