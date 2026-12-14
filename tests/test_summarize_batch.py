@@ -11,7 +11,7 @@ from test_summarize import logged
 from test_translate import (REVIEW, TRANSLATION, english_of, lines_for, review_calls, spanish_town, summary_translation_calls,
                             translations)
 
-from pipeline import summarize, translate
+from pipeline import data_format, summarize, translate
 from pipeline.config import load_config
 
 SENT = datetime(2026, 9, 26, 16, 0, tzinfo=timezone.utc)
@@ -401,7 +401,7 @@ def test_a_batch_sent_under_an_older_prompt_is_saved_as_that_version_and_made_ag
     monkeypatch.setitem(summarize.KINDS, "minutes", {**summarize.KINDS["minutes"], "version": sent + 1,
                                                      "remake_since": None})
     result = collect(config, client, tmp_path)
-    record = json.loads((tmp_path / "summaries" / f"{sha}.json").read_text())
+    record = data_format.load("summary", tmp_path / "summaries" / f"{sha}.json")
     assert result["collected"] == 1 and record["prompt_version"] == sent
     # Shown as it is until it's made again, in the next run's batch rather than alone at full price now.
     assert summarize.cached(tmp_path, sha, "minutes") is None

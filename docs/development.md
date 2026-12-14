@@ -153,6 +153,8 @@ pipeline/                   Python package
   robots.py                 robots.txt's Crawl-delay, which the HTTP client waits, and the APIs exempt from it
   web_bot_auth.py           Signs each request with Web Bot Auth (HTTP message signatures), and writes the key directory
   files.py                  Writes the data files a run commits whole or not at all (a temporary file, then moved into place)
+  data_format.py            The format number of each kind of town data file (meetings, recordings, identities, run record,
+                            summary record): reads and saves them, upgrades an older format, refuses a newer one
   build_site.py             Renders site/ + the town's data/ into the town's _site/, with a sitemap dating each page by when it last changed
   search_index.py           The site's search: a Pagefind index of its pages, with each decision a result of its own, in
                             _site/pagefind/, which the search page (/search/) loads a few small files at a time

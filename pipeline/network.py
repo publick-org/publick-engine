@@ -114,7 +114,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import alerts, cost_log
+from pipeline import alerts, cost_log, data_format
 from pipeline.config import ENGINE_DIR, LAYERS, NETWORK_ENV, read_config
 from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.files import write_atomic
@@ -236,13 +236,21 @@ def run_record(root: Path, name: str) -> dict:
     stored = stored_records(root)
     if name in stored:
         return stored[name]
-    return folder_record(root / TOWNS / name / "data")
+    try:
+        return folder_record(root / TOWNS / name / "data")
+    except data_format.FormatError as e:
+        # A newer engine's record: the town's alone, read as one that can't be read (unread_records()), never every
+        # town's reader's to fail on.
+        if name not in _UNREAD_RECORDS[str(root.resolve())]:
+            warn(f"{name}'s run record can't be read by this engine: {e}")
+            _UNREAD_RECORDS[str(root.resolve())].add(name)
+        return {}
 
 
 def folder_record(data: Path) -> dict:
     """The run record in a town's data folder, with the publish recorded since its fetching run (with_published())."""
     record, published = (data / RUN_RECORD, data / PUBLISHED_RECORD)
-    return with_published(json.loads(record.read_text()) if record.exists() else {},
+    return with_published(data_format.load("run", record, {}),
                           json.loads(published.read_text()) if published.exists() else None)
 
 
@@ -388,9 +396,10 @@ def stored_records(root: Path) -> dict[str, dict]:
     unpublished, why = [], {}
     # What a town's record, or its publish record, can raise as it's read: the bucket's answer (TownDataError), a body
     # that isn't JSON or a time that isn't one (ValueError), or a record of another shape (TypeError, KeyError,
-    # AttributeError, as with_published() and full_fetch_at() read it). Each is the town's alone: one bad record never
-    # stops the readers of every town. Anything else is a fault of this code's, and raised.
-    unreadable = (town_data.TownDataError, ValueError, TypeError, KeyError, AttributeError)
+    # AttributeError, as with_published() and full_fetch_at() read it), or one a newer engine wrote (FormatError). Each
+    # is the town's alone: one bad record never stops the readers of every town. Anything else is a fault of this
+    # code's, and raised.
+    unreadable = (town_data.TownDataError, data_format.FormatError, ValueError, TypeError, KeyError, AttributeError)
 
     def reason(e: Exception) -> str:
         return f"{type(e).__name__}: {str(e)[:150]}"
@@ -406,7 +415,7 @@ def stored_records(root: Path) -> dict[str, dict]:
                 if RUN_RECORD in ((daily or {}).get("files") or {}):
                     return name, None
                 return name, {}
-            record = json.loads(body)
+            record = data_format.parse("run", body, f"{name}'s {RUN_RECORD}")
             if not isinstance(record, dict):
                 raise ValueError("not a run record")
             # What the plan reads of it (due()): a record it can't read is the town's alone, not the plan's.
@@ -497,6 +506,10 @@ def due(root: Path, towns: list[str], hours: float, at: datetime | None = None) 
                                                                    if len(unstarted) > 5 else ""), file=sys.stderr)
         towns = [t for t in towns if t not in unstarted]
     last = {t: last_fetched(root, t) for t in towns}
+    # A town whose record in its folder this engine can't read (run_record()) is left out as one the bucket couldn't give.
+    newer = unread_records(root) & set(towns) - unknown
+    _LEFT_OUT[str(root.resolve())].update(newer)
+    towns = [t for t in towns if t not in newer]
     waiting = [t for t in towns if not last[t] or datetime.fromisoformat(last[t]) <= at - timedelta(hours=hours)]
     return sorted(waiting, key=lambda t: (last[t] is not None, last[t] or ""))
 
@@ -1022,7 +1035,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         if isinstance(previous.get(ALERTS_SEND), dict):
             result[ALERTS_SEND] = previous[ALERTS_SEND]
         # The second bucket's steps are the run's report's alone (report()).
-        write_atomic(record, json.dumps({k: v for k, v in result.items() if k != "mirror"}, indent=2) + "\n")
+        data_format.save("run", record, {k: v for k, v in result.items() if k != "mirror"})
     elif result["deployed"] and (town_dir / "data" / RUN_RECORD).is_file():
         republished(town_dir / "data", result, collect)
     if reports:
@@ -1041,14 +1054,14 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
     place (with_published()); a later publish replaces it, and a later fetching run's record makes it past. A run
     that collects the town's summaries is the daily job's, the writer of run.json (pipeline/town_data.py's daily
     writer), so it records them in run.json itself."""
-    record = json.loads((data / RUN_RECORD).read_text(encoding="utf-8"))
+    record = data_format.load("run", data / RUN_RECORD)
     published = {"fetched_at": record.get("finished_at"), "published_at": result["finished_at"],
                  "launched_at": result.get("launched_at"), "seconds": result.get("seconds"), "engine": result["engine"],
                  "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
         published["corrections"] = result["corrections"]
     if collect:
-        write_atomic(data / RUN_RECORD, json.dumps(with_published(record, published), indent=2) + "\n")
+        data_format.save("run", data / RUN_RECORD, with_published(record, published))
     else:
         write_atomic(data / PUBLISHED_RECORD, json.dumps(published, indent=2) + "\n")
 
@@ -1741,6 +1754,8 @@ CORRECTIONS_LISTED = 3
 
 
 UNREAD_RECORD = "run record couldn't be read from the town data bucket"
+# A town kept in its folder whose run record a newer engine wrote (run_record()).
+NEWER_RECORD = "run record is in a format newer than this engine's"
 
 # A town's last address alerts send ([alerts] follow), in its run record: written there by the job that sends them
 # after its run (publick.org's workers/daily_aws.py alerts, for a town run on AWS), and kept by each later run's
@@ -1808,7 +1823,8 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         record = run_record(root, name)
         if name in unread:
             # Kept in the town data bucket alone, and its record couldn't be read: its folder's is old or none.
-            rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [UNREAD_RECORD]})
+            why = UNREAD_RECORD if name in store_towns(root) else NEWER_RECORD
+            rows.append({"folder": name, "last_good_at": None, "last_run_at": None, "problems": [why]})
             continue
         last = last_good(record)
         empty = no_meetings(root, name, record)

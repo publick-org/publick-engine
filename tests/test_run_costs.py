@@ -11,7 +11,7 @@ from fakes import FakePrivateBucket
 from test_cost_log import private
 from test_network import make_root, steps  # noqa: F401 (a fixture)
 
-from pipeline import cost_log, network
+from pipeline import cost_log, data_format, network
 
 MONTH = "2026-09"
 STARTED = datetime(2026, 9, 15, 13, 0, tzinfo=timezone.utc)
@@ -72,7 +72,7 @@ def test_a_runs_costs_are_kept_out_of_its_public_run_record(tmp_path, monkeypatc
     root = make_root(tmp_path)
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=False, reports=tmp_path / "reports")
     data = root / "towns" / "gloucester-ma" / "data"
-    record = json.loads((data / network.RUN_RECORD).read_text())
+    record = data_format.load("run", data / network.RUN_RECORD)
     # The run record: its seconds, start to end, and no amount, token or request count.
     assert record["seconds"] >= 0 and record == result
     assert not {"cost", "requests", "usage", "input_tokens", "kinds"} & set(record)

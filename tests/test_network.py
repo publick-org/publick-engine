@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline import alerts, network
+from pipeline import alerts, data_format, network
 
 
 def make_root(tmp_path, towns=("gloucester-ma", "manchester-nh", "salem-ma")):
@@ -316,6 +316,8 @@ def test_a_fetching_run_records_its_result_for_the_status_page(tmp_path, steps, 
     (town / "data").mkdir()
     result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     record = json.loads((town / "data" / network.RUN_RECORD).read_text())
+    # Saved in this engine's run record format (pipeline/data_format.py), which its readers leave out.
+    assert record.pop("format") == data_format.CURRENT["run"]
     assert record == result
     assert record["engine"] == "v1.5.0" and record["started_at"] <= record["finished_at"]
     assert record["stale"] and not record["ok"] and not record["deployed"]
@@ -2341,6 +2343,29 @@ def test_a_record_the_bucket_cant_give_is_warned_of_with_why(tmp_path, monkeypat
     assert str(root.resolve()) not in network._STORED_RECORDS
 
 
+def test_a_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, monkeypatch, capsys):
+    """Towns move to an engine at different times: a town's run record in a format newer than this engine's is read
+    as one that can't be read, with why, and every other town's is read."""
+    from pipeline import town_data
+    names = ("salem-ma", "lynn-ma")
+    root = make_root(tmp_path, towns=names)
+    for name in names:
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    newer = data_format.CURRENT["run"] + 1
+    s3 = RecordsS3({"salem-ma/data/run.json": json.dumps({"format": newer, "finished_at": "2026-09-30T09:00:00+00:00"}).encode(),
+                    "lynn-ma/data/run.json": json.dumps({"format": 1, "finished_at": "2026-09-30T09:00:00+00:00"}).encode()})
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    records = network.stored_records(root)
+    assert records == {"lynn-ma": {"finished_at": "2026-09-30T09:00:00+00:00"}}
+    err = capsys.readouterr().err
+    assert f"salem-ma (FormatError: salem-ma's run.json is in format {newer}, newer than this engine's run format" in err
+
+
 def test_a_warning_names_a_few_towns_and_counts_the_rest():
     why = {"a": "TownDataError: refused"}
     assert network.named(["a", "b"], why) == "a (TownDataError: refused); b"
@@ -2388,3 +2413,23 @@ def test_a_run_of_named_steps_with_no_update_report_keeps_the_days_steps(tmp_pat
                                                 "error": "not run: the update stopped before reporting",
                                                 "error_kind": "reader_error"}]
     assert not result.get("put_off")
+
+
+def test_a_folder_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, monkeypatch, capsys):
+    """A town kept in its folder whose run record is in a newer format isn't run, is named in the daily alert, and
+    leaves every other town's plan as it was."""
+    root = make_root(tmp_path, towns=("salem-ma", "lynn-ma"))
+    monkeypatch.setattr(network, "_STORED_RECORDS", {})
+    monkeypatch.setattr(network, "_STORE_TOWNS", {})
+    monkeypatch.setattr(network, "_UNREAD_RECORDS", {})
+    monkeypatch.setattr(network, "_LEFT_OUT", {})
+    for name, fmt in (("salem-ma", data_format.CURRENT["run"] + 1), ("lynn-ma", 1)):
+        (root / "towns" / name / "data").mkdir()
+        (root / "towns" / name / "data" / network.RUN_RECORD).write_text(json.dumps(
+            {"format": fmt, "finished_at": "2026-09-30T09:00:00+00:00", "started_at": "2026-09-30T08:00:00+00:00"}))
+    at = datetime(2026, 10, 2, tzinfo=timezone.utc)
+    assert network.due(root, ["salem-ma", "lynn-ma"], network.DUE_HOURS, at) == ["lynn-ma"]
+    assert network.last_run_seconds(root, "lynn-ma") == 3600
+    assert "salem-ma's run record can't be read by this engine" in capsys.readouterr().err
+    rows = {r["folder"]: r for r in network.behind(root, at=at)}
+    assert rows["salem-ma"]["problems"] == [network.NEWER_RECORD]

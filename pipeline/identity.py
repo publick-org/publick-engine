@@ -144,7 +144,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from pipeline.files import write_atomic
+from pipeline import data_format
 from pipeline.meeting_names import abbreviated, abbreviations, distinct_words, words
 
 LEDGER = "identities.json"
@@ -618,12 +618,11 @@ def join_same_agenda(clusters: list[Cluster], items) -> list[tuple[Cluster, Clus
 
 def load(data_dir: Path) -> dict | None:
     """The kept identities, or None if this town has none yet."""
-    path = data_dir / "meetings" / LEDGER
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return data_format.load("identities", data_dir / "meetings" / LEDGER)
 
 
 def save(data_dir: Path, ledger: dict) -> None:
-    write_atomic(data_dir / "meetings" / LEDGER, json.dumps(ledger, indent=1, ensure_ascii=False, sort_keys=True) + "\n")
+    data_format.save("identities", data_dir / "meetings" / LEDGER, ledger)
 
 
 def slugify(text: str) -> str:
