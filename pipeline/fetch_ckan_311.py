@@ -79,6 +79,15 @@ def local(value: str) -> str:
     return value.replace(" ", "T")[:19]
 
 
+def zoned(value: str | None, tz: ZoneInfo) -> str | None:
+    """A time a previous run saved, with the town's offset if it was saved without one; None if it doesn't read."""
+    try:
+        aware = bool(value) and datetime.fromisoformat(value).tzinfo is not None
+    except (TypeError, ValueError):
+        return None
+    return value if not value or aware else ckan.when(value, tz)
+
+
 def batches(ids: list[str], chars: int = LOOKUP_CHARS):
     """The ids in batches whose text in a filter fits in chars."""
     batch, size = [], 0
@@ -222,8 +231,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, max_p
         # The newest creation time read: where the next run's new requests start, less the overlap.
         "cursor": state.get("cursor"),
         # When the newest request the town keeps was created, once every part is read: what says the
-        # portal itself is still being updated.
-        "portal_updated_at": state["cursor"] if whole and state.get("cursor") else status.get("portal_updated_at"),
+        # portal itself is still being updated. The cursor is the resource's own local time, as the city writes it
+        # (local()); this is that time with the town's offset, as a request's created_at is.
+        "portal_updated_at": ckan.when(state["cursor"], tz) if whole and state.get("cursor")
+        else zoned(status.get("portal_updated_at"), tz),
         "caught_up": whole,
         "requests_total": len(store),
         "rows_read": counts["read"],

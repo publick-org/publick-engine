@@ -92,7 +92,10 @@ def test_every_request_since_the_first_month_is_saved(config, data):
     # Nothing the pages don't use: no address, map point, or the areas not asked for.
     assert not any({"lat", "lng", "address", "detail", "type", "precinct", "district", "neighborhood"} & set(r)
                    for r in store.values())
-    assert summary["portal_updated_at"] == max(r["open_date"] for r in ROWS)
+    # The newest request's creation time, the resource's own local time, with the town's offset: freshness
+    # compares it with an aware time.
+    assert summary["portal_updated_at"] == max(r["open_date"] for r in ROWS) + "-05:00"
+    assert datetime.fromisoformat(summary["portal_updated_at"]).tzinfo is not None
 
 
 def test_the_reader_asks_only_for_the_columns_it_keeps(config, data):
@@ -150,7 +153,7 @@ def test_a_daily_run_reads_whats_new_and_whats_closed(config, data, monkeypatch)
     # Only the oldest, read as open in neither part, is looked up by id.
     lookups = [json.loads(q["filters"])["case_id"] for q in queries(client) if "case_id" in q.get("filters", "")]
     assert lookups == [[oldest_open["case_id"]]] and summary["looked_up"] == 1
-    assert status(data)["portal_updated_at"] == "2026-12-14T09:00:00"
+    assert status(data)["portal_updated_at"] == "2026-12-14T09:00:00-05:00"
 
 
 def test_a_request_the_city_loads_late_is_still_read(config, data, monkeypatch):
@@ -493,3 +496,17 @@ def test_lookups_fit_in_an_address():
     batches = list(fetch_ckan_311.batches(ids))
     assert sum(batches, []) == ids and len(batches) > 1
     assert all(len(json.dumps(b)) <= fetch_ckan_311.LOOKUP_CHARS for b in batches)
+
+
+def test_a_portal_time_saved_without_its_zone_is_kept_with_the_towns_offset(config, data, monkeypatch):
+    """A status.json written before the time had its offset ("2026-12-14T11:26:33"): a run that doesn't read every
+    part keeps the last one's, now with the town's offset."""
+    fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW)
+    path = data / "311" / "status.json"
+    saved = json.loads(path.read_text())
+    path.write_text(json.dumps({**saved, "portal_updated_at": "2026-12-14T11:26:33"}))
+    summary = fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW, max_pages=0)
+    assert not summary["caught_up"] and summary["portal_updated_at"] == "2026-12-14T11:26:33-05:00"
+    # One that doesn't read as a time is dropped, not a stop.
+    path.write_text(json.dumps({**saved, "portal_updated_at": "yesterday"}))
+    assert fetch_ckan_311.run(config, FakeCKAN(), data, now=NOW, max_pages=0)["portal_updated_at"] is None

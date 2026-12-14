@@ -59,7 +59,12 @@ several boards' agendas in one folder, without the board's name in the file
 names, can't be read this way. A schedule posted as a PDF isn't read, so a
 board read this way has its meetings listed as their agendas are posted.
 Read this way, page_url may be left out: the board's first folder is then
-linked as who posts its meetings. The other layouts need page_url.
+linked as who posts its meetings. So may a folder a meeting's (meetings_folder),
+whose folder is then linked; the committees' folders (agendas_folder) need
+page_url. posted_on, the phrase a document's record says it was posted on, may
+be left out too: "the <body>'s Google Drive" where the table names its body,
+else "Google Drive". Every key a layout reads is checked as the config is
+loaded (meeting_sources.check_drive).
 
   [drive_meetings]
   source_name = "South Portland School Department"
@@ -383,6 +388,15 @@ def find_meeting(store: dict, body: str, day: str, variant: str) -> dict | None:
                  if m["date"] == day and slugify(m["body"]) == slugify(body) and m.get("variant", "") == variant), None)
 
 
+def meetings_folder_page(settings: dict) -> str | None:
+    """A folder a meeting's table (meetings_folder): the folder's page, with its resource key, or None."""
+    folder = settings.get("meetings_folder")
+    if not (isinstance(folder, str) and folder):
+        return None
+    key = settings.get("resource_key")
+    return f"https://drive.google.com/drive/folders/{folder}" + (f"?resourcekey={key}" if key else "")
+
+
 def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: dict, stamp: str,
                 source_url: str | None = None) -> dict:
     title = f"{body}: {info['variant']}" if info["variant"] else body
@@ -390,7 +404,8 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
         "id": meeting_id,
         "source": "drive",
         "source_url": source_url or settings.get("page_url") or (
-            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder") else ""),
+            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder")
+            else meetings_folder_page(settings) or ""),
         "source_name": settings["source_name"],
         "first_seen": stamp,
         "last_seen": stamp,
@@ -410,6 +425,15 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
     return meeting
 
 
+def posted_on(settings: dict) -> str:
+    """Where a document was posted, for its record: posted_on, else the board's Google Drive (a folder a meeting
+    names its board), else Google Drive."""
+    if settings.get("posted_on"):
+        return settings["posted_on"]
+    return f"the {settings['body']}'s Google Drive" if settings.get("meetings_folder") and settings.get("body") \
+        else "Google Drive"
+
+
 def download_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[bytes, dict]:
     """Download a Drive file's PDF, save it under `folder`, and return its content and record."""
     content = client.get(FILE_URL.format(id=file["id"])).content
@@ -417,7 +441,7 @@ def download_document(client, file: dict, storage, folder: str, settings: dict, 
         raise FetchError(f"{file['name']}: not a PDF")
     return content, save_document(storage, folder, file["id"], content, stamp, title=file["name"],
                                   source_url=VIEW_URL.format(id=file["id"]), posted_by=settings["source_name"],
-                                  posted_on=settings["posted_on"], original_filename=file["name"])
+                                  posted_on=posted_on(settings), original_filename=file["name"])
 
 
 def read(job: Run) -> dict:
