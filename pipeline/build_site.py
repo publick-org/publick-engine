@@ -2412,6 +2412,10 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["tidy_recommendation"] = lambda text: tidy_recommendation(text, governing_body)
     env.globals["how_checked"] = factcheck.how_checked
     env.globals["names_town"] = lambda name: names_town(name, config["town"]["name"])
+    # The page a meeting source's table links as who posts its meetings ("drive" -> its page_url, else its first
+    # board's folder): MeetingSource.page(), so a table may leave out a page its source can do without.
+    env.globals["source_page"] = lambda source: meeting_sources.BY_SOURCE[source].page(
+        config[meeting_sources.table_of(source)])
     env.filters["english"] = in_english
     # Text for a search result's description: one line, plain, at most limit characters (clip).
     env.filters["fit"] = lambda text, limit: clip(structured.plain(text), limit)

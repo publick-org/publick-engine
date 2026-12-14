@@ -476,6 +476,32 @@ def test_a_board_folder_holding_only_an_earlier_years_folder(tmp_path):
     assert any(s["url"] == "https://drive.google.com/drive/folders/board" for s in meeting_sources.minutes_sources(config))
 
 
+def test_site_built_for_a_table_read_by_board_without_page_url(data_dir, tmp_path, monkeypatch):
+    """A [drive_meetings] table with body_folders and no page_url builds: the About page links the first board's
+    folder (MeetingSource.page()) as the boards' Google Drive, not as a website it isn't."""
+    import shutil
+
+    from conftest import BUILT_AT
+
+    from pipeline import build_site
+    data = tmp_path / "data"
+    shutil.copytree(data_dir, data)
+    town = load_config("gloucester")
+    town["drive_meetings"] = {
+        "source_name": "Example School Department", "posted_on": "the committees' Google Drive folders",
+        "since": "2026-01-01", "body_folders": {"Finance Committee": "board", "Policy Committee": ["policy"]}}
+    meeting_sources.check(town)
+    drive = MadeUpDrive({"board": [("new", "Finance Committee Agenda 9-14-2026.pdf")]})
+    fetch_drive_meetings.run(town, drive, data, now=BUILT_AT)
+    monkeypatch.setattr(build_site, "load_config", lambda slug: town)
+    out = tmp_path / "site"
+    build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
+    about = (out / "about" / "index.html").read_text()
+    assert ("<strong>Finance Committee, Policy Committee agendas and minutes:</strong> Example School Department, "
+            'from its public folders on <a href="https://drive.google.com/drive/folders/board" class="external"') in about
+    assert "School Committee website" not in about
+
+
 def test_page_url_is_needed_unless_read_by_board():
     """Only a table read by board (body_folders) may leave out page_url; the others stop as the config is loaded."""
     config = load_config("gloucester")
