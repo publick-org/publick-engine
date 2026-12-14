@@ -22,7 +22,8 @@ What's kept, under the town's [storage] prefix:
 - archive/listing.json: the listing pass's findings (pipeline/archive_listing.py): the links the town's own
   listings gave from since on, read back past its readers' windows, that its data doesn't hold or link;
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
-  town's address for the file, its sha256, and its PDF and text above; and the addresses that couldn't be read,
+  town's address for the file, its sha256, and its PDF and text above, with when its PDF was read and the readings
+  of it that failed (read_at, read_failures; read_record()); and the addresses that couldn't be read,
   with their tries. Only a year with a change is written again, every SAVE_EVERY documents and SAVE_SECONDS
   as the run goes, so a job stopped partway keeps what it saved.
 
@@ -480,9 +481,11 @@ def ocr_available() -> bool:
 
 
 def page_count(pdf: pdftext.Pdf) -> int:
+    """The PDF's pages; 0 where its page tree can't be read (noted in its failures, pdftext.failed())."""
     try:
         return len(pdf.reader().pages)
-    except Exception:
+    except Exception as e:  # pdftext.Unreadable, or pypdf's error reading the page tree, of many types
+        pdftext.failed(pdf, "page count", e)
         return 0
 
 
@@ -519,14 +522,36 @@ def ocr(pdf: pdftext.Pdf, seconds: float = OCR_SECONDS) -> tuple[str | None, int
     return "\n\n".join(t for t in texts if t).strip() or None, read, total
 
 
-def text_of(content: bytes) -> tuple[str | None, str | None, list[int] | None]:
+def text_of(content: bytes, failures: dict | None = None) -> tuple[str | None, str | None, list[int] | None]:
     """(text, how it was read, [pages read, pages] where OCR read only some): how is "layout" (pdftext's), "text
-    layer" or "ocr"; (None, None, None) for a scan without OCR."""
+    layer" or "ocr"; (None, None, None) for a scan without OCR. failures, where given, gets each reading of the PDF
+    that failed, and the type of what it raised (pdftext.failed(), which warns of it), for its record (read_record())."""
     pdf = pdftext.read(content)
     try:
         laid_out, _ = pdftext.readable(pdf)
-    except Exception:
+    except Exception as e:  # pdfplumber's or pypdf's error laying out a page, of many types
+        pdftext.failed(pdf, "layout", e)
         laid_out = None
+    try:
+        return _text_of(pdf, laid_out)
+    finally:
+        if failures is not None:
+            failures.update(pdf.failures)
+
+
+def read_record(record: dict, failures: dict, stamp: str, counts: dict) -> None:
+    """Keep on an archived document's record when its PDF was read ("read_at") and the readings of it that failed
+    then ("read_failures", as a summary's record keeps them: pipeline/summarize.py's with_failures()), and count it in
+    the run's summary ("read", "read_failures"), so a run whose share of documents that can't be read jumps shows."""
+    record["read_at"] = stamp
+    record.pop("read_failures", None)
+    if failures:
+        record["read_failures"] = dict(sorted(failures.items()))
+    counts["read"] += 1
+    counts["read_failures"] += bool(failures)
+
+
+def _text_of(pdf: pdftext.Pdf, laid_out: str | None) -> tuple[str | None, str | None, list[int] | None]:
     if laid_out:
         return laid_out, "layout", None
     plain = pdftext.plain_text(pdf)
@@ -709,7 +734,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "waiting": 0, "retry_later": len(remaining) - given_up - len(todo), "given_up": given_up, "ocr": 0,
               "no_text": 0, "linked_only": len(found) - len(remaining),
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
-              "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0}
+              "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
+              "read": 0, "read_failures": 0}
     max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
     errors, changed, written = list(took_down["errors"]), set(took_down["changed"]), set()
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
@@ -829,7 +855,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                             raise FetchError(f"{held['field']}/{doc['file']}: not the transcript listed (made again?)")
                         text, how, pages = content.decode("utf-8", "replace").strip() or None, "machine transcript", None
                     else:
-                        text, how, pages = text_of(content)
+                        failures: dict = {}
+                        text, how, pages = text_of(content, failures)
                     in_a_row = 0
                 except HostDown as e:
                     # The documents host can't be reached: no try is charged, and nothing more is read this run.
@@ -864,6 +891,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     errors.append(str(e))
                     counts["held_waiting"] += len(todo_held) - i
                     return
+                if held["kind"] != "transcript":
+                    read_record(record, failures, stamp, counts)
             else:
                 # The archive's text for the same file is already saved; a record's is saved now.
                 known = text_by_sha.get(sha)
@@ -936,12 +965,16 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 counts["held"] += 1
             elif sha in by_sha:
                 # Its withheld flag too, so a listing of a file whose text is given again gets it with the rest.
-                record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages", "withheld")
+                record.update({k: by_sha[sha][k] for k in ("pdf", "text", "text_from", "ocr_pages", "withheld",
+                                                                     "read_at", "read_failures")
                                if k in by_sha[sha]})
                 counts["already_archived"] += 1
             else:
                 # A withheld document's text isn't read.
-                text, how, pages = text_of(content) if sha not in withheld else (None, None, None)
+                text, how, pages = None, None, None
+                if sha not in withheld:
+                    failures = {}
+                    text, how, pages = text_of(content, failures)
                 try:
                     record["pdf"] = archive.put_pdf(sha, content)
                     record["text"] = archive.put_text(sha, text) if text else None
@@ -954,6 +987,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 record["text_from"] = how
                 if pages:
                     record["ocr_pages"] = pages
+                if sha not in withheld:
+                    read_record(record, failures, stamp, counts)
                 counts["ocr"] += how == "ocr"
                 counts["no_text"] += text is None and sha not in withheld
                 by_sha[sha] = record

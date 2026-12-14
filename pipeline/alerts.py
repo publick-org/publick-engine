@@ -85,6 +85,7 @@ KINDS = {
     "filed_by_title": "a jump in those filed by their title, to check",
     "library_names": "names not read, pages without a library, boards failing, or folders not read, to check",
     "count_error": "couldn't be counted",
+    "read_failures": "a jump in documents that couldn't be read, to check",
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
@@ -107,7 +108,7 @@ PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http",
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
 # How a line names what a check to make is about.
 REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
-            "count_error": "Watched counts", "library_names": "Document libraries"}
+            "count_error": "Watched counts", "library_names": "Document libraries", "read_failures": "Documents read"}
 # The kinds of refusal a step's result lists the addresses of, each under its own name (pipeline/browser_checks.py).
 REFUSALS = ("browser_check", "network_block")
 # The steps that put the site up.
@@ -376,7 +377,8 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     for text in watched or []:
         kind = ("agenda_actions" if text.startswith("agenda item actions") else
                 "count_error" if text.startswith("couldn't count") else
-                "library_names" if text.startswith("document libraries") else "filed_by_title")
+                "library_names" if text.startswith("document libraries") else
+                "read_failures" if text.startswith("documents read") else "filed_by_title")
         add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
     return list(found.values())
 
