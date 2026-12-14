@@ -311,7 +311,7 @@ def test_an_agenda_published_as_a_web_page(town, tmp_path):
 
 def test_a_web_page_that_is_not_the_document(town, tmp_path):
     # A page with no text in Granicus's store, and an HTML answer anywhere else, aren't documents: kept as links.
-    status, store, _ = run(town, tmp_path / "empty", HtmlAgendas(page=b"<html><body> </body></html>"))
+    status, store, _ = run(town, tmp_path / "empty", HtmlAgendas(page=b"<html><head><title>Agenda</title><style>p {}</style></head><body> </body></html>"))
     assert status["not_pdf"] and not any(m.get("agendas") for m in store.values() if m["body"] == "Board of Education")
     status, store, _ = run(town, tmp_path / "elsewhere", FakeGranicus(pdf=AGENDA_PAGE))
     assert status["documents_added"] == 0 and len(status["not_pdf"]) > 1
@@ -330,6 +330,14 @@ def test_page_pdf_reads_the_charset():
     assert "Café Item 1" in pdftext.plain_text(htmlfile.page_pdf(page, "text/html; charset=windows-1252"))
     assert htmlfile.page_pdf(b"<html><style>p {}</style></html>") is None
     assert htmlfile.page_pdf(b"<p>x</p>", "text/html; charset=no-such") is not None
+    # Named by the page itself, where its server names none.
+    meta = b'<html><head><meta charset="windows-1252"></head><body><p>Caf\xe9 Item 1</p></body></html>'
+    assert "Café Item 1" in pdftext.plain_text(htmlfile.page_pdf(meta, "text/html"))
+    # A page whose only text is its title (an error page), or a Word file's comments, isn't text.
+    assert htmlfile.page_pdf(b"<html><head><title>404 Not Found</title></head><body></body></html>") is None
+    text = pdftext.plain_text(htmlfile.page_pdf(b"<html><head><title>Agenda</title></head><body><!--[if gte mso 9]>"
+                                                b"<xml><w:View>Normal</w:View></xml><![endif]--><p>Item 1</p></body></html>"))
+    assert "Item 1" in text and "Normal" not in text and "Agenda" not in text
 
 
 def test_documents_wait_for_the_next_run(town, tmp_path):
