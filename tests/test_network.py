@@ -1007,7 +1007,6 @@ def nine_pm_eastern(monkeypatch, tmp_path):
     for module in (network, launch_check):
         monkeypatch.setattr(module, "datetime", Clock)
     monkeypatch.setattr(document_gaps, "date", Today)
-    monkeypatch.setattr(launch_check, "date", Today)
     root = make_root(tmp_path, towns=("gloucester-ma",))
     (root / "towns" / "gloucester-ma" / "config" / "gloucester.toml").write_text(
         '[town]\nname = "Gloucester"\n\n[site]\ntimezone = "America/New_York"\n')

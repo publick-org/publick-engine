@@ -1127,8 +1127,8 @@ def document_coverage(root: Path, name: str) -> dict | None:
     """Where the town's recent meetings are missing their agendas and minutes (pipeline/document_gaps.py),
     for the network's report (documents_text()), which reads only run records. None, and the run goes on,
     if it can't be counted."""
-    from pipeline import document_gaps, launch_check
     try:
+        from pipeline import document_gaps, launch_check
         config = town_config(root, name)
         # The town's day: an evening's meetings aren't counted as held once it's past midnight in UTC.
         return document_gaps.gaps(root / TOWNS / name / "data", config.get("town", {}).get("name", ""),
