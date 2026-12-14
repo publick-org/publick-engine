@@ -1097,7 +1097,7 @@ def stop_reason(response) -> str:
 def summary_result(response) -> tuple[dict, dict]:
     """A summary response's result and its usage; StoppedEarly if it didn't finish (cut off at
     max_tokens, or refused)."""
-    usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+    usage = translate.usage_of(response)
     text = next((b.text for b in response.content if b.type == "text"), "")
     if response.stop_reason != "end_turn":
         raise StoppedEarly(stop_reason(response), usage, text)
@@ -1326,13 +1326,12 @@ def transcribe_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: 
             with client.messages.stream(**transcribe_request(model, kind, chunk, first, last, pages, title, date,
                                                              effort)) as stream:
                 response = stream.get_final_message()
+            request = translate.usage_of(response)
             if on_response:
-                on_response(response, {"input_tokens": response.usage.input_tokens,
-                                       "output_tokens": response.usage.output_tokens})
-            usage["input_tokens"] += response.usage.input_tokens
-            usage["output_tokens"] += response.usage.output_tokens
-            usage["requests"].append({"input_tokens": response.usage.input_tokens,
-                                      "output_tokens": response.usage.output_tokens})
+                on_response(response, dict(request))
+            usage["input_tokens"] += request["input_tokens"]
+            usage["output_tokens"] += request["output_tokens"]
+            usage["requests"].append(request)
             if response.stop_reason != "end_turn":
                 raise StoppedEarly(stop_reason(response), usage)
             try:
@@ -1651,13 +1650,17 @@ def recording_check(record: dict, text: str, words, members: set[str], streets: 
     return factcheck.check(record, "recording", [text], taken, streets, agenda, body, meeting_date)
 
 
+def not_tried_again(tries: int) -> str:
+    """What an error adds once a document's requests have stopped early MAX_TRIES times: it isn't asked again."""
+    return f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""
+
+
 def unsaved(data_dir: Path, kind: str, doc: dict, model: str, error: Exception) -> str:
     """The error for a summary paid for that couldn't be saved (its PDF couldn't be read for its text,
     roll calls, or check), counted as a try (STOPPED_EARLY), so a document that fails this way every
     time isn't paid for every run."""
     tries = record_stopped_early(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"])
-    return (f"{kind} {doc['id']}: the summary couldn't be saved ({error})"
-            + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+    return f"{kind} {doc['id']}: the summary couldn't be saved ({error})" + not_tried_again(tries)
 
 
 # What a run says when the API account is out of credit (translate.out_of_credit).
@@ -1824,14 +1827,11 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version)
                      if failed(cost(e.usage, prices), e.usage) else 0)
             # Given up on only under the current prompt (summary_gave_up()): an older one's is made again anyway.
-            out["errors"].append(f"{kind} {doc['id']}: {e}" + (f"; not tried again after {tries} tries"
-                                                               if tries >= MAX_TRIES and version == KINDS[kind]["version"]
-                                                               else ""))
+            out["errors"].append(f"{kind} {doc['id']}: {e}" + (not_tried_again(tries) if version == KINDS[kind]["version"] else ""))
             continue
         except Exception as e:
             # A response that can't be read (not JSON): paid for, and sent again one at a time.
-            used = getattr(result.message, "usage", None)
-            usage = {"input_tokens": used.input_tokens, "output_tokens": used.output_tokens} if used else None
+            usage = translate.usage_of(result.message) if getattr(result.message, "usage", None) else None
             failed(cost(usage, prices) if usage else 0.0, usage)
             out["failed"] += 1
             out["errors"].append(f"{kind} {doc['id']}: the batch's summary couldn't be read ({e}); sent one at a time")
@@ -2221,7 +2221,7 @@ class SummaryRun:
 
         def answered(response) -> tuple[float, dict, str]:
             """A request's cost, usage and key, counted in the run's spending as it's answered."""
-            usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+            usage = translate.usage_of(response)
             paid = cost(usage, settings)
             self.spent += paid
             if older:
@@ -2233,7 +2233,7 @@ class SummaryRun:
         def a_try(why: str) -> None:
             self.failed += 1
             tries = record_stopped_early(self.data_dir, sha, "summary", settings["model"], KINDS[kind]["version"])
-            self.errors.append(f"{kind} {doc['id']}: {why}" + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+            self.errors.append(f"{kind} {doc['id']}: {why}" + not_tried_again(tries))
 
         def read(response) -> tuple[dict | None, float, dict, str]:
             """A response's summary, cost, usage and key; its summary None, logged as failed and counted as a try,
@@ -2316,7 +2316,7 @@ class SummaryRun:
             self.errors.append(f"{kind} {doc['id']}: {e}")
             return True
         key = cost_log.request_key(response)
-        usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+        usage = translate.usage_of(response)
         paid = cost(usage, settings)
         self.spent += paid
         if doc["sha256"] in self.older:
@@ -2332,7 +2332,7 @@ class SummaryRun:
         except StoppedEarly as e:
             paid_for_nothing()
             tries = record_stopped_early(self.data_dir, doc["sha256"], "summary", settings["model"], KINDS[kind]["version"])
-            self.errors.append(f"{kind} {doc['id']}: {e}" + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+            self.errors.append(f"{kind} {doc['id']}: {e}" + not_tried_again(tries))
             return True
         except Exception as e:  # a response that can't be read: made again by a later run
             paid_for_nothing()
@@ -2553,8 +2553,7 @@ class SummaryRun:
                 they can't, next run's transcribe_scans() clears them)."""
                 tries = record_stopped_early(self.data_dir, doc["sha256"], "transcript", settings["model"],
                                              TRANSCRIBE["version"])
-                self.errors.append(f"transcript of {kind} {doc['id']}: {e}"
-                                   + (f"; not tried again after {tries} tries" if tries >= MAX_TRIES else ""))
+                self.errors.append(f"transcript of {kind} {doc['id']}: {e}" + not_tried_again(tries))
                 if tries >= MAX_TRIES:
                     try:
                         drop_transcript_parts(self.data_dir, sha256=doc["sha256"])

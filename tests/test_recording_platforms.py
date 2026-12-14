@@ -350,6 +350,66 @@ def test_youtube_reads_another_page_only_while_it_could_hold_a_meeting_since():
     assert len(get.calls) == 1 and [f["video_id"] for f in found] == ["new", "old"]
 
 
+AUGUSTA = {"platform": "youtube", "channel": "UCWA4ik3JXCsQQQFMLnt6BjA", "undated_titles": "stream_start",
+           "boards": {"City Council": r"^Augusta City Council Meeting"}}
+
+
+def test_youtube_dates_an_undated_title_by_the_day_its_stream_started(monkeypatch):
+    monkeypatch.setenv("YOUTUBE_API_KEY", "test-key")
+    get = FakeHTTP(
+        (200, {"items": [playlist_item("council", "Augusta City Council Meeting", "2026-12-11T13:55:44Z"),
+                         playlist_item("abandoned", "Augusta City Council Meeting", "2026-12-10T22:04:28Z"),
+                         playlist_item("dated", "Augusta City Council Meeting 12/4/2026", "2026-12-05T13:00:00Z"),
+                         playlist_item("old", "Augusta City Council Meeting", "2026-11-01T13:00:00Z")]}),
+        (200, {"items": [{"id": "dated", "snippet": {"liveBroadcastContent": "none"},
+                          "contentDetails": {"duration": "PT1H"}},
+                         {"id": "council", "snippet": {"liveBroadcastContent": "none"},
+                          "contentDetails": {"duration": "PT1H40M15S"},
+                          # 6:25 pm in Augusta on the 10th; published the next morning.
+                          "liveStreamingDetails": {"actualStartTime": "2026-12-10T23:25:38Z"}},
+                         {"id": "abandoned", "snippet": {"liveBroadcastContent": "none"},
+                          "contentDetails": {"duration": "P0D"},
+                          "liveStreamingDetails": {"scheduledStartTime": "2026-12-10T22:04:27Z"}},
+                         {"id": "old", "snippet": {"liveBroadcastContent": "none"},
+                          "contentDetails": {"duration": "PT1H"},
+                          "liveStreamingDetails": {"actualStartTime": "2026-10-31T23:00:00Z"}}]}))
+    found = youtube.find(None, AUGUSTA, "2026-11-15", "America/New_York", get=get)
+    assert sorted((f["video_id"], f["date"], f["seconds"]) for f in found) == [
+        ("council", "2026-12-10", 6015), ("dated", "2026-12-04", 3600)]
+    # The streams' starts come with every video's length, in one request.
+    assert len(get.calls) == 2 and "liveStreamingDetails" in get.calls[1][1]["params"]["part"]
+    # Without a key to ask when a stream started, the source is an error, not a quiet nothing.
+    from fakes import FakeResponse
+
+    from pipeline.http import FetchError
+    monkeypatch.delenv("YOUTUBE_API_KEY")
+    feed = (FIXTURES / "youtube_feed.xml").read_bytes().replace(b"Methuen School Committee 10-26-2026",
+                                                                b"Augusta City Council Meeting")
+    with pytest.raises(FetchError, match="YOUTUBE_API_KEY"):
+        youtube.find(SimpleNamespace(get=lambda url: FakeResponse(feed)), AUGUSTA, "2026-08-01", "America/New_York")
+
+
+def test_youtube_dates_an_undated_title_by_the_day_it_was_published(monkeypatch):
+    from fakes import FakeResponse
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    feed = (FIXTURES / "youtube_feed.xml").read_bytes().replace(b"Methuen School Committee 10-26-2026",
+                                                                b"Methuen School Committee Meeting")
+    client = SimpleNamespace(get=lambda url: FakeResponse(feed))
+    source = {**METHUEN_SCHOOLS, "boards": {"School Committee": r"^Methuen School Committee"}}
+    assert len(youtube.find(client, source, "2026-08-01", "America/New_York")) == 5
+    found = youtube.find(client, {**source, "undated_titles": "published"}, "2026-08-01", "America/New_York")
+    undated = [f for f in found if f["title"] == "Methuen School Committee Meeting"]
+    assert len(found) == 6 and undated[0]["date"] == youtube.local_day(undated[0]["published"], "America/New_York")
+
+
+def test_youtube_undated_titles_must_name_a_way_to_date_them():
+    with pytest.raises(SystemExit, match="undated_titles"):
+        youtube.check({**AUGUSTA, "undated_titles": "upload"}, "recordings source 1")
+    with pytest.raises(SystemExit, match="listed"):
+        youtube.check({**AUGUSTA, "boards": recordings.LISTED}, "recordings source 1")
+    youtube.check(AUGUSTA, "recordings source 1")
+
+
 def test_youtube_data_api_errors_are_fetch_errors():
     from pipeline.http import FetchError
     with pytest.raises(FetchError, match="HTTP 403"):

@@ -277,12 +277,17 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     None. exact: the title says nothing else (said()). bare: the name's last word, a kind of body
     (BARE_KINDS), left out, where the title names no kind of body, and the title says nothing else
     ("Budget & Finance Meeting" for the "Budget & Finance Committee", not "Planning Meeting" for the
-    "Planning & Development Committee")."""
-    own = [w for w in words(name) if w not in FILLER]
+    "Planning & Development Committee"); or its first, where it's a kind of body "on" its subject ("Ordinances and
+    Legislation" for the "Committee on Ordinances and Legislation")."""
+    every = words(name)
+    own = [w for w in every if w not in FILLER]
     if bare:
-        if len(own) < 2 or own[-1] not in BARE_KINDS:
+        if len(own) >= 2 and own[-1] in BARE_KINDS:
+            own = own[:-1]
+        elif len(own) >= 2 and own[0] in BARE_KINDS and every[1:2] == ["on"]:
+            own = own[1:]
+        else:
             return None
-        own = own[:-1]
     town_stems = {stem(w) for w in town}
     wanted = {stem(w) for w in own if w not in town}
     have = {stem(w) for w in title}
@@ -340,6 +345,36 @@ def after_bodies(title: str, bodies: list[list[str]], town: list[str], day: str 
 
 # The kind of body whose committees a title can name after it: a city or town council's.
 COUNCIL = "council"
+# A mark between a council's name and a committee's in a title: a dash with a space on either side ("City Council
+# -Ad Hoc Committee"), not a hyphen inside a word; an en or em dash, spaced or not; a colon; a pipe.
+SEPARATOR = r"\s*(?:\s-+|-+\s|[–—]+|:|\|)\s*"
+
+
+def council_committees(title: str, day: str, meetings: dict, town: list[str],
+                       bodies: list[list[str]]) -> list[tuple[int, str]]:
+    """A council committee's meeting titled under the council's name and a mark (SEPARATOR), then the committee's
+    name alone: Fall River Government TV's "City Council - Ordinances and Legislation" for the "City Council
+    Committee on Ordinances and Legislation". Read on any day, the council's own meeting that day included, but only
+    for a council (a body whose name ends "council", not a "Council on Aging"), only among the meetings that day
+    listed under the council's name ("City Council ..."), and only where what follows the mark says nothing but that
+    name: not another body ("City Council - School Committee"), a joint meeting, or a kind of sitting ("City Council:
+    Budget Hearing", "City Council - Regular Meeting"). Scored as scores() scores, the name exact."""
+    raw = (title or "").lower()
+    scored = []
+    for council in bodies:
+        if not council or council[-1] != COUNCIL:
+            continue
+        found = re.search(r"(?<![a-z0-9])" + r"[\W_]+".join(map(re.escape, council)) + SEPARATOR, raw)
+        if not found or not own_lead(words(raw[:found.start()]), town):
+            continue
+        rest = words(raw[found.end():])
+        if not rest or rest[0] in JOINING or "joint" in rest or set(rest) & SITTING_KIND:
+            continue
+        under = {k: m for k, m in meetings.items()
+                 if any(len(w) > len(council) and w[:len(council)] == council
+                        for w in (words(n) for n in [m["body"], *m.get("body_names", [])]))}
+        scored += scores(rest, day, under, town, bodies, exact=True)
+    return scored
 # Words that, right after a body's name in a title, join another body to it: a joint meeting's.
 JOINING = frozenset("and with joint".split())
 # Words that, after a body's name (and its date), say the title is that body's own meeting: what the rest
@@ -358,31 +393,87 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
     for the "City Council Budget & Finance Committee". Where the whole title names no board listed that
     day, what it says after another listed body's name it starts with can (after_bodies()): "Springfield
     City Council | Public Safety Committee 11/17/26" for the "Public Safety Committee", listed by its own
-    name."""
+    name. A joint meeting's title, naming another body the town lists besides a board listed that day, is
+that board's only where the title joins the two and its listing is the joint meeting, its posted title
+joining the other body's name too (joined()): "South
+Portland City Council and BoE - Inauguration" for the Board of Education's "City Council & School Board
+Inauguration", not for a Board of Education meeting of its own (joint())."""
     title_words, town_words = words(title), words(town)
     bodies = [words(b) for b in {n for m in meetings.values() for n in [m["body"], *m.get("body_names", [])]}]
+    # "City Council - Ordinances and Legislation": the council's committee's, even on a day the council meets itself.
+    scored = council_committees(title, day, meetings, town_words, bodies)
+    if scored:
+        return best_of(scored)
     scored = scores(title_words, day, meetings, town_words, bodies)
     if not scored:
         scored = [s for rest in after_bodies(title, bodies, town_words, day, meetings)
                   for s in scores(rest, day, meetings, town_words, bodies)]
     if not scored:
+        scored = [s for rest, other in joint(title, bodies)
+                  for s in scores(rest, day, meetings, town_words, bodies, naming=other)]
+    if not scored:
         return None
+    return best_of(scored)
+
+
+def best_of(scored: list[tuple[int, str]]) -> str | None:
+    """The board scored highest, or None where two boards are equally."""
     top = max(score for score, _ in scored)
     boards = {body for score, body in scored if score == top}
     first = next(iter(boards))
     return first if all(same_board(first, b) for b in boards) else None
 
 
+# Words that join two bodies' names in a joint meeting's title: "City Council and BoE", "Council & School Board".
+JOINERS = frozenset(("and", "&", "with", "+"))
+
+
+def joined_words(text: str) -> list[str]:
+    """A title's words (words()), with the signs that join two names ("&", "+") kept as words."""
+    return [w for token in re.findall(r"[a-z0-9]+|[&+]", (text or "").lower()) for w in ABBREVIATIONS.get(token, token).split()]
+
+
+def joined(text: str, body: list[str]) -> bool:
+    """Whether a title joins the body's name to another's: "and", "&", "with" or "+" next to it, or
+    "joint" in it ("City Council and BoE", "Joint Meeting of the City Council ..."); not a name that's only
+    there ("City Council Finance Committee", "Board of Education Meeting - City Council Chambers")."""
+    tokens = joined_words(text)
+    at = contiguous(tokens, body)
+    return at is not None and ("joint" in tokens or (at > 0 and tokens[at - 1] in JOINERS)
+                               or (at + len(body) < len(tokens) and tokens[at + len(body)] in JOINERS))
+
+
+def joint(title: str, bodies: list[list[str]]) -> list[tuple[list[str], list[str]]]:
+    """A joint meeting's title's words without each other body's name it joins to another's (joined()),
+    and that name: "City Council and BoE Inauguration" -> ("and board of education inauguration", "city
+    council"), and ("city council and inauguration", "board of education")."""
+    title_words, out = words(title), []
+    for body in bodies:
+        at = contiguous(title_words, body)
+        if body and at is not None and joined(title, body):
+            out.append((title_words[:at] + title_words[at + len(body):], body))
+    return out
+
+
+def contiguous(text: list[str], part: list[str]) -> int | None:
+    """Where the words of part come together in text, or None."""
+    return next((i for i in range(len(text) - len(part) + 1) if text[i:i + len(part)] == part), None)
+
+
 def scores(title_words: list[str], day: str, meetings: dict, town_words: list[str],
-           bodies: list[list[str]]) -> list[tuple[int, str]]:
+           bodies: list[list[str]], naming: list[str] | None = None, exact: bool = False) -> list[tuple[int, str]]:
     """Each board listed on day whose name the title's words give, with how many of its words they have
-    (name_score()): by its full name, or else without its kind (bare)."""
+    (name_score()): by its full name, or else without its kind (bare). naming: only a meeting whose own
+    title joins those words to another body's (a joint meeting's, joint(), joined()). exact: the words say nothing
+    besides the board's name (name_score(), exact)."""
     scored = []
     for m in meetings.values():
         if m["date"] != day or m.get("status") == "cancelled":
             continue
+        if naming and not any(joined(m.get(k) or "", naming) for k in ("posted_title", "title")):
+            continue
         names = [short for n in [m["body"], *m.get("body_names", [])] for short in short_names(n, bodies)]
-        best = max((s for s in (name_score(n, title_words, town_words) for n in names) if s is not None),
+        best = max((s for s in (name_score(n, title_words, town_words, exact=exact) for n in names) if s is not None),
                    default=None)
         if best is None:
             best = max((s for s in (name_score(n, title_words, town_words, bare=True) for n in names)

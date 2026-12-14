@@ -99,7 +99,7 @@ from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
-from pipeline import cost_log, glossary
+from pipeline import cost_log, dates, glossary
 from pipeline.config import network_dir
 from pipeline.files import write_atomic
 
@@ -557,12 +557,11 @@ def scaled(text: str, lang: str) -> Counter:
     return found
 
 
-# A clock time with a.m. or p.m.: "7 pm", "7:00 p.m.", "7:00 p. m.".
-TIME = re.compile(r"\b(\d{1,2}(?::\d{2})?)\s*([ap])\.?\s?m\b\.?", re.I)
-
-
 def times(text: str) -> Counter:
-    return Counter((canonical(t), half.lower()) for t, half in TIME.findall(text or ""))
+    """Each clock time with a.m. or p.m. in a text (dates.CLOCK: "7 pm", "7:00 p.m.", "7:00 p. m."), as its figures
+    and "a" or "p": ("7", "p") for "7:00 p.m."."""
+    return Counter((canonical(hour + (f":{minute}" if minute else "")), half.lower())
+                   for hour, minute, half in dates.CLOCK.findall(text or ""))
 
 
 @lru_cache(maxsize=1)

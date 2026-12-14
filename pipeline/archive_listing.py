@@ -68,7 +68,8 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
             "max_rechecks_per_run", "max_index_checks_per_run")
-NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run")
+NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
+            "max_run_minutes", "max_history_requests")
 CAP = 100_000
 # The tables meeting readers read: the city's listings, the Archive Center's minutes, and each meeting source's own
 # (pipeline/meeting_sources.py, the one place sources are named).
@@ -320,6 +321,21 @@ def due(listing: dict | None, since: str, now: datetime, config: dict | None = N
         return True
     names = [s.name for s in sources(config)] if config is not None else list(steps)
     return any(step_due(steps.get(name), now) for name in names)
+
+
+def refresh(listing: dict | None, config: dict) -> dict | None:
+    """The listing as the town's readers stand now, when that differs from it, else None: its steps for readers no
+    longer in the town's config dropped, and complete worked out again from the rest, as list_documents() gives them.
+    A pass that isn't due (due()) leaves the listing as the last pass wrote it, so a reader taken out of the config
+    after it failed would keep complete false until the next pass, which may be weeks off or never."""
+    if not listing or not isinstance(listing.get("steps"), dict):
+        return None
+    names = [s.name for s in sources(config)]
+    steps = {n: listing["steps"][n] for n in names if n in listing["steps"]}
+    complete = all((steps.get(n) or {}).get("ok") for n in names)
+    if steps == listing["steps"] and complete == listing.get("complete"):
+        return None
+    return {**listing, "steps": steps, "complete": complete}
 
 
 def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, store: dict, since: str,

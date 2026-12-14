@@ -395,3 +395,33 @@ def test_the_new_town_helper_says_a_block_stops_it(monkeypatch, tmp_path):
     town = SimpleNamespace(stopped=None)
     assert new_town.run(town, None, tmp_path, tmp_path) == 2
     assert "refuses automated readers outright" in town.stopped
+
+
+def test_the_boards_a_refused_calendar_lists_leave_out_records_they_cant_read_and_say_so(capsys):
+    from datetime import date
+    today = date(2026, 12, 8)
+    store = {"1": {"body": "Planning Board", "date": "2026-12-01"},
+             "2": {"body": "City Council", "date": "2026-12-02"},
+             "3": {"body": "Planning Board", "date": "2026-12-03"},
+             "4": {"body": "Old Board", "date": "2025-01-01"},
+             # A record of another shape, and one owns() can't read: left out, and counted.
+             "5": "not a meeting",
+             "6": {"body": ["City Council"], "date": "2026-12-04"}}
+
+    def owns(m):
+        return m["source"].startswith("legistar") if "source" in m else True
+
+    assert fetch_meetings.boards_listed(store, owns, today) == ["City Council", "Planning Board"]
+    out = capsys.readouterr().out
+    assert "2 meeting records couldn't be read" in out and "(1 AttributeError, 1 TypeError)" in out
+    # The town's own governing body first; nothing left out, nothing said.
+    del store["5"], store["6"]
+    store["7"] = {"body": "City Council", "date": "2026-12-05", "source": "legistar"}
+    assert fetch_meetings.boards_listed(store, owns, today, "Planning Board") == ["Planning Board", "City Council"]
+    assert capsys.readouterr().out == ""
+
+    # Anything else is a fault of the caller's, and raised.
+    def broken(m):
+        raise ZeroDivisionError("a bug")
+    with pytest.raises(ZeroDivisionError):
+        fetch_meetings.boards_listed(store, broken, today)

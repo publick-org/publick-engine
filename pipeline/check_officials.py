@@ -14,7 +14,9 @@ leads in one issue.
 Surnames, not whole names: a page writes "Dan" for "Daniel", or leaves out a
 middle initial, and both still match; of a name of three words, either of the
 last two, since a page often gives one of two surnames. Images' alt text counts,
-since a page of members' photos often names them only there. A page that names
+since a page of members' photos often names them only there. A `url` that's a PDF
+(a city's list of its elected officials) is read from its text; one with no text (a
+scan) is the body's error, not a page that names none of them. A page that names
 none of the members as first fetched is read again in a browser, if one is
 installed, with its collapsed sections opened: many school districts' pages
 fill in their members with JavaScript, some only once a section is opened.
@@ -56,7 +58,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pipeline import officials
+from pipeline import officials, pdftext
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.files import write_atomic
 from pipeline.http import REFUSED_AS, BrowserCheck, FetchError, refusal, refusal_kind, vendor_client
@@ -90,6 +92,28 @@ def page_text(page: str) -> str:
                   lambda m: f" {m.group(2) or m.group(3) or ''} ", page)
     return plain(html.unescape(re.sub(r"<[^>]+>", " ", page)))
 
+
+def response_text(url: str, response) -> tuple[str, bool]:
+    """A body's page's words (page_text()), or a PDF's, from its text layer (a town that lists its
+    officials in a PDF, "2026 Elected Officials and Email List.pdf"); and whether it was a PDF. A PDF with
+    no text (a scan), or larger than MAX_PDF_BYTES, is a FetchError of kind PDF_KIND: it isn't a page that
+    names none of the members."""
+    if PDF_HEADER not in response.content[:1024]:
+        return page_text(response.text), False
+    if len(response.content) > MAX_PDF_BYTES:
+        raise FetchError(f"{url}: a PDF of {len(response.content) // 1_000_000} MB, too large to be a list of "
+                         "officials", None, PDF_KIND)
+    text = plain(pdftext.plain_text(pdftext.Pdf(response.content, name=url)))
+    if not text:
+        raise FetchError(f"{url}: a PDF with no text to read (a scan)", None, PDF_KIND)
+    return text, True
+
+
+# A PDF's header, within the first 1024 bytes of it as PDF readers look for it.
+PDF_HEADER = b"%PDF-"
+# A list of a town's officials is a few pages: a larger PDF (an annual report) isn't read.
+MAX_PDF_BYTES = 10_000_000
+PDF_KIND = "pdf"
 
 # Words that begin a surname of two ("De Jesus", "Van Gorder", "St. Hilaire"), not a name of their own.
 PARTICLES = {"de", "del", "della", "da", "di", "du", "la", "le", "van", "von", "st", "ste", "mac", "bin"}
@@ -224,10 +248,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
         try:
             # A page shared by two bodies (a council's page with its mayor) is read once.
             if body["url"] not in pages:
-                pages[body["url"]] = page_text(client.get(body["url"]).text)
-            text = pages[body["url"]]
-            result["read"] = "page"
-            if not any(named(n, text) for n in names):
+                pages[body["url"]] = response_text(body["url"], client.get(body["url"]))
+            text, pdf = pages[body["url"]]
+            result["read"] = "pdf" if pdf else "page"
+            # A browser can't show more of a PDF's text than its text layer has.
+            if not pdf and not any(named(n, text) for n in names):
                 in_browser = True
                 if held:
                     # Answered with a browser check in a browser before: not opened again until the hold ends.

@@ -90,6 +90,29 @@ the way to read them.
   platform = "youtube"
   channel = "UC..."        # or playlist = "PL..."
   boards = { "City Council" = '^City Council Meeting' }   # or "listed": every board the town lists
+
+A channel whose titles give no date ("Augusta City Council Meeting" for every
+meeting) is dated another way, set on its source (undated_titles); a title
+that gives a date is still dated by it:
+
+- "stream_start": the day, in the town's time zone, its live stream started
+  (videos.list's liveStreamingDetails.actualStartTime), which needs
+  YOUTUBE_API_KEY (without it, the source is an error). A video that wasn't streamed, or a stream that never
+  started (one scheduled, then abandoned for another), isn't read. Where the
+  meeting is streamed, this is its day: the recording is often published
+  the next morning.
+- "published": the day, in the town's time zone, it was published, for a
+  channel that uploads each meeting the day it's held. A video unlisted
+  and published later moves to that day, and from its meeting.
+
+A source of undated titles needs each board's pattern, not "listed": a date
+in the title is what keeps a channel's other videos out.
+
+  [[recordings.sources]]
+  platform = "youtube"
+  channel = "UC..."
+  boards = { "City Council" = '^Augusta City Council Meeting' }
+  undated_titles = "stream_start"   # or "published"
 """
 
 from __future__ import annotations
@@ -127,6 +150,8 @@ AGENDA = True
 SERVICE = "gemini"
 # Days after the meeting a video Gemini can't open yet (HTTP 403, not public to it) waits without a failed try.
 PUBLIC_WAIT_DAYS = 2
+# How a source's titles with no date are dated (undated_titles; module docstring).
+UNDATED_TITLES = ("stream_start", "published")
 DURATION = re.compile(r"^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$")
 
 
@@ -150,6 +175,11 @@ def check(source: dict, where: str) -> None:
         return
     if bool(channel) == bool(playlist) or not re.fullmatch(r"(UC|PL|UU|OL)[\w-]{10,}", channel or playlist):
         raise SystemExit(f"{where} (youtube): needs channel (its id, UC...) or playlist (PL...), not both.")
+    if source.get("undated_titles", UNDATED_TITLES[0]) not in UNDATED_TITLES:
+        raise SystemExit(f"{where} (youtube): undated_titles is one of {', '.join(UNDATED_TITLES)}.")
+    if source.get("undated_titles") and source["boards"] == recordings.LISTED:
+        # Every upload of the channel would be read, each matched by a board's name alone.
+        raise SystemExit(f"{where} (youtube): undated_titles needs each board's pattern, not boards = \"listed\".")
 
 
 def feed_url(source: dict) -> str:
@@ -162,11 +192,12 @@ def playlist_id(source: dict) -> str:
 
 
 def video(video_id: str, title: str, published: str, source: dict) -> dict | None:
-    """A video of one of the source's boards, with the meeting's date from its title; None for any other."""
+    """A video of one of the source's boards, with the meeting's date from its title; None for any other. A
+    source whose titles may give no date (undated_titles) has those with date None, for find() to date."""
     title = " ".join(title.split())
     board = recordings.board_for_title(title, source["boards"])
     day = recordings.title_date(title)
-    if not video_id or not board or not day:
+    if not video_id or not board or not (day or source.get("undated_titles")):
         return None
     return {"id": f"youtube-{video_id}", "platform": PLATFORM, "board": board, "date": day, "title": title,
             "url": gemini.video_url(video_id), "part": recordings.title_part(title), "video_id": video_id,
@@ -241,20 +272,34 @@ def seconds(duration: str) -> int | None:
     return ((d * 24 + h) * 60 + mnt) * 60 + s
 
 
-def details(ids: list[str], key: str, get) -> dict[str, dict]:
+def details(ids: list[str], key: str, get, started: bool = False) -> dict[str, dict]:
     """Each video's length in seconds, from the Data API; None while Gemini can't read it yet: live or yet to
     start, not public (a stream's recording is often unlisted for hours after it ends, and Gemini reads only
-    public videos), or still being processed."""
+    public videos), or still being processed. With started, a live stream's also has the time it started
+    (started, UTC), in the same request."""
     out = {}
+    part = "contentDetails,snippet,status" + (",liveStreamingDetails" if started else "")
     for i in range(0, len(ids), 50):
-        response = api(get, VIDEOS, {"part": "contentDetails,snippet,status", "id": ",".join(ids[i:i + 50])}, key)
+        response = api(get, VIDEOS, {"part": part, "id": ",".join(ids[i:i + 50])}, key)
         for item in response.json().get("items") or []:
             live = (item.get("snippet") or {}).get("liveBroadcastContent", "none") != "none"
             status = item.get("status") or {}
             ready = (not live and status.get("privacyStatus", "public") == "public"
                      and status.get("uploadStatus", "processed") == "processed")
             out[item["id"]] = {"seconds": seconds((item.get("contentDetails") or {}).get("duration")) if ready else None}
+            start = (item.get("liveStreamingDetails") or {}).get("actualStartTime")
+            if started and start:
+                out[item["id"]]["started"] = start
     return out
+
+
+def local_day(stamp: str, timezone: str) -> str | None:
+    """The day, in the town's time zone, of a time the API or feed gives ("2026-12-10T23:25:38Z")."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return (when.astimezone(ZoneInfo(timezone)) if when.tzinfo else when).date().isoformat()
 
 
 def linked(source: dict, meetings: dict, since: str) -> list[dict]:
@@ -284,12 +329,22 @@ def find(client, source: dict, since: str, timezone: str, get=None, meetings: di
         found = linked(source, meetings or {}, since)
     else:
         found = listed(source, key, get or client.get, since) if key else parse(client.get(feed_url(source)).content, source)
-    found = [f for f in found if f["date"] >= since]
+    # A title with no date (undated_titles): dated by the day it was published, or its stream started.
+    for f in found:
+        if not f["date"] and source.get("undated_titles") == "published":
+            f["date"] = local_day(f.get("published", ""), timezone)
+    found = [f for f in found if not f["date"] or f["date"] >= since]
+    streams = any(not f["date"] for f in found) and source.get("undated_titles") == "stream_start"
+    if streams and not key:
+        raise FetchError(f"undated_titles = \"stream_start\" needs {KEY_ENV}, to ask the Data API when each stream started")
     if found and key:
-        lengths = details([f["video_id"] for f in found], key, get or client.get)
+        info = details([f["video_id"] for f in found], key, get or client.get, started=streams)
         for f in found:
-            f["seconds"] = (lengths.get(f["video_id"]) or {}).get("seconds")
-    return found
+            got = info.get(f["video_id"]) or {}
+            f["seconds"] = got.get("seconds")
+            if not f["date"]:
+                f["date"] = local_day(got.get("started", ""), timezone)
+    return [f for f in found if f["date"] and f["date"] >= since]
 
 
 def media(client, source: dict, recording: dict) -> dict | None:

@@ -109,11 +109,11 @@ DOCUMENT_NAME = re.compile(r"\.(pdf|docx?)\b", re.I)
 
 
 # The addresses of a document on the platforms the readers read (CivicPlus's Agenda Center, Archive Center and
-# Document Center, CivicClerk's file stream, a file named .pdf or .doc): a listing pass answers these with a stub
+# Document Center, CivicClerk's file stream, an IQM2 portal's FileOpen, a file named .pdf or .doc): a listing pass answers these with a stub
 # before asking, and before waiting the host's turn (PoliteClient._send). Any other document is stubbed once its
 # answer's headers show it is one (Session.send).
 DOCUMENT_ADDRESS = re.compile(r"GetMeetingFileStream|/AgendaCenter/ViewFile/|/ArchiveCenter/ViewFile/|"
-                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|"
+                              r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|/Citizens/FileOpen\.aspx|"
                               r"\.pdf($|\?)|\.docx?($|\?)", re.I)
 
 

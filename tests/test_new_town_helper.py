@@ -127,6 +127,10 @@ def test_helper_writes_a_town_from_saved_pages(tmp_path, network):
     assert config["site"]["colors"] == {"primary": "#005287", "primary_dark": "#041e41", "primary_soft": "#e6eef3",
                                         "accent": "#803e3e"}
     assert [s["label"] for s in config["freshness"]["sources"]] == ["Meetings (Agenda Center)"]
+    # A section summary copied from the town started from names this town, not that one.
+    schools = next(s for s in config["sections"] if s["slug"] == "schools")
+    assert "Beverly Schools Report" in schools["summary"] and "Gloucester" not in schools["summary"]
+    assert re.search(r"# To fill in: check that the summaries copied from Gloucester's config\s+# +\(schools, budget, housing\), Gloucester changed to Beverly", text)
 
 
 def test_helper_leaves_officials_to_a_person_and_turns_the_digest_on(tmp_path, network):
@@ -394,6 +398,14 @@ def test_helper_names_a_granicus_video_site(tmp_path, network):
     # Legistar's own pages, on its own host, aren't taken for one.
     assert not re.search(new_town.BY_HAND["a Granicus video site's views ([granicus_meetings], as Stamford's)"],
                          '<a href="https://boston.legistar.com/Calendar.aspx">Calendar</a>')
+
+
+def test_helper_names_an_iqm2_portal(tmp_path, network):
+    # A homepage that links the City Clerk's IQM2 portal (as Providence's City Council's site does).
+    home = ('<html><head><title>City</title></head><body><a href="https://providenceri.iqm2.com/Citizens/Default.aspx">'
+            'Agendas and minutes</a></body></html>')
+    town, out, code = beverly(tmp_path, network, [(r"^https://www\.beverlyma\.gov/?$", Page(home, BASE + "/"))])
+    assert code == 2 and "a Granicus IQM2 portal ([iqm2_meetings]" in town.stopped and "by hand" in town.stopped
 
 
 def test_helper_stops_when_the_homepage_does_not_answer(tmp_path, network):
@@ -945,6 +957,17 @@ def test_read_pdf_gives_pages_text_and_the_error(monkeypatch):
     assert pages == 2 and text is None and isinstance(error, KeyError)
 
 
+def test_a_copied_summary_names_the_new_town_but_not_other_places_named_like_the_model():
+    def own(model, text):
+        return new_town.own_section({"slug": "schools", "summary": text}, model, "Augusta")["summary"]
+    assert own("Bangor", "Bangor's graduation rate") == "Augusta's graduation rate"
+    assert own("Portland", "Portland and South Portland") == "Augusta and South Portland"
+    assert own("Dover", "Dover and Dover-Foxcroft") == "Augusta and Dover-Foxcroft"
+    assert own("Worcester", "Worcester County") == "Worcester County"
+    assert own("Bath", "Bathurst") == "Bathurst"
+    assert new_town.own_section({"slug": "x", "title": "Bangor"}, "Bangor", r"A\1") == {"slug": "x", "title": r"A\1"}
+
+
 def revize_pages(calendar: list) -> list:
     """A Revize city's homepage, its Agendas & Minutes list (two boards' pages, one in its menu, and a page that isn't
     a board's), its City Council's page (linked from the homepage), and its calendar's events."""
@@ -995,3 +1018,12 @@ def test_a_revize_sites_boards_pages_and_calendars_are_found(tmp_path, network):
     assert "base_url" not in config["meetings"] and "max_event_pages" not in config["meetings"]
     assert [s["file"] for s in config["freshness"]["sources"]] == [
         "meetings/revize_calendar_status.json", "meetings/revize_status.json"]
+
+
+def test_the_helpers_states_are_the_packages():
+    # Each state with a package in pipeline/states/, with its name and FIPS code from there.
+    from pipeline import states
+    assert set(new_town.STATES) == set(states.PACKAGES)
+    assert {code: (s.name, s.fips) for code, s in new_town.STATES.items()} == {
+        "CT": ("Connecticut", "09"), "MA": ("Massachusetts", "25"), "ME": ("Maine", "23"),
+        "NH": ("New Hampshire", "33"), "RI": ("Rhode Island", "44"), "VT": ("Vermont", "50")}

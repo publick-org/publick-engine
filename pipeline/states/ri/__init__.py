@@ -22,6 +22,7 @@ from pipeline.states import Source, State
 STATE = State(
     code="RI",
     name="Rhode Island",
+    fips="44",
     sources={
         "budget": Source("finance", ("dmf_municipality",), "pipeline.states.ri.budget"),
         "schools": Source("schools", ("ride_district", "district_name"), "pipeline.states.ri.schools"),

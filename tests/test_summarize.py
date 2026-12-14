@@ -1389,3 +1389,36 @@ def test_agendas_are_saved_with_each_items_section_and_its_headings_words():
     props = summarize.KINDS["agenda"]["schema"]["properties"]["items"]["items"]
     assert props["required"] == ["item", "action", "action_words", "section", "section_words"]
     assert props["properties"]["section"]["enum"] == list(summarize.ITEM_SECTIONS)
+
+
+def test_a_summarys_usage_keeps_its_cached_input():
+    # translate.usage_of(): the tokens as before, and the cached input written and read when there was any, which
+    # cost() prices apart.
+    from types import SimpleNamespace
+    def response(**cached):
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="{}")],
+                               usage=SimpleNamespace(input_tokens=1000, output_tokens=400, **cached))
+    assert summarize.summary_result(response()) == ({}, {"input_tokens": 1000, "output_tokens": 400})
+    assert summarize.summary_result(response(cache_creation_input_tokens=0, cache_read_input_tokens=0))[1] == {
+        "input_tokens": 1000, "output_tokens": 400}
+    _, usage = summarize.summary_result(response(cache_creation_input_tokens=0, cache_read_input_tokens=5000))
+    assert usage == {"input_tokens": 1000, "output_tokens": 400, "cache_read_input_tokens": 5000}
+    assert summarize.cost(usage, HAIKU) == pytest.approx(((1000 + summarize.CACHE_READ * 5000) * 0.1 + 400 * 0.5) / 1e6)
+
+
+def test_the_note_for_a_document_given_up_on():
+    assert summarize.not_tried_again(summarize.MAX_TRIES - 1) == ""
+    assert summarize.not_tried_again(summarize.MAX_TRIES) == f"; not tried again after {summarize.MAX_TRIES} tries"
+
+
+def test_a_runs_ledger_prices_the_cached_input_it_logs(tmp_path, monkeypatch):
+    # A response that read 50,000 tokens from the cache: its line in the cost log has them, and its cost prices them.
+    from pipeline import translate
+    usage_of = translate.usage_of
+    monkeypatch.setattr(translate, "usage_of", lambda response: {**usage_of(response), "cache_read_input_tokens": 50_000})
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, LEGISTAR)
+    summarize.run(config, FakeAnthropic(input_tokens=10_000), tmp_path, limit=50, now=FETCHED_AT)
+    [line] = [e for e in logged(tmp_path) if e.get("doc") == sha]
+    assert line["usage"]["cache_read_input_tokens"] == 50_000
+    assert line["cost"] == round(((10_000 + summarize.CACHE_READ * 50_000) * 0.1 + 400 * 0.5) / 1e6, 6)

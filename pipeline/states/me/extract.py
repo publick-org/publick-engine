@@ -57,15 +57,14 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urljoin
 
+from pipeline import census
+from pipeline.states import USER_AGENT, me
+
 FIGURES_DIR = Path(__file__).resolve().parent / "figures"
-USER_AGENT = "publick.org (+https://publick.org)"
 
 MRS_PAGE = ("https://www.maine.gov/revenue/taxes/property-tax/municipal-services/"
             "valuation-return-statistical-summary")
 FIRST_MVR_YEAR = 2015
-POPULATION_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
-POPULATION_URL = ("https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/"
-                  "sub-est{year}_23.csv")
 DOE_PAGE = "https://www.maine.gov/doe/dashboard"
 TABLEAU = "https://oit-tableau.maine.gov"
 WORKBOOK, VIEW = "MaineSchoolDashboardsDATADOWNLOAD", "DataDownload"
@@ -78,8 +77,7 @@ STATEWIDE = "Statewide"
 FILES = {
     "tax": {"source": "Maine Revenue Services, Municipal Valuation Return Statistical Summary",
             "source_url": MRS_PAGE},
-    "population": {"source": "U.S. Census Bureau, Population Estimates Program (city and town totals)",
-                   "source_url": POPULATION_PAGE},
+    "population": {"source": census.SOURCE, "source_url": census.PAGE},
     "graduation": {"source": "Maine Department of Education, ESSA Dashboard (High School Graduation Rate)",
                    "source_url": DOE_PAGE},
     "absenteeism": {"source": "Maine Department of Education, ESSA Dashboard (Chronic Absenteeism)",
@@ -237,34 +235,20 @@ def population(text: str, names: set[str] | None = None) -> tuple[dict[int, dict
     """({year: {MRS name: estimate}}, the Census names not matched) for Maine's towns, cities, and plantations."""
     out: dict[int, dict] = {}
     unmatched = []
-    for r in csv.DictReader(io.StringIO(text)):
-        if r["SUMLEV"] != "061":
-            continue
-        name = census_name(r["NAME"])
+    for census_town, _, years in census.towns(text):
+        name = census_name(census_town)
         if name is None:
             continue
         if names is not None and name not in names:
             # MRS sometimes drops a word the Census keeps, or the other way round.
             alike = [n for n in names if n.replace(" ", "") == name.replace(" ", "")]
             if len(alike) != 1:
-                unmatched.append(r["NAME"])
+                unmatched.append(census_town)
                 continue
             name = alike[0]
-        for key, value in r.items():
-            if key.startswith("POPESTIMATE") and key[11:].isdigit():
-                out.setdefault(int(key[11:]), {})[name] = int(value)
+        for year, estimate in years.items():
+            out.setdefault(year, {})[name] = estimate
     return out, unmatched
-
-
-def fetch_population(now: datetime) -> str:
-    """The newest Census city and town estimates for Maine (census.gov allows scripts)."""
-    import requests
-    for year in range(now.year, now.year - 3, -1):
-        response = requests.get(POPULATION_URL.format(year=year), timeout=60, headers={"User-Agent": USER_AGENT})
-        if response.ok and response.text.startswith("SUMLEV,"):
-            print(f"Census estimates, vintage {year}")
-            return response.content.decode("latin-1")
-    raise SystemExit("No Census city and town estimates found for the last three years.")
 
 
 # ---- Department of Education: the ESSA Dashboard's crosstabs ----
@@ -481,7 +465,7 @@ def read(path: Path) -> tuple[str, dict[int, dict]]:
         year, rows = mvr(content, str(path))
         return "tax", {year: rows}
     text = decode(content)
-    if text.startswith("SUMLEV,"):
+    if census.is_estimates(text):
         return "population", {}
     found = crosstab(text)
     if found:
@@ -529,11 +513,11 @@ def main() -> int:
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
     found: dict[str, list] = {}
-    census = None
+    estimates = None
     for path in args.files:
         kind, years = read(path)
         if kind == "population":
-            census = path.read_bytes().decode("latin-1")
+            estimates = census.decode(path.read_bytes())
             continue
         found.setdefault(kind, []).append(years)
         print(f"{path.name}: {kind}, {', '.join(str(y) for y in sorted(years))}")
@@ -546,12 +530,12 @@ def main() -> int:
         merge(saved, years)
         save(kind, saved, now)
         print(f"Saved figures/{kind}.json: {', '.join(saved['years'])}")
-    if args.population or census:
+    if args.population or estimates:
         tax = load("tax")["years"]
         if not tax:
             raise SystemExit("Save the MVR summaries first: the Census names are matched to theirs.")
         names = set(tax[max(tax)]) - {STATE_TOTAL}
-        years, unmatched = population(census or fetch_population(now), names)
+        years, unmatched = population(estimates or census.fetch(me.STATE.fips, now), names)
         matched = len(years[max(years)]) if years else 0
         print(f"Census estimates matched {matched} of the {len(names)} municipalities in the {max(tax)} MVR summary.")
         if unmatched:

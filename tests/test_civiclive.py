@@ -427,8 +427,9 @@ def test_a_run_records_every_boards_meetings(config, tmp_path):
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW)
     store = load(tmp_path)
     assert status["errors"] == [] and status["no_library"] == []
-    # The list, each board's page and top folder, and its folders of 2026 and those in them.
-    assert status["requests"] == 1 + 5 + 5 + (3 + 1 + 3 + 1) + len(site.downloads())
+    # The list, each board's page and top folder, its top folder's other folders (27 of the Council's, 3 of the School
+    # Committee's: read for folders of years in them), and its folders of 2026 and those in them.
+    assert status["requests"] == 1 + 5 + 5 + 30 + (3 + 1 + 3 + 1) + len(site.downloads())
     boards = status["boards"]
     assert set(boards) == {"assessors", "city_council", "health_department", "school_committee_all",
                            "zoning_board_of_appeals"}
@@ -1045,10 +1046,12 @@ def test_a_page_on_the_list_that_never_had_a_library_isnt_a_board(config, tmp_pa
 
 def test_a_library_that_loses_its_years_keeps_its_meetings(config, tmp_path):
     fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW.replace(day=1))
-    # The School Committee's top becomes one "Agendas" folder, holding the folders of years as they were.
+    # The School Committee's top becomes one "Agendas" folder, holding an "Archive" folder that holds the folders of
+    # years as they were: two levels down, not read.
     answers = folder_answers()
     top_id = contentitems.library(page("school_committee_all"))[0]
-    answers["880001"] = answers[top_id]
+    answers["880002"] = answers[top_id]
+    answers["880001"] = {"d": {"DataObject": [{"Name": "Archive", "Type": "content_folder", "ItemId": 880002}]}}
     answers[top_id] = {"d": {"DataObject": [{"Name": "Agendas", "Type": "content_folder", "ItemId": 880001}]}}
     for day in range(13, 31):
         status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
@@ -1187,7 +1190,7 @@ def test_an_older_folder_is_read_again_about_monthly(config, tmp_path):
     later = datetime(2028, 6, 1, 7, 0, tzinfo=TZ)
     fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=later)
     council = contentitems.library(page("city_council"))[0]
-    folders = {i["ItemId"] for i in contentitems.items(folder_answers()[council]) if contentitems.is_folder(i)}
+    folders = {i["ItemId"] for i in contentitems.items(folder_answers()[council]) if civiclive.year_of(i)}
     answers = folder_answers()
     gone = item(answers, "City Council Minutes 4142026")
     for a in answers.values():
@@ -1249,3 +1252,128 @@ def test_a_renamed_page_whose_settings_lose_its_number_keeps_its_ids(config, tmp
     site.get = numberless
     status = fetch_civiclive_meetings.run(config, site, tmp_path, now=NOW.replace(day=14))
     assert status["meetings_created"] == 0 and set(load(tmp_path)) == before and site.downloads() == []
+
+
+def grouped_library(answers: dict, groups: dict) -> dict:
+    """The Assessors' empty library given top folders, each holding folders by name, each of files by name:
+    {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}}."""
+    template = item(answers, "City Council Minutes 4142026")
+    ids = iter(range(970001, 979999))
+    top = []
+    for group, folders in groups.items():
+        group_id = next(ids)
+        top.append({"Name": group, "Type": "content_folder", "ItemId": group_id})
+        inner = []
+        for folder, files in folders.items():
+            folder_id = next(ids)
+            inner.append({"Name": folder, "Type": "content_folder", "ItemId": folder_id})
+            answers[str(folder_id)] = {"d": {"DataObject": [
+                {**template, "Name": name, "ItemId": next(ids), "DownloadLink": f"{template['DownloadLink']}{name[:6]}"}
+                for name in files]}}
+        answers[str(group_id)] = {"d": {"DataObject": inner}}
+    answers["139685"] = {"d": {"DataObject": top}}
+    return answers
+
+
+def test_a_top_folder_holding_folders_of_years_is_its_boards(config, tmp_path):
+    # One page for two boards, a folder each, their folders of years in them (Lynn's Library and GAR Trustees').
+    answers = grouped_library(folder_answers(), {
+        "Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]},
+        "Grand Army of the Republic (GAR)": {"2026": ["Grand Army of the Republic May 19, 2026"],
+                                             "Meeting Minutes - Grand Army of the Republic": ["Minutes"]},
+        # Folders of the page's board's own, not boards: "Special Meetings", "Trustees".
+        "Special Meetings": {"2026": ["Meeting Agenda June 2, 2026"]},
+        "Trustees": {"2026": ["Meeting Agenda June 9, 2026"]}})
+    # The Assessors' page, as Lynn's Library and GAR Trustees'.
+    config = lynn(config, pages={"Assessors": "Library and GAR Trustees"})
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    store = load(tmp_path)
+    library = store["civiclive-2026-05-13-assessors-library-board-of-trustees"]
+    assert library["body"] == "Library Board of Trustees" and library["slug"] == "2026-05-13-library-board-of-trustees"
+    gar = store["civiclive-2026-05-19-assessors-grand-army-of-the-republic-gar"]
+    assert gar["body"] == "Grand Army of the Republic (GAR)"
+    assert store["civiclive-2026-06-02-assessors"]["body"] == store["civiclive-2026-06-09-assessors"]["body"] == (
+        "Library and GAR Trustees")
+    # Neither is reported as another board's file, nor the page as one with no meeting; the folder that isn't a
+    # year's, in a group, is named.
+    assert status["misfiled"] == fetch_civiclive_meetings.run(config, FakeSite(), tmp_path / "x", now=NOW)["misfiled"]
+    assert "Library and GAR Trustees" not in status["boards_without_meetings"]
+    assert status["boards"]["assessors"]["other_folders"] == [
+        "Grand Army of the Republic (GAR)/Meeting Minutes - Grand Army of the Republic"]
+
+
+def test_a_top_folder_of_a_kind_holding_folders_of_years_is_the_pages_board(config, tmp_path):
+    answers = grouped_library(folder_answers(), {"Minutes": {"2026": ["Assessors Meeting April 14, 2026"]}})
+    fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    meeting = load(tmp_path)["civiclive-2026-04-14-assessors"]
+    # The page's board's, and minutes, as their folder says.
+    assert meeting["body"] == "Assessors" and meeting.get("minutes_url") and not meeting.get("agenda_url")
+
+
+def test_a_committee_folder_holding_folders_of_years_is_the_committees(config, tmp_path):
+    answers = folder_answers()
+    council = contentitems.library(page("city_council"))[0]
+    ways = next(i for i in contentitems.items(answers[council]) if i["Name"] == "Ways And Means Committee")
+    template = item(answers, "City Council Minutes 4142026")
+    answers[str(ways["ItemId"])] = {"d": {"DataObject": [{"Name": "2026", "Type": "content_folder", "ItemId": 981001}]}}
+    answers["981001"] = {"d": {"DataObject": [{**template, "Name": "Meeting Agenda June 9, 2026", "ItemId": 981002,
+                                               "DownloadLink": template["DownloadLink"] + "ways"}]}}
+    fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW)
+    meeting = load(tmp_path)["civiclive-2026-06-09-city-council-ways-and-means-committee"]
+    assert meeting["body"] == "City Council Ways And Means Committee"
+
+
+def test_a_group_renamed_keeps_its_meetings(config, tmp_path):
+    groups = {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}}
+    fetch_civiclive_meetings.run(config, FakeSite(grouped_library(folder_answers(), groups)), tmp_path, now=NOW)
+    before = set(load(tmp_path))
+    answers = grouped_library(folder_answers(), groups)
+    answers["139685"]["d"]["DataObject"][0]["Name"] = "Trustees of the Public Library"
+    # Read anew a week on, its library and the group with it.
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
+    assert status["meetings_created"] == 0 and set(load(tmp_path)) == before
+    assert load(tmp_path)["civiclive-2026-05-13-assessors-library-board-of-trustees"]["listed"]
+
+
+def test_a_library_kept_before_groups_were_read_is_read_again_for_them(config, tmp_path):
+    fetch_civiclive_meetings.run(config, FakeSite(), tmp_path, now=NOW)
+    before = load(tmp_path)
+    # A status from before groups were read: its libraries have no "groups".
+    path = tmp_path / "meetings" / "civiclive_status.json"
+    old = json.loads(path.read_text())
+    for library in old["libraries"].values():
+        library.pop("groups", None)
+    path.write_text(json.dumps(old))
+    answers = grouped_library(folder_answers(), {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}})
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=14))
+    after = load(tmp_path)
+    # The next day, not a week on; and the meetings there were are as they were.
+    assert status["meetings_created"] == 1 and "civiclive-2026-05-13-assessors-library-board-of-trustees" in after
+    assert all(after[i]["slug"] == m["slug"] and after[i].get("agendas") == m.get("agendas") for i, m in before.items())
+
+
+def test_a_folder_of_a_year_moved_into_a_group_keeps_its_meetings(config, tmp_path):
+    answers = grouped_library(folder_answers(), {"Library Board of Trustees": {"2026": ["Meeting Agenda May 13, 2026"]}})
+    # First at the top, as the page's board's.
+    group = answers["139685"]["d"]["DataObject"][0]
+    year = answers[str(group["ItemId"])]["d"]["DataObject"][0]
+    answers["139685"] = {"d": {"DataObject": [year]}}
+    fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW)
+    assert "civiclive-2026-05-13-assessors" in load(tmp_path)
+    # Moved into a group: the same meeting.
+    answers["139685"] = {"d": {"DataObject": [group]}}
+    answers[str(group["ItemId"])] = {"d": {"DataObject": [year]}}
+    status = fetch_civiclive_meetings.run(config, FakeSite(answers), tmp_path, now=NOW.replace(day=21))
+    assert status["meetings_created"] == 0 and load(tmp_path)["civiclive-2026-05-13-assessors"]["listed"]
+
+
+def test_a_group_that_cant_be_read_keeps_its_meetings_and_the_board_is_read(config, tmp_path):
+    groups = {"Library Board of Trustees": {"2026": ["Library Meeting and Agenda May 13, 2026"]}}
+    fetch_civiclive_meetings.run(config, FakeSite(grouped_library(folder_answers(), groups)), tmp_path, now=NOW)
+    answers = grouped_library(folder_answers(), groups)
+    group_id = str(answers["139685"]["d"]["DataObject"][0]["ItemId"])
+    answers[group_id] = {"d": None}
+    for day in (21, 28):
+        status = fetch_civiclive_meetings.run(config, FakeSite(copy.deepcopy(answers)), tmp_path, now=NOW.replace(day=day))
+        assert "assessors" not in status["failing"]
+        assert load(tmp_path)["civiclive-2026-05-13-assessors-library-board-of-trustees"]["listed"]

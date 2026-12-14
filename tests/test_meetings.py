@@ -202,6 +202,9 @@ def test_a_cancellation_is_a_status():
     ("06:00 PM - 11:59 PM", ("18:00", None)),       # CivicPlus default end time means "not given"
     ("06:30 PM - 08:30 PM", ("18:30", "20:30")),
     ("12:00 AM - 11:59 PM", (None, None)),           # all-day event
+    ("6:00 P.M. - 8:30 p. m.", ("18:00", "20:30")),
+    ("6 PM - 8 PM", ("18:00", "20:00")),             # a time without minutes
+    ("Traffic Board - 4 PM", (None, "16:00")),       # each part is a time and nothing else
     ("", (None, None)),
 ])
 def test_parse_times(value, expected):

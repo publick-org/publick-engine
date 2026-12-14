@@ -49,8 +49,14 @@ calendar entry a meeting. Three layouts are read:
   Facilities Minutes"), in the page's Nuxt payload, not as links
   (apptegy.folder()). Only the files that are an agenda or minutes are read,
   newest first, so a memo or handout filed with them isn't taken for a
-  meeting; and a folder of years ("2024", "2025", "2026") is read through the
-  years from since on (apptegy.year_folders(); the caller reads them).
+  meeting; and a folder of years ("2024", "2025", "2026", or school years,
+  "2026-2027") is read through the years from since on
+  (apptegy.year_folders(); the caller reads them). Sutton Public Schools'
+  files are named by their meeting's date alone ("November 9, 2026"), each in
+  an "Agendas" or "Minutes" folder inside its school year: a file named by a
+  date alone is the kind its folder's name says (apptegy.folder_kind()), and
+  the caller reads a year's folders of one kind with it
+  (apptegy.kind_folders()).
 
 - A blog, a post a meeting. Montpelier Roxbury Public Schools' "2026 Agendas &
   Meeting Documents" page (Squarespace) lists posts titled by their meeting's
@@ -129,8 +135,6 @@ BLOCK_TAG = re.compile(r"</?(?:p|div|li|ul|ol|h[1-6]|br|section|header|article|t
 HEADING_LENGTH = 160
 # A Google Drive folder: a link to a meeting's files, never itself saved.
 DRIVE_FOLDER = re.compile(r"^https://drive\.google\.com/drive/(?:u/\d+/)?folders/", re.I)
-# "6:00 PM", "6 p.m.", "6:30pm": a meeting's time, where an entry gives one.
-TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?", re.I)
 # Words in a link's label that say which document it is, not which meeting.
 MOVED_FROM = re.compile(r"\b(?:rescheduled|moved|postponed)\s+from\b.*", re.I)
 DOCUMENT_WORDS = re.compile(r"\b(?:amended|revised|original|draft|approved|agenda|minutes)\b", re.I)
@@ -171,12 +175,8 @@ def label_date(label: str) -> dates.Found | None:
 
 
 def time_of(value: str) -> str | None:
-    """'6:00 PM' -> '18:00'."""
-    found = TIME.search(value)
-    if not found:
-        return None
-    hour, minute = int(found.group(1)) % 12 + (12 if found.group(3).lower() == "p" else 0), int(found.group(2) or 0)
-    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+    """A meeting's time, where an entry gives one ("6:00 PM", "6 p.m.", "6:30pm"): '6:00 PM' -> '18:00'."""
+    return dates.parse_clock(value)
 
 
 def links_in(fragment: str, page_url: str) -> list[dict]:
@@ -259,10 +259,14 @@ def readable(page: str) -> str:
 
 
 def as_links(page: str, settings: dict) -> str:
-    """The page to read: an Apptegy document folder as the list of links its files would be, any other page
-    as it is."""
+    """The page to read: an Apptegy document folder as the list of links its files would be (a file named by
+    its date alone, in a folder named for one kind of document, labelled with that kind), any other page as
+    it is."""
     items = apptegy.folder(page)
-    return page if items is None else apptegy.folder_links(items, lambda name: kind_of(name, settings))
+    if items is None:
+        return page
+    return apptegy.folder_links(items, lambda name: kind_of(name, settings),
+                                apptegy.folder_kind(apptegy.folder_name(page)))
 
 
 
@@ -351,7 +355,7 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
     date (or None), the meeting's name, any time it gives, and its links, in the page's order."""
     page = readable(page)
     found, spans = blog_posts(page, page_url)
-    page, headings = blank(page, spans), []
+    page, headings, last, last_table = blank(page, spans), [], None, -1
     for row in ROW.finditer(page):
         links = row_links(row.group(1), headings, page_url)
         cells = [text(c) for c in CELL.findall(row.group(1))]
@@ -362,9 +366,19 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                 headings = cells
             continue
         raw = text(row.group(1))
-        dated = find_date(raw)
+        # A row with no year whose weekday says it ("Monday, October 26"): in the year of the row before it in
+        # its table (another table's could be another year's).
+        table = page.rfind("<table", 0, row.start())
+        last = last if table == last_table else None
+        last_table = table
+        by_weekday = None if find_date(raw) or not last else dates.weekday_date(raw, near=last)
+        dated = by_weekday or find_date(raw)
+        last = dated.day if dated else last
+        name = row_name(row.group(1), headings, name_columns)
+        if by_weekday:
+            name = tidy(" ".join(name.replace(raw[by_weekday.start:by_weekday.end], " ").split()))
         found.append({"start": row.start(), "date": dated.day.isoformat() if dated else None,
-                      "name": row_name(row.group(1), headings, name_columns), "time": time_of(without(raw, dated)),
+                      "name": name, "time": time_of(without(raw, dated)),
                       "links": links, "raw": raw})
     outside = ROW.sub(lambda m: " " * len(m.group(0)), page)
     heading, buffer = None, []
