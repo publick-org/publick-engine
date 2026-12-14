@@ -929,9 +929,10 @@ MANSD = "https://www.mansd.org/documents/board-of-school-committee"
 FILES = "https://files-backend.assets.thrillshare.com/documents/asset/uploaded_file/3235/Msd/"
 
 
-def nuxt_page(folder_id: str, items: list[dict]) -> str:
+def nuxt_page(folder_id: str, items: list[dict], name: str = "") -> str:
     """An Apptegy document folder's page as the site serves it: its items only in the Nuxt payload, an array
-    whose containers hold the indexes of their values, its root wrapped ("ShallowReactive", index)."""
+    whose containers hold the indexes of their values, its root wrapped ("ShallowReactive", index). `name` is
+    the folder's own, the last of its breadcrumbs."""
     data: list = []
 
     def put(value) -> int:
@@ -948,7 +949,9 @@ def nuxt_page(folder_id: str, items: list[dict]) -> str:
     data.append(None)
     root = put({"data": ["Reactive", None], "serverRendered": True})
     data[0] = ["ShallowReactive", root]
-    folder = put({f"document-folder-id-{folder_id}": {"foldersAndDocuments": items, "folderBreadcrumbs": []}})
+    folder = put({f"document-folder-id-{folder_id}": {"foldersAndDocuments": items,
+                                                            "folderBreadcrumbs": [{"name": "Resources", "link": "/documents"}]
+                                                            + ([{"name": name, "link": ""}] if name else [])}})
     data[data[root]["data"]] = ["Reactive", folder]
     return ('<html><body><div id="__nuxt"><p>Documents</p></div>'
             f'<script type="application/json" data-nuxt-data="nuxt-app" id="__NUXT_DATA__">{json.dumps(data)}</script>'
@@ -1036,6 +1039,105 @@ def test_a_boards_folders_of_agendas_and_minutes():
     assert hearing["agenda_url"] and hearing["minutes_url"]
     assert found["2026-09-14-board-of-school-committee-bosc"]["minutes_url"]
 
+
+
+# Sutton Public Schools' School Committee folder (Apptegy), as read 2026-12-14: a folder a school year, holding
+# an "Agendas" and a "Minutes" folder whose files are named by their meeting's date alone, beside its
+# subcommittees' folders and its packets'.
+SUTTON = "https://www.suttonschools.net/documents/school-committee"
+SUTTON_FILES = "https://files-backend.assets.thrillshare.com/documents/asset/uploaded_file/3430/Ssd/"
+SUTTON_TOP = f"{SUTTON}/23839199"
+SUTTON_2027, SUTTON_2026, SUTTON_2025 = f"{SUTTON}/2026-2027/28258242", f"{SUTTON}/2025-2026/23839554", f"{SUTTON}/2024-2025/23839462"
+SUTTON_AGENDAS, SUTTON_MINUTES = f"{SUTTON}/2026-2027/agendas/28258243", f"{SUTTON}/2026-2027/minutes/28258245"
+SUTTON_PACKETS = f"{SUTTON}/2026-2027/school-committee-packets/28258250"
+SUTTON_BUDGET = f"{SUTTON}/2026-2027/budget-finance-subcommittee/29551069"
+
+
+def sutton_folder(name: str, url: str, position: int) -> dict:
+    return {"id": url.rsplit("/", 1)[1], "folder_name": name, "parent_id": 3430, "isFolder": True,
+            "position": position, "url": url.removeprefix("https://www.suttonschools.net")}
+
+
+def sutton_file(name: str, file: str, position: int) -> dict:
+    return {"folder_id": 1, "file_name": name, "file_extension": "pdf", "position": position,
+            "url": f"{SUTTON_FILES}{position:04d}/{file}.pdf?disposition=inline"}
+
+
+SUTTON_PAGES = {
+    SUTTON_TOP: nuxt_page("23839199", [
+        sutton_file("Notice of Meetings 2026-2027", "Notice-of-Meetings", 1),
+        sutton_folder("Online Policy Manual", f"{SUTTON}/online-policy-manual/23839288", 2),
+        sutton_folder("2026-2027", SUTTON_2027, 3), sutton_folder("2025-2026", SUTTON_2026, 4),
+        sutton_folder("2024-2025", SUTTON_2025, 5), sutton_folder("SC Goals", f"{SUTTON}/sc-goals/23839653", 12)],
+        name="School Committee"),
+    SUTTON_2027: nuxt_page("28258242", [
+        sutton_folder("Agendas", SUTTON_AGENDAS, 1), sutton_folder("Minutes", SUTTON_MINUTES, 2),
+        sutton_folder("School Committee Packets", SUTTON_PACKETS, 3),
+        sutton_folder("Budget & Finance Subcommittee", SUTTON_BUDGET, 4)], name="2026-2027"),
+    # The year before holds its agendas, minutes and packets in one folder, named for both, which isn't read.
+    SUTTON_2026: nuxt_page("23839554", [
+        sutton_folder("Agenda, Minutes & School Committee Packets", f"{SUTTON}/2025-2026/agenda/23839555", 1),
+        sutton_file("00  - Notice of Meetings 2025-2026", "Notice", 2)], name="2025-2026"),
+    # Newest first, as Sutton lists them; a handout filed with them says what it is, and isn't an agenda.
+    SUTTON_AGENDAS: nuxt_page("28258243", [
+        sutton_file("October 26, 2026", "01---Agenda-10-26-26", 1), sutton_file("October 5, 2026", "01---Agenda-10-05-26", 2),
+        sutton_file("Budget Presentation October 5, 2026", "Budget", 3), sutton_file("June 1, 2026", "01---Agenda-06-01-26", 4)],
+        name="Agendas"),
+    SUTTON_MINUTES: nuxt_page("28258245", [sutton_file("October 5, 2026", "Minutes-10-05-26", 1)], name="Minutes"),
+}
+SUTTON_BOARD = {"board": "School Committee", "source_name": "Sutton Public Schools"}
+
+
+def test_an_apptegy_folder_of_school_years():
+    # A school year is kept while it ends in since's year or later; folders named otherwise aren't years.
+    assert apptegy.year_folders(SUTTON_PAGES[SUTTON_TOP], SUTTON_TOP, "2026-07-01") == [SUTTON_2027, SUTTON_2026]
+    assert apptegy.year_folders(SUTTON_PAGES[SUTTON_TOP], SUTTON_TOP, "2027-01-01") == [SUTTON_2027]
+    # Manchester's calendar years read as before.
+    assert apptegy.year_folders(MANSD_PAGES[MANSD_AGENDAS], MANSD_AGENDAS, "2026-01-01") == [MANSD_AGENDAS_2026]
+
+
+def test_an_apptegy_years_folders_of_agendas_and_minutes():
+    assert apptegy.folder_name(SUTTON_PAGES[SUTTON_AGENDAS]) == "Agendas"
+    assert [apptegy.folder_kind(n) for n in ("Agendas", "Minutes", "2026 Agendas", "School Committee Packets",
+                                             "Agenda, Minutes & School Committee Packets")] == [
+        "agenda", "minutes", "agenda", None, None]
+    # Only the year's folders named for one kind are read: not its packets' or a subcommittee's.
+    assert apptegy.kind_folders(SUTTON_PAGES[SUTTON_2027], SUTTON_2027) == [SUTTON_AGENDAS, SUTTON_MINUTES]
+    assert apptegy.kind_folders(SUTTON_PAGES[SUTTON_2026], SUTTON_2026) == []
+
+
+def test_a_file_named_by_its_date_alone_is_the_kind_its_folder_says():
+    links = linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_AGENDAS], {}))
+    # The handout's name says what it is, and it isn't an agenda.
+    assert [label for _, label in links] == ["June 1, 2026 Agenda", "October 5, 2026 Agenda", "October 26, 2026 Agenda"]
+    assert [label for _, label in linkpage.LINK.findall(linkpage.as_links(SUTTON_PAGES[SUTTON_MINUTES], {}))] == [
+        "October 5, 2026 Minutes"]
+    # A folder that doesn't say what it holds gives its files no kind: a date alone isn't read.
+    assert linkpage.LINK.findall(linkpage.as_links(nuxt_page("1", [sutton_file("October 5, 2026", "x", 1)],
+                                                             name="School Committee Packets"), {})) == []
+    # Manchester's files, whose names say what they are, read as before.
+    assert [label for _, label in linkpage.LINK.findall(linkpage.as_links(
+        nuxt_page("24536539", [mansd_file("2026-9-14 BOSC Agenda", 30), mansd_file("2026-9-14 Memo", 31)],
+                  name="Full Board Agendas"), {}))] == ["2026-9-14 BOSC Agenda"]
+
+
+def test_a_school_committees_folder_of_school_years(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = {**methuen(), "pages": {SUTTON_TOP: SUTTON_BOARD}}
+    linkpage.check(town)
+    status, store, client = run(town, tmp_path, FakeLinkPage(replaced=SUTTON_PAGES), now=datetime(2026, 12, 14, 7, 0, tzinfo=TZ))
+    assert not status["errors"]
+    # The school years from since on, and the current year's agendas and minutes folders, are read; the
+    # packets', a subcommittee's and an older year's aren't.
+    assert {SUTTON_TOP, SUTTON_2027, SUTTON_2026, SUTTON_AGENDAS, SUTTON_MINUTES} <= set(client.urls)
+    assert not {SUTTON_PACKETS, SUTTON_BUDGET, SUTTON_2025} & set(client.urls)
+    school = {m["date"]: m for m in store.values() if m["source_name"] == "Sutton Public Schools"}
+    assert sorted(school) == ["2026-06-01", "2026-10-05", "2026-10-26"]
+    assert {m["body"] for m in school.values()} == {"School Committee"}
+    assert school["2026-10-05"]["agenda_url"].endswith("01---Agenda-10-05-26.pdf?disposition=inline")
+    assert school["2026-10-05"]["minutes_url"].endswith("Minutes-10-05-26.pdf?disposition=inline")
+    assert school["2026-10-05"]["agendas"] and school["2026-10-05"]["minutes"]
+    assert school["2026-10-26"]["agendas"] and not school["2026-10-26"].get("minutes_url")
 
 def test_a_page_with_settings_of_its_own(config, tmp_path):
     town = copy.deepcopy(config)

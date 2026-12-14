@@ -23,6 +23,10 @@ day"), and a date that doesn't exist ("2/30/2026", "13/1/26"), which is passed o
   find_date(text)     the first date, or None
   without_dates(text) the text with its dates taken out ("Planning Board Meeting, December 17,
                       2026" -> "Planning Board Meeting, ")
+  only_a_date(text)   whether the text is a date and nothing else ("November 9, 2026")
+  folder_year(name)   the year a folder of years is named for: a calendar year ("2026",
+                      "2026 Agendas") or a school year by the year it ends ("2026-2027",
+                      "2025-26 School Year": 2027 and 2026), or None
 
 A date with no year ("December 17", or "to 10-14" after a status word) is read by find_dates and
 find_date only given `near`, the day it's written about (a page's date, or today): its year is
@@ -307,3 +311,27 @@ def without_dates(text: str | None, *, yearless: bool = False, short_dashed_year
             start = LEAD_IN.search(text, 0, start).start()
             text = text[:start] + " " + text[end:]
     return text
+
+
+def only_a_date(text: str | None) -> bool:
+    """Whether the text is one date and nothing else, but punctuation ("November 9, 2026", "10-5-26"): a file
+    named by its meeting's date alone, which says nothing of what the file is."""
+    return bool(text) and len(find_dates(text)) == 1 and not re.search(r"[^\W_]", without_dates(text))
+
+
+# A year in a folder's name ("2026", "2026 Agendas"), or a school year ("2025-2026", "2025-26", "2025/2026").
+FOLDER_YEAR = re.compile(r"(?<![\d.-])((?:19|20)\d\d)(?:\s*[-–/]\s*(\d{4}|\d{2}))?(?![\d.-]?\d)")
+
+
+def folder_year(name: str | None) -> int | None:
+    """The year a folder of years is named for, its latest: a calendar year ("2026", "2026 Agendas") is that
+    year, and a school year ("2026-2027", "2025-26 School Year") the year it ends, so a reader keeping the
+    years from a date on keeps the school year that date falls in. None for a name without one; a year
+    inside a date ("Meeting 10-14-2026") isn't a folder's year."""
+    years = []
+    for found in FOLDER_YEAR.finditer(str(name or "")):
+        first, second = int(found.group(1)), found.group(2)
+        last = first if not second else int(second) if len(second) == 4 else first // 100 * 100 + int(second)
+        # "2025-2026" or "2025-26" is a school year; "2025-2019" or "2026-03" (a year and month) isn't.
+        years.append(last if first < last <= first + 1 else first)
+    return max(years) if years else None

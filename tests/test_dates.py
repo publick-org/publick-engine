@@ -314,3 +314,25 @@ def test_a_readers_own_match():
     assert dates.parse_clock(unmarked.search("Minutes 830"), evening_before=8) == "08:30"
     assert dates.parse_clock(unmarked.search("Minutes 1200"), evening_before=8) == "12:00"
     assert dates.parse_clock(None) is None
+
+
+@pytest.mark.parametrize("name, year", [
+    # A calendar year, alone or with words (Manchester School District's Apptegy "2026", Londonderry's Drive
+    # "2026 Agendas").
+    ("2026", 2026), ("2026 Agendas", 2026), ("2025 Minutes", 2025),
+    # A school year, by the year it ends (Sutton Public Schools' "2026-2027", Gloucester's "2025-2026 School Year").
+    ("2026-2027", 2027), ("2021-2022 ", 2022), ("2025-26", 2026), ("2025-2026 School Year", 2026),
+    ("2025/2026", 2026), ("2025 – 2026", 2026),
+    # Not a folder of years: a date's year, a year and its month, or no year at all.
+    ("Meeting 10-14-2026", None), ("Meeting 9.8.25", None), ("Past Agendas", None), ("2026-03", 2026),
+])
+def test_a_folders_year(name, year):
+    assert dates.folder_year(name) == year
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("November 9, 2026", True), ("10-5-26", True), (" October 26, 2026 ", True),
+    ("Agenda 11-24-26", False), ("November 9, 2026 Agenda", False), ("2026", False), ("", False), (None, False),
+])
+def test_only_a_date(text, expected):
+    assert dates.only_a_date(text) == expected

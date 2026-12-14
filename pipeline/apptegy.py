@@ -9,7 +9,12 @@ what's here is only what the platform does its own way, read the same for every 
   column_meetings() and checked by check_columns()).
 - A document folder (/documents/.../<folder id>), whose files are listed only in the page's Nuxt payload
   (__NUXT_DATA__), not as links (folder()): Manchester School District's. Its agendas and minutes are
-  read as a list of links (folder_links()), and a folder of years from `since` on (year_folders()).
+  read as a list of links (folder_links()), and a folder of years from `since` on (year_folders()): a
+  calendar year's ("2026", Manchester's) or a school year's ("2026-2027", Sutton Public Schools'). A
+  folder named for what it holds ("Agendas", "Minutes": its name, folder_name(), says one kind,
+  folder_kind()) gives that kind to a file named by its date alone (Sutton's "November 9, 2026"), and a
+  year's folders of that kind are read with it (kind_folders(): Sutton's "2026-2027" holds "Agendas" and
+  "Minutes" folders, beside its subcommittees' and its packets', which aren't read).
 - A short link (aptg.co/..., SHORT_LINK), which South Burlington School District links about half its
   agendas and minutes by: followed to the file it leads to, once (ShortLinks).
 
@@ -24,7 +29,7 @@ import json
 import re
 from urllib.parse import urljoin
 
-from pipeline import finalsite
+from pipeline import dates, finalsite
 from pipeline.http import FetchError
 from pipeline.meeting_names import words
 
@@ -136,10 +141,9 @@ NUXT_DATA = re.compile(r'<script\b[^>]*\bid="__NUXT_DATA__"[^>]*>(.*?)</script>'
 NUXT_WRAPPERS = {"Reactive", "ShallowReactive", "Ref", "ShallowRef"}
 
 
-def folder(page: str) -> list[dict] | None:
-    """An Apptegy document folder's items, as its page's Nuxt payload has them
-    (data["document-folder-id-<id>"].foldersAndDocuments): its files ({"file_name", "url", "position"})
-    and its folders ({"folder_name", "url", "isFolder"}). None for a page that isn't one."""
+def folder_state(page: str) -> list[dict] | None:
+    """What an Apptegy document folder's page's Nuxt payload says of it: its data["document-folder-id-<id>"]
+    ({"foldersAndDocuments", "folderBreadcrumbs"}). None for a page that isn't one."""
     found = NUXT_DATA.search(page)
     if not found:
         return None
@@ -171,9 +175,46 @@ def folder(page: str) -> list[dict] | None:
     if not isinstance(state, dict):
         return None
     folders = [f for key, f in state.items() if key.startswith("document-folder-id-") and isinstance(f, dict)]
-    if not folders:
+    return folders or None
+
+
+def folder(page: str) -> list[dict] | None:
+    """An Apptegy document folder's items, as its page's Nuxt payload has them
+    (data["document-folder-id-<id>"].foldersAndDocuments): its files ({"file_name", "url", "position"})
+    and its folders ({"folder_name", "url", "isFolder"}). None for a page that isn't one."""
+    folders = folder_state(page)
+    if folders is None:
         return None
     return [item for f in folders for item in f.get("foldersAndDocuments") or [] if isinstance(item, dict)]
+
+
+def folder_name(page: str) -> str:
+    """An Apptegy document folder's own name, the last of its breadcrumbs ("Resources", "School Committee",
+    "2026-2027", "Agendas"); "" for a page that isn't one, or doesn't say."""
+    for f in folder_state(page) or []:
+        crumbs = [c for c in f.get("folderBreadcrumbs") or [] if isinstance(c, dict)]
+        if crumbs and isinstance(crumbs[-1].get("name"), str):
+            return crumbs[-1]["name"].strip()
+    return ""
+
+
+FOLDER_MINUTES = re.compile(r"\bminutes\b", re.I)
+FOLDER_AGENDAS = re.compile(r"\bagendas?\b", re.I)
+
+
+def folder_kind(name: str) -> str | None:
+    """The kind of document a folder holds, by its name: "agenda" ("Agendas", "2026 Agendas"), "minutes"
+    ("Minutes"), or None, for a folder that names both ("Agenda, Minutes & School Committee Packets") or
+    neither."""
+    minutes, agendas = bool(FOLDER_MINUTES.search(name or "")), bool(FOLDER_AGENDAS.search(name or ""))
+    return None if minutes == agendas else "minutes" if minutes else "agenda"
+
+
+def kind_folders(page: str, page_url: str) -> list[str]:
+    """An Apptegy document folder's folders named for one kind of document (folder_kind: "Agendas",
+    "Minutes"), in the order listed: inside a school year's folder, its board's agendas and minutes."""
+    return [urljoin(page_url, str(item["url"])) for item in sorted(folder(page) or [], key=position)
+            if item.get("url") and item.get("folder_name") and folder_kind(str(item["folder_name"]))]
 
 
 def position(item: dict) -> int:
@@ -183,23 +224,38 @@ def position(item: dict) -> int:
         return 0
 
 
-def folder_links(items: list[dict], wanted) -> str:
-    """A folder's files that wanted(file name) keeps (a reader's agendas and minutes) as a list of links,
-    labelled with their names, newest first (the folder lists them oldest first, by position). Its other
-    files (memos, handouts) are left out."""
-    files = sorted((item for item in items if item.get("file_name") and item.get("url")
-                    and wanted(str(item["file_name"]))), key=position, reverse=True)
-    return "<ul>" + "".join(f'<li><a href="{html.escape(str(f["url"]))}">{html.escape(str(f["file_name"]))}</a></li>'
-                            for f in files) + "</ul>"
+# How a file named by its date alone is labelled, in a folder of one kind (folder_kind).
+KIND_LABELS = {"agenda": "Agenda", "minutes": "Minutes"}
+
+
+def folder_links(items: list[dict], wanted, kind: str | None = None) -> str:
+    """A folder's files that wanted(label) keeps (a reader's agendas and minutes) as a list of links,
+    labelled with their names, newest first where the folder lists them oldest first, by position. In a
+    folder of one kind of document (kind, folder_kind()), a file named by its date alone ("November 9,
+    2026") is labelled with that kind too ("November 9, 2026 Agenda"); a file whose name says anything
+    else is read by its name. Its other files (memos, handouts) are left out."""
+    def label(item: dict) -> str:
+        name = str(item["file_name"])
+        return f"{name} {KIND_LABELS[kind]}" if kind in KIND_LABELS and dates.only_a_date(name) else name
+
+    files = sorted(((item, label(item)) for item in items if item.get("file_name") and item.get("url")),
+                   key=lambda f: position(f[0]), reverse=True)
+    return "<ul>" + "".join(f'<li><a href="{html.escape(str(f["url"]))}">{html.escape(name)}</a></li>'
+                            for f, name in files if wanted(name)) + "</ul>"
+
+
+# A folder of years' name: a year or a school year, and nothing else ("2026", "2026-2027", "2025-26").
+YEAR_NAME = re.compile(r"\s*(?:19|20)\d\d(?:\s*[-\u2013/]\s*(?:\d{4}|\d{2}))?\s*")
 
 
 def year_folders(page: str, page_url: str, since: str) -> list[str]:
-    """An Apptegy document folder's folders named by a year ("2025", "2026"), from since's year on, newest
-    first: a board's folder of years, each year's files in a folder of its own."""
+    """An Apptegy document folder's folders named by a year, from since's on, newest first: a board's folder
+    of years, each year's files in a folder of its own. A year is a calendar year ("2025", "2026") or a school
+    year ("2025-2026", kept while it ends in since's year or later: dates.folder_year)."""
     items = folder(page) or []
-    years = [(int(item["folder_name"]), item["url"]) for item in items
-             if item.get("url") and re.fullmatch(r"\d{4}", str(item.get("folder_name") or "").strip())
-             and int(item["folder_name"]) >= int(str(since)[:4])]
+    years = [(year, item["url"]) for item in items
+             if item.get("url") and YEAR_NAME.fullmatch(name := str(item.get("folder_name") or ""))
+             and (year := dates.folder_year(name)) and year >= int(str(since)[:4])]
     return [urljoin(page_url, str(url)) for _, url in sorted(set(years), reverse=True)]
 
 

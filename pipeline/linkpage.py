@@ -49,8 +49,14 @@ calendar entry a meeting. Three layouts are read:
   Facilities Minutes"), in the page's Nuxt payload, not as links
   (apptegy.folder()). Only the files that are an agenda or minutes are read,
   newest first, so a memo or handout filed with them isn't taken for a
-  meeting; and a folder of years ("2024", "2025", "2026") is read through the
-  years from since on (apptegy.year_folders(); the caller reads them).
+  meeting; and a folder of years ("2024", "2025", "2026", or school years,
+  "2026-2027") is read through the years from since on
+  (apptegy.year_folders(); the caller reads them). Sutton Public Schools'
+  files are named by their meeting's date alone ("November 9, 2026"), each in
+  an "Agendas" or "Minutes" folder inside its school year: a file named by a
+  date alone is the kind its folder's name says (apptegy.folder_kind()), and
+  the caller reads a year's folders of one kind with it
+  (apptegy.kind_folders()).
 
 - A blog, a post a meeting. Montpelier Roxbury Public Schools' "2026 Agendas &
   Meeting Documents" page (Squarespace) lists posts titled by their meeting's
@@ -253,10 +259,14 @@ def readable(page: str) -> str:
 
 
 def as_links(page: str, settings: dict) -> str:
-    """The page to read: an Apptegy document folder as the list of links its files would be, any other page
-    as it is."""
+    """The page to read: an Apptegy document folder as the list of links its files would be (a file named by
+    its date alone, in a folder named for one kind of document, labelled with that kind), any other page as
+    it is."""
     items = apptegy.folder(page)
-    return page if items is None else apptegy.folder_links(items, lambda name: kind_of(name, settings))
+    if items is None:
+        return page
+    return apptegy.folder_links(items, lambda name: kind_of(name, settings),
+                                apptegy.folder_kind(apptegy.folder_name(page)))
 
 
 
