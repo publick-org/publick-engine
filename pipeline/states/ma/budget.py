@@ -21,7 +21,7 @@ from pipeline.files import save_json
 from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.i18n import N_, _
 from pipeline.rhythms import Part, Rhythm, latest_year, on
-from pipeline.states.ma.dls import page_url, rows, table  # noqa: F401 (rows: for tests)
+from pipeline.states.ma.dls import page_url, table
 
 YEARS = 10
 REFRESH_DAYS = 7

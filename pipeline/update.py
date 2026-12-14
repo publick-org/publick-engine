@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -209,6 +210,60 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
     return "reader_error", None
 
 
+def descendants(pid: int) -> list[int]:
+    """The processes a process started, and theirs, from /proc (Linux, where the workers run); [] elsewhere."""
+    parents: dict[int, list[int]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        parents.setdefault(int(fields[1]), []).append(int(stat.parent.name))
+    found, todo = [], [pid]
+    while todo:
+        for child in parents.get(todo.pop(), []):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
+def signal_each(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | None, bool]:
+    """Run a step's command: (its exit status, whether it was stopped at `timeout`). A step stopped is stopped with
+    every process it started, so no child of it (a vendor gate's acquire still waiting for a turn, pipeline/http.py
+    VendorGate) goes on to take a turn for a step that's gone. It stays in the run's process group, so a worker that
+    stops the run stops it too."""
+    process = subprocess.Popen(cmd, env=env)
+    try:
+        return process.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        # Stopped first, the step and then each process found under it, until none new is found, so none can start
+        # another before all are killed.
+        stopped = [process.pid]
+        signal_each(stopped, signal.SIGSTOP)
+        for _ in range(10):
+            new = [p for p in descendants(process.pid) if p not in stopped]
+            if not new:
+                break
+            signal_each(new, signal.SIGSTOP)
+            stopped += new
+        signal_each(stopped, signal.SIGKILL)
+        process.wait()
+        return None, True
+    except BaseException:
+        # As subprocess.run: a step interrupted (Ctrl-C) is stopped, not left running.
+        process.kill()
+        process.wait()
+        raise
+
+
 def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None,
              held: dict | None = None) -> dict:
     """Run one step. A browser check or network block it met (pipeline/http.py notes each) is its error, whether
@@ -227,11 +282,9 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
                ANSWERED_ENV: str(answered_file), FAILED_SOURCES_ENV: str(sources_file),
                **({BROWSER_CHECK_HOLD_ENV: json.dumps(held)} if held else {})}
         timed_out = False
-        try:
-            code = subprocess.run(command(source, town), env=env, timeout=timeout).returncode
-            error = None if code == 0 else f"exited with status {code}"
-        except subprocess.TimeoutExpired:
-            error, timed_out = f"stopped after {timeout:g} seconds", True
+        code, timed_out = run_alone(command(source, town), env, timeout)
+        error = (f"stopped after {timeout:g} seconds" if timed_out
+                 else None if code == 0 else f"exited with status {code}")
         lines = set(noted.read_text(encoding="utf-8").splitlines()) - {""} if noted.exists() else set()
         answered = sorted(set(answered_file.read_text(encoding="utf-8").splitlines()) - {""}
                           if answered_file.exists() else set())
@@ -308,10 +361,15 @@ def dry_run_env(town_dir: Path, copy: Path) -> dict:
 
 def run(town: str, sources: str = "all", timeout: float | None = None, config: dict | None = None,
         data_dir: Path | None = None, force: bool = False, now: datetime | None = None,
-        dry_run: dict | None = None) -> dict:
+        dry_run: dict | None = None, only: tuple[str, ...] = ()) -> dict:
     """Run the town's update steps. With its config and data folder, figure steps that aren't due are
     skipped, and each step's result is added to data/checks.json. In a dry run, dry_run is what each step's
-    environment adds (dry_run_env()), data_dir is the copy's, and the steps a dry run leaves out aren't run."""
+    environment adds (dry_run_env()), data_dir is the copy's, and the steps a dry run leaves out aren't run. With
+    `only`, just the steps so named run (a step put off because its vendor was busy, run again later): the result's
+    sources is then "steps", a run that fetched only some."""
+    unknown = sorted(set(only) - {s.name for s in SOURCES})
+    if unknown:
+        raise ValueError(f"no update step named {', '.join(unknown)}")
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     now = now or datetime.now(timezone.utc)
     by_step = {r.step: r for r in rhythms.for_town(config)} if config is not None else {}
@@ -320,7 +378,8 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
     checks = rhythms.load_checks(data_dir) if data_dir is not None else {}
     held = browser_checks.hold(checks, now, town) if dry_run is None else {}
     steps = []
-    for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)):
+    for source in (s for s in SOURCES if s.group in GROUPS[sources] and (dry_run is None or s.dry_run)
+                   and (not only or s.name in only)):
         rhythm = by_step.get(source.name)
         cadence = rhythm.cadence if rhythm else "continuous"
         if config is not None and source.tables() and not any(t in config for t in source.tables()):
@@ -347,7 +406,7 @@ def run(town: str, sources: str = "all", timeout: float | None = None, config: d
         rhythms.record_checks(data_dir, steps, started, held, {s.name for s in SOURCES})
     # A dry run is for seeing what each source answers, and none of its steps is required: it fails if any did.
     ok = all(s["ok"] for s in steps if s["required"] or dry_run is not None)
-    return {"town": town, "sources": sources, "started_at": started, "ok": ok, "steps": steps,
+    return {"town": town, "sources": "steps" if only else sources, "started_at": started, "ok": ok, "steps": steps,
             **({"dry_run": True} if dry_run is not None else {})}
 
 
@@ -358,6 +417,8 @@ def main() -> int:
     parser.add_argument("--step-timeout", type=float, help="seconds before a step is stopped (default: no limit)")
     parser.add_argument("--report", type=Path, help="write each step's result to this JSON file")
     parser.add_argument("--force", action="store_true", help="check every figure source, due or not")
+    parser.add_argument("--step", action="append", default=[], metavar="NAME",
+                        help="run only this step (by its name, as a report lists it); repeatable")
     parser.add_argument("--data", type=Path, help="the town's data folder (default: data/ in the town's folder)")
     parser.add_argument("--dry-run", action="store_true",
                         help="fetch on a copy of the town's folder, saving nothing (see above)")
@@ -377,10 +438,10 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as folder:
             copy = copy_town(TOWN_DIR, args.keep_copy or Path(folder))
             result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=copy / "data",
-                         force=args.force, dry_run=dry_run_env(TOWN_DIR, copy))
+                         force=args.force, dry_run=dry_run_env(TOWN_DIR, copy), only=tuple(args.step))
     else:
         result = run(args.town, args.sources, args.step_timeout, config=config, data_dir=args.data or DATA_DIR,
-                     force=args.force)
+                     force=args.force, only=tuple(args.step))
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

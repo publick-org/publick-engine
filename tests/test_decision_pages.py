@@ -251,16 +251,14 @@ CITED_PATHS = ["/meetings/2026-08-25-city-council/", "/es/meetings/2026-08-25-ci
 
 
 @pytest.mark.parametrize("path", CITED_PATHS)
-def test_cited_pages_pass_the_browser_checks(cited_site, path):
+def test_cited_pages_pass_the_browser_checks(cited_site, path, browser):
     """WCAG 2.2 AA with axe-core, as tests/test_accessibility.py checks every page, on pages that cite a
     decision's page, at desktop and phone widths: the phone's without sideways scrolling."""
-    playwright_api = pytest.importorskip("playwright.sync_api")
     axe_module = pytest.importorskip("axe_playwright_python.sync_playwright")
     from conftest import serve
     from test_accessibility import VIEWPORTS, WCAG_TAGS, format_violations
     assert cites((cited_site / path.strip("/") / "index.html").read_text(encoding="utf-8"))
-    with serve(cited_site) as url, playwright_api.sync_playwright() as p:
-        browser = p.chromium.launch()
+    with serve(cited_site) as url:
         for name, viewport in VIEWPORTS.items():
             context = browser.new_context(viewport=viewport, color_scheme="light")
             page = context.new_page()
@@ -270,4 +268,3 @@ def test_cited_pages_pass_the_browser_checks(cited_site, path):
             context.close()
             assert results.violations_count == 0, f"{path} ({name}):\n{format_violations(results)}"
             assert overflow <= 0, f"{path} scrolls sideways by {overflow}px ({name})"
-        browser.close()

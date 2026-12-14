@@ -9,6 +9,7 @@ import pytest
 
 from pipeline import freshness, network, rhythms, update
 from pipeline.config import load_config
+from pipeline.states.ma import dls
 from pipeline.states.ma import tax_bill as ma_tax_bill
 
 TZ = ZoneInfo("America/New_York")
@@ -169,20 +170,20 @@ class Refused:
 def test_dls_refusal_is_asked_again_after_a_wait(monkeypatch):
     from fakes import FIXTURES
     waits = []
-    monkeypatch.setattr(ma_tax_bill.time, "sleep", waits.append)
+    monkeypatch.setattr(dls.time, "sleep", waits.append)
     sheet = (FIXTURES / "dls_tax_bill.xlsx").read_bytes()
     client = Refused(2, sheet)
-    assert ma_tax_bill.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1") == sheet
-    assert waits == list(ma_tax_bill.REFUSED_WAITS[:2])
+    assert dls.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1") == sheet
+    assert waits == list(dls.REFUSED_WAITS[:2])
 
 
 def test_dls_that_keeps_refusing_says_why(monkeypatch):
     from pipeline.http import FetchError
-    monkeypatch.setattr(ma_tax_bill.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dls.time, "sleep", lambda s: None)
     client = Refused(99)
     with pytest.raises(FetchError, match=r"HTTP 202 .*x-amzn-waf-action: challenge"):
-        ma_tax_bill.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1")
-    assert len(client.urls) == len(ma_tax_bill.REFUSED_WAITS) + 1
+        dls.dls_get(client, "https://dls-gw.dor.state.ma.us/reports/rdPage.aspx?x=1")
+    assert len(client.urls) == len(dls.REFUSED_WAITS) + 1
 
 
 def test_tax_bill_asks_only_for_years_not_saved(tmp_path):

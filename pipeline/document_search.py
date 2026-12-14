@@ -271,7 +271,7 @@ def search(db: sqlite3.Connection, query: str, kind: str | None, start: str | No
                    e.source, e.ocr_pages, e.converted_from FROM entries e JOIN texts t ON t.id = e.text_id
             WHERE e.rowid = ?""", (entry_id,))
         names = [c[0] for c in cursor.description]
-        r = dict(zip(names, cursor.fetchone()))
+        r = dict(zip(names, cursor.fetchone(), strict=True))
         excerpt = db.execute("SELECT snippet(fulltext, 0, '«', '»', '…', 32) FROM fulltext "
                              "WHERE fulltext MATCH ? AND rowid = ?", (query, text_id)).fetchone()
         r["excerpt"] = " ".join((excerpt[0] if excerpt else "").split())

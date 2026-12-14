@@ -23,8 +23,10 @@ CloudFront. Environment:
   NETWORK         the network's address (https://publick.org)
   ORIGIN_SECRET   the secret CloudFront's origin adds in x-publick-origin-secret
 
-Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time. The
-tool's arguments, and so the question, are never logged.
+Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time, and the
+name of the app that sent it: the product its User-Agent names on every request, and on an initialize the
+name it gives itself in clientInfo, each cut to the name alone (APP_NAME). The tool's arguments, and so
+the question, are never logged.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import traceback
 from collections import OrderedDict
@@ -160,6 +163,9 @@ class Handler:
         if len(body) > MAX_BODY:
             return _plain(413, "The request is too large.")
         log.update(_rpc(body))
+        agent = _agent(headers.get("user-agent", ""))
+        if agent:
+            log["agent"] = agent
         host = headers.get(HOST_HEADER, "")
         try:
             scope = self.scope(host, path)
@@ -244,8 +250,32 @@ async def _serve(server: MCPServer, method: str, query: str, headers: list[tuple
     return status, response_headers, b"".join(chunks)
 
 
+# An app's name as the log keeps it: up to three words of letters, digits, dots, dashes and underscores, each
+# starting with a letter, so a version ("0.12.3"), a URL, or a machine's name in brackets is left behind.
+APP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}(?: [A-Za-z][A-Za-z0-9._-]{0,19}){0,2}")
+# A crawler-style User-Agent names its product in "compatible; Name/1.0;" inside the brackets after a browser's "Mozilla/5.0".
+COMPATIBLE = re.compile(r"[(;] ?compatible; ?([^;)]+)")
+
+
+def _name(value: Any) -> str | None:
+    """An app's name a client sent, for the log, or None: nothing past the name itself, and nothing at all from a
+    value with an @ in it, which may hold an email address."""
+    if not isinstance(value, str) or "@" in value:
+        return None
+    match = APP_NAME.match(value.strip())
+    return match.group(0) if match else None
+
+
+def _agent(user_agent: str) -> str | None:
+    """The product a User-Agent names: its first product's name, or a crawler's after "compatible;"."""
+    match = COMPATIBLE.search(user_agent) if user_agent.startswith("Mozilla/") else None
+    token = (match.group(1) if match else user_agent).strip().split(" ", 1)[0].split("/", 1)[0]
+    return _name(token)
+
+
 def _rpc(body: bytes) -> dict:
-    """The JSON-RPC method and, for a tool call, the tool's name: never its arguments."""
+    """The JSON-RPC method; for a tool call, the tool's name, never its arguments; and for an initialize, the
+    name the client gives itself in clientInfo (not its version or anything else it sends)."""
     try:
         message = json.loads(body) if body else None
     except (ValueError, UnicodeDecodeError):
@@ -258,6 +288,10 @@ def _rpc(body: bytes) -> dict:
     params = message.get("params")
     if out.get("rpc") == "tools/call" and isinstance(params, dict) and isinstance(params.get("name"), str):
         out["tool"] = params["name"][:64]
+    if out.get("rpc") == "initialize" and isinstance(params, dict) and isinstance(params.get("clientInfo"), dict):
+        client = _name(params["clientInfo"].get("name"))
+        if client:
+            out["client"] = client
     return out
 
 

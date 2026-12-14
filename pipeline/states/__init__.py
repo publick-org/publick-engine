@@ -31,6 +31,10 @@ from types import ModuleType
 PACKAGES = {"CT": "pipeline.states.ct", "MA": "pipeline.states.ma", "ME": "pipeline.states.me", "NH": "pipeline.states.nh",
             "RI": "pipeline.states.ri", "VT": "pipeline.states.vt"}
 
+# Who the network's statewide requests say they're from: the state sources' downloads and the Census Bureau's
+# estimates (pipeline/census.py). A town's own requests name its site ([site] user_agent).
+USER_AGENT = "publick.org (+https://publick.org/status/)"
+
 # The kinds of state source, with the plain name used in messages.
 KINDS = {"tax_bill": "Tax bill", "budget": "Budget figures", "schools": "School figures"}
 # Sections whose page is the state's own (site/states/<state>/<section>.html), and the source each shows.
@@ -60,6 +64,8 @@ class Source:
 class State:
     code: str
     name: str
+    # The state's two-figure FIPS code, which the Census Bureau's files are named by (pipeline/census.py).
+    fips: str = ""
     # Kind (a key of KINDS) -> Source.
     sources: dict = field(default_factory=dict)
     # The short credit under the home page's tax bill figure.

@@ -217,6 +217,19 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's meetings, agendas and minutes, from the calendar of the city's IQM2 meeting portal.
+      # The portal asks for a minute between requests: a run stops itself after max_run_minutes (default 25), keeping
+      # what it read; the step's limit is for a run that hangs.
+      - name: Fetch the city's IQM2 meetings
+        if: inputs.sources != '311'
+        continue-on-error: true
+        timeout-minutes: 40
+        run: python -m pipeline.fetch_iqm2_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # A board's minutes, from a library of them on the school district's SharpSchool website.
       - name: Fetch the school district's minutes library
         if: inputs.sources != '311'

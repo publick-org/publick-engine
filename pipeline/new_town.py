@@ -22,7 +22,15 @@ leaves the rest marked for a person:
    [laserfiche_meetings] table whose bodies are the boards its newest
    agendas and minutes name, for a person to map, with download = false
    where the portal answers a file's download with a browser check (one
-   file is asked for, to see). A site that answers
+   file is asked for, to see). A Revize site (RZ.webspace on its homepage) gets
+   a [revize_meetings] table of its boards' "Agendas & Minutes" pages, found on
+   the lists its homepage links (index, which each run reads again for a board
+   added later), and a [revize_calendar_meetings] table of its calendars whose
+   events are mostly meetings and the bodies their titles name, for a person to
+   map (find_revize()). A CivicLive site (its files on CivicLive's hosts) has
+   its page of boards found from the homepage's links ("Municipal Meetings"
+   first) and each board's page read: a [civiclive_meetings] table of that
+   page, with the pages that have no document library excluded. A site that answers
    with a browser check ("Just a moment...") stops here: Publick never works
    around one, and asks the town to allow its crawler. So does a meeting
    platform the engine doesn't read, since that reader is its own piece of
@@ -97,7 +105,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -130,14 +138,18 @@ OTHER_PLATFORMS = {"Govstack": r"govstack", "Legistar, without its public API": 
 WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 # Platforms the engine reads that the helper doesn't set up: a config by hand, from the town named.
 BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
+           # A Revize site whose boards' pages and calendar weren't found (find_revize()).
            "a Revize website ([revize_meetings] for its boards' Agendas & Minutes pages, as Quincy's, and "
-           "[revize_calendar_meetings] for its calendar, as Fall River's)": revize.WEBSPACE.pattern,
+           "[revize_calendar_meetings] for its calendar, as Fall River's), whose boards' pages and calendar of "
+           "meetings the helper didn't find": revize.WEBSPACE.pattern,
            "a Diligent Community portal ([diligent_meetings], as Burlington's)":
                r"community\.highbond\.com|diligent\.community|diligentoneplatform",
-           "a CivicLive website ([civiclive_meetings], as Lynn's)": civiclive.MARK,
+           "a CivicLive website whose page of boards the helper didn't find from its homepage ([civiclive_meetings], "
+           "as Lynn's)": civiclive.MARK,
            # A Granicus video site's listing pages or player, not Legistar's (legistar.com).
            "a Granicus video site's views ([granicus_meetings], as Stamford's)":
-               r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/"}
+               r"[\w-]+\.granicus\.com/(?:ViewPublisher|MediaPlayer|AgendaViewer)\.php|[\w-]+\.granicus\.com/player/clip/",
+           "a Granicus IQM2 portal ([iqm2_meetings], as Providence's)": r"[\w-]+\.iqm2\.com"}
 # A calendar event that is a meeting, by its title: one naming a public body (the engine's words for one,
 # fetch_meetings.BOARD_WORD), or a meeting or hearing of any kind.
 MEETING = r"\b(meetings?|hearings?)\b"
@@ -315,6 +327,7 @@ def find_platform(town: NewTown, client) -> None:
         town.found(1, "Website", f"Revize (the homepage names its webspace, {on_revize['webspace']}, on "
                    f"{on_revize['server'] or 'a server it does not name'}): webspace and server for "
                    "[revize_calendar_meetings]", town.url)
+        find_revize(town, client, page, home.url or town.url, on_revize)
     if re.search(r"civicplus", page, re.I):
         site["platforms"].append("CivicPlus")
         town.found(1, "Website", "CivicPlus (the homepage names it)", town.url)
@@ -380,7 +393,11 @@ def find_platform(town: NewTown, client) -> None:
             town.note(1, f"{base} has The Events Calendar, but none of its {len(found['categories'])} categories names a "
                       "kind of body, so it isn't taken for the city's meetings.")
     find_laserfiche(town, client, page, home.url or town.url)
-    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche")) and not any(c["chosen"] for c in site.get("calendars", [])):
+    if re.search(civiclive.MARK, page, re.I):
+        site["platforms"].append("CivicLive")
+        find_civiclive(town, client, page, home.url or town.url)
+    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche",
+                                   "revize", "revize_calendar", "civiclive")) and not any(c["chosen"] for c in site.get("calendars", [])):
         by_hand = [n for n, mark in BY_HAND.items() if re.search(mark, page, re.I)]
         if by_hand:
             raise Stop(f"{town.url} has {', '.join(by_hand)}. The engine reads it, but the helper doesn't set it up: "
@@ -390,6 +407,151 @@ def find_platform(town: NewTown, client) -> None:
                 else "no Agenda Center, city calendar of meetings, CivicClerk or PrimeGov portal, or Legistar system")
         raise Stop(f"{town.url} has {what}. The engine needs a reader for it first: that's its own piece of work "
                    "(ADDING-A-TOWN.md, step 1).")
+
+
+# A CivicLive homepage's link to the page that lists the boards, by its label: "Municipal Meetings" before "Agendas &
+# Minutes" before "Boards & Commissions". At most CIVICLIVE_PAGES of each are read, and the first that links at least
+# CIVICLIVE_BOARDS pages below it with a document library is taken.
+CIVICLIVE_LINKS = (r"\bmeetings?\b", r"\b(?:agendas?|minutes)\b", r"\bboards?\b")
+CIVICLIVE_PAGES = 3
+CIVICLIVE_BOARDS = 2
+# How many of a candidate's pages are read to see whether it lists boards (CIVICLIVE_BOARDS with a library): only
+# the page taken has every one read, so a town costs at most 3 * CIVICLIVE_PAGES * (1 + CIVICLIVE_SAMPLE) requests
+# besides its boards' pages.
+CIVICLIVE_SAMPLE = 5
+
+
+def find_civiclive(town: NewTown, client, page: str, page_url: str) -> None:
+    """A CivicLive website's page that lists the boards ([civiclive_meetings] index_url), from the homepage's links,
+    and each board's page read for its document library: those with none go in `exclude`."""
+    host = urlsplit(page_url).hostname
+    links = [link for link in links_in(page, page_url) if urlsplit(link["url"]).hostname == host and link["text"]]
+    tried = []
+    for pattern in CIVICLIVE_LINKS:
+        candidates = []
+        for link in links:
+            url = link["url"].split("#")[0].rstrip("/")
+            if url not in tried and url not in candidates and re.search(pattern, link["text"], re.I):
+                candidates.append(url)
+        for url in candidates[:CIVICLIVE_PAGES]:
+            tried.append(url)
+            listing = try_get(client, url)
+            # The list's own address, after a redirect (a link to the site's page by its number).
+            url = (getattr(listing, "url", None) or url) if listing is not None else url
+            boards = civiclive.boards(listing.text, url) if listing is not None else []
+            if len(boards) < CIVICLIVE_BOARDS:
+                continue
+            libraries = {}
+
+            def has_library(board: dict) -> bool | None:
+                """Whether a board's page has a library: None for a page that didn't answer."""
+                if board["url"] not in libraries:
+                    found = try_get(client, board["url"])
+                    libraries[board["url"]] = None if found is None else bool(contentitems.library(found.text))
+                return libraries[board["url"]]
+
+            if sum(bool(has_library(b)) for b in boards[:CIVICLIVE_SAMPLE]) < min(CIVICLIVE_BOARDS, len(boards)):
+                continue
+            # A page that didn't answer isn't left out: the reader reports it.
+            without = [b["name"] for b in boards if has_library(b) is False]
+            town.site["civiclive"] = {"index_url": url, "boards": [b["name"] for b in boards], "exclude": without}
+            town.found(1, "CivicLive boards' pages", f"{len(boards)} pages listed, {len(boards) - len(without)} with a "
+                       "document library", url)
+            return
+    town.note(1, f"{page_url} is a CivicLive site, but none of the pages its homepage links as meetings' lists other "
+              "pages below it" + (f" ({', '.join(tried)})" if tried else "") + ": [civiclive_meetings] needs its "
+              "index_url by hand.")
+
+
+# The most of a Revize site's pages the helper looks at for its boards' pages (revize.find_boards()), a bound on its
+# requests, not a count of boards: what's left is reported, and the reader's runs look at it (index).
+REVIZE_PAGES = 300
+
+
+def find_revize(town: NewTown, client, page: str, page_url: str, found: dict) -> None:
+    """A Revize site's boards' pages and calendars of meetings (site["revize"], site["revize_calendar"]).
+
+    Its boards' pages: the homepage's links to the site's lists ("Agendas & Minutes", "Boards & Commissions"), each a
+    board's page itself (carrying the agendas_minutes module) or a list, whose text and menu link the boards' pages and
+    lists of more (revize.find_boards()). The lists that led to a board are the config's `index`, which each run reads
+    for a board's page the city adds later.
+
+    Its calendar: the one JSON request (revize.calendar_url()), its events counted by calendar over the last year and
+    the next two months, and those of each calendar that read as meetings (MEETING, or a word for a public body)."""
+    base = town.site["base_url"]
+    pages: dict[str, str | None] = {}
+
+    def fetch(url: str, listed: bool = True) -> str | None:
+        if url not in pages:
+            response = try_get(client, url)
+            pages[url] = response.text if response is not None else None
+        return pages[url]
+
+    boards: dict[str, str] = {}
+    indexes, known, waiting = [], {}, 0
+    for link in revize.index_links(page, page_url, base):
+        listed = fetch(link["url"])
+        if listed is None:
+            continue
+        if revize.has_module(listed):
+            boards.setdefault(link["url"], revize.board_name(listed, link["url"], link["text"]))
+            continue
+        before = set(boards)
+        result = revize.find_boards(fetch, [link["url"]], base, known, town.today.isoformat(),
+                                    max(0, REVIZE_PAGES - len(pages)))
+        waiting += result["waiting"]
+        for url, name in result["boards"].items():
+            boards.setdefault(url, name)
+        if set(boards) - before:
+            indexes.append(link["url"])
+    if waiting:
+        town.note(1, f"{waiting} pages the site's lists of boards link weren't looked at (the helper looks at "
+                  f"{REVIZE_PAGES}): the reader's runs look at them, and read any board's page among them (index).")
+    if boards:
+        named: dict[str, str] = {}
+        for url, name in boards.items():
+            if name in named:
+                town.note(1, f"Two of the {town.kind}'s boards' pages are named {name!r}: {named[name]} and {url}; the "
+                          "second is left out of [revize_meetings] boards.")
+                continue
+            named[name] = url
+        town.site["revize"] = {"site_url": base, "boards": named, "index": indexes}
+        town.found(1, "Agendas & Minutes pages", f"{len(named)} boards' pages, from "
+                   + ", ".join(indexes or [page_url]), indexes[0] if indexes else page_url)
+    if not found.get("server"):
+        return
+    settings = {"site_url": base, **found}
+    response = try_get(client, revize.calendar_url(settings))
+    try:
+        items = response.json() if response is not None else []
+    except ValueError:
+        items = []
+    start, end = (town.today - timedelta(days=365)).isoformat(), (town.today + timedelta(days=60)).isoformat()
+    calendars: dict[str, dict] = {}
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not (start <= str(item.get("start") or "")[:10] <= end):
+            continue
+        name = " ".join(str(item.get("primary_calendar_name") or "").split())
+        title = revize.event_name(" ".join(html.unescape(str(item.get("title") or "")).split()))
+        if not name or not title:
+            continue
+        cal = calendars.setdefault(name, {"name": name, "events": 0, "meetings": 0, "titles": Counter()})
+        cal["events"] += 1
+        if re.search(MEETING, title, re.I) or BOARD_WORD.search(title):
+            cal["meetings"] += 1
+            # The body its title names ("City Council" for "Special City Council Meeting - AMENDED").
+            cal["titles"][" ".join(dates.without_dates(parse_name(title)["body"]).split())] += 1
+    listed = sorted(calendars.values(), key=lambda c: -c["events"])
+    chosen = [c for c in listed if c["meetings"] >= MIN_MEETINGS and c["meetings"] * 2 >= c["events"]]
+    if not chosen:
+        if listed:
+            town.note(1, f"The {town.kind}'s Revize calendar has no calendar whose events are mostly meetings: "
+                      + "; ".join(f"{c['name']} ({c['meetings']} meetings of {c['events']} events)" for c in listed) + ".")
+        return
+    town.site["revize_calendar"] = {"site_url": base, **found, "calendars": listed, "chosen": [c["name"] for c in chosen]}
+    town.found(1, "Revize calendar, the last year and two months ahead",
+               "; ".join(f"{c['name']} ({c['meetings']} meetings of {c['events']} events"
+                         + (", read" if c in chosen else "") + ")" for c in listed), revize.calendar_url(settings))
 
 
 def read_calendars(client, base: str, names: dict[str, str], today: date) -> list[dict]:
@@ -1048,7 +1210,8 @@ def readers(config: dict) -> set[str]:
     meetings = config.get("meetings", {})
     return ({k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings}
             | ({"civicplus"} if "calendar_feed" in meetings else set())
-            | {s for s in ("proudcity", "wordpress", "laserfiche") if meeting_sources.table_of(s) in config})
+            | {s for s in ("proudcity", "wordpress", "laserfiche", "revize", "revize_calendar", "civiclive")
+               if meeting_sources.table_of(s) in config})
 
 
 def closest_town(town: NewTown, network: Path) -> None:
@@ -1085,11 +1248,14 @@ def town_readers(town: NewTown) -> set[str]:
         {"civicplus"} if any(c["chosen"] for c in site.get("calendars", [])) else set()) | (
         {"civicclerk"} if "civicclerk" in site else set()) | ({"legistar"} if "legistar" in site else set()) | ({"primegov"} if "primegov" in site else set()) | (
         {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set()) | (
-        {"laserfiche"} if "laserfiche" in site else set())
+        {"laserfiche"} if "laserfiche" in site else set()) | {s for s in ("revize", "revize_calendar", "civiclive") if s in site}
 
 
 # Meeting systems with an address of their own (not the city website's), which a town on them alone links to.
 PORTALS = {"civicclerk", "legistar", "primegov"}
+# A city website's own tables, read without [meetings]: a town with only them has no [meetings] reader to pace, and no
+# meetings/status.json.
+WEBSITE_TABLES = {"revize", "revize_calendar", "civiclive"}
 
 
 def left_to_fill_in(text: str) -> list[str]:
@@ -1322,6 +1488,18 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     if "laserfiche" in site:
         sources.append({"label": "Agendas and minutes (Laserfiche)", "file": "meetings/" + meeting_sources.status_file("laserfiche"),
                         "max_days": 2})
+    if "civiclive" in site:
+        sources.append({"label": "Meetings (city website)", "file": "meetings/" + meeting_sources.status_file("civiclive"),
+                        "max_days": 2})
+    if "revize_calendar" in site:
+        sources.append({"label": "Meetings (city calendar)", "file": "meetings/" + meeting_sources.status_file("revize_calendar"),
+                        "max_days": 2})
+    if "revize" in site:
+        sources.append({"label": "Agendas and minutes (city website)", "file": "meetings/" + meeting_sources.status_file("revize"),
+                        "max_days": 2})
+    if not town_readers(town) - WEBSITE_TABLES:
+        # A Revize or CivicLive site alone: no [meetings] reader writes meetings/status.json.
+        sources = sources[1:]
     fr = shared(town, "freshness", "summary_grace_days")
     c.table("freshness", "How often each data source should update. Figures published monthly or yearly are judged by "
             "the engine, by the period they cover (pipeline/rhythms.py).",
@@ -1353,22 +1531,37 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         archive_url, archive_name = proudcity.page_url(site["proudcity"]), f"{place}'s website"
     elif "wordpress" in site:
         archive_url, archive_name = tribe.page_url(site["wordpress"]), f"{place}'s calendar"
+    elif "civiclive" in site:
+        archive_url, archive_name = site["civiclive"]["index_url"], f"{place}'s website"
+    elif "revize" in site:
+        found = site["revize"]
+        archive_url = found["index"][0] if found["index"] else next(iter(found["boards"].values()))
+        archive_name = f"{place}'s website"
+    elif "revize_calendar" in site:
+        archive_url, archive_name = f"{base}/calendar.php", f"{place}'s website"
     else:
         archive_url, archive_name = f"{base}/Archive.aspx", f"{place}'s Archive Center"
     readers_found = [n for k, n in (("civicplus", f"the {place} calendar"), ("agenda_center", "its Agenda Center"),
                                     ("civicclerk", "its CivicClerk portal"), ("legistar", "its Legistar system"),
                                     ("primegov", "its PrimeGov portal"), ("proudcity", "its website (ProudCity)"),
-                                    ("wordpress", "its website's calendar"))
+                                    ("wordpress", "its website's calendar"),
+                                    ("revize_calendar", "its website's calendar (Revize)"),
+                                    ("revize", "its boards' Agendas & Minutes pages (Revize)"),
+                                    ("civiclive", "its website's boards' pages ([civiclive_meetings] below)"))
                      if k in town_readers(town)]
-    # A city website's meeting posts (ProudCity's) are read by a table of their own, not [meetings]: a town with
-    # only them, or them and a portal, has no CivicPlus site for [meetings] base_url to name.
-    portal_only = town_readers(town) - {"proudcity", "wordpress"} <= PORTALS
+    # A city website's meeting posts (ProudCity's, a Revize or CivicLive site's) are read by a table of their own, not
+    # [meetings]: a town with only them, or them and a portal, has no CivicPlus site for [meetings] base_url to name.
+    portal_only = town_readers(town) - {"proudcity", "wordpress"} - WEBSITE_TABLES <= PORTALS
     c.table("meetings", f"Public meetings, from {' and '.join(readers_found)}.",
             base_url=base if not portal_only else None,
             calendar_url=archive_url if portal_only else None,
             archive_url=archive_url, archive_name=archive_name,
             governing_body=governing if governing != "City Council" else None)
-    if site.get("resets"):
+    website_only = not town_readers(town) - WEBSITE_TABLES
+    if website_only:
+        # A Revize or CivicLive site alone: its tables have their own pace, and [meetings] reads nothing to pace.
+        pass
+    elif site.get("resets"):
         c.comment(f"The {place}'s site resets some connections ({site['resets']} of the helper's); a slower pace and "
                   "the client's retries help.")
         c.set(request_delay=5.0)
@@ -1378,7 +1571,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.set(request_delay=5.0)
     else:
         c.set(request_delay=3.0)
-    c.set(max_event_pages=10 if short else 40)
+    if not website_only:
+        c.set(max_event_pages=10 if short else 40)
     if portal_only and town_readers(town) & PORTALS:
         boards = sorted(b for b in categories(town) if b.lower() not in CATCH_ALL)
         c.fill_in(5, "check each of the portal's categories below is a public body, named as the city names it, and "
@@ -1424,8 +1618,11 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.fill_in(5, "check the calendars read, and any left out that list meetings.")
 
     c.table("meetings.aliases")
-    c.fill_in(5, "board names the engine doesn't fix itself: a calendar meeting next to an Agenda Center one of the "
-              "same day, not shown as one, needs an alias (python -m pipeline.listings, in the report).")
+    if town_readers(town) == {"civiclive"}:
+        c.comment("Names a file gives for a board other than its page's (python -m pipeline.listings).")
+    else:
+        c.fill_in(5, "board names the engine doesn't fix itself: a calendar meeting next to an Agenda Center one of "
+                  "the same day, not shown as one, needs an alias (python -m pipeline.listings, in the report).")
 
     if "agenda_center" in site:
         c.table("meetings.agenda_center", base_url=base)
@@ -1463,8 +1660,14 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_wordpress(c, town, since)
     if "laserfiche" in site:
         config_laserfiche(c, town, since)
+    if "civiclive" in site:
+        config_civiclive(c, town, since)
+    if "revize" in site:
+        config_revize(c, town, since)
+    if "revize_calendar" in site:
+        config_revize_calendar(c, town, since)
     if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
-                                                         "wordpress", "laserfiche")):
+                                                         "wordpress", "laserfiche", "revize", "revize_calendar")):
         agendas = any(civicplus.collection_body(col["name"])[1] == "agendas" for col in site["archive"])
         c.table("archive", "Minutes from the city's Archive Center. Minutes for meetings on or after minutes_since are "
                 "collected" + (", and the agenda collections' agendas on or after agendas_since." if agendas else "."),
@@ -1501,6 +1704,23 @@ def config_proudcity(c: Config, town: NewTown, since: date) -> None:
               f"{town.kind} names it; leave out any that isn't a public body.")
     for name, n in proudcity_bodies(found["titles"], town.name):
         c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
+
+
+def config_civiclive(c: Config, town: NewTown, since: date) -> None:
+    """[civiclive_meetings]: the page that lists the boards, and the pages on it with no document library left out."""
+    found = town.site["civiclive"]
+    others = sorted(town_readers(town) - {"civiclive"})
+    c.table("civiclive_meetings", f"Every board's agendas and minutes, from the document libraries of the pages the "
+            f"{town.kind}'s page of boards links: {len(found['boards'])} pages, {len(found['exclude'])} of them with no "
+            "library, left out.",
+            index_url=found["index_url"], source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}",
+            since=since.isoformat())
+    c.set(exclude=found["exclude"])
+    if others:
+        c.fill_in(1, f"the boards' pages and {', '.join(others)} both list meetings: read each board from one of them, "
+                  "and leave the other's boards out.")
+    c.fill_in(5, "exclude any other page on the list that isn't one public body's own meetings (a department's page, "
+              "a shared page of notices).")
 
 
 def config_laserfiche(c: Config, town: NewTown, since: date) -> None:
@@ -1552,6 +1772,65 @@ def config_wordpress(c: Config, town: NewTown, since: date) -> None:
     for name, n in found["categories"]:
         line = f"{toml(name)} = {toml(name)}   # {n} events"
         c.lines.append(line if BOARD_WORD.search(name) else f"# {line}")
+
+
+def revize_pace(c: Config, town: NewTown) -> None:
+    """A slower pace for a Revize table, where the site reset some of the helper's connections."""
+    if town.site.get("resets"):
+        c.comment(f"The {town.kind}'s site resets some connections ({town.site['resets']} of the helper's); a slower "
+                  "pace and the client's retries help.")
+        c.set(request_delay=5.0)
+
+
+def config_revize(c: Config, town: NewTown, since: date) -> None:
+    """[revize_meetings]: the site, the lists of its boards' pages (index), and each board's page found there."""
+    found = town.site["revize"]
+    c.table("revize_meetings", f"Every board's meetings, agendas and minutes from the {town.kind} website's \"Agendas & "
+            f"Minutes\" pages (Revize): {len(found['boards'])} boards' pages"
+            + (", found on the site's lists of them (index). Each run reads the lists too, and a board's page the "
+               f"{town.kind} adds there is read from then on, named as the list names it, and warned of once."
+               if found["index"] else ", linked from its homepage."),
+            site_url=found["site_url"], source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}",
+            since=since.isoformat())
+    revize_pace(c, town)
+    root = revize.site_root(found["site_url"])
+    if found["index"]:
+        c.set(index=[u[len(root):] if u.startswith(root) else u for u in found["index"]])
+    others = sorted(town_readers(town) - {"revize"})
+    if others:
+        c.fill_in(1, f"the boards' pages and {', '.join(others)} both list meetings: read each board from one of them, "
+                  "and leave the other's boards out (skip_pages here, exclude_pattern there).")
+    c.header("[revize_meetings.boards]")
+    c.fill_in(5, f"each board's name as the {town.kind} names it (from the list's label or the page's heading); a page "
+              "that isn't a public body's goes in skip_pages above, and out of this table.")
+    for name, url in found["boards"].items():
+        c.lines.append(f"{toml(name)} = {toml(url[len(root):] if url.startswith(root) else url)}")
+
+
+def config_revize_calendar(c: Config, town: NewTown, since: date) -> None:
+    """[revize_calendar_meetings]: the site's webspace and server, its calendars whose events are mostly meetings, and
+    the names their meetings go by, each its own board until a person maps it."""
+    found = town.site["revize_calendar"]
+    chosen = [cal for cal in found["calendars"] if cal["name"] in found["chosen"]]
+    others = [cal for cal in found["calendars"] if cal["name"] not in found["chosen"]]
+    c.table("revize_calendar_meetings", f"Every board's meetings from the {town.kind} website's calendar (Revize): its "
+            "calendars whose events over the last year and the next two months were mostly meetings"
+            + (". Not read: " + "; ".join(f"{cal['name']} ({cal['meetings']} meetings of {cal['events']} events)"
+                                           for cal in others) if others else "") + ".",
+            site_url=found["site_url"], source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}",
+            since=since.isoformat(), webspace=found["webspace"], server=found["server"],
+            calendars=[cal["name"] for cal in chosen])
+    revize_pace(c, town)
+    c.fill_in(5, "check the calendars read, and any left out that list meetings; exclude_pattern, for events that aren't "
+              f"one of the {town.kind}'s boards' meetings (a region's, a school district's read elsewhere, a notice).")
+    names = Counter()
+    for cal in chosen:
+        names.update(cal["titles"])
+    c.header("[revize_calendar_meetings.bodies]")
+    c.fill_in(5, "each name the events' titles give (by how many events have it) mapped to the board's name as the "
+              f"{town.kind} names it, one board under each of its names; leave out any that isn't a public body.")
+    for name, n in [(name, n) for name, n in names.most_common() if n >= MIN_MEETINGS][:40]:
+        c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
 
 
 # A title naming a body of its own: a committee, a trust, a joint meeting with another board.

@@ -269,3 +269,40 @@ def test_a_wrong_storage_credentials_is_an_error_even_where_only_reading(monkeyp
     monkeypatch.setenv("STORAGE_CREDENTIALS", "Default")
     with pytest.raises(FetchError, match="may only be"):
         documents.credentials(on_s3(load_config("gloucester"))["storage"])
+
+
+def test_a_files_size_the_bucket_wont_give_is_none_and_warned_of(tmp_path, monkeypatch, capsys):
+    from botocore.exceptions import EndpointConnectionError
+    answers = {}
+
+    class Bucket:
+        def head_object(self, Bucket, Key):
+            answer = answers[Key.rsplit("/", 1)[-1]]
+            if isinstance(answer, Exception):
+                raise answer
+            return {"ContentLength": answer}
+
+    monkeypatch.setattr(documents, "make_client", lambda settings: Bucket())
+    store = documents.BucketDocuments({"bucket": "documents", "public_url": PUBLIC_URL}, "gloucester", tmp_path)
+    answers.update({"a.pdf": 12, "gone.pdf": ClientError({"Error": {"Code": "NoSuchKey"}}, "HeadObject"),
+                    "denied.pdf": ClientError({"Error": {"Code": "AccessDenied"}}, "HeadObject"),
+                    "down.pdf": EndpointConnectionError(endpoint_url="https://account.r2.example"),
+                    "bug.pdf": ZeroDivisionError("a bug")})
+    assert store.stored_size("agendas", "a.pdf") == 12
+    # Not there: none, and nothing to say.
+    assert store.stored_size("agendas", "gone.pdf") is None and capsys.readouterr().out == ""
+    # Any other answer, or none: none (the file is saved again), and warned of.
+    assert store.stored_size("agendas", "denied.pdf") is None
+    assert "agendas/denied.pdf's size couldn't be had (ClientError AccessDenied)" in capsys.readouterr().out
+    assert store.stored_size("agendas", "down.pdf") is None
+    assert "agendas/down.pdf's size couldn't be had (EndpointConnectionError)" in capsys.readouterr().out
+    # Anything else is a fault of this code's, and raised.
+    with pytest.raises(ZeroDivisionError):
+        store.stored_size("agendas", "bug.pdf")
+
+    # A client that can't be made: none, and the save after says so.
+    def no_client(settings):
+        raise FetchError("storage: no keys")
+    monkeypatch.setattr(documents, "make_client", no_client)
+    fresh = documents.BucketDocuments({"bucket": "documents", "public_url": PUBLIC_URL}, "gloucester", tmp_path)
+    assert fresh.stored_size("agendas", "a.pdf") is None and capsys.readouterr().out == ""

@@ -7,20 +7,9 @@ on localhost, and GoatCounter's endpoint is stubbed to record each beacon."""
 import mimetypes
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
-
-playwright_api = pytest.importorskip("playwright.sync_api")
 
 SITE = "https://gloucester-ma.publick.org"
 COUNTER = "https://publick.goatcounter.com/count"
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with playwright_api.sync_playwright() as p:
-        b = p.chromium.launch()
-        yield b
-        b.close()
 
 
 def counted(browser, site_dir, visits, prefix=True):

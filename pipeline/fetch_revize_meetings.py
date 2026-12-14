@@ -3,6 +3,14 @@
 Each board posts its meetings on a page of its own, read by the "agendas_minutes" module's rows
 (pipeline/revize.py). [revize_meetings] boards maps each board to its page, as an address on the site
 (relative to site_url, or whole): Quincy's "Planning Board" = "government/agendas___minutes/planning_board.php".
+`index` names the site's own lists of the boards' pages (Quincy's "government/agendas___minutes/index.php"): each
+run reads them, and every board's page they link (in their text, or their menu of the section's pages, and in the
+lists they link in turn: Quincy's City Council committees) that `boards` doesn't name is read too, named as the list
+or its page names it (revize.find_boards()), kept under that name, and warned of once (boards_found). A page each list
+links is looked at once (whether it carries the module), and a page that isn't a board's again a month on, up to
+max_index_checks_per_run (default 60) a run; what each is, is kept in the status (index_pages). skip_pages leaves a
+page out; a page found under a name `boards` gives another page isn't read, and is reported. A list that can't be read
+drops none of the boards found on it before. A row two pages list (one record) is the first page's, `boards` first.
 
 Each run:
 - reads every board's page (one request each), and records each row dated `since` or later as a meeting of
@@ -77,9 +85,76 @@ def meeting_id(record: str) -> str:
 
 
 def board_pages(settings: dict) -> dict[str, str]:
-    """Each board's page, as a whole address."""
+    """Each board's page the config names, as a whole address."""
     root = revize.site_root(settings["site_url"])
-    return {body: urljoin(root, path.strip()) for body, path in settings["boards"].items()}
+    return {body: urljoin(root, path.strip()) for body, path in settings.get("boards", {}).items()}
+
+
+def pages_of(settings: dict, key: str) -> list[str]:
+    """The pages a list of the config names (index, skip_pages), as whole addresses."""
+    root = revize.site_root(settings["site_url"])
+    return [urljoin(root, str(path).strip()) for path in settings.get(key, [])]
+
+
+def read_index(job: Run, state: dict, errors: list, tries: revize.Tries, known: dict) -> dict[str, str]:
+    """The boards' pages the site's lists (`index`) link that the config doesn't name: {board: page}, each named as the
+    list or the page names it (revize.find_boards()), and kept under that name from then on. A page in skip_pages
+    isn't read, nor a page whose name is a board's in `boards` (reported). A list's page fails as a board's does
+    (revize.Tries, and three one after another that say the site is down stop the run). A page a list links fails
+    alone: a refusal, a browser check or an error there is noted, never stops the run, and the page isn't asked for
+    again for a month (revize.find_boards())."""
+    settings = job.settings
+    indexes = pages_of(settings, "index")
+    if not indexes:
+        return {}
+    today = job.now.date().isoformat()
+    streak = revize.Streak("lists' and boards' pages", tries)
+
+    def fetch(url: str, listed: bool) -> str | None:
+        if url not in indexes:
+            try:
+                return job.client.get(url).text
+            except FetchError as e:
+                errors.append(f"{url}, linked from the site's list of boards: {e}")
+                # Gone or refused: not asked again for a month; a failure that may pass: asked again next run.
+                return None if revize.transient(e) and not revize.refused(e) else ""
+        tries.seen(url)
+        if tries.given_up(url):
+            if url in indexes:
+                errors.append(f"{url} failed on {revize.TRIES} runs; asked again on {tries.again_on(url)}")
+            return None
+        try:
+            page = job.client.get(url).text
+        except FetchError as e:
+            revize.stop_if_refused(e)
+            errors.append(str(e))
+            retrying = tries.retrying(url)
+            tries.failed(url, e, file=False)
+            streak.failed(e, retrying)
+            return None
+        streak.worked()
+        tries.worked(url)
+        return page
+
+    before = {u: e["name"] for u, e in known.items() if e["kind"] == "board"}
+    found = revize.find_boards(fetch, indexes, settings["site_url"], known, today,
+                               settings.get("max_index_checks_per_run", 60))
+    state["index_waiting"] = found["waiting"]
+    configured = board_pages(settings)
+    skipped = set(pages_of(settings, "skip_pages")) | set(configured.values())
+    boards = {}
+    for url, name in found["boards"].items():
+        # The name it was first found by, kept: a heading edited later doesn't move its meetings to another board.
+        name = before.get(url) or name
+        known[url]["name"] = name
+        if url in skipped:
+            continue
+        if name in configured or name in boards:
+            errors.append(f"{url}: a board's page named {name!r}, as another page's board is; not read. Name it in "
+                          "[revize_meetings] boards, or leave it out with skip_pages.")
+            continue
+        boards[name] = url
+    return boards
 
 
 def signature(row: dict) -> str:
@@ -146,11 +221,17 @@ def read(job: Run) -> dict:
     errors, waiting = [], Waiting()
     state = {"pages": {}, "rows": [], "read_pages": set(), "skipped": [], "detail_count": 0,
              "details_waiting": 0, "listed": set(), "created": 0}
-    details_read = dict(previous.get("details_read", {}))
-    details = dict(previous.get("details", {}))
+    # What the last run kept, each table's entries checked: one of the wrong kind (a file edited by hand, an earlier
+    # version's) is dropped and noted, and what it saved is asked for again, rather than stop every run.
+    details_read = revize.kept_table(previous, "details_read", read_entry, errors)
+    details = revize.kept_table(previous, "details", detail_entry, errors)
+    before_pages = revize.kept_table(previous, "pages", page_entry, errors)
+    found_before = revize.kept_table(previous, "boards_found", lambda v: isinstance(v, str), errors)
     tries = revize.Tries(previous.get("failed_files"), today)
     errors += tries.notes
+    known = revize.known_pages(previous.get("index_pages"), errors)
     saver = revize.Saver(client, job.storage, SOURCE, stamp, settings.get("max_documents_per_run", 60), tries)
+    state.update(boards=board_pages(settings), found={}, index_waiting=0, twice=0, known=known)
 
     def status() -> dict:
         # What's kept of the detail pages: those of rows still listed, and of pages not read this run.
@@ -167,7 +248,14 @@ def read(job: Run) -> dict:
             "rows_without_date": sum(p.get("undated", 0) for p in state["pages"].values()),
             # Rows not taken for a meeting: a year's minutes ("Combined 2026 Minutes"), with no agenda.
             **meeting_reader.new_names("rows_skipped", skipped, {"rows_skipped": [
-                n for n in previous.get("rows_skipped", []) if isinstance(n, str)]}),
+                n for n in revize.kept_list(previous, "rows_skipped") if isinstance(n, str)]}),
+            # The rows a page lists that an earlier page listed too (one record, two pages): the first page's.
+            "rows_listed_twice": state["twice"],
+            # The boards' pages found on the site's lists (index), read as the boards named here, and those new.
+            "boards_found": state["found"],
+            "new_boards_found": sorted(set(state["found"]) - set(found_before)),
+            "index_pages_waiting": state["index_waiting"],
+            "index_pages": known,
             "meetings_listed": len(state["listed"]),
             "meetings_created": state["created"],
             "detail_pages_read": state["detail_count"],
@@ -200,15 +288,16 @@ def read(job: Run) -> dict:
 
     try:
         try:
-            read_pages(job, state, errors, tries)
+            state["found"] = read_index(job, state, errors, tries, known)
+            state["boards"].update(state["found"])
+            read_pages(job, state, errors, tries, before_pages)
         finally:
             # The rows of the pages read are recorded, whether or not the rest could be, and the pages not reached
             # (a stop, a refusal) keep what the last run knew of them.
             record()
-            before = previous.get("pages", {})
-            for body in settings["boards"]:
-                if body not in state["pages"] and body in before:
-                    state["pages"][body] = {**before[body], "unread": True}
+            for body in set(state["boards"]) | set(found_before):
+                if body not in state["pages"] and body in before_pages:
+                    state["pages"][body] = {**before_pages[body], "unread": True}
         read_details(job, state, details, details_read, errors, tries)
         record()
         # Upcoming meetings whose row is gone from a page read this run.
@@ -261,16 +350,36 @@ def year_minutes(row: dict) -> bool:
     return all(noted or year_label(f"{m['text']} {revize.file_name(m['url'])}") for m in row["minutes"])
 
 
-def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries) -> None:
+def read_entry(entry) -> bool:
+    """A detail page's entry in details_read: [the row's signature, the day it was read]."""
+    return (isinstance(entry, list) and len(entry) == 2 and all(isinstance(x, str) for x in entry))
+
+
+def detail_entry(entry) -> bool:
+    """A detail page's findings in details (revize.parse_detail())."""
+    def files(value) -> bool:
+        return isinstance(value, list) and all(isinstance(x, dict) and isinstance(x.get("url"), str)
+                                               and isinstance(x.get("text"), str) for x in value)
+    return (isinstance(entry, dict) and all(files(entry.get(k)) for k in ("agendas", "minutes", "links"))
+            and all(isinstance(a.get("revision"), int) for a in entry["agendas"]))
+
+
+def page_entry(entry) -> bool:
+    """A board's page's entry in pages: its url and counts."""
+    return (isinstance(entry, dict) and isinstance(entry.get("url"), str)
+            and all(isinstance(entry.get(k, 0), int) and not isinstance(entry.get(k, 0), bool)
+                    for k in ("rows", "rows_before", "emptied_runs", "undated", "unanchored", "since")))
+
+
+def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries, before: dict) -> None:
     """Read each board's page into state: its rows from `since`, as each page is read, and how it went. A page not
     read keeps what the last run knew of it (its rows, or that it was emptied). A page that fails has its tries counted
     as a file's are (revize.Tries): given up after three runs, and tried again a week on, whatever it answered; while
     it's given up, every run reports it."""
-    settings, previous = job.settings, job.previous
-    since = str(settings["since"])
-    before = previous.get("pages", {})
-    streak = revize.Streak("boards' pages")
-    for body, url in board_pages(settings).items():
+    since = str(job.settings["since"])
+    streak = revize.Streak("boards' pages", tries)
+    records = set()
+    for body, url in state["boards"].items():
         tries.seen(url)
         if tries.given_up(url):
             # Reported every run until it reads again, so the daily alert names it.
@@ -308,8 +417,19 @@ def read_pages(job: Run, state: dict, errors: list, tries: revize.Tries) -> None
             # A page with no agendas and minutes list at all: a wrong address in the config. (A page with the list and
             # no rows yet is a board that hasn't posted any: Quincy has several.)
             state["pages"][body]["never_listed"] = True
+            if body in state["found"]:
+                # A found page that no longer carries the module: not a board's page now, and looked at again later.
+                url_entry = state["known"].get(url)
+                if url_entry:
+                    url_entry.update(kind="other", checked=job.now.date().isoformat())
         state["read_pages"].add(url)
         for row in listed:
+            if row["record"] in records and body in state["found"]:
+                # A row an earlier page listed, on a page found on the site's lists (a page of every board's rows):
+                # the earlier page's. A page the config names records its rows as it always has.
+                state["twice"] += 1
+                continue
+            records.add(row["record"])
             if year_minutes(row):
                 # Reported, kept as nothing.
                 state["skipped"].append({"board": body, "date": row["date"], "note": row["note"],
@@ -348,7 +468,7 @@ def read_details(job: Run, state: dict, details: dict, details_read: dict, error
             tries.seen(row["detail"])
     wanted = sorted((r for _, _, r in state["rows"] if r["detail"] and stale(r) and not tries.given_up(r["detail"])),
                     key=order)
-    streak = revize.Streak("detail pages")
+    streak = revize.Streak("detail pages", tries)
     for row in wanted:
         if state["detail_count"] >= limit:
             state["details_waiting"] += 1
@@ -391,7 +511,8 @@ def checks(config: dict, status: dict) -> int:
     from pipeline.http import note_failed_source
     settings = config["revize_meetings"]
     failed = 0
-    for body, url in board_pages(settings).items():
+    found = status.get("boards_found") if isinstance(status.get("boards_found"), dict) else {}
+    for body, url in {**board_pages(settings), **found}.items():
         page, entry = status["pages"].get(body, {}), status.get("failed_files", {}).get(url) or {}
         name = f"{settings['source_name']}: {body}"
         if entry.get("tries", 0) >= revize.TRIES:
@@ -401,7 +522,8 @@ def checks(config: dict, status: dict) -> int:
             note_failed_source(READER.table, name, kind="reader_error")
             print(f"::error::{body}: {url} has listed no meetings for {page['emptied_runs']} runs, where it listed some "
                   "before: has the page's template changed?")
-        elif page.get("never_listed"):
+        elif page.get("never_listed") and body not in found:
+            # (A page found on the lists that lost its list is dropped on the next run, not alerted.)
             note_failed_source(READER.table, name, kind="reader_error")
             print(f"::error::{body}: {url} has no agendas and minutes list: is it the board's page ([revize_meetings] boards)?")
         else:
@@ -428,13 +550,21 @@ def warnings(status: dict) -> list[str]:
                          f"{page.get('unanchored', 0)} with no record): has the page's template changed?")
     for name in status.get("new_rows_skipped", []):
         found.append(f"{name}: a year's minutes, with no agenda, so not taken for a meeting")
+    for name in status.get("new_boards_found", []):
+        found.append(f"{name}: a board's page the site's list of boards links ({status['boards_found'][name]}), read "
+                     "from now on. Name it in [revize_meetings] boards to name its board otherwise, or leave it out "
+                     "with skip_pages.")
+    if status.get("index_pages_waiting"):
+        found.append(f"{status['index_pages_waiting']} pages the site's lists of boards link are left to look at on "
+                     "the next run (max_index_checks_per_run).")
     return found
 
 
 # No vendor: each town's pages are on its own address, known by their host (a network's vendor gate keeps one turn a
 # host); Revize's shared file servers are taken a turn at as one (revize.FILES_GATE).
 READER = Reader("revize_meetings", None, "The city website's agendas and minutes pages", delay=2.0,
-                shared_pace=True, hidden=("details_read", "details", "pages", "failed_files"), warnings=warnings, failure=failure,
+                shared_pace=True, hidden=("details_read", "details", "pages", "failed_files", "index_pages"),
+                warnings=warnings, failure=failure,
                 checks=checks)
 
 

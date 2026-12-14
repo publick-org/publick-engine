@@ -21,7 +21,7 @@ import re
 from datetime import date, datetime
 from urllib.parse import unquote, urljoin, urlsplit
 
-from pipeline import civicplus
+from pipeline import civicplus, dates
 from pipeline.civicplus import clean_text
 from pipeline.meeting_names import find_board, parse_name
 
@@ -38,11 +38,6 @@ def month_url(calendar_url: str, module_id: int, month: date) -> str:
     return f"{calendar_url.rstrip('/')}/ModuleID/{module_id}/mctl/EventMonth/selecteddate/{month.replace(day=1):%m-%d-%Y}"
 
 
-def to_time(value: str) -> str:
-    """'6:00 PM' -> '18:00'."""
-    return datetime.strptime(re.sub(r"\s+", " ", value.strip().upper()), "%I:%M %p").strftime("%H:%M")
-
-
 def parse_month(page: str, base_url: str, boards: list[str] | None = None, aliases: dict | None = None) -> list[dict]:
     """Every event in a month view, with its tooltip's links (see links_in)."""
     events = []
@@ -54,8 +49,8 @@ def parse_month(page: str, base_url: str, boards: list[str] | None = None, alias
             continue
         name = clean_text(header.group(1))[:when.start()]
         start_day, start, end_day, end = when.groups()
-        start_time = to_time(start)
-        end_time = to_time(end) if end and end_day == start_day else None
+        start_time = dates.parse_clock(start)
+        end_time = dates.parse_clock(end) if end and end_day == start_day else None
         body = BODY.search(tooltip)
         event = {
             "id": f"dnn-{event_id}",

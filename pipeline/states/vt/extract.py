@@ -33,7 +33,6 @@ every Vermont town.
 from __future__ import annotations
 
 import argparse
-import csv
 import io
 import json
 import re
@@ -45,14 +44,13 @@ from urllib.parse import urljoin
 
 import openpyxl
 
+from pipeline import census
+from pipeline.states import USER_AGENT, vt
+
 FIGURES_DIR = Path(__file__).resolve().parent / "figures"
-USER_AGENT = "publick.org (+https://publick.org)"
 
 ANNUAL_REPORT = "https://tax.vermont.gov/pvr-annual-report"
 SPENDING_PAGE = "https://education.vermont.gov/accountability-data/financial-reports/per-pupil-spending"
-POPULATION_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
-POPULATION_URL = ("https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/"
-                  "sub-est{year}_50.csv")
 # The state's own name for its totals, used as the key next to each town's or district's.
 STATE = "State"
 # Spending per pupil is per long-term weighted pupil from fiscal year 2025, when Vermont's pupil weights changed;
@@ -69,8 +67,7 @@ FILES = {
                              "Education and Municipal Listed Values and Equalized Values by Category - Town",
                    "source_url": ANNUAL_REPORT},
     "spending": {"source": "Vermont Agency of Education, Per Pupil Spending", "source_url": SPENDING_PAGE},
-    "population": {"source": "U.S. Census Bureau, Population Estimates Program (city and town totals)",
-                   "source_url": POPULATION_PAGE},
+    "population": {"source": census.SOURCE, "source_url": census.PAGE},
 }
 
 
@@ -246,24 +243,22 @@ def place_name(name: str) -> str:
 def population(text: str, towns: list[str]) -> dict[int, dict]:
     """{year: {PVR town name: estimate}}. The Census names each town with its kind ("Burlington city", "Rutland
     town"); PVR names a town by itself unless a city and a town share the name ("Rutland City", "Rutland Town")."""
-    census: dict[str, dict] = {}
-    for r in csv.DictReader(io.StringIO(text)):
-        if r["SUMLEV"] == "061":
-            census.setdefault(place_name(r["NAME"]), r)
+    places: dict[str, dict] = {}
+    for name, r, _ in census.towns(text):
+        places.setdefault(place_name(name), r)
     by_base: dict[str, list] = {}
-    for full, r in census.items():
+    for full, r in places.items():
         by_base.setdefault(re.sub(r" (town|city|gore|grant|location)$", "", full), []).append(r)
     out: dict[int, dict] = {}
     for town in towns:
         key = place_name(town)
-        r = census.get(key) or census.get(key + " city") or census.get(key + " town")
+        r = places.get(key) or places.get(key + " city") or places.get(key + " town")
         if r is None and len(by_base.get(key, [])) == 1:
             r = by_base[key][0]
         if r is None:
             continue
-        for column, value in r.items():
-            if column.startswith("POPESTIMATE") and column[11:].isdigit() and value:
-                out.setdefault(int(column[11:]), {})[town] = int(value)
+        for year, estimate in census.estimates(r).items():
+            out.setdefault(year, {})[town] = estimate
     return out
 
 
@@ -324,7 +319,7 @@ def state_files(client) -> list[str]:
                     or re.match(CATEGORIES_LINK, title, re.I) and "(PDF)" not in title:
                 found.append(workbook_on(client, page))
     for text, page in links(client, SPENDING_PAGE):
-        m = re.match(r"FY\s*(\d{4})\s+Report", text.replace("​", "").replace("\xa0", " ").strip())
+        m = re.match(r"FY\s*(\d{4})\s+Report", text.replace("\u200b", "").replace("\xa0", " ").strip())
         if m and int(m.group(1)) >= FIRST_SPENDING_YEAR:
             found.append(workbook_on(client, page))
     return [url for url in dict.fromkeys(found) if url]
@@ -399,8 +394,8 @@ def main() -> int:
     found: dict[str, list] = {}
     files = [(p.name, p.read_bytes()) for p in args.files]
     # A Census estimates file is matched to the saved towns after the workbooks are read.
-    census_files = [(name, content) for name, content in files if content.startswith(b"SUMLEV,")]
-    sources = [(name, content) for name, content in files if not content.startswith(b"SUMLEV,")]
+    census_files = [(name, content) for name, content in files if census.is_estimates(content)]
+    sources = [(name, content) for name, content in files if not census.is_estimates(content)]
     fetched = not args.files and not args.population
     if fetched:
         sources = [(url.rsplit("/", 1)[1], client.get(url).content) for url in state_files(client)]
@@ -423,17 +418,10 @@ def main() -> int:
                 saved["years"][str(year)] = dict(sorted(rows.items()))
         save(kind, saved, now)
         print(f"Saved figures/{kind}.json: {', '.join(saved['years'])}")
-    census = [content.decode("latin-1") for _, content in census_files]
+    estimates = [census.decode(content) for _, content in census_files]
     if args.population:
-        for year in range(now.year, now.year - 3, -1):
-            response = client.session.get(POPULATION_URL.format(year=year), timeout=60)
-            if response.ok and response.text.startswith("SUMLEV,"):
-                print(f"Census estimates, vintage {year}")
-                census.append(response.content.decode("latin-1"))
-                break
-        else:
-            raise SystemExit("No Census city and town estimates found for the last three years.")
-    for text in census:
+        estimates.append(census.fetch(vt.STATE.fips, now))
+    for text in estimates:
         towns = sorted({town for rows in load("tax")["years"].values() for town in rows})
         if not towns:
             raise SystemExit("Save the tax rates first: population is matched to PVR's town names.")

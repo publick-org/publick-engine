@@ -35,6 +35,7 @@ pipeline/                   Python package
   fetch_civiclive_meetings.py     Daily: every board's agendas and minutes (a city's CivicLive website's libraries) -> data/meetings/
   fetch_civicweb_meetings.py      Daily: every board's meetings, agendas and minutes (a city's CivicWeb portal) -> data/meetings/
   fetch_granicus_meetings.py      Daily: every board's meetings, agendas and minutes (the views of a city's Granicus video site) -> data/meetings/
+  fetch_iqm2_meetings.py          Daily: every board's meetings, agendas and minutes (a city's Granicus IQM2 portal's calendar) -> data/meetings/
   fetch_sharpschool_meetings.py   Daily: a board's minutes (a library of them on a district's SharpSchool website) -> data/meetings/
   fetch_opengov_meetings.py    Daily: public bodies' meetings, agendas and minutes (Rhode Island's Open Meetings portal), and their
                             videos as a clerk's dockets on ClerkBase link them (clerkbase.py) -> data/meetings/
@@ -301,8 +302,10 @@ To see what a town's sources answer without keeping anything, run `python -m pip
 A network that runs many towns at once can limit how many of them read one vendor at a time, across machines, with
 `PUBLICK_VENDOR_GATE=<command>` (`pipeline/http.py`, `VendorGate`). Before a town step's first request to a vendor
 through the engine's HTTP client (`vendor_client()`), it runs `<command> acquire <vendor> <holder>` and waits for it:
-exit 0 is a turn; anything else, or no answer within 20 minutes, means the vendor is busy, and that request and the
-step's later ones to it fail as `vendor_busy` without waiting again. The step's process lets its turns go with
+exit 0 is a turn; exit 75 means no turn was free within the gate's wait, and that request and the step's later ones
+to it fail as `vendor_busy` without asking again (a worker may put the step off for later); any other exit, no
+answer within 20 minutes, or a command that can't be run is the gate failing, and they fail as `gate_error`, which
+isn't put off as a busy vendor. The step's process lets its turns go with
 `<command> release <vendor> <holder>` when it ends. The holder is unique to the process across machines, and the
 command lets go of one that never released (a step stopped at its timeout) when its lease runs out. A vendor is the
 one the client's politeness knows a request by: the reader's service (`"socrata"`), else the host, as a slug, so a

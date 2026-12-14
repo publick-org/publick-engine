@@ -76,7 +76,7 @@ def wards(name: str, client) -> dict | None:
     features = ward_features(client.get(url).json())
     if not features:
         return None
-    for f, people in zip(features, blocks_population(client, features)):
+    for f, people in zip(features, blocks_population(client, features), strict=True):
         f["properties"]["population_2020"] = people
     source = f"NH GRANIT, New Hampshire Political Districts (Voting Wards) - 2022, {WARDS}; {BLOCKS_SOURCE}"
     return {"name": "wards-2022", "text": ward_collection(f"{name} wards (2022)", source, features), "wards": True,

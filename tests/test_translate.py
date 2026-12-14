@@ -1338,7 +1338,7 @@ def test_nothing_is_kept_across_a_glossary_or_prompt_change_or_from_an_entry_no_
     # A kept entry that fails the check as it is now (a number lost) isn't kept.
     broken = {**before, "items": [before["items"][0]] + [d.replace("1", "") for d in before["items"][1:]]}
     keep = translate.kept_entries(tmp_path, "es", "agenda", changed, broken)
-    assert all(k is None or k == d for k, d in zip(keep.get("items", []), broken["items"]))
+    assert all(k is None or k == d for k, d in zip(keep.get("items", []), broken["items"], strict=False))
 
 
 def test_a_correction_asks_again_only_for_what_the_review_flagged(tmp_path):

@@ -78,7 +78,7 @@ file beside their own summaries, never another town's (translate.town_words()).
 
     python -m pipeline.network plan   [--root .] [--due-hours 12 | --slots 4 --slot N] [--towns a,b] [--changed FILE]
                                       [--batch-size 4]
-    python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--force] | --collect [--ready]]
+    python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--step NAME ...] [--force] | --collect [--ready]]
                                       [--deploy] [--sample-checks] [--reports DIR]
     python -m pipeline.network report DIR
     python -m pipeline.network behind [--root .] [--hours 30] [--new-since FILE]
@@ -347,6 +347,13 @@ def get_stored(root: Path, names: list[str]) -> dict:
     return out
 
 
+def named(names: list[str], why: dict[str, str], shown: int = 5) -> str:
+    """The first few of names, each with why it couldn't be read, where known, and how many more: a warning's length
+    doesn't grow with the network."""
+    text = "; ".join(f"{n} ({why[n]})" if n in why else n for n in names[:shown])
+    return text + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
 def stored_records(root: Path) -> dict[str, dict]:
     """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
     process: about two thousand small reads at a thousand towns (run.json and published.json). Its warnings go to stderr, as the readers' output
@@ -378,10 +385,17 @@ def stored_records(root: Path) -> dict[str, dict]:
         unread.update(store_only)
         return records
 
-    unpublished = []
+    unpublished, why = [], {}
+    # What a town's record, or its publish record, can raise as it's read: the bucket's answer (TownDataError), a body
+    # that isn't JSON or a time that isn't one (ValueError), or a record of another shape (TypeError, KeyError,
+    # AttributeError, as with_published() and full_fetch_at() read it). Each is the town's alone: one bad record never
+    # stops the readers of every town. Anything else is a fault of this code's, and raised.
+    unreadable = (town_data.TownDataError, ValueError, TypeError, KeyError, AttributeError)
+
+    def reason(e: Exception) -> str:
+        return f"{type(e).__name__}: {str(e)[:150]}"
 
     def read(name: str) -> tuple[str, dict | None]:
-        # Any failure is this town's alone: one bad record never stops the readers of every town.
         try:
             store = town_data.Store(store_only[name], client=client)
             body = store.get(store.key("data", RUN_RECORD))
@@ -399,7 +413,8 @@ def stored_records(root: Path) -> dict[str, dict]:
             fetched = full_fetch_at(record)
             if fetched is not None:
                 datetime.fromisoformat(fetched)
-        except Exception:
+        except unreadable as e:
+            why[name] = reason(e)
             return name, None
         # A later publish that can't be read leaves the fetching run's record, which says when the town is due.
         try:
@@ -408,21 +423,26 @@ def stored_records(root: Path) -> dict[str, dict]:
             if published is not None and not isinstance(published, dict):
                 raise ValueError("not a publish record")
             return name, with_published(record, published)
-        except Exception:
+        except unreadable as e:
             unpublished.append(name)
+            why[name] = reason(e)
             return name, record
 
-    with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
-        found = dict(pool.map(read, sorted(store_only)))
+    try:
+        with ThreadPoolExecutor(town_data.AT_ONCE) as pool:
+            found = dict(pool.map(read, sorted(store_only)))
+    except BaseException:
+        # A fault of this code's: raised, and nothing kept, so a later call reads again rather than finding none.
+        _STORED_RECORDS.pop(key, None)
+        _UNREAD_RECORDS.pop(key, None)
+        raise
     if unpublished:
         warn(f"{len(unpublished)} towns' later publishes couldn't be read from the town data bucket, so their "
-             f"daily runs' publishes are shown: {', '.join(sorted(unpublished)[:5])}"
-             + (f" and {len(unpublished) - 5} more" if len(unpublished) > 5 else ""))
+             f"daily runs' publishes are shown: {named(sorted(unpublished), why)}")
     failed = sorted(n for n, r in found.items() if r is None)
     if failed:
         warn(f"{len(failed)} of {len(found)} towns' run records couldn't be read from the town data bucket, so "
-             f"they're read from their folders, which may be old: {', '.join(failed[:5])}"
-             + (f" and {len(failed) - 5} more" if len(failed) > 5 else ""))
+             f"they're read from their folders, which may be old: {named(failed, why)}")
     records.update({n: r for n, r in found.items() if r is not None})
     unread.update(failed)
     return records
@@ -724,7 +744,7 @@ COLLECT_KEYS = ("ANTHROPIC_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_AC
 
 def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None,
              step_timeout: float = STEP_TIMEOUT, sample_checks: bool = False, sources: str = "all",
-             collect: bool = False, ready_only: bool = False, force: bool = False) -> dict:
+             collect: bool = False, ready_only: bool = False, force: bool = False, only_steps: tuple[str, ...] = ()) -> dict:
     """One town's run (the module docstring). Its result, with its seconds from start to end ("seconds"), is the
     run record (data/run.json) for a run that fetches. What its requests to the models cost is kept with the town's
     costs, not here (run_costs): the run record is committed, and public."""
@@ -735,7 +755,7 @@ def run_town(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
     result = None
     try:
         result = town_run(root, name, fetch, deploy, reports, step_timeout, sample_checks, sources, collect,
-                          ready_only, force, run, clock)
+                          ready_only, force, run, clock, only_steps)
     finally:
         # Kept even when the run stops on an error; not for a collecting run that found no batch to collect.
         if fetch or (collect and (result is None or result.get("collected", True))):
@@ -800,9 +820,16 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
+def all_busy(steps: list[dict], only_steps: tuple[str, ...]) -> bool:
+    """Whether every step a run of named steps ran (its own update report's steps) found its vendor's turns all
+    taken (vendor_busy)."""
+    ran = [s for s in steps if s["name"] in only_steps]
+    return bool(ran) and len(ran) == len(set(only_steps)) and all(s.get("error_kind") == "vendor_busy" for s in ran)
+
+
 def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | None, step_timeout: float,
              sample_checks: bool, sources: str, collect: bool, ready_only: bool, force: bool, run: str,
-             clock: float) -> dict:
+             clock: float, only_steps: tuple[str, ...] = ()) -> dict:
     town_dir = root / TOWNS / name
     env = {**town_env(root, name), cost_log.RUN_ENV: run}
     town = env["TOWN"]
@@ -868,14 +895,41 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             before_311 = set_aside(folder_311, Path(aside))
             steps.append(step("Fetch new data", [python, "-m", "pipeline.update", "--town", town, "--sources", sources,
                                                  "--step-timeout", str(step_timeout), "--report", str(update_report)]
-                              + (["--force"] if force else []),
+                              + (["--force"] if force else []) + [a for n in only_steps for a in ("--step", n)],
                               keyed(env, FETCH_KEYS), town_dir, None))
             # As in town.yml: without a scorecard, the 311 data isn't kept.
             if not steps[-1]["ok"] and (before_311 is not None or folder_311.exists()):
                 restore(folder_311, before_311)
+        busy_again = False
         if update_report.exists():
             result["update"] = json.loads(update_report.read_text())
             update_report.unlink()
+            # From this run's own report, before the day's other steps are merged in.
+            busy_again = bool(only_steps) and all_busy(result["update"].get("steps") or [], only_steps)
+            if only_steps:
+                # A run of a few steps put off from the day's run: the day's other steps, as that run left them, stay
+                # in the record, so its failures still reach the daily alert.
+                earlier = (folder_record(town_dir / "data").get("update") or {}).get("steps") or []
+                ran = {s["name"]: s for s in result["update"]["steps"]}
+                result["update"]["steps"] = [ran.pop(s["name"], s) for s in earlier] + list(ran.values())
+        elif only_steps:
+            # No report (the update stopped before writing one): the day's run's other steps stay as they were, and
+            # the steps it was to run are recorded as failed, not as busy, so they aren't put off again for a crash.
+            earlier = folder_record(town_dir / "data").get("update") or {}
+            failed = {"ok": False, "error": "not run: the update stopped before reporting", "error_kind": "reader_error"}
+            result["update"] = {**earlier, "sources": "steps", "steps": [
+                {"name": s["name"], **failed} if s["name"] in only_steps else s for s in earlier.get("steps") or []]
+                + [{"name": n, **failed} for n in only_steps
+                   if n not in {s["name"] for s in earlier.get("steps") or []}]}
+        if busy_again:
+            # Every step put off came back busy again: nothing new to build or publish, and the record stays the
+            # day's run's. The worker puts the steps off again (publick.org's daily_aws.py busy).
+            result.update(put_off=True, ok=False, finished_at=now(), seconds=round(time.monotonic() - clock, 1))
+            print(f"::notice::{name}: {', '.join(only_steps)} found their vendor busy again; nothing built or published.")
+            if reports:
+                reports.mkdir(parents=True, exist_ok=True)
+                (reports / f"{name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            return result
         freshness_report = town_dir / ".freshness-report.json"
         freshness_report.unlink(missing_ok=True)
         freshness = step("Check data freshness", [python, "-m", "pipeline.freshness", "--town", town,
@@ -940,12 +994,13 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         record = town_dir / "data" / RUN_RECORD
         previous = folder_record(town_dir / "data")
         result["last_good_at"] = result["finished_at"] if good(result) else last_good(previous)
-        result["full_fetch_at"] = result["finished_at"] if sources == "all" else full_fetch_at(previous)
+        result["full_fetch_at"] = result["finished_at"] if sources == "all" and not only_steps else full_fetch_at(previous)
         # What the town's data takes up, and how much this run added, for the status page.
         result["data_bytes"] = folder_bytes(town_dir / "data")
         result["data_bytes_added"] = result["data_bytes"] - data_before
         result["activity"] = activity(town_dir / "data")
         result["fact_checks"] = fact_checks(town_dir / "data")
+        result["fetched_reads"] = fetched_reads(town_dir / "data")
         result["recordings"] = recording_coverage(root, name)
         result["recording_share"] = recording_share(root, name)
         result["governing_body"] = governing_body(root, name)
@@ -1180,14 +1235,14 @@ def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dic
 # (meeting_sources.MeetingSource.reports_libraries: pipeline/fetch_civiclive_meetings.py's), which report the files whose
 # names they couldn't read (unread), boards' pages with no library (no_library), boards whose library couldn't be
 # read and since when (failing), boards gone from the list (vanished) or too many gone at once (cut_short), other
-# minutes for a meeting with minutes saved (minutes_not_replaced), and each board's folders with no year, not read
-# (boards, other_folders).
+# minutes for a meeting with minutes saved (minutes_not_replaced), boards read with no meeting
+# (boards_without_meetings), and each board's folders with no year, not read (boards, other_folders).
 LIBRARY_STATUS_FILES = tuple(s.status_file for s in alerts.meeting_sources.SOURCES if s.reports_libraries)
 # The daily alert names such a town when its unread files rose above their baseline as jumped() says (counted against
 # the files listed), when a board's page has no library, when a board's library has failed for LIBRARY_FAILING_DAYS or
 # more, when a board is newly gone from the list, when too many are gone at once, when other minutes are newly found
-# for a meeting with minutes saved, or for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a
-# few of the names.
+# for a meeting with minutes saved, when a board is newly read with no meeting (from the town's first count on), or
+# for LIBRARY_NEW_FOLDER_DAYS after a folder with no year is first seen; with a few of the names.
 LIBRARY_FAILING_DAYS = 2
 LIBRARY_NEW_FOLDER_DAYS = 7
 LIBRARY_LISTED = 3
@@ -1230,6 +1285,8 @@ def library_names(data: Path, previous: dict, engine: str | None = None, at: dat
                        "cut_short": status.get("cut_short"),
                        "accepted": None if again else status.get("short_list_accepted"),
                        "minutes_not_replaced": [] if again else status.get("new_minutes_not_replaced") or [],
+                       # Boards read with no meeting, named from a town's first count on (no silent zero).
+                       "without_meetings": [] if again else status.get("new_boards_without_meetings") or [],
                        "names": {page: board.get("name", page) for page, board in boards.items()},
                        # A town's first count takes its folders as seen long before, so only those added later are named.
                        "other_folders": {f: seen.get(f, at.isoformat() if last else "") for f in folders}}
@@ -1274,6 +1331,9 @@ def library_problems(record: dict) -> list[str]:
         if counts.get("minutes_not_replaced"):
             problems.append(f"document libraries: other minutes for a meeting with minutes saved, not taken: "
                             f"{listed(counts['minutes_not_replaced'])}")
+        if counts.get("without_meetings"):
+            problems.append(f"document libraries: boards read with no meeting (no folders of years, or none of their "
+                            f"files read): {listed(counts['without_meetings'])}")
         names = counts.get("names") or {}
         new = []
         for key, first in (counts.get("other_folders") or {}).items():
@@ -1444,7 +1504,8 @@ def watched_problems(record: dict, name: str) -> list[str]:
     doesn't stop the alert."""
     whats = {key: what for key, what, _ in watched_counts()}
     try:
-        problems = filed_by_title_jumps(record) + agenda_action_problems(record) + library_problems(record)
+        problems = (filed_by_title_jumps(record) + agenda_action_problems(record) + library_problems(record)
+                    + read_failure_problems(record))
         problems += [f"couldn't count {whats.get(key, key)}: {error}" for key, error in (record.get("count_errors") or {}).items()]
         return problems
     except (KeyError, TypeError, AttributeError, ValueError, ZeroDivisionError) as e:
@@ -1471,14 +1532,15 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
     the site holds something back from, how many decisions or agenda items it leaves out, how
     many vote counts the documents don't give it takes out of the text, and how many of their PDFs
     a reading of failed when last read ("read_failures": pipeline/summarize.py's with_failures()),
-    and of those read in the last READ_DAYS, how many ("read_recently") and how many failed
+    how many were read with when kept ("read": read_at, which records from before it lack), and of
+    those read in the last READ_DAYS, how many ("read_recently") and how many failed
     ("read_failures_recently"): a share that jumps when a library update fails every document of
-    a kind."""
+    a kind (read_failure_jump())."""
     # Imported here, as listings is in activity(): factcheck needs the readers' packages.
     from pipeline import factcheck
     counts = {"summaries": 0, "ok": 0, "failed": 0, "weak": 0, "unchecked": 0, "not_yet": 0,
               "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0,
-              "read_recently": 0, "read_failures_recently": 0}
+              "read": 0, "read_recently": 0, "read_failures_recently": 0}
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
     for path in sorted((data / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -1487,6 +1549,7 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
             continue
         counts["summaries"] += 1
         counts["read_failures"] += bool(record.get("read_failures"))
+        counts["read"] += bool(record.get("read_at"))
         if read_since(record.get("read_at"), since):
             counts["read_recently"] += 1
             counts["read_failures_recently"] += bool(record.get("read_failures"))
@@ -1501,6 +1564,103 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
         # Only a check against the document's full text fails, and what fails isn't shown.
         counts["held_back"] += fc["result"] == "failed"
     return counts
+
+
+def fetched_reads(data: Path, now: datetime | None = None) -> dict:
+    """How the PDFs the town's meetings hold fared when they were saved (pipeline/meeting_store.py's save_document():
+    "has_text", None where pypdf couldn't read the file), counted as fact_checks() counts its summaries' readings: the
+    documents with a check ("read"), those it failed ("read_failures"), and of those saved in the last READ_DAYS, how
+    many ("read_recently") and how many failed ("read_failures_recently"). Each meeting's documents of every version
+    are counted, from data/meetings/meetings.json; a town with none counts none."""
+    counts = {"read": 0, "read_failures": 0, "read_recently": 0, "read_failures_recently": 0}
+    path = data / "meetings" / "meetings.json"
+    try:
+        store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError) as e:  # the run's other steps say so: a count is never a reason for it to fail
+        print(f"::warning::{data}: its saved documents' readings couldn't be counted ({type(e).__name__})")
+        return counts
+    if not isinstance(store, dict):
+        return counts
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
+    for meeting in store.values():
+        if not isinstance(meeting, dict):
+            continue
+        for field in ("agendas", "minutes"):
+            docs = meeting.get(field)
+            for doc in docs if isinstance(docs, list) else []:
+                if not isinstance(doc, dict) or "has_text" not in doc:
+                    continue
+                failed = doc["has_text"] is None
+                counts["read"] += 1
+                counts["read_failures"] += failed
+                if read_since(doc.get("fetched_at"), since):
+                    counts["read_recently"] += 1
+                    counts["read_failures_recently"] += failed
+    return counts
+
+
+# A town's documents whose readings failed are named, in the daily alert and on the status page, when the share of those
+# read in the last READ_DAYS that failed is READ_FAILURES_MOVE or more above the share of those read before, and at
+# least READ_FAILURES_LEAST failed: a PDF library update, or a source that starts sending something else, fails every
+# document of a kind, while a town's few malformed files don't move its share. Each town is measured against its own
+# earlier documents; one with fewer than READ_BASELINE_LEAST of them (a new town, or one whose summaries were read
+# before read_at was kept) has no share to move from, and is named only when READ_FAILURES_ALONE or more of those
+# read lately failed.
+READ_FAILURES_MOVE = 0.2
+READ_FAILURES_LEAST = 3
+READ_BASELINE_LEAST = 20
+READ_FAILURES_ALONE = 0.5
+# The readings counted (run record key, what the alert calls them, what the status page calls them).
+READ_COUNTS = (("fact_checks", "summaries' readings of their PDFs", "agendas and minutes read for a summary"),
+               ("fetched_reads", "PDFs saved", "agendas and minutes saved"))
+
+
+def read_failure_jump(counts: dict | None) -> tuple[int, int, float, float | None] | None:
+    """Whether a town's readings jumped (READ_FAILURES_MOVE): (failed, read in the last READ_DAYS, that share, the
+    share before, None with too few before to tell), else None. counts: fact_checks()'s or fetched_reads()'s, from
+    its run record."""
+    if not isinstance(counts, dict):
+        return None
+    try:
+        recent, failed = int(counts.get("read_recently") or 0), int(counts.get("read_failures_recently") or 0)
+        before = int(counts.get("read") or 0) - recent
+        failed_before = int(counts.get("read_failures") or 0) - failed
+    except (TypeError, ValueError):  # a record of another shape: nothing to say
+        return None
+    if failed < READ_FAILURES_LEAST or not recent:
+        return None
+    share = failed / recent
+    if before < READ_BASELINE_LEAST or failed_before < 0:
+        return (failed, recent, share, None) if share >= READ_FAILURES_ALONE else None
+    base = failed_before / before
+    # Rounded: a move of exactly READ_FAILURES_MOVE (3 of 10 from 10 of 100) is one, whatever the floats' last digit.
+    return (failed, recent, share, base) if round(share - base, 9) >= READ_FAILURES_MOVE else None
+
+
+def read_failure_problems(record: dict) -> list[str]:
+    """What the daily alert says about a town whose readings of its documents jumped (read_failure_jump()): one line,
+    as the alert keeps one a kind of problem a town."""
+    found = []
+    for key, what, _ in READ_COUNTS:
+        jump = read_failure_jump(record.get(key))
+        if jump:
+            failed, recent, share, base = jump
+            before = f"from {base:.0%} before" if base is not None else "too few before to compare"
+            found.append(f"{failed} of {recent} {what} ({share:.0%}, {before})")
+    return [f"documents read: in the last {READ_DAYS} days, failed a reading: {'; '.join(found)}"] if found else []
+
+
+def read_failure_notes(record: dict | None) -> list[str]:
+    """What the network's status page says of a town whose readings of its documents jumped (read_failure_jump()), in
+    a reader's words: what couldn't be read, and what that leaves out. Empty where none did."""
+    notes = []
+    for key, _, what in READ_COUNTS:
+        jump = read_failure_jump((record or {}).get(key))
+        if jump:
+            failed, recent, _, _ = jump
+            notes.append(f"{failed} of the {recent} {what} in the last {READ_DAYS} days couldn't be read in full, "
+                         f"more than before: their summaries and search may miss some of what they say.")
+    return notes
 
 
 def folder_bytes(folder: Path) -> int:
@@ -2386,6 +2546,9 @@ def main() -> int:
                    help="with --fetch, which data to fetch (pipeline.update's groups)")
     r.add_argument("--force", action="store_true",
                    help="with --fetch, check every figure source, due or not (pipeline.update --force)")
+    r.add_argument("--step", action="append", default=[], metavar="NAME",
+                   help="with --fetch, fetch only this step of pipeline.update (its name, as a run's update lists it: "
+                        "a step put off because its vendor was busy); repeatable")
     r.add_argument("--deploy", action="store_true", help="publish each site that passes its checks")
     r.add_argument("--reports", type=Path, help="folder for each town's result")
     r.add_argument("--step-timeout", type=float, default=STEP_TIMEOUT)
@@ -2457,8 +2620,10 @@ def main() -> int:
             raise SystemExit("--ready goes with --collect")
         if args.force and not args.fetch:
             raise SystemExit("--force goes with --fetch")
+        if args.step and not args.fetch:
+            raise SystemExit("--step goes with --fetch")
         results = [run_town(root, name, args.fetch, args.deploy, args.reports, args.step_timeout, args.sample_checks,
-                            args.sources, args.collect, args.ready, args.force)
+                            args.sources, args.collect, args.ready, args.force, tuple(args.step))
                    for name in args.towns.replace(",", " ").split()]
         for result in results:
             if not result["ok"]:
