@@ -997,6 +997,65 @@ class FakeSocrata:
         return JSONResponse(rows[:int(query["$limit"])])
 
 
+def ckan_rows() -> list[dict]:
+    """Real rows of Boston's 311 resource on data.boston.gov (254adca6-64ab-4c5c-9fc0-a6da622be185), with the
+    columns the reader can keep: the newest on December 13, 2026, some from September, the oldest still open
+    (August 2025), and some closed from August 2025."""
+    import json
+    return json.loads((FIXTURES / "ckan_311_rows.json").read_text())
+
+
+class FakeCKAN:
+    """A CKAN portal's datastore_search over rows (ckan_rows() by default): limit, offset, sort (columns, each
+    asc or desc), fields, filters (a column to a value or a list of values) and distinct, as CKAN takes them. A
+    test changes rows between runs, or while a run reads (on_page, called before each request), as the city's
+    daily load would."""
+
+    def __init__(self, rows=None, on_page=None, failing=False, resource="254adca6-64ab-4c5c-9fc0-a6da622be185"):
+        self.rows = rows if rows is not None else ckan_rows()
+        self.on_page = on_page
+        self.failing = failing
+        self.resource = resource
+        self.urls = []
+        self.request_count = 0
+
+    def get(self, url):
+        import json
+        from urllib.parse import parse_qs, urlsplit
+        self.urls.append(url)
+        self.request_count += 1
+        if self.on_page:
+            self.on_page(self)
+        if self.failing:
+            from pipeline.http import FetchError
+            raise FetchError("data.example.gov: HTTP 503", 503)
+        parts = urlsplit(url)
+        assert parts.path == "/api/3/action/datastore_search", url
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        if query.get("resource_id") != self.resource:
+            return JSONResponse({"success": False, "error": {"__type": "Not Found Error", "message": "Not found: Resource"}})
+        rows = list(self.rows)
+        for column, wanted in json.loads(query.get("filters", "{}")).items():
+            wanted = wanted if isinstance(wanted, list) else [wanted]
+            rows = [r for r in rows if r.get(column) in wanted]
+        for key in reversed([k.strip() for k in query.get("sort", "").split(",") if k.strip()]):
+            column, _, order = key.partition(" ")
+            # Nulls last, as PostgreSQL sorts them ascending.
+            rows.sort(key=lambda r: (r.get(column) is None, 0 if r.get(column) is None else r.get(column)),
+                      reverse=order.strip() == "desc")
+        columns = query["fields"].split(",") if "fields" in query else None
+        if columns:
+            rows = [{c: r.get(c) for c in columns} for r in rows]
+        if query.get("distinct") == "true":
+            rows = list({json.dumps(r, sort_keys=True): r for r in rows}.values())
+        total = len(rows)
+        offset, limit = int(query.get("offset", 0)), int(query.get("limit", 100))
+        result = {"records": rows[offset:offset + limit]}
+        if query.get("include_total") != "false":
+            result["total"] = total
+        return JSONResponse({"success": True, "result": result})
+
+
 def boardbook_package(title: str, agenda_pages: int = 2, attachments: tuple = ("Draft minutes", "Presentation"),
                       bookmarks: bool = True) -> bytes:
     """An agenda package laid out as BoardBook Premier makes them: the agenda's pages, then each

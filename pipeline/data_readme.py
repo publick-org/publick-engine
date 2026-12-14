@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from pipeline import source_311
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, load_config
 
 FILE = "README.md"
@@ -236,8 +237,8 @@ def rows(config: dict, data_dir: Path) -> list[tuple[str, str, str]]:
                     "section summaries), until its config gives its own", site))
 
     if has("311"):
-        if "socrata_311" in config:
-            s = config["socrata_311"]
+        if source_311.table(config) in source_311.PORTALS:
+            s = source_311.settings(config)
             source = f"{link(s.get('publisher', s['domain']), 'https://' + s['domain'])}"
             source += f", {link(s['license'], s.get('license_url'))}" if s.get("license") else f" {PUBLIC_RECORDS}"
         else:

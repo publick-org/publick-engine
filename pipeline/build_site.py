@@ -2453,8 +2453,8 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         dataset=lambda name, description, url, files, **kw: structured.dataset(
             name, description, url, [base_url + f for f in files], site, config["town"], base_url + "/", **kw),
         seeclickfix_license=structured.SEECLICKFIX,
-        # The 311 downloads' license: SeeClickFix's, or the portal's when [socrata_311] names it.
-        license_311=structured.SEECLICKFIX if "seeclickfix" in config else config.get("socrata_311", {}).get("license_url"))
+        # The 311 downloads' license: SeeClickFix's, or the portal's when its table names it.
+        license_311=structured.SEECLICKFIX if "seeclickfix" in config else source_311.settings(config).get("license_url"))
     # Each filter of the engine's runs as a page is rendered, never as its template compiles: the compiled templates
     # are shared by the town's languages (Shared.templates), and a filter given a constant ("2026-09-27" | date) says it
     # in the language rendered.

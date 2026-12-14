@@ -206,16 +206,20 @@
 
 {# ---- Newest open ---- #}
 {% set recent = sc.get("recent_open", {"days": 30, "requests": []}) %}
+{# A big city has thousands: the list shows the newest, and the CSV has every one. #}
+{% set listed = 200 %}
+{% set more = recent.requests | length > listed %}
 <h2 id="recent">{% trans days=recent.days %}Opened in the past {{ days }} days{% endtrans %}</h2>
 {% if recent.requests and not source_311.locations %}
 <p>{% trans count=recent.requests | length, num=recent.requests | length | number, days=recent.days %}{{ num }} request from the past {{ days }} days is still open.{% pluralize %}{{ num }} requests from the past {{ days }} days are still open.{% endtrans %}</p>
 <details class="expand">
   <summary>{{ _("See as a list") }}</summary>
   <ol class="plain-list">
-    {% for r in recent.requests %}
+    {% for r in recent.requests[:listed] %}
     <li>{{ r.category }}<span class="item-detail">{% if r.get("type") %}{{ r.type }} · {% endif %}{% if r.ward %}{{ area(r.ward) }} · {% endif %}{% trans iso=r.created_at, when=r.created_at[:10] | date("plain") %}Submitted <time datetime="{{ iso }}">{{ when }}</time>{% endtrans %}</span></li>
     {% endfor %}
   </ol>
+  {% if more %}<p class="small">{% trans num=listed | number %}The newest {{ num }} are listed. Every one is in the CSV download.{% endtrans %}</p>{% endif %}
 </details>
 {% elif recent.requests %}
 {% set unmapped = recent.requests | length - map_points.recent | length %}
@@ -224,10 +228,11 @@
 <details class="expand">
   <summary>{{ _("See as a list") }}</summary>
   <ol class="plain-list">
-    {% for r in recent.requests %}
+    {% for r in recent.requests[:listed] %}
     <li><a href="{{ r.url }}">{{ r.category }}</a><span class="item-detail">{{ r.address or _("No street address") }}{% if r.ward %} · {{ area(r.ward) }}{% endif %} · {% trans iso=r.created_at, when=r.created_at[:10] | date("plain") %}Submitted <time datetime="{{ iso }}">{{ when }}</time>{% endtrans %}</span></li>
     {% endfor %}
   </ol>
+  {% if more %}<p class="small">{% trans num=listed | number %}The newest {{ num }} are listed. Every one is in the CSV download.{% endtrans %}</p>{% endif %}
 </details>
 {% else %}
 <p>{% trans days=recent.days %}No requests from the past {{ days }} days are open.{% endtrans %}</p>

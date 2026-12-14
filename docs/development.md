@@ -109,6 +109,8 @@ pipeline/                   Python package
                             (its cursor in data/311/sync.json); a new town's history a month at a time (also --backfill YYYY-MM)
   fetch_socrata_311.py      Daily: a city's Socrata open data portal ([socrata_311]) -> data/311/requests.json, the rows
                             changed since the last run (its cursor in data/311/sync.json), instead of SeeClickFix
+  fetch_ckan_311.py         Daily: a city's CKAN open data portal ([ckan_311]) -> data/311/requests.json: the requests
+                            created since the last run, every open one, and the ones saved as open that closed since
   source_311.py             Which source a town's 311 requests come from, and what it records, for the scorecard and pages
   compute_311.py            Daily: requests -> data/311/scorecard.json
   fetch_finance.py, fetch_budget.py, fetch_schools.py   Tax bill, budget, school figures, from the town's state's source -> data/finance/, data/schools/
@@ -146,7 +148,7 @@ pipeline/                   Python package
                             can't be read for a week, tried again each run until then) the run record keeps for
                             network.py officials, one issue for a person; it never changes the list
   rhythms.py                How often each figure source publishes: when it's checked, and when it's behind
-  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, drupal.py (a Drupal site's notices, read through JSON:API), tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), revize.py (a Revize site's agendas pages and calendar), schedule.py, seeclickfix.py, socrata.py   Source parsers
+  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, drupal.py (a Drupal site's notices, read through JSON:API), tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), revize.py (a Revize site's agendas pages and calendar), schedule.py, seeclickfix.py, socrata.py, ckan.py   Source parsers
   meeting_names.py          Which board a calendar entry is for, from its name
   dates.py                  Dates in titles, file names, labels and pages, read the same way by every source parser
   geo.py                    Ward/precinct point-in-polygon lookup
@@ -283,6 +285,7 @@ export PYTHONPATH=../publick-engine
 python -m pipeline.fetch_meetings         # update meetings from the city website
 python -m pipeline.fetch_311              # update 311 requests from SeeClickFix
 python -m pipeline.fetch_socrata_311      # or from the city's open data portal ([socrata_311])
+python -m pipeline.fetch_ckan_311         # or ([ckan_311])
 python -m pipeline.compute_311            # recompute the 311 scorecard
 ANTHROPIC_API_KEY=... python -m pipeline.summarize   # agenda text and previews (optional)
 python -m pipeline.build_site             # writes _site/
