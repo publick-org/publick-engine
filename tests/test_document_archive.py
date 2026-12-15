@@ -139,6 +139,18 @@ def test_wanted_is_past_meetings_from_since_with_a_link_and_no_document():
     assert found[0]["key"] == "1|minutes|https://city.example/m1"
 
 
+def test_a_meetings_unavailable_agenda_link_is_wanted():
+    # An agenda its calendar linked that wasn't public before the meeting, kept off the site: the latest one.
+    links = {"https://docs.google.com/document/d/old/edit": "2026-03-01T07:00:00-05:00",
+             "https://docs.google.com/document/d/new/edit": "2026-03-01T09:00:00-05:00"}
+    store = store_of(meeting("1", "2026-03-02", unavailable_links=links),
+                     meeting("2", "2026-03-03", agenda_url="https://city.example/a2", unavailable_links=links),
+                     meeting("3", "2026-03-04", agendas=[{"id": "x", "file": "x.pdf"}], unavailable_links=links))
+    found = archive.wanted(store, "2026-01-01", "2026-12-10")
+    assert [(w["meeting"]["id"], w["kind"], w["url"]) for w in found] == [
+        ("2", "agenda", "https://city.example/a2"), ("1", "agenda", "https://docs.google.com/document/d/new/edit")]
+
+
 def test_newest_meetings_first():
     store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 6)))
     assert [w["meeting"]["id"] for w in archive.wanted(store, "2026-01-01", "2026-12-10")] == ["5", "4", "3", "2", "1"]

@@ -34,7 +34,8 @@ minutes, and neither when it says both or names a recording, a transcript or a v
 (Winooski's calendar attaches its meetings' Google Meet recordings and transcripts), or isn't a
 file that can be saved (is_file: a PDF, a Google Doc or a Drive file, not a Sheet or an image).
 A name with a date that isn't the event's is another meeting's ("Minutes of 11-12-2026 for
-approval"), and a file meetings of two boards link is neither's (shared_across_boards: Beverly's
+approval"), as are minutes for approval that give no date ("Draft Minutes for Approval": the
+earlier meeting's, approved at this one) and minutes linked from a meeting not yet held, and a file meetings of two boards link is neither's (shared_across_boards: Beverly's
 calendar links one subcommittee's agenda from another's event the same night); both are left
 out, and counted in the run's status. A repeating event's own attachments are the series', so
 its meetings have none but a meeting changed from the rule, which has its own.
@@ -198,8 +199,11 @@ PLAIN_WORDS = {"agenda", "agendas", "minutes", "meeting", "meetings", "the", "of
 # A revision of a document, taken over the one it revises where an event links both.
 REVISED = re.compile(r"(?<![a-z])(?:revised|amended|updated|corrected)(?![a-z])", re.I)
 # A link to another meeting's document, by what its name says ("Draft Minutes of Previous Meeting"): left out as
-# another date's. "For approval" alone doesn't say so: a meeting's own draft minutes are posted for approval too.
+# another date's.
 ANOTHER_MEETING = re.compile(r"(?<![a-z])(?:previous|prior|last)\s+meetings?(?![a-z])", re.I)
+# Minutes posted for a meeting to approve ("Draft Minutes for Approval", "Minutes to be approved"): an earlier
+# meeting's, which this one approves, unless the name gives this meeting's own date.
+FOR_APPROVAL = re.compile(r"(?<![a-z])(?:for\s+approval|to\s+be\s+approved)(?![a-z])", re.I)
 # A file's name, by its extension ("MeetingAgenda.pdf").
 FILE_NAME = re.compile(r"\.(?:pdf|docx?|odt|rtf|txt)$", re.I)
 # Why a link was left out (rejected), as the run's status counts them.
@@ -253,7 +257,8 @@ def plain(name: str, own_words: set[str]) -> bool:
 def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, str]]]:
     """The agenda and minutes an event links (module docstring), as the meeting's agenda_url and minutes_url, and
     the links left out that named one, as (why, name): a name with a date that isn't the event's (OTHER_DATE: the
-    last meeting's minutes, "Minutes of 11-12-2026 for approval"), or a link that's no file (NOT_A_FILE). Of two
+    last meeting's minutes, "Minutes of 11-12-2026 for approval"; minutes for approval that give no date, "Draft
+    Minutes for Approval", are the earlier meeting's this one approves), or a link that's no file (NOT_A_FILE). Of two
     links of a kind, the one whose name is just its kind (plain) is taken over one that says more ("Agenda Item 4
     - Budget backup"). Only what the event links is given, so a link the calendar takes down later (an agenda
     replaced by the minutes) leaves what the meeting has."""
@@ -275,7 +280,8 @@ def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, 
                 continue
             # A date without its year is read as the one nearest the event's ("Minutes - November 9").
             named = {d.day.isoformat() for d in dates.find_dates(name, near=near)}
-            if (named and event["date"] not in named) or ANOTHER_MEETING.search(name):
+            if ((named and event["date"] not in named) or ANOTHER_MEETING.search(name)
+                    or (kind == "minutes" and not named and FOR_APPROVAL.search(name))):
                 rejected.append((OTHER_DATE, x["name"]))
                 continue
             # Plain names first, then a revision, then the later link.
