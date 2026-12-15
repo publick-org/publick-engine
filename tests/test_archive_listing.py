@@ -334,17 +334,6 @@ def test_a_store_is_kept_for_a_stop_only_in_a_listing_step(tmp_path, monkeypatch
     assert meeting_store.open_stores() == []
 
 
-def test_a_civicweb_or_diligent_document_is_answered_without_asking(monkeypatch):
-    monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
-    for url in ("https://hartford.civicweb.net/document/136597/?printPdf=true",
-                "https://hartford.civicweb.net/document/136596",
-                "https://hartfordschools.community.highbond.com/document/9403/?printPdf=true"):
-        assert http.DOCUMENT_ADDRESS.search(url)
-    for url in ("https://hartford.civicweb.net/Services/MeetingsService.svc/meetings/17086/meetingDocuments",
-                "https://hartford.civicweb.net/Portal/MeetingInformation.aspx?Id=17086"):
-        assert not http.DOCUMENT_ADDRESS.search(url)
-
-
 def test_the_minutes_step_runs_with_the_meetings_it_reads_against(tmp_path):
     town = make_town(tmp_path)
     earlier = {"listed_from": "2025-01-01", "links": [],

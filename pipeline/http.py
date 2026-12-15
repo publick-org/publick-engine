@@ -109,14 +109,11 @@ DOCUMENT_NAME = re.compile(r"\.(pdf|docx?)\b", re.I)
 
 
 # The addresses of a document on the platforms the readers read (CivicPlus's Agenda Center, Archive Center and
-# Document Center, CivicClerk's file stream, an IQM2 portal's FileOpen, a Diligent Community or CivicWeb portal's
-# /document/<id>, printed to PDF or not, a file named .pdf or .doc): a listing pass answers these with a stub
+# Document Center, CivicClerk's file stream, an IQM2 portal's FileOpen, a file named .pdf or .doc): a listing pass answers these with a stub
 # before asking, and before waiting the host's turn (PoliteClient._send). Any other document is stubbed once its
-# answer's headers show it is one (Session.send), which costs a request at the host's pace: a CivicWeb portal's
-# agenda, printed to PDF as it's asked, took most of a listing pass's time.
+# answer's headers show it is one (Session.send).
 DOCUMENT_ADDRESS = re.compile(r"GetMeetingFileStream|/AgendaCenter/ViewFile/|/ArchiveCenter/ViewFile/|"
                               r"Archive\.aspx\?ADID=|/DocumentCenter/View/|/Common/DownloadMeetingFiles|/Citizens/FileOpen\.aspx|"
-                              r"(\.civicweb\.net|\.community\.highbond\.com)/document/\d+/?($|\?)|"
                               r"\.pdf($|\?)|\.docx?($|\?)", re.I)
 
 
