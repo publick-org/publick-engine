@@ -5,9 +5,9 @@ The coverage state is kept per state (format `publick-coverage-internal`). Each 
 code (`geoid`: the state's FIPS code and the county subdivision's, 7 digits, with `geo_type` "cousub"; a state whose
 municipalities are Census places would use "place"), with its Census name, kind and population. Under it, each
 *source* is one kind of document (agendas or minutes), for one group of boards (`town`, `school`, or a state's
-portal), at one place (a vendor and tenant, or a site's host):
+portal), at one place (the vendor gate's name for where it's read: a vendor's, or the site's host):
 
-    source_id = "<scope>/<kind>/<place>"        e.g. "town/minutes/civicclerk:exampletownct"
+    source_id = "<scope>/<kind>/<place>"        e.g. "school/minutes/boardbook", "town/agendas/www.example.gov"
 
 A source carries what was observed of it (each check's result, kept OBSERVATION_DAYS), its status, and, once the
 archive holds its documents, its holdings (first and last document, counts by kind, how many are scans, when it
