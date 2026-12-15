@@ -56,6 +56,11 @@ def test_slugs_are_the_name_and_state_with_the_kind_for_a_namesake():
                                 row("Fairview", "9900103", "borough", state="ZZ")])
     assert twice == {"9900101": "fairview-township-9900101-zz", "9900102": "fairview-township-9900102-zz",
                      "9900103": "fairview-borough-zz"}
+    # Two rows that would have one slug each carry their geoid.
+    clash = archive_only.slugs([row("Fairview", "9900201", "city", state="ZZ"),
+                                row("Fairview", "9900202", "town", state="ZZ"),
+                                row("Fairview City", "9900203", "town", state="ZZ")])
+    assert len(set(clash.values())) == 3 and clash["9900202"] == "fairview-town-zz"
     # Words as the helper writes a site's folder.
     assert archive_only.slugs([row("O'Brien", "5099999")]) == {"5099999": "o-brien-vt"}
 

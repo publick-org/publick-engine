@@ -51,6 +51,8 @@ from urllib.parse import urlsplit
 
 FORMAT, VERSION = "publick-archive-towns", 1
 PREFIX = "archive-only"
+# The archive's first meeting date where neither the town nor the caller gives one: the network's default.
+DEFAULT_SINCE = "2025-01-01"
 # The statuses (pipeline/archive_coverage.py) of a source the archive runs for: opening (its first documents are
 # being checked) and held.
 ARCHIVED = ("opening", "held")
@@ -80,7 +82,8 @@ def slug_words(text: str) -> str:
 def slugs(municipalities: list[dict], taken: set[str] | frozenset = frozenset()) -> dict[str, str]:
     """{geoid: slug} for the rows (pipeline/municipalities.py's, or any with state, name, kind and geoid):
     <name>-<st>; <name>-<kind>-<st> where the state has another municipality of the name; and -<geoid> before the
-    state, for every one of them, where the state has more than one of the name and kind, or the slug is taken."""
+    state, for every one of them, where the state has more than one of the name and kind, the slug is taken, or two
+    rows would otherwise have one slug ("Foo" city and "Foo City" town)."""
     def base(row: dict) -> tuple[str, str]:
         return row["state"].lower(), slug_words(row["name"])
 
@@ -99,7 +102,46 @@ def slugs(municipalities: list[dict], taken: set[str] | frozenset = frozenset())
         if kinds[(st, name, kind)] > 1 or slug in taken:
             slug = f"{words}-{row['geoid']}-{st}"
         out[row["geoid"]] = slug
+    given: dict[str, list[str]] = {}
+    for geoid, slug in out.items():
+        given.setdefault(slug, []).append(geoid)
+    for slug, geoids in given.items():
+        if len(geoids) > 1:
+            for geoid in geoids:
+                out[geoid] = f"{slug[:-3]}-{geoid}{slug[-3:]}"
     return out
+
+
+def archive_only(town: dict) -> bool:
+    """Whether a town of a coverage state is archive-only: no site of its own, ever, not switched off, and a source
+    being opened or held that isn't switched off."""
+    if town.get("site_town") or town.get("had_site") or _switched_off(town):
+        return False
+    return any(s.get("status") in ARCHIVED and not _switched_off(s) for s in (town.get("sources") or {}).values())
+
+
+def name_towns(state: dict, municipalities: list[dict], sites: set[str]) -> None:
+    """Each archive-only town of a coverage state given its slug, where it has none, in the state itself, so it's
+    kept as first given from the night it's first listed; a slug a site has since taken, or another town has, is
+    given again, with the town's geoid. sites: the network's sites' slugs."""
+    towns = state.get("towns") or {}
+    st = str(state.get("state") or "").lower()
+    rows = [r for r in municipalities if r["state"].lower() == st]
+    kept = {g: t["slug"] for g, t in towns.items() if t.get("slug") and not t.get("site_town")}
+    named = slugs(rows, set(sites) | set(kept.values()))
+    used: set[str] = set()
+    for geoid, town in sorted(towns.items()):
+        if not archive_only(town):
+            continue
+        slug = kept.get(geoid)
+        if not slug or slug in sites or slug in used:
+            slug = named.get(geoid)
+            if slug is None:
+                continue
+            if slug in sites or slug in used or slug in kept.values():
+                slug = f"{slug[:-3]}-{geoid}{slug[-3:]}" if geoid not in slug else slug
+        town["slug"] = slug
+        used.add(slug)
 
 
 def prefix(state: str, geoid: str) -> str:
@@ -113,7 +155,8 @@ def _switched_off(thing: dict | None) -> bool:
 
 def towns(state: dict, municipalities: list[dict], since: str, today: date | None = None) -> dict:
     """The state's archive-only towns, from its coverage state (pipeline/coverage_state.py's) and its municipalities'
-    rows; since: the archive's first meeting date, for a town whose state gives none."""
+    rows; since: the archive's first meeting date, for a town whose state gives none. A town's slug is the one its
+    state keeps (the coverage job's, kept as first given), else slugs()'s."""
     st = str(state.get("state") or "").lower()
     rows = [r for r in municipalities if r["state"].lower() == st]
     by_geoid = {r["geoid"]: r for r in rows}
@@ -126,7 +169,7 @@ def towns(state: dict, municipalities: list[dict], since: str, today: date | Non
     listed = []
     for geoid, town in sorted(state_towns.items()):
         row = by_geoid.get(geoid)
-        if row is None or town.get("site_town") or town.get("had_site") or _switched_off(town):
+        if row is None or not archive_only(town):
             continue
         sources, off = [], []
         for sid, s in sorted((town.get("sources") or {}).items()):
@@ -138,7 +181,8 @@ def towns(state: dict, municipalities: list[dict], since: str, today: date | Non
                                    if s.get(k) is not None}})
         if not sources:
             continue
-        listed.append({"geoid": geoid, "slug": named[geoid], "name": row["name"], "kind": row.get("kind") or "",
+        listed.append({"geoid": geoid, "slug": town.get("slug") or named[geoid], "name": row["name"],
+                       "kind": row.get("kind") or "",
                        "state": st.upper(), "population": int(row.get("population") or 0),
                        "namesake": names[slug_words(row["name"])] > 1,
                        "website": town.get("website"), "prefix": prefix(st, geoid),

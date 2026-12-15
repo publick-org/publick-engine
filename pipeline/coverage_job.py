@@ -26,8 +26,10 @@
 - What's written, in this order, so the state is written last and a night that stops part way runs again from the
   same previous state: the night's events (events/<st>/<date>.jsonl, coverage bucket); the public files
   (pipeline/archive_coverage.py public_view()) to the documents bucket under coverage/, where they're served, the
-  towns' detail files first and coverage/<st>.json last, and a detail file no longer written deleted; then the
-  state (state/<st>.json).
+  towns' detail files first and coverage/<st>.json last, and a detail file no longer written deleted; the state's
+  towns with no site of their own that the archive runs (archive-towns/<st>.json, coverage bucket:
+  pipeline/archive_only.py towns(), each with its slug, kept by the state as first given, so a town's name in the
+  meetings server never changes); then the state (state/<st>.json).
 
 The buckets are reached with the job's own credentials (boto3's usual chain). A dry run reads the coverage bucket
 and writes the outputs to OUT, not to either bucket.
@@ -50,6 +52,7 @@ from pathlib import Path
 
 import requests
 
+from pipeline import archive_only as archive_only_mod
 from pipeline import archive_verify, coverage_state
 from pipeline.config import read_config
 from pipeline.municipalities import KINDS
@@ -61,6 +64,7 @@ HOLDINGS_FAILURE_SHARE = 0.2
 PUT_WORKERS = 16
 USER_AGENT = "Publick coverage job"
 SWITCHES, OBSERVATIONS, VERIFY, STATE, EVENTS = "switches.json", "observations", "verify", "state", "events"
+ARCHIVE_TOWNS = "archive-towns"
 VERIFY_WORKERS = 16
 # A verification file: {"format": VERIFY_FORMAT, "version", "geoid", "state", "at", "sources": {source id: result}};
 # a bare {source id: result} is read too.
@@ -188,7 +192,7 @@ def archive_only_places(previous: dict | None, state: str, places: dict[str, dic
     for geoid, town in ((previous or {}).get("towns") or {}).items():
         if geoid in places or geoid in off or town.get("site_town") or town.get("had_site"):
             continue
-        statuses = {s.get("status") for s in (town.get("sources") or {}).values()}
+        statuses = {s.get("status") for sid, s in (town.get("sources") or {}).items() if f"{geoid}:{sid}" not in off}
         if statuses & {"opening", "held"}:
             out[geoid] = {"site_town": None, "site": None, "since": since, "held": "held" in statuses,
                           "archive": f"{public_url.rstrip('/')}/{ARCHIVE_ONLY_PREFIX}/{state.lower()}/{geoid}/archive/"}
@@ -377,7 +381,13 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
                                        {**{g: {k: v for k, v in p.items() if k != "held"} for g, p in
                                            archive_only.items()}, **places}, today, since, problems)
     new["observations_read"] = listed
+    # Each archive-only town's name in the meetings server, kept in the state as first given (archive_only.py).
+    archive_only_mod.name_towns(new, rows, {p["site_town"] for p in places.values() if p.get("site_town")})
     rejected = coverage_state.write_outputs(out, new, events, holdings, today)
+    # The towns with no site of their own that the archive runs (pipeline/archive_only.py), for the archive's sends.
+    towns_list = archive_only_mod.towns(new, rows, since or archive_only_mod.DEFAULT_SINCE, today)
+    (out / ARCHIVE_TOWNS).mkdir(parents=True, exist_ok=True)
+    (out / ARCHIVE_TOWNS / f"{st}.json").write_text(json.dumps(towns_list, indent=1, sort_keys=True))
     problems += [f"{g} left out of the public file: {e}" for g, e in rejected]
     left_out = {g for g, _ in rejected}
     if documents is not None:
@@ -388,6 +398,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         _put_all(documents, details)
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.csv", public / f"{st}.csv")])
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.json", public / f"{st}.json")])
+        coverage.put(f"{ARCHIVE_TOWNS}/{st}.json", (out / ARCHIVE_TOWNS / f"{st}.json").read_bytes(), "application/json")
         # A held town's file stays where its holdings weren't read tonight (they stand a few nights).
         held = {g for g, t in new["towns"].items()
                 if any(s.get("status") == "held" for s in (t.get("sources") or {}).values())}
@@ -397,6 +408,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
             "observations": len(observations), "holdings": len(holdings), "holdings_failed": len(failed),
             "archive_only": len(archive_only), "archive_only_unread": len(more_failed),
+            "archive_towns": len(towns_list["towns"]),
             "verifications": len(verifications),
             "public_left_out": len(left_out),
             "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}

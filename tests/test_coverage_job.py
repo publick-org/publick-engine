@@ -171,6 +171,7 @@ def test_a_night(tmp_path):
         ("documents", "coverage/ma/2526150.json", "application/json", "public, max-age=3600"),
         ("documents", "coverage/ma.csv", "text/csv; charset=utf-8", "public, max-age=3600"),
         ("documents", "coverage/ma.json", "application/json", "public, max-age=3600"),
+        ("coverage", "archive-towns/ma.json", "application/json", None),
         ("coverage", "state/ma.json", "application/json", None)]
     # Nothing private reaches the documents bucket.
     assert not any("observations" in v.decode() or "reader" in v.decode() for v in public.values())
@@ -283,6 +284,7 @@ def test_a_dry_run_writes_to_neither_bucket(tmp_path):
     run(client, tmp_path, documents=False)
     assert client.put == []
     assert (tmp_path / f"out-{TODAY}" / "coverage" / "ma.json").exists()
+    assert (tmp_path / f"out-{TODAY}" / "archive-towns" / "ma.json").exists()
 
 
 def test_a_town_whose_holdings_arent_read_keeps_its_card_a_few_nights(tmp_path):
@@ -361,6 +363,14 @@ def test_an_archive_only_source_held_once_verified(tmp_path):
     rockport = state["towns"]["2557880"]
     assert rockport["sources"][SID]["status"] == "held"
     assert rockport["archive"] == "https://files.example/archive-only/ma/2557880/archive/"
+    # Its name in the meetings server, in the state and, held, in the public file; and the archive's list of it.
+    assert rockport["slug"] == "rockport-ma" and state["towns"]["2526150"]["slug"] is None
+    public = json.loads(client.objects[("documents", "coverage/ma.json")])
+    assert {t["geoid"]: t["slug"] for t in public["towns"]} == {"2526150": None, "2557880": "rockport-ma"}
+    towns = json.loads(client.objects[("coverage", "archive-towns/ma.json")])
+    assert [(t["geoid"], t["slug"], t["prefix"]) for t in towns["towns"]] == [
+        ("2557880", "rockport-ma", "archive-only/ma/2557880")]
+    assert summary["archive_towns"] == 1
 
 
 def test_an_archive_only_source_not_verified_stays_opening(tmp_path):
@@ -374,6 +384,23 @@ def test_an_archive_only_source_not_verified_stays_opening(tmp_path):
     assert any("verify/ma/2557880.json left out" in p for p in problems)
     state = json.loads(client.objects[("coverage", "state/ma.json")])
     assert state["towns"]["2557880"]["sources"][SID]["status"] == "opening"
+    # Opening, it's on the archive's list (private), but its name isn't in the public file.
+    assert json.loads(client.objects[("coverage", "archive-towns/ma.json")])["towns"][0]["slug"] == "rockport-ma"
+    public = json.loads(client.objects[("documents", "coverage/ma.json")])
+    assert all(t["slug"] is None for t in public["towns"])
+
+
+def test_an_archive_only_towns_slug_is_kept_as_first_given(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    opening_state(client)
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    state["towns"]["2557880"]["slug"] = "rockport-town-ma"
+    client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
+    job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", [], 0, "https://files.example")
+    after = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert after["towns"]["2557880"]["slug"] == "rockport-town-ma"
+    assert json.loads(client.objects[("coverage", "archive-towns/ma.json")])["towns"][0]["slug"] == "rockport-town-ma"
 
 
 def test_a_switched_off_archive_only_town_isnt_read(tmp_path):
@@ -456,3 +483,31 @@ def test_a_town_that_had_a_site_isnt_taken_for_archive_only(tmp_path):
     previous = {"towns": {"2557880": {"site_town": None, "had_site": True,
                                       "sources": {SID: {"status": "held"}}}}}
     assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {}) == {}
+
+
+def test_a_towns_slug_is_kept_from_its_first_night_listed(tmp_path):
+    seen = json.dumps({"geoid": "2557880", "source": SID, "at": f"{TODAY}T03:00:00Z", "check": "recheck",
+                       "result": "readable", "reader_exists": True, "reader": "civicclerk"}).encode()
+    client = bucket(**{"switches.json": b"{}", f"observations/ma/{TODAY}/recheck.jsonl": seen})
+    job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", [], 0, "https://files.example")
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    listed = json.loads(client.objects[("coverage", "archive-towns/ma.json")])["towns"]
+    assert state["towns"]["2557880"]["slug"] == listed[0]["slug"] == "rockport-ma"
+
+
+def test_a_kept_slug_a_site_takes_since_is_given_again():
+    from pipeline import archive_only
+    state = {"state": "ma", "towns": {"2557880": {"slug": "rockport-ma", "sources": {SID: {"status": "held"}}},
+                                      "2526150": {"site_town": "gloucester-ma", "sources": {}}}}
+    archive_only.name_towns(state, ROWS, {"gloucester-ma"})
+    assert state["towns"]["2557880"]["slug"] == "rockport-ma"
+    archive_only.name_towns(state, ROWS, {"gloucester-ma", "rockport-ma"})
+    assert state["towns"]["2557880"]["slug"] == "rockport-2557880-ma"
+    assert "slug" not in state["towns"]["2526150"]
+
+
+def test_a_town_whose_only_opening_source_is_switched_off_isnt_archive_only():
+    previous = {"towns": {"2557880": {"sources": {SID: {"status": "opening"}}}}}
+    assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {f"2557880:{SID}": "x"}) == {}
+    assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {})

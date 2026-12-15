@@ -45,7 +45,7 @@ def test_every_municipality_is_a_town():
     assert set(state["towns"]) == {"2507000", "2508000"}
     assert state["towns"]["2508000"] == {"geo_type": "cousub", "name": "Other", "kind": "city", "population": 3000,
                                          "population_vintage": "2025", "site_town": None, "site": None,
-                                         "archive": None, "archive_since": None, "had_site": False, "switch": None, "switch_ref": None, "sources": {}}
+                                         "archive": None, "archive_since": None, "slug": None, "had_site": False, "switch": None, "switch_ref": None, "sources": {}}
     assert events == []
 
 
