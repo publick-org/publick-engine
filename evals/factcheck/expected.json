@@ -241,6 +241,7 @@
    "decisions 8: away 2025",
    "decisions 8: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 9: unanchored the minutes don't say how the motion ended near the quote",
+   "decisions 10: away Cherise",
    "decisions 11: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 12: agenda 46 Windsor Avenue",
    "decisions 12: away 46",
@@ -249,7 +250,10 @@
    "decisions 15: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 16: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 17: unanchored the minutes don't say how the motion ended near the quote",
-   "decisions 19: agenda 66 Jackson Street"
+   "decisions 19: agenda 66 Jackson Street",
+   "transcript: unlisted I do as a for- as a formal recommendation. There is a motion in front of us to order a public hearing, properly second. Discussion? I hear none. All those in favor, please say aye. Aye. Any nays? The ayes have it",
+   "transcript: unlisted and I make as a formal motion. There's a There's a motion in front of us, properly second. Discussion? I hear none. This is to order a public hearing. Um, all those in favor, please say aye. Aye. The ayes have it",
+   "transcript: unlisted ull council to order a public hearing, and I make as a formal motion. There's a There's a motion in front of us, properly second. Discussion? I hear none. All those in favor, please say aye. Aye. The ayes have it"
   ],
   "result": "failed",
   "shown": {

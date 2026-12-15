@@ -2094,3 +2094,52 @@ def test_a_committee_approving_what_it_sends_on_isnt_another_outcome():
                            ("referred", "Motion made by Councilor Bergman, seconded by Councilor Grant, to approve the motion as presented.")):
         assert factcheck.says_otherwise(outcome, "Sent the revisions on.", quote) is None, quote
     assert factcheck.says_otherwise("continued", "Held the order.", "seconded by Councilor Grant. Hold for review.") is None
+
+
+def test_a_slip_is_only_a_word_that_says_nothing_or_one_heard_another_way():
+    heard = ("The board said the plan was disapproved tonight by all. The committee voted on the appeal and it was "
+             "upheld. Then the board voted to overturn the decision of the inspector. The board dismissed the "
+             "appeal of the owner. The council voted to decrease the sewer rate for the year. "
+             "Thank you, Councilor. Hearing no clear consensus on the fence, we'll move on. Then the budget. "
+             "Councilor Sykes is going to move that order 682627 be postponed indefinitely.")
+    located = factcheck.Located(heard, factcheck.SLIPS)
+    # Never a part of the transcript's word, a word left out that says something, or one heard as its opposite.
+    for quote in ("The board said the plan was then approved tonight by all.",
+                  "The committee voted on the appeal and it was overturned",
+                  "Then the board voted to uphold the decision of the inspector.",
+                  "The board sustained the appeal of the owner.",
+                  "The council voted to increase the sewer rate for the year."):
+        assert not located.find(quote), quote
+    # A word that says nothing, at the start; a first word heard another way.
+    for quote in ("So hearing no clear consensus on the fence, we'll move on.",
+                  "Councillor Sykes is going to move that order 682627 be postponed indefinitely."):
+        assert located.find(quote), quote
+    assert factcheck.near_spelling("councillor", "councilor") and not factcheck.near_spelling("increase", "decrease")
+
+
+def test_a_recording_quote_isnt_kept_from_a_match_by_others_that_go_nowhere():
+    doc = "Thank you so much, and " * 2000 + "the fence at Elm Street is approved."
+    quote = "Thank you so much ... thank you so much ... thank you so much ... the fence at Elm Street is approved."
+    assert factcheck.Located(doc).find(quote)
+    # A recording's quote may not be found here (each place it may start has its share of tries), but it's quick.
+    import time
+    started = time.monotonic()
+    factcheck.Located(doc, factcheck.SLIPS).find(quote)
+    assert time.monotonic() - started < 10
+
+
+def test_a_later_part_may_follow_its_own_motions_vote():
+    heard = ("Motion to approve the fence at 12 Elm Street. Second. Okay, so the motion was um "
+             + "discussed at length by the board and the neighbors and the building inspector. " * 3
+             + "All in favor? Aye. Okay, so the motion passes.")
+    assert factcheck.Located(heard, factcheck.SLIPS).find("Motion to approve the fence at 12 Elm Street. ... Okay, so the motion passes.")
+
+
+def test_a_warrant_article_or_an_items_title_isnt_another_outcome():
+    assert factcheck.says_otherwise("withdrawn", "Withdrew Article 12 on the Elm Street easement.",
+                                    "Article 12: To see if the Town will vote to authorize the Select Board to acquire "
+                                    "an easement on Elm Street") is None
+    assert factcheck.says_otherwise("referred", "Referred the inspection order.",
+                                    "Order: Inspection of failed septic systems on Lake Road.") is None
+    assert factcheck.says_otherwise("tabled", "Tabled the plan.", "Councilor Lee would not support it yet") is None
+    assert factcheck.says_otherwise("continued", "Continued the permit.", "Special Permit: Granted, 5-0") == "Granted"

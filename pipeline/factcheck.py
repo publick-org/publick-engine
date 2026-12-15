@@ -875,21 +875,29 @@ GAP, GAPS, LATER = 150, 300, 12000
 # of the rest must be in the next stretch of the document.
 IN_ORDER, REST = 12, 600
 # A recording's transcript is a machine's hearing of the meeting, and its summary's quotes slip from it by a word
-# ("via voice voice, voted 8-0" for "via voice vote"; "Councillor Mollain" for "McLaughlin"): a recording's quote is
-# found with up to SLIPS of its words left out or heard another way, one in each SLIP_WORDS of its words, a word heard
-# another way at most SLIP_CHARS longer than the quote's. Never a word that holds a figure or says how a vote went
-# (SLIP_GUARDED), in the quote or in what the transcript has in its place: those are what the check reads from the
-# quote.
-SLIPS, SLIP_WORDS, SLIP_CHARS = 2, 6, 8
+# ("Um, hearing no clear consensus" where the transcript has no "um"; "via voice voice" for "via voice vote"): a
+# recording's quote is found with up to SLIPS of its words slipped, one in each SLIP_WORDS of its words. A slip is only
+# a word the transcript leaves out that says nothing (FILLERS, or the word before it said again), or a whole word it
+# hears another way that is spelled nearly the same (near_spelling(): its first letter, and at most SLIP_EDITS letters
+# apart, "Sica" for "Seca"). Never a word that holds a figure or that the check reads for an outcome or a vote
+# (slip_guarded()), in the quote or in the transcript.
+SLIPS, SLIP_WORDS, SLIP_EDITS = 2, 6, 2
+FILLERS = frozenset("um uh er ah oh so and well now then but alright right yeah just like".split())
 # And how many places a recording's quote's next part (after "...") is tried at, in order, where its first words are heard.
 LATER_TRIES = 10
 SLIP_GUARDED = re.compile(r"\d|^(?:not?|n't|never|nays?|yeas?|yes|ayes?|opposed?|against|favou?r|abstain\w*|carr(?:y|i\w*)|"
                           r"fail\w*|pass\w*|okay|ok|second\w*|motion|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
                           r"eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
                           r"million|billion|none|all|without|objection|kept|keep\w*|remain\w*|sen[dt]\w*|forward\w*|"
-                          r"advanc\w*|submit\w*|return\w*|remov\w*|pull\w*|rescind\w*|recommend\w*|next|agenda)$", re.I)
-# Work a recording's quote may take to be found (Located.match() calls): past it, it isn't (slips make many ways to try).
-MATCH_CALLS = 2000
+                          r"advanc\w*|submit\w*|return\w*|remov\w*|pull\w*|rescind\w*|recommend\w*|next|agenda|"
+                          r"den\w*|defeat\w*|reject\w*|unanim\w*)$", re.I)
+# Work a recording's quote may take to be found from each place it may start (Located.match() calls): past it, it isn't
+# found there.
+MATCH_CALLS = 300
+# What a "..." part of a recording's quote, tried past the first place its words are heard, isn't taken past: a
+# motion's result and then another motion, or an item's heading (Located.ended()).
+CARRIED = re.compile(r"\b(?:motion|it|that|order|item|vote)\s+(?:has\s+|is\s+)?(?:pass(?:es|ed)|carri(?:es|ed)|adopted|approved)\b",
+                     re.I)
 # A motion that didn't carry, in the minutes' words: "the motion failed", "Motion fails (2-3)", "MOTION TO
 # RECONSIDER FAILS", "failed by a vote of 3-8", "was defeated", "did not carry", "voted not to". Failing
 # about something else ("plants must be replaced if they fail") isn't.
@@ -1065,20 +1073,25 @@ def in_its_words(outcome: str, text: str, quote: str) -> bool:
 # recommendation is sent on to its body, and an item referred comes back at a later meeting.
 AKIN = {"tabled": {"continued"}, "continued": {"tabled", "referred"}, "referred": {"recommended", "continued"},
         "recommended": {"referred"}}
+# The item denied, in a quote: "that the permit be denied", "voted to deny".
+DENIED = re.compile(r"\b(?:be|was|were|is|been)\s+(?:\w+\s+)?denied\b|\bvot(?:e|ed|es)\s+(?:unanimously\s+)?to\s+deny\b|"
+                    r"\bvoted\s+not\s+to\b", re.I)
 # A yes that is the item's, not only the motion's: an item tabled, continued or withdrawn wasn't also approved. Not
 # "passed" or "carried" (a motion to hold carries), nor "ok"; but an item's own mark, "JLB: Hold Harmless agreement
 # PASSED", "RESULT: PASSED".
 ITEM_YES = re.compile(r"\b(?:approv(?:e|ed|es|ing)|adopt(?:s|ed|ing)?|accept(?:s|ed|ing)?|authoriz(?:e|ed|es|ing)|"
                       r"ratif(?:y|ied|ies)|endors(?:e|ed|es))\b|"
                       # Not a name: "seconded by Councilor Grant".
-                      r"(?-i:\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?|GRANT(?:S|ED|ING)?|AWARD(?:S|ED|ING)?)\b)|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
+                      r"(?-i:\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?|(?:Grant|Award)(?:ed|ing)|GRANT(?:S|ED|ING)?|"
+                      r"AWARD(?:S|ED|ING)?)\b)|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
 
 
 def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
     """Where a decision and its quote don't both say its outcome in its words (SAYS), what says another: the
     decision's own first word, a yes or a no, where its words lack the outcome's ("Approved ...", referred; not
-    "Accepted the report and referred it"); in the quote, lacking the outcome's words, a no ("that the permit be
-    denied", continued), the item approved for an outcome that can't go with that (tabled, continued, withdrawn:
+    "Accepted the report and referred it"); in the quote, lacking the outcome's words, the item denied ("that the
+    permit be denied", continued; not a word of no in its title, "Inspection of failed septic systems"), the item
+    approved for an outcome that can't go with that (tabled, continued, withdrawn:
     "that the Order be approved. The motion carried", tabled), or another outcome's own words ("JLA: Removed",
     continued). Not a recommendation, which goes with any outcome, nor a motion named for what it would do
     (PROPOSED). Not the item approved, for an outcome referred or recommended: a committee approves what it sends
@@ -1089,8 +1102,9 @@ def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
         return first.group(1)
     if SAYS[outcome].search(quote):
         return None
-    said = PROPOSED.sub(" ", quote)
-    if no := DECISION_NO.search(said):
+    # Not what a motion or a warrant article would do: "To see if the Town will vote to authorize".
+    said = re.sub(r"\bvote\s+to\s+\w+", " ", PROPOSED.sub(" ", quote), flags=re.I)
+    if no := DENIED.search(said):
         return no.group(0)
     if outcome in ("tabled", "continued", "withdrawn") and (yes := ITEM_YES.search(said)):
         return yes.group(0)
@@ -1235,6 +1249,20 @@ def slip_guarded(word: str) -> bool:
         SAYS_YES, ITEM_YES, DECISION_NO, RESULT_NO, RESULT_YES, *SAYS.values())))
 
 
+def near_spelling(a: str, b: str) -> bool:
+    """Whether a word of a quote and the transcript's word in its place are one word heard another way (SLIPS): the
+    same first letter, at least four letters each, at most SLIP_EDITS letters apart (added, left out or changed), and
+    neither a word that can't slip. Not "increase" for "decrease", nor "upheld" for "overturned"."""
+    if a == b or a[0] != b[0] or min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > SLIP_EDITS:
+        return False
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1] <= SLIP_EDITS and not slip_guarded(a) and not slip_guarded(b)
+
+
 class Located:
     """A document's text without spaces or punctuation, lowercased, with where each of its
     characters came from, to find a quote however the PDF's text broke it up."""
@@ -1249,6 +1277,8 @@ class Located:
         self.at = [i for _, i in kept]
         # What find() found for each quote: the decisions' pages and their checks look for the same quotes.
         self.found: dict[str, list[tuple[int, int]]] = {}
+        # Where motions' results, motions and items' headings are in the document (ended()), found once.
+        self.ends: tuple[list[int], list[int], list[int]] | None = None
 
     def find(self, quote: str) -> list[tuple[int, int]]:
         """Where the quote is in the document, as (start, end) in its text: each of its words in
@@ -1256,7 +1286,7 @@ class Located:
         number), up to GAP characters at a time and GAPS in all. A quote cut with "..." is found
         part by part, in order; and so is one of sentences the minutes have apart, joined without
         the "..." (an item's title, and its result after the discussion: "... Code of Ordinances.
-        RESULT: PLACED ON FILE")."""
+        RESULT: PLACED ON FILE"). A recording's quote may slip by a word or two (SLIPS)."""
         if quote not in self.found:
             self.found[quote] = self.places(quote)
             if not self.found[quote] and not re.search(r"\.\.\.|…", quote):
@@ -1271,25 +1301,31 @@ class Located:
         parts = [p for p in parts if p]
         if not parts or not self.text:
             return []
-        self.calls = 0
         found = self.starting(parts, 0)
-        # A recording's quote whose first word the transcript doesn't have ("Um, hearing no clear consensus" for
-        # "All right. Hearing no clear consensus"): from its second, the first word a slip (SLIPS).
-        if not found and self.slips and len(parts[0]) > 3 and not slip_guarded(parts[0][0]):
-            found = self.starting([parts[0][1:], *parts[1:]], 1)
+        # A recording's quote whose first word the transcript doesn't have, one that says nothing (FILLERS: "Um,
+        # hearing no clear consensus" for "All right. Hearing no clear consensus"), or hears another way
+        # ("Councillor Sykes" for "Councilor Sykes"): from its second, the first a slip.
+        if not found and self.slips and len(parts[0]) > 3:
+            found = self.starting([parts[0][1:], *parts[1:]], 1, parts[0][0])
         return found
 
-    def starting(self, parts: list[list[str]], slipped: int) -> list[tuple[int, int]]:
+    def starting(self, parts: list[list[str]], slipped: int, before: str | None = None) -> list[tuple[int, int]]:
+        """Where the quote is (as find() gives it), its words starting at each place its first three are. before: the
+        quote's own first word, slipped, where the transcript has nothing (a word that says nothing, FILLERS) or the
+        word just before those three heard another way (near_spelling()), where the quote then starts."""
         found = []
         first = "".join(parts[0][:3])
         slips = min(self.slips, (sum(map(len, parts)) + slipped) // SLIP_WORDS)
         start = self.text.find(first)
         while start != -1 and len(found) < 20:
-            # A first word slipped: so long as the transcript's word in its place isn't one that can't (slip_guarded()).
-            end = None if slipped and any(slip_guarded(w) for w in self.words(start - 1, -1)) else \
-                self.match(parts, start, slipped, slips)
+            self.calls = 0
+            begin = start
+            if before and before not in FILLERS:
+                heard = self.word_before(start)
+                begin = heard[1] if heard and near_spelling(before, heard[0]) else None
+            end = self.match(parts, start, slipped, slips) if begin is not None else None
             if end is not None:
-                found.append((self.at[start], self.at[end - 1] + 1))
+                found.append((self.at[begin], self.at[end - 1] + 1))
             start = self.text.find(first, start + 1)
         return found
 
@@ -1322,38 +1358,35 @@ class Located:
             if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
                 pos += max(rest.rfind(w) + len(w) for w in part[i:])
                 break
-            # Or a word of a recording's quote that the transcript leaves out or has another way (SLIPS).
-            if slipped < slips and not slip_guarded(part[i]):
-                if i + 1 == len(part) and len(parts) == 1:
-                    if any(slip_guarded(w) for w in self.words(pos, 1)):
-                        return None
+            # Or, in a recording's quote, a word slipped (SLIPS): one that says nothing, or the word before it said
+            # again, that the transcript leaves out ("via voice voice"); or a whole word the transcript hears another
+            # way, spelled nearly the same (near_spelling()).
+            if slipped < slips and i + 1 < len(part):
+                if (part[i] in FILLERS or part[i] == part[i - 1]) and self.text.startswith(part[i + 1], pos) \
+                        and self.word_starts(pos):
                     slipped, i = slipped + 1, i + 1
                     continue
-                if i + 1 < len(part):
-                    then = "".join(part[i + 1:i + 3])
-                    nxt = self.text.find(then, pos, pos + len(part[i]) + SLIP_CHARS + len(then) + 1)
-                    heard = self.between(pos, nxt)
-                    if nxt != -1 and len(heard) <= 1 and not any(slip_guarded(w) for w in heard):
-                        slipped, pos, i = slipped + 1, nxt, i + 1
-                        continue
+                heard = self.word(pos)
+                if heard and near_spelling(part[i], heard) and self.text.startswith(part[i + 1], pos + len(heard)):
+                    slipped, pos, i = slipped + 1, pos + len(heard), i + 1
+                    continue
             return None
         return self.later(parts[1:], pos, slipped, slips, skipped) if len(parts) > 1 else pos
 
     def later(self, parts: list[list[str]], pos: int, slipped: int, slips: int, skipped: int) -> int | None:
         """Where a quote cut with "..." ends, its next part anywhere in the next stretch of the minutes (LATER). In
         a recording's (slips), the part where its words go on, not only where its first words are first heard
-        ("Okay, so the motion was um ..." before "Okay, so the motion passes"), and its first word a slip ("Okay, so
-        the motion passes" for "So the motion passes"); in a PDF's, where its first words are first found."""
+        ("Okay, so the motion was um ..." before "Okay, so the motion passes"), but not past another motion's result
+        or an item's heading (ended()), and its first word one that says nothing (FILLERS); in a PDF's, where its first
+        words are first found."""
         part = parts[0]
         tries = [(part, slipped)]
-        if slipped < slips and len(part) > 3 and not slip_guarded(part[0]):
+        if slipped < slips and len(part) > 3 and part[0] in FILLERS:
             tries.append((part[1:], slipped + 1))
         for words, slid in tries:
             first = "".join(words[:3])
             nxt, n = self.text.find(first, pos, pos + LATER), 0
             while nxt != -1 and n < (LATER_TRIES if slips else 1):
-                # Past the first place, or with a slip, not past another motion's result or the next item's heading:
-                # "Okay, so the motion fails", then the next item's "Okay, so the motion passes".
                 if (n or slid > slipped) and self.ended(pos, nxt):
                     break
                 end = self.match([words, *parts[1:]], nxt, slid, slips, skipped)
@@ -1362,22 +1395,46 @@ class Located:
                 nxt, n = self.text.find(first, nxt + 1, pos + LATER), n + 1
         return None
 
-    def between(self, start: int, end: int) -> list[str]:
-        """The document's words from start to end in its text."""
-        return re.findall(r"[^\W_]+", self.doc[self.at[start]:self.at[end]]) if start < end < len(self.at) else []
+    def word_starts(self, at: int) -> bool:
+        """Whether a word of the document starts at at in its text."""
+        return at < len(self.at) and (self.at[at] == 0 or not self.doc[self.at[at] - 1].isalnum())
 
-    def words(self, at: int, step: int) -> list[str]:
-        """The document's word just after at in its text (step 1), or just before it (step -1)."""
-        if not 0 <= at < len(self.at):
-            return []
-        near = (re.findall(r"[^\W_]+", self.doc[self.at[at]:self.at[at] + 40]) if step > 0
-                else re.findall(r"[^\W_]+", self.doc[max(0, self.at[at] - 40):self.at[at] + 1]))
-        return near[:1] if step > 0 else near[-1:]
+    def word_before(self, at: int) -> tuple[str, int] | None:
+        """The document's whole word just before at in its text, with nothing but spaces and punctuation between,
+        lowercased, and where it starts in its text."""
+        if not self.word_starts(at) or at == 0:
+            return None
+        m = re.search(r"([^\W_]+)[\W_]*$", self.doc[max(0, self.at[at] - 60):self.at[at]])
+        if not m or not self.word_starts(at - len(m.group(1))):
+            return None
+        return unicodedata.normalize("NFKC", m.group(1)).lower(), at - len(m.group(1))
+
+    def word(self, at: int) -> str | None:
+        """The document's whole word that starts at at in its text, lowercased (None where none does)."""
+        if not self.word_starts(at):
+            return None
+        m = re.match(r"[^\W_]+", self.doc[self.at[at]:self.at[at] + 60])
+        return unicodedata.normalize("NFKC", m.group(0)).lower() if m else None
 
     def ended(self, start: int, end: int) -> bool:
-        """Whether the document from start to end in its text holds a motion's result or an item's heading."""
-        span = self.doc[self.at[start]:self.at[end]] if start < end < len(self.at) else ""
-        return bool(RESULT_NO.search(span) or RESULT_YES.search(span) or HEADING.search(span))
+        """Whether the document from start to end in its text holds a motion's result (RESULT_NO, CARRIED) and then
+        another motion's start (MOTION), or an item's heading (HEADING): another item's. Not the motion's own result
+        ("Motion passes. The item is postponed indefinitely")."""
+        if self.ends is None:
+            self.ends = tuple(sorted(m.start() for pattern in patterns for m in pattern.finditer(self.doc))
+                              for patterns in ((RESULT_NO, CARRIED), (MOTION,), (HEADING,)))
+        if not start < end <= len(self.at) - 1:
+            return False
+        a, b = self.at[start], self.at[end]
+        results, motions, headings = self.ends
+        h = bisect.bisect_left(headings, a)
+        if h < len(headings) and headings[h] < b:
+            return True
+        r = bisect.bisect_left(results, a)
+        if r < len(results) and results[r] < b:
+            m = bisect.bisect_right(motions, results[r])
+            return m < len(motions) and motions[m] < b
+        return False
 
 
 # ---- A decision's result, read after its quote ----------------------------------------
