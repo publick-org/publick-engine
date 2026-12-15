@@ -2458,7 +2458,7 @@ def network_spent(root: Path, towns: list[str], today: date, client) -> float:
     except cost_log.StoreError as e:
         # The total can't be read: every town's ledger, as before there was one.
         print(f"::warning::budget: {e}; read from each town's ledger", file=sys.stderr)
-        return sum(cost_log.month_cost(town_ledger(root, name, client).get(month, {})) for name in towns)
+        return sum(cost_log.summary_month_cost(town_ledger(root, name, client).get(month, {})) for name in towns)
     found = (total or {}).get("towns", {})
     fill = [name for name, prefix in prefixes.items() if prefix not in found
             and (root / TOWNS / name / "data" / SUMMARY_LEDGER).exists()]
@@ -2466,7 +2466,7 @@ def network_spent(root: Path, towns: list[str], today: date, client) -> float:
         previous, _ = store.read((today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m"))
         if not (previous or {}).get("complete"):
             fill = [name for name, prefix in prefixes.items() if prefix not in found]
-    costs = {prefixes[name]: round(cost_log.month_cost(town_ledger(root, name, client).get(month, {})), 6)
+    costs = {prefixes[name]: round(cost_log.summary_month_cost(town_ledger(root, name, client).get(month, {})), 6)
              for name in fill}
 
     def change(total):
@@ -2511,8 +2511,8 @@ def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | 
         spent = network_spent(root, towns, today, client)
     else:
         # A summary (and one made again since), a cut-off request, a transcription, or a translation:
-        # all paid for this month (cost_log.COSTS).
-        spent = sum(cost_log.month_cost(town_ledger(root, name).get(month, {})) for name in towns)
+        # all paid for this month but Gemini's transcripts, which have their own budget (cost_log.SUMMARY_COSTS).
+        spent = sum(cost_log.summary_month_cost(town_ledger(root, name).get(month, {})) for name in towns)
     left = max(monthly - spent, 0.0)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
     days_left = days_in_month - today.day + 1

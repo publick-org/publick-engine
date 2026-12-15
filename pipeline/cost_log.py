@@ -78,9 +78,12 @@ The network's total
 
 With the private store, the network's budget step reads one object for the month rather than every town's
 ledger: costs/_network/<YYYY-MM>.json, each town's cost for the month so far by its prefix, as its ledger's
-month row counts it (month_cost), with "complete" once every town is in it:
+month row counts it against the summary budget (summary_month_cost: all but Gemini's transcripts), with
+"complete" once every town is in it; and, apart, each town's Gemini transcripts (recording_month_cost), which
+count against [recordings] gemini_monthly_budget alone (pipeline/youtube.py's Meter; the budget step doesn't
+fill them from the towns' ledgers, so a town whose writes keep failing counts less there until one works):
 
-    {"towns": {"gloucester-ma": 12.3456, ...}, "complete": true}
+    {"towns": {"gloucester-ma": 12.3456, ...}, "recordings": {"gloucester-ma": 1.25, ...}, "complete": true}
 
 A town's run writes its own entry when its log opens, when it closes, and between at most every
 TOTAL_EVERY seconds, as its month's cost, not an amount added, so a write tried again changes nothing.
@@ -158,6 +161,10 @@ RUNS = "runs"
 LEDGER = "summary-costs.json"
 # What a month's row of the ledger counts as paid for.
 COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
+# What the network's summary budget counts (network.summary_budget()): every cost but Gemini's YouTube transcripts,
+# which have a budget of their own ([recordings] gemini_monthly_budget, pipeline/youtube.py's Meter).
+RECORDING_COSTS = ("recording_cost",)
+SUMMARY_COSTS = tuple(key for key in COSTS if key not in RECORDING_COSTS)
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
 KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
@@ -545,24 +552,41 @@ class NetworkTotal:
             raise StoreError("the network's total couldn't be read (not a total)")
         return total, response.get("ETag")
 
+    def recordings(self, month: str, leave_out: str | None = None) -> float:
+        """What every town's Gemini transcripts cost in the month so far (record()'s recordings), less the town whose
+        prefix is leave_out (its own run counts its own, which the total can have from up to TOTAL_EVERY ago)."""
+        total, _ = self.read(month)
+        kept = (total or {}).get("recordings", {})
+        if not isinstance(kept, dict) or not all(isinstance(v, (int, float)) for v in kept.values()):
+            raise StoreError("the network's total couldn't be read (its recordings aren't amounts)")
+        return sum(v for prefix, v in kept.items() if prefix != leave_out)
+
     def update(self, month: str, change) -> dict | None:
         """The month's total changed by change(total or None), which gives the new total, or None to leave
         it as it is; written only if no other run wrote it since it was read, else read and changed again."""
         return update_object(self.client, self.bucket, self.key(month), lambda: self.read(month), change,
                              "the network's total", self.sleep)
 
-    def record(self, month: str, prefix: str, cost: float) -> None:
-        """A town's cost for the month so far, in place of the one the total had, if it's more."""
+    def record(self, month: str, prefix: str, cost: float, recordings: float | None = None) -> None:
+        """A town's cost for the month so far against the summary budget (towns), and against Gemini's
+        (recordings, if given), each in place of the one the total had, if it's more."""
         cost = round(cost, 6)
+        recordings = None if recordings is None else round(recordings, 6)
 
         def change(total):
             total = total or {"towns": {}}
             # A month's cost only grows as lines are added: a run's view older than another's, written after it,
             # doesn't take the total back.
-            if total["towns"].get(prefix, -1) >= cost:
-                return None
-            total["towns"][prefix] = cost
-            return total
+            grew = False
+            if total["towns"].get(prefix, -1) < cost:
+                total["towns"][prefix] = cost
+                grew = True
+            # Only a town that has paid Gemini something is listed (most towns have no YouTube source).
+            kept = total.get("recordings") if isinstance(total.get("recordings"), dict) else {}
+            if recordings and kept.get(prefix, 0.0) < recordings:
+                total["recordings"] = {**kept, prefix: recordings}
+                grew = True
+            return total if grew else None
 
         self.update(month, change)
 
@@ -846,6 +870,16 @@ def month_cost(row: dict) -> float:
     return sum(row.get(key, 0.0) for key in COSTS)
 
 
+def summary_month_cost(row: dict) -> float:
+    """What a month's row counts against the summary budget: all but Gemini's transcripts (SUMMARY_COSTS)."""
+    return sum(row.get(key, 0.0) for key in SUMMARY_COSTS)
+
+
+def recording_month_cost(row: dict) -> float:
+    """What a month's row counts against Gemini's own budget (RECORDING_COSTS)."""
+    return sum(row.get(key, 0.0) for key in RECORDING_COSTS)
+
+
 def load_ledger(store) -> dict:
     return store.ledger() or {}
 
@@ -951,7 +985,8 @@ class Log:
             return
         try:
             NetworkTotal(self.store.client, self.store.bucket).record(self.month, self.store.prefix,
-                                                                      month_cost(self.row))
+                                                                      summary_month_cost(self.row),
+                                                                      recordings=recording_month_cost(self.row))
         except StoreError as e:
             # Tried again at the run's next line or its close, and at the town's next run; reported once.
             if not self.total_failed:

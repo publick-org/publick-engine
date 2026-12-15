@@ -254,3 +254,67 @@ def test_a_recording_line_counts_in_the_months_row():
     row = cost_log.totals([{"kind": "summary", "key": "a", "doc": "d", "cost": 0.5},
                            {"kind": "recording", "key": "b", "doc": "youtube-x", "cost": 0.25}])
     assert row["recording_cost"] == 0.25 and cost_log.month_cost(row) == 0.75
+
+
+def test_gemini_s_own_budget_stops_it_and_not_the_summaries(tmp_path, key, monkeypatch):
+    """Gemini's transcripts count against [recordings] gemini_monthly_budget, kept apart in the network's total,
+    and not against the summary budget's (cost_log.SUMMARY_COSTS)."""
+    # Each line's cost in the network's total at once (a run writes it every TOTAL_EVERY seconds; a part takes
+    # Gemini minutes).
+    monkeypatch.setattr(cost_log, "TOTAL_EVERY", 0)
+    bucket, warned = FakePrivateBucket(), []
+
+    def meter(slug, budget):
+        store = cost_log.BucketStore(bucket, "private", slug, tmp_path / slug)
+        return youtube.Meter(town(slug, gemini_monthly_budget=budget), tmp_path / slug, NOW, warn=warned.append,
+                             store=store, sleep=lambda s: None)
+
+    lowell = meter("lowell-ma", 0.5)
+    # Each part: 100,000 tokens in, 2,500 out (thoughts included) at 2.0 and 10.0 a million: 0.225.
+    two_parts = [(200, answer("[0:00:05] One.", "l1")), (200, answer("[0:20:05] Two.", "l2"))]
+    assert youtube.transcript(None, SOURCE, video(), post=FakeHTTP(*two_parts), meter=lowell, today=NOW.date())
+    lowell.close()
+    total, _ = cost_log.NetworkTotal(bucket, "private").read(MONTH)
+    assert total["recordings"]["lowell-ma"] == pytest.approx(0.45)
+    # Not in the summary budget's total.
+    assert total["towns"]["lowell-ma"] == 0
+    # Another town's run: one more request fits under 0.5 (0.45 spent), then the budget is spent.
+    salem = meter("salem-ma", 0.5)
+    post = FakeHTTP((200, answer("[0:00:05] Salem.", "s1")), (200, answer("[0:20:05] Two.", "s2")))
+    assert youtube.transcript(None, SOURCE, video(video_id="def"), post=post, meter=salem, today=NOW.date()) is None
+    assert len(post.calls) == 1 and "budget for the month is spent" in salem.stopped
+    assert any("gemini_monthly_budget" in w for w in warned)
+    # A town that paid Gemini nothing isn't listed in the total.
+    cost_log.NetworkTotal(bucket, "private").record(MONTH, "beverly-ma", 1.0, recordings=0.0)
+    assert "beverly-ma" not in cost_log.NetworkTotal(bucket, "private").read(MONTH)[0]["recordings"]
+
+
+def test_a_town_s_own_spend_counts_at_once_against_the_budget(tmp_path, key):
+    """The network's total has a town's own Gemini spend from up to TOTAL_EVERY ago: its run counts its own from
+    its log, so a run alone can't pass the budget between the total's writes."""
+    bucket, warned = FakePrivateBucket(), []
+    store = cost_log.BucketStore(bucket, "private", "lowell-ma", tmp_path)
+    meter = youtube.Meter(town("lowell-ma", gemini_monthly_budget=0.2), tmp_path, NOW, warn=warned.append,
+                          store=store, sleep=lambda s: None)
+    post = FakeHTTP((200, answer("[0:00:05] One.", "l1")), (200, answer("[0:20:05] Two.", "l2")))
+    assert youtube.transcript(None, SOURCE, video(), post=post, meter=meter, today=NOW.date()) is None
+    # 0.225 paid after the first part, past 0.2: the second isn't asked for.
+    assert len(post.calls) == 1 and "budget for the month is spent" in meter.stopped
+
+
+def test_the_summary_budget_leaves_gemini_out():
+    row = cost_log.totals([{"kind": "summary", "key": "a", "doc": "d", "cost": 0.5},
+                           {"kind": "recording", "key": "b", "doc": "youtube-x", "cost": 0.25}])
+    assert cost_log.summary_month_cost(row) == 0.5 and cost_log.recording_month_cost(row) == 0.25
+    assert cost_log.month_cost(row) == 0.75
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({"gemini_monthly_budget": -1, "gemini_prices": PRICES}, "gemini_monthly_budget"),
+    ({"gemini_monthly_budget": "50", "gemini_prices": PRICES}, "gemini_monthly_budget"),
+    # Without prices nothing would count against it.
+    ({"gemini_monthly_budget": 50}, "needs gemini_prices"),
+])
+def test_a_gemini_budget_that_cant_work_stops_the_run(settings, message):
+    with pytest.raises(SystemExit, match=message):
+        recordings.check({"recordings": {"sources": [SOURCE], **settings}})

@@ -98,7 +98,8 @@ TERM_KEYS = {"term": str, "definition": str, "also": [str], "pattern": str, "con
 # not a town's file or a state's (pipeline/youtube.py: the requests every town's runs may send Gemini in a day,
 # and the prices its requests are logged at).
 # And the link to support the network, in every town's footer and About page ([site] support_url).
-NETWORK_ONLY = (("recordings", "gemini_daily_requests"), ("recordings", "gemini_prices"), ("site", "support_url"))
+NETWORK_ONLY = (("recordings", "gemini_daily_requests"), ("recordings", "gemini_prices"),
+                ("recordings", "gemini_monthly_budget"), ("site", "support_url"))
 # What a layer may set, and each value's type. A table nests; ANY stands for any key (a term, a language).
 LAYER_KEYS = {
     "site": {"network": str, "network_url": str, "repo_url": str, "name_suffix": str, "timezone": str,
@@ -128,7 +129,7 @@ LAYER_KEYS = {
     # How many of a board's recent meetings with no recording found give its pages the line saying so
     # (pipeline/recording_line.py); filled in only for a town with its own [recordings].
     # And what the network's runs may send Gemini a day, and its models' prices (pipeline/youtube.py).
-    "recordings": {"recent_meetings": int, "gemini_daily_requests": int,
+    "recordings": {"recent_meetings": int, "gemini_daily_requests": int, "gemini_monthly_budget": NUMBER,
                    "gemini_prices": {ANY: {"input_price": NUMBER, "output_price": NUMBER}}},
     "terms": {ANY: TERM},
     "strings": {ANY: {ANY: str}},

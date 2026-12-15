@@ -134,6 +134,11 @@ def check(config: dict) -> None:
     daily = settings.get("gemini_daily_requests", 0)
     if not isinstance(daily, int) or isinstance(daily, bool) or daily < 0:
         raise SystemExit(f"[recordings] gemini_daily_requests must be a whole number of requests, not {daily!r}.")
+    budget = settings.get("gemini_monthly_budget")
+    if budget is not None and (not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget < 0):
+        raise SystemExit(f"[recordings] gemini_monthly_budget must be dollars, 0 or more, not {budget!r}.")
+    if budget is not None and not settings.get("gemini_prices"):
+        raise SystemExit("[recordings] gemini_monthly_budget needs gemini_prices: without them, nothing counts against it.")
     for model, price in (settings.get("gemini_prices") or {}).items():
         if not isinstance(price, dict) or not all(isinstance(price.get(k), (int, float)) and not isinstance(price.get(k), bool)
                                                   and price[k] >= 0 for k in ("input_price", "output_price")):
