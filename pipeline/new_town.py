@@ -1808,6 +1808,9 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.set(since=since.isoformat())
         c.set("The agendas of past meetings with no minutes, back 90 days, are saved too, so the meetings held "
               "before the first run have theirs (docs/meetings.md).", past_agendas=True)
+        if short:
+            # Step 6's check fetch stays light, as max_event_pages does.
+            c.set(max_past_agendas_per_run=5)
         boards = [civicplus.parse_title(t)["body"] for cal in site.get("calendars", []) if cal["chosen"] for t in cal["titles"]]
         others = posted_under(site["agenda_center"], boards, town.name)
         if others:
