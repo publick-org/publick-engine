@@ -234,7 +234,8 @@ def test_an_outcome_turned_round_fails():
     assert anchor_problems(("Denied the transfer of $175,000.", "approved",
                             "201-26 Order: That the sum of $175,000 be transferred to Public Works Salaries.")) \
         == [(1, "outcome")]
-    # Referred, where the minutes say nothing of it: noted, the decision shown without its outcome.
+    # Referred, where the quote doesn't say so: noted, shown without its outcome. (Its passage approves the order; a
+    # committee approves what it sends on as well, so that isn't held against referred.)
     assert anchor_problems(("Referred $175,000 for Public Works Salaries to committee.", "referred",
                             "201-26 Order: That the sum of $175,000 be transferred to Public Works Salaries.")) \
         == [(1, "unsaid")]
@@ -1871,15 +1872,15 @@ The motion carried by a unanimous vote.
 
 def test_an_outcome_its_words_dont_say_is_shown_without_it_and_a_contradiction_is_held_back():
     record = {"kind": "minutes", "headline": "", "summary": "",
-              "decisions": ["Referred $175,000 for Public Works Salaries to committee.",
+              "decisions": ["Referred the Main Street lighting order to the full Council.",
                             "Tabled Order 200-26.",
                             "Sent the $8,000 Senior Center roof order to the Finance Committee.",
                             "Referred the Elm Street sidewalk order to the Public Works Committee.",
                             "Moved the Main Street lighting order forward to the full Council, unanimously.",
                             "Approved $175,000 for Public Works Salaries, unanimously."],
               "decision_evidence": [
-                  # The quote doesn't say referred: noted, and shown without its outcome.
-                  {"outcome": "referred", "quote": "201-26 Order: That the sum of $175,000 be transferred to Public Works Salaries."},
+                  # The quote doesn't say referred (its passage does): noted, and shown without its outcome.
+                  {"outcome": "referred", "quote": "204-26 Order: Lighting on Main Street."},
                   # Tabled, where the motion to table failed.
                   {"outcome": "tabled", "quote": "that the Order be tabled. The motion failed by a vote of 3-8."},
                   # Referred, in its words, where the motion didn't carry.
@@ -1959,7 +1960,7 @@ def test_an_outcome_another_outcomes_words_contradict_is_held_back():
     assert factcheck.says_otherwise("continued", "Held the appointment.",
                                     "The Mayor's Appointment of Alphonse Wright was held under the rules.") is None
     assert factcheck.says_otherwise("referred", "Recommended the order to the full council.", "Recommend: refer") is None
-    assert factcheck.says_otherwise("continued", "Held policy JLA.", "Policy JLA: Removed") == "Removed"
+    assert factcheck.says_otherwise("continued", "Held policy JLA.", "Policy JLA: Removed") == ": Removed"
     # A motion carrying is the hold's, or the referral's: "Motion Passes", "moved to approve ... and forward this item
     # to the full Board".
     assert factcheck.says_otherwise("continued", "Continued the ordinance to November 19.",
@@ -2032,3 +2033,64 @@ def test_a_result_past_the_passage_holds_back_an_outcome_its_words_dont_say():
     heading = "Councilor Lucas recommended the plan to the board.\nTABLED IN COMMITTEE - None\n"
     assert [p["kind"] for p in decisions(("Referred the plan to the board.", "referred", "Councilor Lucas recommended the plan"),
                                          doc=heading)["problems"]] == ["unsaid"]
+
+
+def test_an_approval_or_a_no_holds_back_an_outcome_its_words_dont_say():
+    doc = COUNCIL + ("202-26 Order: Linden Street playground.\nA motion was made by Councillor Sica that the Order be "
+                     "approved. The motion carried, 9-2.\n203-26 Petition: Special permit, 9 Oak St.\nA motion was made by "
+                     "Councillor Lucas that the permit be denied. The motion carried, 11-0.\n")
+    for decision, outcome, quote in (
+            ("Withdrew the Linden Street playground order.", "withdrawn", "that the Order be approved. The motion carried, 9-2."),
+            ("Continued the 9 Oak St special permit to May.", "continued", "that the permit be denied. The motion carried, 11-0.")):
+        kinds = [p["kind"] for p in decisions((decision, outcome, quote), doc=doc)["problems"]]
+        assert "outcome" in kinds and "unsaid" not in kinds, decision
+
+
+def test_a_slip_never_changes_a_result_a_figure_or_an_outcome():
+    heard = ("Thank you all. So on the request at the corner lot, the variance is hereby denied. Policy BBBA on field "
+             "trips will now be kept on the agenda. Denied the variance for twelve Elm Street by the board tonight. "
+             "Councilor Cote then restated his motion on the TIF application. The board voted to decline the gift of "
+             "the bench from the garden club. The board set a budget of fifteen thousand dollars for the fence.")
+    located = factcheck.Located(heard, factcheck.SLIPS)
+    for quote in ("So on the request at the corner lot, the variance is hereby granted",
+                  "Policy BBBA on field trips will now be removed",
+                  "Granted the variance for twelve Elm Street by the board tonight.",
+                  "Councilor Cote then rescinded his motion on the TIF application.",
+                  "The board voted to accept the gift of the bench from the garden club.",
+                  "The board set a budget of fifty thousand dollars for the fence."):
+        assert not located.find(quote), quote
+
+
+def test_a_later_part_isnt_another_items_result():
+    heard = ("Motion to approve the fence at 12 Elm Street. Second. All in favor? Okay, so the motion fails. "
+             + "Next item. Discussion of the parking lot lights and the cost of the work. " * 30
+             + "Motion to approve the lights. Second. Okay, so the motion passes.")
+    located = factcheck.Located(heard, factcheck.SLIPS)
+    assert not located.find("Motion to approve the fence at 12 Elm Street. ... Okay, so the motion passes.")
+
+
+def test_a_recording_quote_is_found_or_not_in_bounded_time():
+    import time
+    vote = "So moved. Second. Thank you. All in favor? Aye. Any opposed? Okay. Thank you. The motion carries. "
+    heard = "".join(f"Item {n}. " + vote for n in range(60))
+    quote = "So moved. Second. Thank you. All in favor? Aye. Any opposed? Okay. Thank you kindly. The motion carries."
+    started = time.monotonic()
+    factcheck.Located(heard, factcheck.SLIPS).find(quote)
+    factcheck.Located(heard, factcheck.SLIPS).find("Thank you. ... Thank you. ... Thank you. ... Thank you. ... Thank you. ... carries")
+    assert time.monotonic() - started < 5
+
+
+def test_the_wider_words_arent_any_move_or_capital():
+    for outcome, words in (("continued", "The board then moved to the next item on the agenda."),
+                           ("continued", "We'll move on to the next item."),
+                           ("referred", "Motion to return to Open Session."),
+                           ("withdrawn", "voted to remove the dead trees on Elm Street, 5-0"),
+                           ("withdrawn", "The contractor pulled the building permit.")):
+        assert not factcheck.SAYS[outcome].search(words), words
+
+
+def test_a_committee_approving_what_it_sends_on_isnt_another_outcome():
+    for outcome, quote in (("recommended", "it was moved to approve the proposed revisions, and forward this item to the full Board"),
+                           ("referred", "Motion made by Councilor Bergman, seconded by Councilor Grant, to approve the motion as presented.")):
+        assert factcheck.says_otherwise(outcome, "Sent the revisions on.", quote) is None, quote
+    assert factcheck.says_otherwise("continued", "Held the order.", "seconded by Councilor Grant. Hold for review.") is None
