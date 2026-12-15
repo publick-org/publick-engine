@@ -1,7 +1,11 @@
 """Collect posted meeting minutes from the city's Archive Center or Agenda Center.
 
 One request to the Archive Center's main page lists the newest documents in
-every board's collection. Minutes dated on or after the configured start
+every board's collection: those most recently posted, 15 a collection. A
+collection's own page lists them all, and with [archive]
+max_collections_per_run (none by default; the archive's listing pass reads
+every one) a run reads that page for each collection whose start date the
+main page's list may not reach. Minutes dated on or after the configured start
 date are downloaded, saved under data/meetings/minutes/ (or in the town's
 bucket; see pipeline/documents.py), and attached to the
 matching meeting in data/meetings/meetings.json. A meeting that was never on
@@ -45,7 +49,7 @@ from pipeline.fetch_meetings import fetch_agenda, normalize_body
 from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import FetchError, vendor_client
+from pipeline.http import BrowserCheck, FetchError, Refused, vendor_client
 from pipeline.waiting import Waiting
 
 
@@ -115,6 +119,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     page = client.get(base_url.rstrip("/") + "/" + settings["index"].lstrip("/"))
     collections = civicplus.parse_archive_index(page.text, base_url)
+    errors = []
+    read = read_collections(client, collections, settings, base_url, errors)
     store = load_store(data_dir)
     storage = open_documents(config, data_dir)
     known = {doc["id"] for m in store.values() for doc in m.get("minutes", [])}
@@ -123,7 +129,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # Retitled items first, so new minutes posted with them find their meetings on the right days.
     redated = sum(redate(store, item, stamp) for c in minutes for item in c["items"]
                   if item["id"] in known and item["date"] and item["date"] >= since)
-    added, created, errors = 0, 0, []
+    added, created = 0, 0
     for collection in minutes:
         body = body_for(collection["name"], config)
         for item in collection["items"]:
@@ -144,7 +150,54 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
     save_store(data_dir, store, config)
-    return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, "errors": errors}
+    return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, **read,
+            "errors": errors}
+
+
+# How many collections a run reads in full ([archive] max_collections_per_run): none in a daily run, whose window
+# the main page's newest items cover; the archive's listing pass (pipeline/archive_listing.py) reads them all.
+DEFAULT_MAX_COLLECTIONS_PER_RUN = 0
+
+
+def read_collections(client, collections: list[dict], settings: dict, base_url: str, errors: list[str]) -> dict:
+    """Read in full, from its own page (civicplus.collection_url), each minutes collection, and each agenda
+    collection with [archive] agendas_since, whose items from its start the main page may leave out
+    (civicplus.collection_truncated), up to max_collections_per_run (default DEFAULT_MAX_COLLECTIONS_PER_RUN), and
+    give it every item: the page's, with any the main page lists that it doesn't. A page that can't be read keeps the
+    main page's items and is an error of the run's; a browser check or refusal stops the run, as the main page's
+    would. A page that lists fewer items than the main page does for its collection is taken as one that couldn't be
+    read (a layout this doesn't know). Returns the counts read, failed and left for the summary; collections_failed
+    makes the run's exit status 1, so the archive's listing pass tries its step again later rather than counting it
+    done."""
+    starts = {"minutes": str(settings["minutes_since"])}
+    if settings.get("agendas_since"):
+        starts["agendas"] = str(settings["agendas_since"])
+    most = civicplus.index_items(collections)
+    due = [c for c in collections if (start := starts.get(civicplus.collection_body(c["name"])[1]))
+           and civicplus.collection_truncated(c, start, most)]
+    limit = settings.get("max_collections_per_run", DEFAULT_MAX_COLLECTIONS_PER_RUN)
+    if not due or not limit:
+        return {}
+    read, failed = 0, 0
+    for collection in due[:limit]:
+        url = civicplus.collection_url(base_url, collection["id"])
+        try:
+            items = civicplus.parse_archive_collection(client.get(url).text, base_url)
+        except (BrowserCheck, Refused):
+            raise
+        except FetchError as e:
+            errors.append(f"{collection['name']}: {e}")
+            failed += 1
+            continue
+        if len(items) < len(collection["items"]):
+            errors.append(f"{collection['name']}: {url} lists {len(items)} items, fewer than the main page's "
+                          f"{len(collection['items'])}: its layout isn't read")
+            failed += 1
+            continue
+        listed = {i["id"] for i in items}
+        collection["items"] = items + [i for i in collection["items"] if i["id"] not in listed]
+        read += 1
+    return {"collections_read": read, "collections_failed": failed, "collections_not_read": max(len(due) - limit, 0)}
 
 
 def redate(store: dict, item: dict, stamp: str) -> bool:
@@ -391,6 +444,8 @@ def main() -> int:
             waiting = last.get("agendas_waiting") if isinstance(last.get("agendas_waiting"), int) else 0
             summaries.append({"agendas_waiting": waiting, "waiting_newest": last.get("agendas_newest") if waiting else None,
                               "incomplete": True, "errors": [f"Archive Center could not be fetched: {e}"]})
+    # A collection page that couldn't be read fails the run (read_collections), its minutes saved all the same.
+    failed = failed or any(s.get("collections_failed") for s in summaries)
     if linked:
         summaries.append(run_linked(config, client, args.data))
     write_status(args.data, summaries)

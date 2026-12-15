@@ -472,7 +472,8 @@ def test_still_wanted_drops_what_the_data_has_since_held_or_linked():
 
 def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_ago():
     config = {"slug": "gloucester", **CITY}
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     assert listing.due(None, "2025-01-01", NOW, config)
     done = {"listed_from": "2025-01-01", "steps": {"Fetch meetings": ok, "Fetch minutes": ok}}
     assert not listing.due(done, "2025-01-01", NOW + timedelta(days=60), config)
@@ -489,7 +490,8 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
 def test_a_listing_is_refreshed_when_a_reader_leaves_the_config():
     config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
     website = "Fetch the city website's meetings"
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     failed = {"ok": False, "error": "refused", "at": NOW.isoformat()}
     earlier = {"listed_from": "2025-01-01", "complete": False, "links": [],
                "steps": {"Fetch meetings": ok, "Fetch minutes": ok, website: failed}}
@@ -646,6 +648,29 @@ def test_a_documents_known_address_is_answered_without_asking_or_waiting(monkeyp
         assert answer.content.startswith(b"%PDF") and answer.url == url
 
 
+def test_a_civicweb_or_diligent_document_is_answered_without_asking(monkeypatch):
+    monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
+    for url in ("https://hartford.civicweb.net/document/136597/?printPdf=true",
+                "https://hartford.civicweb.net/document/136596",
+                "https://hartfordschools.community.highbond.com/document/9403/?printPdf=true"):
+        assert http.DOCUMENT_ADDRESS.search(url)
+    for url in ("https://hartford.civicweb.net/Services/MeetingsService.svc/meetings/17086/meetingDocuments",
+                "https://hartford.civicweb.net/Portal/MeetingInformation.aspx?Id=17086",
+                "https://www.example.gov/document/12/notes.html"):
+        assert not http.DOCUMENT_ADDRESS.search(url)
+
+
+def test_a_civicweb_document_is_asked_for_outside_a_listing(monkeypatch):
+    """The daily run downloads a portal's documents as before: the stub is a listing pass's only."""
+    monkeypatch.delenv(http.LISTING_ENV, raising=False)
+    client = http.PoliteClient("test", delay=0)
+    asked = []
+    monkeypatch.setattr(client, "_send_checked", lambda url, *a, **k: asked.append(url) or "answer")
+    monkeypatch.setattr(client, "_crawl_delay", lambda *a: None)
+    assert client.get("https://hartford.civicweb.net/document/136597/?printPdf=true") == "answer"
+    assert asked == ["https://hartford.civicweb.net/document/136597/?printPdf=true"]
+
+
 def test_a_listing_page_is_asked_as_usual(monkeypatch):
     monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
     for url in ("https://www.town.example/Archive.aspx?AMID=40", "https://www.town.example/AgendaCenter/Search/?a=1",
@@ -752,3 +777,50 @@ def test_a_sources_listings_keep_their_own_settings():
     assert listings[1]["max_documents_per_run"] == listing.CAP
 
 
+def test_a_step_whose_reader_lists_more_now_runs_once_more(tmp_path):
+    """A town listed back to since, every step done, before the Archive Center's collections were read in full: its
+    minutes step (and the meetings step it reads against) runs once more, its links added to those kept, and the
+    step records the version it ran at, so it isn't run again."""
+    assert listing.step_version("Fetch minutes", CITY) == 2
+    assert listing.step_version("Fetch minutes", {"meetings": CITY["meetings"]}) == 1  # no Archive Center
+    assert listing.step_version("Fetch meetings", CITY) == 1
+    kept = {"key": "1|minutes|https://city.example/m1", "kind": "minutes", "url": "https://city.example/m1",
+            "meeting": meeting("1", "2026-07-14")}
+    earlier = {"listed_from": "2025-01-01", "links": [kept], "complete": True,
+               "steps": {"Fetch meetings": {"ok": True, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    config = {"slug": "gloucester", **CITY}
+    assert listing.due(earlier, "2025-01-01", NOW, config)
+    assert not listing.due(earlier, "2025-01-01", NOW, {"slug": "gloucester", "meetings": CITY["meetings"],
+                                                         "agenda_center": {"since": "2026-01-01"}})
+    town = make_town(tmp_path)
+    seen = []
+    lists = {"Fetch minutes": {"7": meeting("7", "2025-03-04", minutes=[doc("https://city.example/m7")])}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   earlier, run_step=fake_steps(lists, seen=seen))
+    assert [name for name, *_ in seen] == ["Fetch meetings", "Fetch minutes"]
+    assert found["steps"]["Fetch minutes"] == {"ok": True, "at": NOW.isoformat(timespec="seconds"), "version": 2}
+    assert "version" not in found["steps"]["Fetch meetings"]
+    assert {w["url"] for w in found["links"]} == {"https://city.example/m1", "https://city.example/m7"}
+    assert not listing.due(found, "2025-01-01", NOW, config)
+    # A step that ran at a version that isn't a number runs again.
+    assert listing.step_due({"ok": True, "version": "2"}, NOW, 2)
+
+
+def test_a_step_waiting_on_a_failed_step_doesnt_bring_it_back_nightly():
+    """Fetch minutes not run because Fetch meetings timed out its third night: neither runs until Fetch meetings'
+    weekly retry, rather than Fetch minutes bringing it back every night."""
+    config = {"slug": "gloucester", **CITY}
+    meetings = {"ok": False, "timed_out": True, "timeouts": listing.MAX_TIMEOUTS, "at": NOW.isoformat(),
+                "error": "stopped after 1800 seconds"}
+    waiting = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": meetings,
+                         "Fetch minutes": {"ok": False, "not_run": True, "at": NOW.isoformat(),
+                                           "error": "not run: Fetch meetings failed"}}}
+    assert not listing.due(waiting, "2025-01-01", NOW + timedelta(days=1), config)
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"],
+                             NOW + timedelta(days=listing.RELIST_DAYS), config) == {"Fetch meetings", "Fetch minutes"}
+    # Before its third night, Fetch meetings is due anyway, and Fetch minutes runs after it.
+    waiting["steps"]["Fetch meetings"] = {**meetings, "timeouts": 1}
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"], NOW + timedelta(days=1),
+                             config) == {"Fetch meetings", "Fetch minutes"}

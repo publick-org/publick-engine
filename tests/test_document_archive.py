@@ -1603,7 +1603,7 @@ def test_a_listing_whose_failed_reader_left_the_config_is_complete_without_a_pas
     at = datetime.now(ZoneInfo(config["site"]["timezone"])).isoformat()
     earlier = {"format": archive.archive_listing.FORMAT, "version": archive.archive_listing.VERSION,
                "listed_from": "2025-01-01", "complete": False, "links": [],
-               "steps": {**{n: {"ok": True, "at": at} for n in names},
+               "steps": {**{n: {"ok": True, "at": at, "version": 2} for n in names},
                          "A reader taken out": {"ok": False, "error": "refused", "at": at}}}
     archive.ArchiveStore(documents.open_documents(config, tmp_path)).write_listing(earlier)
 

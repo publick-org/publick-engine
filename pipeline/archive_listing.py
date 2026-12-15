@@ -21,8 +21,9 @@ since, and gives the archive each document they list that the town's data doesn'
 
 What a pass finds is kept in the archive as archive/listing.json (listed_from, each step's result, the links), so
 each reader is read back once a town: a step stopped for time runs again the next night, one that failed (a host
-that refused it) after RELIST_DAYS, and all again when the archive's since moves earlier than listed_from; the
-links found are kept from pass to pass, whatever the since.
+that refused it) after RELIST_DAYS, one whose reader has changed to list more (STEP_VERSIONS) once more, and all
+again when the archive's since moves earlier than listed_from; the links found are kept from pass to pass, whatever
+the since.
 
 A step stopped for time keeps what it read. It's asked to stop (SIGTERM) STOP_GRACE seconds before its time is up,
 and saves the scratch copy's store as its reader holds it then (step_main); the pass keeps the scratch copy's
@@ -81,7 +82,7 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 # checks every max_ setting the pipeline reads is here or in NOT_CAPS.
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
-            "max_rechecks_per_run", "max_index_checks_per_run")
+            "max_rechecks_per_run", "max_index_checks_per_run", "max_collections_per_run")
 NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000
@@ -124,6 +125,12 @@ UNREADABLE = "unreadable"
 MIN_STEP_SECONDS = 600
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
 RELIST_DAYS = 7
+# A reader's listing version, by its step's name and the config table it's read for: raised when a change to the
+# reader lists documents an earlier pass couldn't, so the step runs once more in each town whose config has the table,
+# its links added to those kept (step_due). Each step records the version it ran at; a step with none ran at 1.
+# Fetch minutes 2: an Archive Center collection the main page cuts short is read from its own page
+# (pipeline/fetch_minutes.py read_collections).
+STEP_VERSIONS = {("Fetch minutes", "archive"): 2}
 # The kinds of document: the manifest's kind, the meeting's saved documents, and its link (as the archive's).
 KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"))
 # What a listed link keeps of its meeting: what the archive's manifest records.
@@ -320,20 +327,40 @@ def still_wanted(found: list[dict], store: dict, since: str, today: str) -> list
     return kept
 
 
-def step_due(step: dict | None, now: datetime) -> bool:
-    """Whether a step of the pass is to run: never run, stopped for time (it runs again the next night, going on from
-    what it read, unless MAX_TIMEOUTS nights running listed nothing new), or failed RELIST_DAYS or more ago (a host
+def step_version(name: str, config: dict | None) -> int:
+    """The listing version of the step named name in the town's config (STEP_VERSIONS): 1 unless its reader has
+    changed since, for a table the config has."""
+    return max((v for (step, table), v in STEP_VERSIONS.items() if step == name and table in (config or {})), default=1)
+
+
+def step_due(step: dict | None, now: datetime, version: int = 1) -> bool:
+    """Whether a step of the pass is to run: never run, run at an earlier version than its reader's now (version,
+    step_version()), stopped for time (it runs again the next night, going on from what it read, unless MAX_TIMEOUTS
+    nights running listed nothing new), or failed RELIST_DAYS or more ago (a host
     that refused it isn't asked nightly)."""
     if not step:
         return True
     if step.get("ok"):
-        return False
+        ran = step.get("version", 1)
+        return not isinstance(ran, int) or ran < version
     if step.get("not_run") or (step.get("timed_out") and step.get("timeouts", 1) < MAX_TIMEOUTS):
         return True
     try:
         return now - datetime.fromisoformat(step["at"]) >= timedelta(days=RELIST_DAYS)
     except (KeyError, TypeError, ValueError):
         return True
+
+
+def due_steps(steps: dict, names: list[str], now: datetime, config: dict | None) -> set[str]:
+    """The names of the steps to run tonight: each that's due (step_due), less one whose needed step (NEEDS) last
+    failed and isn't due itself (it waits out that step's RELIST_DAYS or its weekly retries rather than bringing it
+    back every night), with the needed step of each that's left."""
+    found = {n for n in names if step_due(steps.get(n), now, step_version(n, config))}
+    for name in list(found):
+        needed = NEEDS.get(name)
+        if needed and needed not in found and steps.get(needed) and not steps[needed].get("ok"):
+            found.discard(name)
+    return found | {NEEDS[n] for n in found if n in NEEDS}
 
 
 def due(listing: dict | None, since: str, now: datetime, config: dict | None = None) -> bool:
@@ -345,7 +372,7 @@ def due(listing: dict | None, since: str, now: datetime, config: dict | None = N
     if not isinstance(steps, dict):
         return True
     names = [s.name for s in sources(config)] if config is not None else list(steps)
-    return any(step_due(steps.get(name), now) for name in names)
+    return bool(due_steps(steps, names, now, config))
 
 
 def refresh(listing: dict | None, config: dict) -> dict | None:
@@ -392,9 +419,8 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             data_format.save("meetings", meetings_dir(scratch / "data") / "meetings.json", kept)
         env = {**update.dry_run_env(config_dir.parent, scratch), LISTING_ENV: since}
         readers = sources(config)
-        due_names = {s.name for s in readers if step_due(steps.get(s.name), now)}
         # The minutes linked from the city's listings are read against the meetings those listings give.
-        due_names |= {NEEDS[name] for name in due_names if name in NEEDS}
+        due_names = due_steps(steps, [s.name for s in readers], now, config)
         for source in readers:
             if source.name not in due_names:
                 continue
@@ -436,7 +462,9 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                                                                     ", listing nothing more")
                 if timeouts >= MAX_TIMEOUTS:
                     error = f"{error}; {timeouts} nights running, so tried weekly from now"
-            steps[source.name] = {"ok": error is None, "at": stamp, **({"error": error} if error else {}),
+            version = step_version(source.name, config)
+            steps[source.name] = {"ok": error is None, "at": stamp, **({"version": version} if version > 1 else {}),
+                                  **({"error": error} if error else {}),
                                   **({"timed_out": True, "timeouts": timeouts, "listed": new} if timed_out else {}),
                                   **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}
             for item in links(listed, store, since, today):
