@@ -101,8 +101,15 @@ its limit: until the archive takes a turn a request, a network that sets one pas
 gate's name for it: its meeting's reader's (pipeline/meeting_reader.py Reader.vendor, "boardbook"), or, for a
 reader of any site, the link's host, as pipeline/http.py vendor_of() names it.
 
+A town with no site of its own (pipeline/archive_only.py) runs the same way, from a folder made for the run: its
+generated config, and a data folder whose meetings store is empty, so every document is the listing pass's and none
+is held. With --archive-only (its entry in its state's list), the run then checks each new source's first documents
+(pipeline/archive_opening.py), writes the check to --verify, and its holdings file counts only the sources that
+passed, so a source whose documents aren't yet known to be the town's isn't listed in a public file.
+
 Usage:
     python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-vendors boardbook,a.example,...]
+        [--archive-only ENTRY --verify FILE --municipalities CSV...]
 """
 
 from __future__ import annotations
@@ -1359,17 +1366,50 @@ def summary_record(data_dir: Path, sha: str) -> dict | None:
         return None
 
 
-def write_holdings(archive: ArchiveStore, config: dict, store: dict, now: datetime) -> dict:
+def write_holdings(archive: ArchiveStore, config: dict, store: dict, now: datetime,
+                   only: set[str] | None = None) -> dict:
     """What the archive holds, a source at a time (pipeline/archive_holdings.py), from the manifests as the run left
     them, saved at archive/holdings.json: {sources, documents}, or {error} where it couldn't be built or saved. It's
-    a count of the manifests, so its failure is a warning, as the search file's is."""
+    a count of the manifests, so its failure is a warning, as the search file's is. only, given: the sources it
+    counts (an archive-only town's that checked out, pipeline/archive_opening.py)."""
     try:
         manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
-        holdings = archive_holdings.summarize(manifests, store, config, vendor_of, is_held_key, now.date().isoformat())
+        holdings = archive_holdings.summarize(manifests, store, config, vendor_of, is_held_key, now.date().isoformat(),
+                                              only=only)
         archive.write_holdings(holdings)
     except Exception as e:
         return {"error": f"The holdings file could not be built or saved: {type(e).__name__}: {e}"}
     return {"sources": len(holdings["sources"]), "documents": sum(s["total"] for s in holdings["sources"].values())}
+
+
+def open_sources(archive: ArchiveStore, config: dict, store: dict, now: datetime, town: dict, verify: Path,
+                 municipalities: list[Path]) -> tuple[set[str] | None, dict]:
+    """An archive-only town's sources' first documents checked (pipeline/archive_opening.py), the check written to
+    verify: the sources to count, and the summary's line. Where the check can't be made, None and the error: the
+    holdings file isn't written then (last night's stands), and the run fails."""
+    import csv
+    from pipeline import archive_opening
+    try:
+        rows = []
+        for path in municipalities:
+            with open(path, newline="", encoding="utf-8") as f:
+                rows += list(csv.DictReader(f))
+        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        by_source = archive_opening.documents_by_source(manifests, store, config, vendor_of, now.date().isoformat())
+
+        def read_text(path: str) -> str:
+            return archive.storage.get(FOLDER, path).decode("utf-8", "replace")
+
+        verified = archive_opening.check(town, by_source, archive_opening.read_previous(verify, town), rows, read_text,
+                                         now.isoformat(timespec="seconds"))
+        verify.parent.mkdir(parents=True, exist_ok=True)
+        verify.write_text(json.dumps(verified, indent=1, sort_keys=True), encoding="utf-8")
+    except Exception as e:
+        return None, {"error": f"The sources' first documents could not be checked: {type(e).__name__}: {e}"}
+    results = verified["sources"].values()
+    return archive_opening.passed(verified), {
+        "passed": sum(r.get("passed") is True for r in results), "failed": sum(r.get("passed") is False for r in results),
+        "waiting": sum(r.get("passed") is None for r in results)}
 
 
 def main() -> int:
@@ -1379,7 +1419,19 @@ def main() -> int:
     parser.add_argument("--max-documents", type=int, default=None, help="documents downloaded at most (default: the table's max_per_run)")
     parser.add_argument("--hours", type=float, default=None, help="start no download after this many hours")
     parser.add_argument("--skip-vendors", default="", help="vendors not asked, by the gate's names, comma-separated")
+    parser.add_argument("--archive-only", type=Path, metavar="ENTRY",
+                        help="a town with no site: its entry in its state's list (pipeline/archive_only.py, as JSON); "
+                             "its sources' first documents are checked, and its holdings count those that passed")
+    parser.add_argument("--verify", type=Path, help="with --archive-only: the check's file, read and written again")
+    parser.add_argument("--municipalities", type=Path, nargs="*", default=[],
+                        help="with --archive-only: every state's municipalities (pipeline/municipalities.py's CSV)")
     args = parser.parse_args()
+    if args.archive_only and not (args.verify and args.municipalities):
+        parser.error("--archive-only needs --verify and --municipalities")
+    try:
+        archive_only = json.loads(args.archive_only.read_text(encoding="utf-8")) if args.archive_only else None
+    except (OSError, ValueError) as e:
+        parser.error(f"--archive-only {args.archive_only}: {e}")
     config = load_config(args.town)
     if not configured(config, TABLE):
         return 0
@@ -1463,7 +1515,16 @@ def main() -> int:
     known = {**store, **site, **{link["meeting"]["id"]: link["meeting"] for link in (listing or {}).get("links", [])
                                  if isinstance(link, dict) and isinstance(link.get("meeting"), dict)
                                  and link["meeting"].get("id")}}
-    summary["holdings"] = write_holdings(archive, config, known, now)
+    only, not_checked = None, None
+    if archive_only is not None:
+        only, summary["opened"] = open_sources(archive, config, known, now, archive_only, args.verify,
+                                               args.municipalities)
+        not_checked = summary["opened"].pop("error", None)
+    if not_checked:
+        # No holdings file tonight: one without the sources that passed would close them.
+        summary["holdings"] = {"error": not_checked}
+    else:
+        summary["holdings"] = write_holdings(archive, config, known, now, only)
     if error := summary["holdings"].pop("error", None):
         summary["errors"].append(error)
     print(json.dumps(summary, indent=2))
@@ -1471,6 +1532,10 @@ def main() -> int:
         print(f"::warning::{error}")
     if dry_run():
         print(f"Dry run: what would be archived is in {args.data / 'meetings' / FOLDER}.")
+    if not_checked:
+        # The check not made fails the job, so it's seen, as a warning isn't.
+        print(f"::error::{config['slug']}: {not_checked}")
+        return 1
     if summary["taken_down"]["errors"]:
         # A text withheld or given again whose step didn't take: the job fails, so it's seen, as a warning isn't.
         print(f"::error::{config['slug']}: withholding or giving back a document's text didn't take: "
