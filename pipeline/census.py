@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import sys
 from collections.abc import Iterator
 from datetime import datetime
 
@@ -62,7 +63,7 @@ def fetch(fips: str, now: datetime, http: PoliteClient | None = None) -> str:
                 continue
             raise
         if is_estimates(response.content):
-            print(f"Census estimates, vintage {year}")
+            print(f"Census estimates, vintage {year}", file=sys.stderr)
             return decode(response.content)
     raise SystemExit(f"No Census city and town estimates found for the last {VINTAGES} years.")
 

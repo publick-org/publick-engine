@@ -3,29 +3,38 @@
 The Population Estimates Program's file for a state (pipeline/census.py) has a row for each county subdivision
 (summary level 061) with its functional status. Kept:
 
-- A, an active government; C, Connecticut's consolidated city-towns; F, a city whose county subdivision is
-  "fictitious" because the incorporated place fills it.
+- A, an active government; C, a government consolidated with another (Connecticut's city-towns); F, a city whose
+  county subdivision is "fictitious" because the incorporated place fills it.
 
-Left out:
+Left out, and counted by status on standard error:
 
-- S (Maine's unorganized territories), N (gores, grants, locations and purchases with no government), I (Vermont's
-  and New Hampshire's inactive towns), and reservations, which are tribal governments, not towns.
+- every other status: S (statistical areas, such as Maine's unorganized territories), N (gores, grants, locations
+  and purchases with no government), I (inactive towns), B and G (partly consolidated or subordinate governments);
+- reservations, by the name the Census gives them ("... Reservation"): in Maine they carry status F, so the name is
+  the only mark of a tribal government in this file.
 
 A town in two counties has a row in each; it's kept once, keyed by its state's and county subdivision's FIPS codes
 (`geoid`, 7 digits, which name it whatever county a part is in), with its parts' populations summed. Its Census
-name is split into the name and the kind ("Rutland city" -> "Rutland", "city"; "Barnstable Town city" ->
-"Barnstable Town", "city"). This works where a state's municipalities are its county subdivisions (New England's,
-and others'); a state whose municipalities are incorporated places would be read from their rows instead.
+name is split into the name and the kind, the name's last word where it's in lower case ("Rutland city" ->
+"Rutland", "city"; "Barnstable Town city" -> "Barnstable Town", "city"; "Canton charter township" -> "Canton",
+"charter township"); a kind not in KINDS is kept, with a warning. Names repeat within a state (Rutland city and
+Rutland town): the geoid, or the name with its kind, tells them apart.
 
-    python -m pipeline.municipalities STATE [--estimates FILE] [--out FILE]
+What this lists is the state's county subdivisions with a government. That's every municipality in New England,
+New Jersey and Pennsylvania, where they're the units of local government. In a state where villages or cities
+are governments inside its towns or townships (New York, Michigan, Ohio, Wisconsin and others), those places
+aren't listed here; nor is a state whose county subdivisions are only statistical, which gives none and is refused.
 
-writes the state's municipalities as CSV (state, town, kind, geoid, geo_type, population, population_vintage,
+    python -m pipeline.municipalities STATE [--estimates FILE | --fips CODE] [--out FILE]
+
+writes the state's municipalities as CSV (state, name, kind, geoid, geo_type, population, population_vintage,
 population_2020): from a downloaded file, or the newest fetched from the Census Bureau.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import io
 import re
@@ -37,26 +46,49 @@ from pipeline import census, states
 
 KEEP = {"A", "C", "F"}
 TRIBAL = re.compile(r"\bReservation$")
-KIND = re.compile(r"\s+(city|town|plantation|village|borough|township)$")
-FIELDS = ["state", "town", "kind", "geoid", "geo_type", "population", "population_vintage", "population_2020"]
+# The kinds known: another lower-case last word is still taken as the kind, with a warning.
+KINDS = {"city", "town", "plantation", "village", "borough", "township", "charter township", "gore", "grant",
+         "location", "purchase"}
+FIELDS = ["state", "name", "kind", "geoid", "geo_type", "population", "population_vintage", "population_2020"]
 
 
-def municipalities(text: str, state: str) -> list[dict]:
-    """The state's municipalities from its estimates file, sorted by name."""
+def split_name(census_name: str) -> tuple[str, str]:
+    """A Census name's municipality and kind: its last word, where it's in lower case ("charter township" as one)."""
+    words = census_name.split(" ")
+    if len(words) > 2 and words[-2:] == ["charter", "township"]:
+        return " ".join(words[:-2]), "charter township"
+    if len(words) > 1 and words[-1].islower() and words[-1].isalpha():
+        return " ".join(words[:-1]), words[-1]
+    return census_name, ""
+
+
+def vintage(text: str) -> int | None:
+    """The file's newest estimate year, from its header."""
+    header = next(csv.reader(io.StringIO(text)), [])
+    years = [int(h[len(census.ESTIMATE):]) for h in header
+             if h.startswith(census.ESTIMATE) and h[len(census.ESTIMATE):].isdigit()]
+    return max(years) if years else None
+
+
+def municipalities(text: str, state: str, left_out: collections.Counter | None = None) -> list[dict]:
+    """The state's municipalities from its estimates file, sorted by name; left_out, given, counts the rows left
+    out by why ("status S", "reservation")."""
+    year = vintage(text)
     found: dict[str, dict] = {}
-    for name, row, years in census.towns(text):
-        if row.get("FUNCSTAT") not in KEEP or TRIBAL.search(name):
+    for census_name, row, years in census.towns(text):
+        status = row.get("FUNCSTAT")
+        if status not in KEEP or TRIBAL.search(census_name):
+            if left_out is not None:
+                left_out["reservation" if status in KEEP else f"status {status}"] += 1
             continue
         geoid = row["STATE"] + row["COUSUB"]
-        m = KIND.search(name)
-        town, kind = (name[:m.start()], m.group(1)) if m else (name, "")
-        vintage = max(years) if years else None
-        entry = found.setdefault(geoid, {"state": state.upper(), "town": town, "kind": kind, "geoid": geoid,
-                                         "geo_type": "cousub", "population": 0, "population_vintage": vintage,
+        name, kind = split_name(census_name)
+        entry = found.setdefault(geoid, {"state": state.upper(), "name": name, "kind": kind, "geoid": geoid,
+                                         "geo_type": "cousub", "population": 0, "population_vintage": year,
                                          "population_2020": 0})
-        entry["population"] += years.get(vintage, 0) if vintage else 0
+        entry["population"] += years.get(year, 0) if year else 0
         entry["population_2020"] += int(row.get("ESTIMATESBASE2020") or 0)
-    return sorted(found.values(), key=lambda r: (r["town"], r["geoid"]))
+    return sorted(found.values(), key=lambda r: (r["name"], r["geoid"]))
 
 
 def to_csv(rows: list[dict]) -> str:
@@ -84,15 +116,20 @@ def main(argv: list[str] | None = None) -> int:
         text = census.fetch(fips, datetime.now(timezone.utc))
     if not census.is_estimates(text):
         p.error("not a Census estimates file")
-    rows = municipalities(text, code)
+    left_out: collections.Counter = collections.Counter()
+    rows = municipalities(text, code, left_out)
     if not rows:
         p.error("no municipalities found in the file")
+    for kind in sorted({r["kind"] for r in rows} - KINDS):
+        print(f"warning: a kind not known: {kind!r} "
+              f"({', '.join(r['name'] for r in rows if r['kind'] == kind)[:200]})", file=sys.stderr)
     body = to_csv(rows)
     if a.out:
         a.out.write_text(body)
     else:
         sys.stdout.write(body)
-    print(f"{len(rows)} municipalities in {code}", file=sys.stderr)
+    print(f"{len(rows)} municipalities in {code}; left out: "
+          + (", ".join(f"{n} {why}" for why, n in sorted(left_out.items())) or "none"), file=sys.stderr)
     return 0
 
 
