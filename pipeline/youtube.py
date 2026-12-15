@@ -438,8 +438,42 @@ class Meter:
             self.log.close()
 
 
+# fetch_recordings gives transcript() when the meeting's listing says it starts (starts).
+LISTED_START = True
+# A stream's recording is asked for from the listing's start time less LEAD_MARGIN seconds (a meeting can begin a few
+# minutes early, or the listing's time be a little off), where that's at least LEAD_MIN seconds in: before it, the
+# stream shows the room before the meeting (Brockton's City Council of 2026-12-14 began 53 minutes in, its stream
+# started at 6:08 for a 7:00 meeting), which costs as much to transcribe as the meeting.
+LEAD_MARGIN = 10 * 60
+LEAD_MIN = 5 * 60
+
+
+def lead(recording: dict, starts: datetime | None, get, key: str | None) -> int:
+    """Seconds into the recording that the meeting's listed start comes, less LEAD_MARGIN: 0 where the recording
+    isn't a stream's (it has no start time), the listing has no start time, the recording already starts where the
+    meeting does (video_start), or that's under LEAD_MIN or past the recording's last part. The stream's start comes
+    from the Data API (one request), where the recording doesn't have it (started)."""
+    if starts is None or recording.get("video_start") or not recording.get("seconds"):
+        return 0
+    started = recording.get("started")
+    if not started and key:
+        try:
+            started = details([recording["video_id"]], key, get, started=True).get(recording["video_id"], {}).get("started")
+        except FetchError:
+            return 0
+    try:
+        began = datetime.fromisoformat(started) if started else None
+    except ValueError:
+        return 0
+    if began is None:
+        return 0
+    seconds = int((starts - began).total_seconds()) - LEAD_MARGIN
+    return seconds if LEAD_MIN <= seconds < int(recording["seconds"]) - gemini.CLIP_SECONDS else 0
+
+
 def transcript(client, source: dict, recording: dict, storage=None, post=None,
-               today: date | None = None, meter: Meter | None = None, agenda: str = "") -> tuple[str, dict] | None:
+               today: date | None = None, meter: Meter | None = None, agenda: str = "",
+               starts: datetime | None = None) -> tuple[str, dict] | None:
     """The video's transcript and how it was made (the model; not the tokens it took, since the recording's
     record is public), or None while it can't be made yet: no key, still live, its
     length not known, Gemini unavailable for now (the day's requests used up, or busy), or the video not
@@ -447,10 +481,15 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
     so far are kept in storage (transcripts/<id>.parts.json), so a try cut short goes on from where it
     stopped. meter: the run's (Meter), which counts and logs each request to Gemini; None for neither. Gemini is
     asked through the run's client (client.post), as every request of the run is, unless post is given. agenda: the
-    text of the meeting's agendas, whose streets and names Gemini is given to spell (pipeline/vocabulary.py)."""
+    text of the meeting's agendas, whose streets and names Gemini is given to spell (pipeline/vocabulary.py). starts:
+    when the meeting's listing says it starts; a stream's recording is asked for from shortly before then (lead()),
+    kept in the recording's record (lead_skipped, seconds) so each try starts in the same place."""
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
+    if "lead_skipped" not in recording:
+        if starts is not None:
+            recording["lead_skipped"] = lead(recording, starts, client.get if client is not None else None, api_key())
     model = source.get("model", gemini.MODEL)
     parts = f"{recording['id']}.parts.json"
     done = None
@@ -467,7 +506,7 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
     try:
         text, _ = gemini.transcribe(post or client.post, recording["video_id"], int(recording["seconds"]), recording["title"],
                                         recording["date"], key, model, done=done, keep=keep,
-                                        start=int(recording.get("video_start") or 0),
+                                        start=int(recording.get("video_start") or recording.get("lead_skipped") or 0),
                                         gate=meter.gate if meter else None,
                                         paid=(lambda model, data: meter.paid(model, data, recording["id"]))
                                         if meter else None,

@@ -321,9 +321,20 @@ class NeverFits(FetchError):
     try, so once it's out of tries its meeting's next recording is transcribed (YouTube's, read faster)."""
 
 
+def listed_start(config: dict, meeting: dict | None) -> datetime | None:
+    """When the meeting's listing says it starts, in the town's time zone; None without a start time."""
+    if not meeting or not meeting.get("date") or not meeting.get("start_time"):
+        return None
+    try:
+        return datetime.fromisoformat(f"{meeting['date']}T{meeting['start_time']}").replace(
+            tzinfo=ZoneInfo(config["site"]["timezone"]))
+    except (ValueError, KeyError):
+        return None
+
+
 def transcribe_one(config: dict, client, recording: dict, storage, model, user_agent: str, stamp: str,
                    transcriber=transcribe.run, left: float | None = None, budget: float | None = None,
-                   meter=None, agenda: str = "") -> bool:
+                   meter=None, agenda: str = "", starts: datetime | None = None) -> bool:
     """Read and transcribe one recording, keep its audio and transcript, and record the transcript. False,
     and nothing done, when its platform has no audio for it yet (still being processed). model is Whisper's,
     or a function that loads it, called only for a recording Whisper transcribes. A platform that reads its
@@ -344,6 +355,9 @@ def transcribe_one(config: dict, client, recording: dict, storage, model, user_a
         try:
             metered = {"meter": meter} if meter is not None and getattr(module, "METERED", False) else {}
             given = {"agenda": agenda} if agenda and getattr(module, "AGENDA", False) else {}
+            if starts is not None and getattr(module, "LISTED_START", False):
+                # A stream's recording begins before the meeting does: what comes before isn't asked for.
+                given["starts"] = starts
             made = module.transcript(client, source, recording, storage, today=date.fromisoformat(stamp[:10]),
                                      **metered, **given)
         except FetchError:
@@ -464,7 +478,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
                 if transcribe_one(config, client, recording, storage, whisper, config["site"]["user_agent"], stamp,
                                   transcriber, left=None if hours is None else hours * 3600 - (clock() - started),
                                   budget=None if hours is None else hours * 3600, meter=meter,
-                                  agenda=agenda):
+                                  agenda=agenda, starts=listed_start(config, meeting)):
                     done.append(recording["id"])
                 elif recording.get("refused_at") == today:
                     refused.append(recording["id"])

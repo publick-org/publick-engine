@@ -944,3 +944,37 @@ def test_a_part_kept_from_before_the_agenda_is_kept():
     text, _ = gemini.transcribe(post, "abc", 1200, "x", "2026-10-26", "k", clip=600, done=done, vocabulary="Hurd Street")
     assert text == "[0:00:05] Kept.\n[0:10:05] Asked with the agenda.\n"
     assert len(post.calls) == 1
+
+
+def test_a_stream_is_asked_for_from_shortly_before_the_meeting_s_listed_start():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    seven = datetime(2026, 12, 14, 19, 0, tzinfo=ZoneInfo("America/New_York"))
+    # Brockton's City Council of 2026-12-14: its stream started at 6:08 PM for a 7:00 PM meeting.
+    stream = {"video_id": "d_k-q2QTVVY", "seconds": 5407, "started": "2026-12-14T23:08:18Z"}
+    assert youtube.lead(stream, seven, None, None) == (51 * 60 + 42) - youtube.LEAD_MARGIN
+    # No start time listed, a recording that isn't a stream's, one already starting at the meeting, a short lead,
+    # or a lead past the last part: from the start.
+    assert youtube.lead(stream, None, None, None) == 0
+    assert youtube.lead({**stream, "started": None}, seven, None, None) == 0
+    assert youtube.lead({**stream, "video_start": 300}, seven, None, None) == 0
+    assert youtube.lead({**stream, "started": "2026-12-14T23:50:00Z"}, seven, None, None) == 0
+    assert youtube.lead({**stream, "seconds": 3600}, seven, None, None) == 0
+    # The stream's start from the Data API where the recording doesn't have it.
+    get = FakeHTTP((200, {"items": [{"id": "d_k-q2QTVVY", "contentDetails": {"duration": "PT1H30M7S"},
+                                     "liveStreamingDetails": {"actualStartTime": "2026-12-14T23:08:18Z"}}]}))
+    assert youtube.lead({**stream, "started": None}, seven, get, "yt-key") == (51 * 60 + 42) - youtube.LEAD_MARGIN
+
+
+def test_the_lead_is_skipped_and_kept_for_later_tries(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seven = datetime(2026, 12, 14, 19, 0, tzinfo=ZoneInfo("America/New_York"))
+    recording = {"id": "youtube-d_k-q2QTVVY", "video_id": "d_k-q2QTVVY", "seconds": 5407, "title": "City Council",
+                 "date": "2026-12-14", "started": "2026-12-14T23:08:18Z"}
+    post = FakeHTTP(*[(200, interaction(f"[{h}:{m:02d}:05] Words.")) for h, m in ((0, 41), (1, 1), (1, 21))])
+    youtube.transcript(None, METHUEN_SCHOOLS, recording, post=post, starts=seven)
+    skipped = (51 * 60 + 42) - youtube.LEAD_MARGIN
+    assert recording["lead_skipped"] == skipped
+    assert post.calls[0][1]["json"]["input"][0]["processing"]["start_offset"] == f"{skipped}s"
