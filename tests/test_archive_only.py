@@ -51,11 +51,11 @@ def test_slugs_are_the_name_and_state_with_the_kind_for_a_namesake():
     # A slug a site's folder has is never given; and where a name and kind repeat, none takes the plain name.
     taken = archive_only.slugs(ROWS, {"barre-vt"})
     assert taken["5003175"] == "barre-5003175-vt"
-    twice = archive_only.slugs([row("Washington", "4281328", "township", state="PA"),
-                                row("Washington", "4281336", "township", state="PA"),
-                                row("Washington", "4281320", "borough", state="PA")])
-    assert twice == {"4281328": "washington-township-4281328-pa", "4281336": "washington-township-4281336-pa",
-                     "4281320": "washington-borough-pa"}
+    twice = archive_only.slugs([row("Fairview", "9900101", "township", state="ZZ"),
+                                row("Fairview", "9900102", "township", state="ZZ"),
+                                row("Fairview", "9900103", "borough", state="ZZ")])
+    assert twice == {"9900101": "fairview-township-9900101-zz", "9900102": "fairview-township-9900102-zz",
+                     "9900103": "fairview-borough-zz"}
     # Words as the helper writes a site's folder.
     assert archive_only.slugs([row("O'Brien", "5099999")]) == {"5099999": "o-brien-vt"}
 
@@ -197,8 +197,8 @@ def test_a_namesake_drops_a_portal_guessed_from_its_name(network):  # noqa: F811
 
 
 def test_a_state_the_helper_doesnt_know_gives_no_config(network):  # noqa: F811
-    town = {**beverly_entry(), "state": "PA"}
-    with pytest.raises(archive_only.NoConfig, match="PA"):
+    town = {**beverly_entry(), "state": "ZZ"}
+    with pytest.raises(archive_only.NoConfig, match="ZZ"):
         archive_only.detect(town, FakeClient(city_pages()), network, today=TODAY)
 
 
