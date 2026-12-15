@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "publick-coverage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "state",
+    "generated",
+    "counts",
+    "towns"
+  ],
+  "properties": {
+    "format": {
+      "enum": [
+        "publick-coverage"
+      ]
+    },
+    "version": {
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "generated": {
+      "type": "string",
+      "format": "date"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "municipalities",
+        "population",
+        "population_held",
+        "held",
+        "held_scanned",
+        "blocked",
+        "not_online",
+        "not_in_archive"
+      ],
+      "properties": {
+        "municipalities": {
+          "type": "integer"
+        },
+        "population": {
+          "type": "integer"
+        },
+        "population_held": {
+          "type": "integer"
+        },
+        "held": {
+          "type": "integer"
+        },
+        "held_scanned": {
+          "type": "integer"
+        },
+        "blocked": {
+          "type": "integer"
+        },
+        "not_online": {
+          "type": "integer"
+        },
+        "not_in_archive": {
+          "type": "integer"
+        }
+      }
+    },
+    "towns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "geoid",
+          "geo_type",
+          "name",
+          "kind",
+          "population",
+          "status",
+          "site",
+          "archive",
+          "sources"
+        ],
+        "properties": {
+          "geoid": {
+            "type": "string"
+          },
+          "geo_type": {
+            "enum": [
+              "cousub",
+              "place"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "population": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "held",
+              "held_scanned",
+              "blocked",
+              "not_online",
+              "not_in_archive"
+            ]
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "scope",
+                "kind",
+                "platform",
+                "status",
+                "vendor",
+                "reason",
+                "blocked_since",
+                "last_checked",
+                "first_document",
+                "last_document",
+                "documents",
+                "scanned",
+                "last_grew"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "enum": [
+                    "town",
+                    "school",
+                    "state-portal"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "agendas",
+                    "minutes"
+                  ]
+                },
+                "platform": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "held",
+                    "held_scanned",
+                    "blocked",
+                    "not_online",
+                    "not_in_archive"
+                  ]
+                },
+                "vendor": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "browser_check",
+                        "network_block",
+                        "robots_disallow",
+                        "sign_in_required",
+                        "rate_limited"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "blocked_since": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "first_document": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_document": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "documents": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "agenda",
+                        "minutes"
+                      ],
+                      "properties": {
+                        "agenda": {
+                          "type": "integer"
+                        },
+                        "minutes": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scanned": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_grew": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
