@@ -21,9 +21,10 @@ year (civiclive.year_of) from `since` on, and for each folder in them one level 
 until RECENT_YEAR_DAYS into a year, last year's; when the library is read again, each year's that ended less than
 REREAD_DAYS ago (minutes are filed months late); and an older folder the first time it's seen, then again with its
 library once it's gone OLD_FOLDER_DAYS unread, so a file deleted from it is taken off in about two months (missing on
-ABSENT_RUNS reads). A library's
-folders with no year aren't read, and are named in the status (boards, other_folders). Lynn's 32 boards take about
-30 requests a run; a library read again takes a few more (its page, its top folder, last year's folders, and older
+ABSENT_RUNS reads). A folder that holds a board's files with no folders of years, named for the board or its
+meetings ("MEETING MINUTES", "Redevelopment Authority Board": civiclive.flat_board), is read each run (flat). A
+library's other folders with no year aren't read, and are named in the status (boards, other_folders). Lynn's 32
+boards take about 35 requests a run; a library read again takes a few more (its page, its top folder, last year's folders, and older
 folders gone a month unread). Requests to the site are
 spaced request_delay apart (default 1.2 seconds).
 
@@ -140,30 +141,37 @@ class LostYears(FetchError):
         self.library = library
 
 
-def read_library(client, board: dict, stamp: str, kept: dict | None = None, town: str = "") -> dict:
+def read_library(client, board: dict, stamp: str, kept: dict | None = None, town: str = "",
+                 others: list[str] | tuple[str, ...] = ()) -> dict:
     """A board's library as kept: its page's address (after redirects), the top folder's id, the settings the
-    service is posted, its folders of years, the names of its other folders (not read), and the folders read before
-    (from what was kept). NoLibrary for a page with none."""
+    service is posted, its folders of years, its folders of a board's files with no years (flat), the names of its
+    other folders (not read), and the folders read before (from what was kept). `others` are the list's boards' names.
+    NoLibrary for a page with none."""
     response = client.get(board["url"])
     found = contentitems.library(response.text)
     if not found:
         raise NoLibrary(f"{board['url']}: no document library on the page")
     page_url = getattr(response, "url", None) or board["url"]
     library = {"page_url": page_url, "folder": found[0], "settings": found[1], "read_at": stamp,
-               **{k: (kept or {})[k] for k in ("read_folders", "folders_read_at", "known_years", "sizes", "had_years", "groups", "top_years", "years") if k in (kept or {})}}
-    read_top(client, library, board["name"], town)
+               **{k: (kept or {})[k] for k in ("read_folders", "folders_read_at", "known_years", "sizes", "had_years", "groups", "top_years", "years", "flat") if k in (kept or {})}}
+    read_top(client, library, board["name"], town, others=others)
     return library
 
 
-def read_top(client, library: dict, board: str, town: str = "", groups: bool = True) -> None:
+def read_top(client, library: dict, board: str, town: str = "", groups: bool = True,
+             others: list[str] | tuple[str, ...] = ()) -> None:
     """The library's folders of years, and its other folders' names, from its top folder. A folder read as a year's
     before stays one (known_years: its id -> its year), whatever it's named now or the board is called. Each other
     folder of the top folder is read too (a request each): one holding folders of years ("Library Board of Trustees/
     2026", "Ways And Means Committee/2023") is a group, its folders of years read as its board's (civiclive.group_board,
     by the group's name when first read, "group"), and its other folders named as the top folder's are. A folder of a
     year read at the top before (top_years) stays the page's board's wherever it's moved, so its meetings keep their
-    ids. A group that can't be read, or answers with nothing, keeps its folders of years as they were. Without
-    `groups` (the new year's folder looked for daily in January), the other folders aren't read: the groups kept stay."""
+    ids. A group that can't be read, or answers with nothing, keeps its folders of years as they were. A folder of the
+    top folder that holds files and no folders of years ("MEETING MINUTES" on the Housing Authority's page,
+    "Redevelopment Authority Board" on the EDIC's), or a group's folder that isn't a year's and holds files, is a
+    board's folder with no years (flat: its own files read each run, not its folders; its files its board's) when its
+    name says whose (civiclive.flat_board, by its name when first read); else it's named as another folder. Without `groups` (the new year's folder looked for daily in
+    January), the other folders aren't read: the groups and flat folders kept stay."""
     top = folder_items(client, library, library["folder"])
     known = library.get("known_years") or {}
     years = civiclive.year_folders(top, lambda year: True, board, town, known)
@@ -174,7 +182,21 @@ def read_top(client, library: dict, board: str, town: str = "", groups: bool = T
         library["years"] = years + [f for f in kept_groups if f["id"] not in top_ids]
         library["known_years"] = {**known, **{f["id"]: f["year"] for f in library["years"]}}
         return
-    other, groups_named = [], dict(library.get("groups") or {})
+    other, groups_named, flat = [], dict(library.get("groups") or {}), []
+    kept_flat = library.get("flat") or []
+
+    def flat_folder(folder_name: str, folder_id: str, found: tuple[str, str], kind: str | None) -> dict:
+        return {"name": folder_name, "id": folder_id, "flat": True, "body": found[0], "committee": found[1],
+                **({"kind": kind} if kind else {})}
+
+    def has_files(folder_id: str) -> bool | None:
+        """Whether a folder holds files (a request), or None when it can't be read."""
+        try:
+            return any(not contentitems.is_folder(i) for i in folder_items(client, library, folder_id))
+        except BrowserCheck:
+            raise
+        except FetchError:
+            return None
     for folder in top:
         name, group_id = str(folder.get("Name") or ""), str(folder.get("ItemId"))
         if not contentitems.is_folder(folder) or group_id in top_ids:
@@ -195,18 +217,44 @@ def read_top(client, library: dict, board: str, town: str = "", groups: bool = T
         if not inner and group_id in groups_named:
             # Couldn't be read, or answered with nothing: its folders of years as they were, not taken for gone.
             years += [f for f in kept_groups if f.get("group_id") == group_id]
+            flat += [f for f in kept_flat if f["id"] == group_id]
             continue
+        kind = civiclive.folder_kind(group)
         if not grouped:
-            other.append(name if inner is not None else f"{name} (not read)")
+            found = civiclive.flat_board(group, board, others, town) if any(
+                not contentitems.is_folder(i) for i in inner or []) else None
+            if found:
+                groups_named[group_id] = group
+                flat.append(flat_folder(name, group_id, found, kind))
+            else:
+                other.append(name if inner is not None else f"{name} (not read)")
             continue
         groups_named[group_id] = group
-        kind = civiclive.folder_kind(group)
         moved = [f for f in grouped if f["id"] in library["top_years"]]
         years += [{**f, "name": f"{name}/{f['name']}"} for f in moved]
         years += [{**f, "name": f"{name}/{f['name']}", "group": group, "group_id": group_id,
                    **({"kind": kind} if kind else {})} for f in grouped if f not in moved]
-        other += [f"{name}/{n}" for n in civiclive.other_folders(inner, f"{board} {group}", town, known)]
+        # The group's folders that aren't a year's: its board's with no years when its name says so and it holds files
+        # (a request each, when the library is read), or named as other folders. Known by the name it had when first
+        # read, as a group is.
+        body = civiclive.group_board(group, board, town)
+        for inner_folder in inner:
+            inner_id = str(inner_folder.get("ItemId"))
+            if not contentitems.is_folder(inner_folder) or inner_id in {f["id"] for f in grouped}:
+                continue
+            inner_name = groups_named.get(inner_id, str(inner_folder.get("Name") or ""))
+            found = civiclive.flat_board(inner_name, body[0], others, town)
+            holds = has_files(inner_id) if found else False
+            if holds is None and inner_id in groups_named:
+                flat += [f for f in kept_flat if f["id"] == inner_id]
+            elif found and holds:
+                groups_named[inner_id] = inner_name
+                flat.append(flat_folder(f"{name}/{inner_folder.get('Name')}", inner_id, found if found[1] else body,
+                                        civiclive.folder_kind(inner_name) or kind))
+            else:
+                other.append(f"{name}/{inner_folder.get('Name')}")
     library["years"] = years
+    library["flat"] = flat
     library["other_folders"] = other
     library["groups"] = groups_named
     library["known_years"] = {**known, **{f["id"]: f["year"] for f in library["years"]}}
@@ -232,8 +280,9 @@ def kept_for(board_url: str) -> timedelta:
 
 
 def fresh(library: dict | None, board_url: str, now: datetime) -> bool:
-    if not library or not library.get("read_at") or "years" not in library or "groups" not in library:
-        # A library kept before its groups were read (civiclive.group_board) is read again once, for them.
+    if not library or not library.get("read_at") or any(k not in library for k in ("years", "groups", "flat")):
+        # A library kept before its groups (civiclive.group_board) or its folders with no years (flat) were read is
+        # read again once, for them.
         return False
     try:
         read = datetime.fromisoformat(library["read_at"])
@@ -242,8 +291,8 @@ def fresh(library: dict | None, board_url: str, now: datetime) -> bool:
     return now - read < kept_for(board_url)
 
 
-def board_files(client, board: dict, kept: dict | None, job: Run, since_year: int, town: str = ""
-                ) -> tuple[dict, list, list, bool]:
+def board_files(client, board: dict, kept: dict | None, job: Run, since_year: int, town: str = "",
+                others: list[str] | tuple[str, ...] = ()) -> tuple[dict, list, list, bool]:
     """A board's library (as kept: read again when it's old, once when a request with it fails, and once when a
     folder it lists answers with nothing in it), its files in the folders of years read this run, as civiclive.walk
     gives them, the folders read ({"id", "name", "year"}), and whether the library was read anew this run: only then
@@ -267,7 +316,7 @@ def board_files(client, board: dict, kept: dict | None, job: Run, since_year: in
 
         try:
             if library is None:
-                library = read_library(client, board, job.stamp, kept, town)
+                library = read_library(client, board, job.stamp, kept, town, others)
             elif now.timetuple().tm_yday <= NEW_YEAR_DAYS and not any(y["year"] == now.year for y in library["years"]):
                 # The new year's folder, once the clerk adds it: the top folder only.
                 library = {**library}
@@ -288,7 +337,8 @@ def board_files(client, board: dict, kept: dict | None, job: Run, since_year: in
                 return year >= since_year and (year >= recent or folder["id"] not in done
                                                or (reread and (ended < REREAD_DAYS or stale)))
 
-            folders = [f for f in library["years"] if wanted(f)]
+            # A board's folder with no years (flat), every run: a request each.
+            folders = [f for f in library["years"] if wanted(f)] + library.get("flat", [])
             top_ids = {f["id"] for f in folders}
             files = list(civiclive.walk(folders, lambda folder: items_of(folder, top_ids)))
         except (BrowserCheck, LostYears):
@@ -588,7 +638,7 @@ def read(job: Run) -> dict:
             continue
         try:
             library, files, folders, anew = board_files(client, board, kept.get(board["url"]), job, int(since[:4]),
-                                                        town)
+                                                        town, names)
         except BrowserCheck:
             raise
         except FetchError as e:
@@ -631,6 +681,7 @@ def read(job: Run) -> dict:
         for folder in folders:
             reports[f"{board['url']} {folder['id']}"] = {k: [] for k in REPORTS}
         groups = {f["id"]: f.get("group") for f in library["years"]}
+        flat = {f["id"]: (f["body"], f["committee"]) for f in library.get("flat", [])}
         for item, folder, kind, folder_id in files:
             report = reports[f"{board['url']} {folder_id}"]
             if not item.get("DownloadLink") or item.get("ItemId") is None:
@@ -639,7 +690,14 @@ def read(job: Run) -> dict:
             created = contentitems.created(item, timezone_name)
             found, why = civiclive.parse_name(name, created, settings, board["name"], names, kind, town)
             group = groups.get(folder_id)
-            if found and group and not found["misfiled"]:
+            if found and folder_id in flat and (not found["misfiled"] or words(found["body"]) == words(
+                    flat[folder_id][0])):
+                # Filed in a board's folder with no years, and its name says no other board, or that folder's board
+                # (the Redevelopment Authority Board's file in its folder on the EDIC's page): that folder's board, and
+                # not misfiled.
+                found["body"], found["committee"] = flat[folder_id]
+                found["misfiled"] = False
+            elif found and group and not found["misfiled"]:
                 # Filed in a group's folder of a year, and its name says no other board: the group's board.
                 found["body"], found["committee"] = civiclive.group_board(group, board["name"], town) or (
                     board["name"], "")
@@ -666,7 +724,8 @@ def read(job: Run) -> dict:
     pages = {b["name"]: b["page"] for b in listed_boards}
 
     def has_folder(library: dict | None, folder_id) -> bool:
-        return bool(library) and any(str(f["id"]) == str(folder_id) for f in library.get("years", []))
+        return bool(library) and any(str(f["id"]) == str(folder_id)
+                                     for f in library.get("years", []) + library.get("flat", []))
 
     # The reports of folders not read this run, kept while their board's library still has them.
     for key, report in (job.previous.get("reports") or {}).items():
@@ -786,7 +845,7 @@ def read(job: Run) -> dict:
         library, counted = libraries.get(board["url"]), per_board.get(board["page"])
         if board["page"] in failed or not library or not counted or board["url"] in holding or board["url"] in twice:
             continue
-        if not library.get("years"):
+        if not library.get("years") and not library.get("flat"):
             why = "its library has no folders of years"
         elif not counted.get("files"):
             why = "no files in its folders of years read this run"
