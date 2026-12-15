@@ -42,6 +42,8 @@ from pipeline import clerkbase
 
 SOURCE = "opengov"
 BASE = "https://opengov.sos.ri.gov"
+# The portal's page of every body's meetings, linked as who posts them.
+DASHBOARD = f"{BASE}/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201"
 FEEDS = {"upcoming": 1, "completed": 3, "cancelled": 4}
 
 # "Agenda filed on Oct  8 2026, 03:43PM by ...", "SC Approved - 9.22.2026, Minutes filed on Sep 22 2026, 06:47PM by ..."
@@ -98,6 +100,67 @@ def prefixes(settings: dict) -> list[str]:
     """[opengov_meetings] prefix as a list: [] for a town read body by body."""
     prefix = settings.get("prefix")
     return [prefix] if isinstance(prefix, str) else list(prefix or [])
+
+
+# A name under a prefix whose rest names a body shared with other places keeps its whole name as its board
+# ("Bristol Warren Regional School District School Committee", "Newport County ..."), as does one whose rest isn't
+# a name.
+SHARED = re.compile(r"\b(?:regional|county)\b", re.I)
+
+
+def under(name: str, prefix: str) -> bool:
+    """Whether a body's name begins with the prefix as a word ("Newport City Council" is under "Newport";
+    "Newportville Library" isn't), compared as normalize() writes names, case aside."""
+    name, prefix = normalize(name).lower(), normalize(prefix).lower()
+    return name.startswith(prefix) and (len(name) == len(prefix) or not name[len(prefix)].isalnum())
+
+
+def board_name(name: str, prefixes: list[str]) -> str:
+    """The board a body is shown as when a town reads every body under its prefix (every_body): the portal's name
+    less the town's prefix it begins with, "Bristol Town Council" -> "Town Council". A body shared with other
+    places (SHARED), or whose name is the prefix alone, keeps its whole name."""
+    name = normalize(name)
+    for prefix in sorted(prefixes, key=len, reverse=True):
+        if under(name, prefix):
+            rest = name[len(normalize(prefix)):].lstrip(" -\u2013:,")
+            if rest[:1].isupper() and not SHARED.search(rest):
+                return rest
+            return name
+    return name
+
+
+class Bodies:
+    """A town's public bodies, by the portal's names (compared as normalize() writes them): those [opengov_meetings]
+    bodies maps to a board, and with every_body = true, every other body under one of its prefixes, shown as
+    board_name() gives it. `name in bodies` says whether a body is the town's; bodies[name] gives its board."""
+
+    def __init__(self, settings: dict):
+        mapped = settings.get("bodies") or {}
+        self.mapped = {normalize(k): v for k, v in mapped.items()}
+        self.portal = {normalize(k): k for k in mapped}
+        self.every = settings.get("every_body") is True
+        self.prefixes = prefixes(settings)
+
+    def board(self, name: str) -> str | None:
+        name = normalize(name or "")
+        if name in self.mapped:
+            return self.mapped[name]
+        if self.every and name and any(under(name, p) for p in self.prefixes):
+            return board_name(name, self.prefixes)
+        return None
+
+    def portal_name(self, name: str) -> str:
+        """The body's name as the town's config gives it, if it maps it, else as the portal does."""
+        return self.portal.get(normalize(name), normalize(name))
+
+    def __contains__(self, name: str) -> bool:
+        return self.board(name) is not None
+
+    def __getitem__(self, name: str) -> str:
+        found = self.board(name)
+        if found is None:
+            raise KeyError(name)
+        return found
 
 
 def meeting_url(meeting_id: int | str) -> str:
@@ -190,15 +253,22 @@ def check(config: dict) -> None:
     if settings is None:
         return
     where = f"[opengov_meetings] in config/{config['slug']}.toml"
-    missing = [key for key in ("page_url", "source_name", "since", "bodies") if not settings.get(key)]
+    every = settings.get("every_body", False)
+    if not isinstance(every, bool):
+        raise SystemExit(f"{where}: every_body must be true or false.")
+    if every and "prefix" not in settings:
+        raise SystemExit(f"{where}: every_body reads every public body under the town's prefix, so needs prefix.")
+    needed = ("page_url", "source_name", "since") + (() if every else ("bodies",))
+    missing = [key for key in needed if not settings.get(key)]
     if missing:
         raise SystemExit(f"{where} needs {', '.join(missing)}: the page the site links for these boards, who posts "
-                         "them, the first meeting date to collect, and the public bodies to read.")
+                         "them, the first meeting date to collect, and the public bodies to read (or every_body = "
+                         "true, with prefix).")
     if not re.match(r"https?://", str(settings["page_url"])):
         raise SystemExit(f'{where}: page_url must be a web address, like "https://www.skschools.net/school-committee".')
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(settings["since"])):
         raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
-    bodies = settings["bodies"]
+    bodies = settings.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
         raise SystemExit(f'{where}: bodies must map public bodies, named exactly as the portal has them, to board '
                          'names, like "South Kingstown School Committee" = "School Committee".')

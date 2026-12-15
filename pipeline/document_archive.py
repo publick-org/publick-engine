@@ -33,7 +33,9 @@ What's kept, under the town's [storage] prefix:
 A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
 (agenda_url, minutes_url) and holds none of that kind in the town's data, or that the town's listings gave when read
 back to since by the listing pass, run once a town before its first run with that since
-(pipeline/archive_listing.py), and the data doesn't hold or link; a link to a viewer (a Laserfiche portal's
+(pipeline/archive_listing.py), and the data doesn't hold or link; a state portal's copy (Rhode Island's Open Meetings portal) of a meeting's
+agenda or minutes the town's own listings give, held or still to come, isn't (archive_listing.portal_copies(): the
+town's copy is archived, the portal's only where it's missing; "portal_copies" counts those left out); a link to a viewer (a Laserfiche portal's
 DocView.aspx, a Google Drive file's or Doc's) is downloaded from its file's address (FILE_LINKS; Google's page for a
 large file is confirmed once, and its sign-in for a private one is said as such), unless the town's reader doesn't
 download from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never
@@ -117,6 +119,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -822,6 +825,16 @@ def source_field(meeting: dict, kind: str, url: str | None, config: dict) -> dic
     return {"source": found} if found else {}
 
 
+def without_portal_copies(both: list[dict], store: dict, config: dict, by_url: dict,
+                          failed_entry: Callable[[dict], dict | None]) -> tuple[list[dict], int]:
+    """The wanted links but a state portal's copies of documents the town's own listings give, held or still to come
+    (archive_listing.portal_copies(): archived, or neither linked only nor given up), and how many were left out."""
+    copies = archive_listing.portal_copies(both, store, lambda w: w["key"] in by_url or (
+        not linked_only(config, w["url"]) and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES),
+        archived=lambda w: w["key"] in by_url)
+    return [w for w in both if w["key"] not in copies], len(copies)
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
         records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
@@ -862,7 +875,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     keys = {w["key"] for w in own}
     listed = [w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store, since, today)
               if w["key"] not in keys]
-    both = sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True)
+    both, portal_copies = without_portal_copies(
+        sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True),
+        store, config, by_url, failed_entry)
     max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
     covers = check_covers(archive, both, by_url, failed_entry, max_texts, deadline)
     found = [w for w in both if w["key"] not in by_url]
@@ -879,7 +894,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
               "read": 0, "read_failures": 0, "packets": 0, "covers_checked": covers["checked"],
-              "covers_found": covers["found"]}
+              "covers_found": covers["found"], "portal_copies": portal_copies}
     errors, changed, written = list(took_down["errors"]), set(took_down["changed"]) | covers["changed"], set()
     errors += covers["errors"]
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
