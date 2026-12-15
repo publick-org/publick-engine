@@ -57,7 +57,6 @@ is tried weekly, and its step's error says so. A document's address answered wit
 
 from __future__ import annotations
 
-import argparse
 import copy
 import gzip
 import importlib
@@ -112,10 +111,15 @@ MAX_TIMEOUTS = 3
 # The seconds a step out of time is given to save what its reader has read (step_main), within its time: saving the
 # scratch store and placing its meetings (pipeline/identity.py) is seconds for a town of a few thousand meetings.
 STOP_GRACE = 120
-# The exit status of a step that saved what it had read when asked to stop.
-STOPPED = 3
 # The scratch copy's store as the last pass left it (archive/listing-meetings.json.gz): the next pass starts from it.
 KEPT_FORMAT, KEPT_VERSION = "publick-archive-listing-meetings", 1
+# A kept store older than this isn't started from: its readers read from the start, so a document posted or replaced
+# since for a meeting it had read (late minutes) is found. Long enough for a pass to go on night after night, or
+# from a weekly retry, and for since moved earlier soon after a pass to read only the meetings before the old one.
+KEPT_DAYS = 30
+# What reading the kept store gives when it couldn't be read (a storage error, not a file missing): the pass starts
+# from an empty store and leaves the kept one as it is, rather than writing one night's over several nights'.
+UNREADABLE = "unreadable"
 # A step isn't started with less time left than this: it would only be stopped, and charged a timeout.
 MIN_STEP_SECONDS = 600
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
@@ -362,12 +366,13 @@ def refresh(listing: dict | None, config: dict) -> dict | None:
 def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, store: dict, since: str,
                    now: datetime, earlier: dict | None = None, timeout: float | None = None,
                    skip_vendors: tuple[str, ...] = (), held: dict | None = None,
-                   run_step=update.run_step, kept: dict | None = None, keep=None) -> dict:
+                   run_step=update.run_step, kept: dict | str | None = None, keep=None) -> dict:
     """Run the town's meeting readers that are due (step_due) on a scratch copy with their windows opened back to
     since, and give the listing, the earlier pass's (earlier) carried on: {"format", "version", "town",
     "listed_from", "listed_at", "complete", "steps", "links"}. Its steps are carried from a pass from the same since;
     its links from any. The scratch copy's store starts as kept (the store the last pass left, kept_meetings()), and
-    is given to keep, once a step has run, to start the next pass from. A step's links are kept from the pass that
+    is given to keep, once a step has run, to start the next pass from; kept UNREADABLE starts it empty and keeps
+    nothing. A step's links are kept from the pass that
     ran it; a reader whose vendor is held back (skip_vendors) waits, and the hosts in held (pipeline/
     browser_checks.py) aren't asked. timeout is the whole pass's, in seconds, shared among the steps as they go: a
     step out of time is asked to stop STOP_GRACE seconds before its share is up, to save what it read."""
@@ -379,6 +384,8 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
     found = {w["key"]: w for w in earlier["links"] if isinstance(w, dict) and "key" in w} if carried else {}
     started = datetime.now().timestamp()  # noqa: DTZ005 (a duration: no day of any town's)
     ran = False
+    if kept == UNREADABLE:
+        kept, keep = None, None
     with tempfile.TemporaryDirectory() as folder:
         scratch = scratch_copy(config_dir, data_dir, Path(folder))
         if kept:
@@ -450,9 +457,9 @@ def kept_file(meetings: dict, town: str, now: datetime) -> bytes:
     return gzip.compress(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), mtime=0)
 
 
-def kept_meetings(content: bytes | None) -> dict | None:
-    """The store a kept file holds (kept_file()), or None for none, or a file this code can't read: the pass then
-    starts from an empty store, and its readers read from the start."""
+def kept_meetings(content: bytes | None, now: datetime | None = None) -> dict | None:
+    """The store a kept file holds (kept_file()), or None for none, one saved KEPT_DAYS or more before now, or a file
+    this code can't read: the pass then starts from an empty store, and its readers read from the start."""
     if not content:
         return None
     try:
@@ -463,6 +470,11 @@ def kept_meetings(content: bytes | None) -> dict | None:
         return None
     if not (isinstance(found, dict) and found.get("format") == KEPT_FORMAT and found.get("version") == KEPT_VERSION
             and isinstance(found.get("meetings"), dict)):
+        return None
+    try:
+        if now is not None and now - datetime.fromisoformat(found["saved_at"]) >= timedelta(days=KEPT_DAYS):
+            return None
+    except (KeyError, TypeError, ValueError):
         return None
     return found["meetings"]
 
@@ -478,7 +490,7 @@ def stop(signum, frame) -> None:
 def step_main(argv: list[str]) -> int:
     """A step of the pass: open the WINDOWS constants, then run the reader's own main with its arguments. Asked to
     stop (SIGTERM, update.run_alone's grace), it saves each store its reader loaded (pipeline/meeting_store.py
-    open_stores()) as the reader holds it, and exits with STOPPED."""
+    open_stores()) as the reader holds it (save_read()), and exits."""
     import os
 
     since = os.environ.get(LISTING_ENV)
@@ -492,21 +504,17 @@ def step_main(argv: list[str]) -> int:
         return importlib.import_module(module).main()
     except Stopped:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        return save_read(rest)
+        return save_read()
 
 
-def save_read(argv: list[str]) -> int:
-    """Save what a stopped step's reader had read: each store it loaded, placed as any save is (save_store())."""
-    from pipeline.config import DEFAULT_TOWN, load_config
-
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--town", default=DEFAULT_TOWN)
-    town = parser.parse_known_args(argv)[0].town
+def save_read() -> int:
+    """Save what a stopped step's reader had read: each store it loaded, written as it holds it. Not placed
+    (pipeline/identity.py), which takes longer the larger a city's store and is the scratch copy's only: each store
+    is placed when its reader next saves it, as every run's is. 0 once saved, 1 if a store couldn't be."""
     saved = 0
     try:
-        config = load_config(town)
         for folder, held_store in meeting_store.open_stores():
-            meeting_store.save_store(folder, held_store, config)
+            data_format.save("meetings", meetings_dir(folder) / "meetings.json", held_store)
             saved += len(held_store)
     except Exception as e:  # what it read is lost, as when it's killed: the next night reads it again
         print(f"::warning::The listing step couldn't save what it had read as it stopped: {type(e).__name__}: {e}",
@@ -514,7 +522,7 @@ def save_read(argv: list[str]) -> int:
         return 1
     print(f"Stopped for time: saved the {saved} meetings read so far, for the next night's pass to go on from.",
           flush=True)
-    return STOPPED
+    return 0
 
 
 def main() -> int:

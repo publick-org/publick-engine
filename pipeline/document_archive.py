@@ -264,20 +264,22 @@ class ArchiveStore:
         body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
 
-    def read_listing_kept(self) -> dict | None:
+    def read_listing_kept(self, now: datetime) -> dict | str | None:
         """The store the listing pass's last scratch copy left (archive_listing.kept_meetings()), or None: none yet,
-        a dry run's, or one that can't be read (the pass then reads from the start: never a town stopped by it)."""
+        a dry run's, or a stale or broken one. archive_listing.UNREADABLE where the bucket couldn't be read: the pass
+        reads from the start tonight, and keeps the store as it is (never a town stopped by it)."""
         if isinstance(self.storage, DryRunDocuments):
             return None
         try:
             body = self.storage.client.get_object(Bucket=self.storage.bucket,
                                                   Key=self.storage.key(FOLDER, LISTING_KEPT))["Body"].read()
         except Exception as e:
-            if not ("NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e)):
-                print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
-                      "read from the start tonight.", flush=True)
-            return None
-        return archive_listing.kept_meetings(body)
+            if "NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e):
+                return None
+            print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
+                  "read from the start tonight, and the store is kept as it was.", flush=True)
+            return archive_listing.UNREADABLE
+        return archive_listing.kept_meetings(body, now)
 
     def write_listing_kept(self, meetings: dict, town: str, now: datetime) -> None:
         """Keep the listing pass's scratch store for the next pass; one that can't be saved is a warning (the next
@@ -1346,7 +1348,7 @@ def main() -> int:
                   flush=True)
             listing = archive_listing.list_documents(
                 args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
-                kept=archive.read_listing_kept(),
+                kept=archive.read_listing_kept(now),
                 keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now))
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():

@@ -369,8 +369,7 @@ def test_a_listing_step_stopped_partway_goes_on_from_what_it_read(city, tmp_path
     with pytest.raises(archive_listing.Stopped):
         fetch_civicweb_meetings.run(city, first, tmp_path / "night", now=later)
     assert not (tmp_path / "night" / "meetings" / "meetings.json").exists()   # the run itself saves nothing
-    monkeypatch.setattr("pipeline.config.load_config", lambda town: city)
-    assert archive_listing.save_read(["--town", "hartford"]) == archive_listing.STOPPED
+    assert archive_listing.save_read() == 0
     kept = load_store(tmp_path / "night")
     done = {m["id"] for m in kept.values() if "documents_checked" in m}
     assert len(done) == 2

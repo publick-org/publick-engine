@@ -1809,7 +1809,19 @@ def test_a_packet_that_times_out_doesnt_stop_the_hosts_other_links(tmp_path, buc
 def test_the_listing_passs_store_is_kept_in_the_archive_and_read_back(tmp_path, bucket):
     config = town(since="2025-01-01")
     store = archive.ArchiveStore(documents.open_documents(config, tmp_path))
-    assert store.read_listing_kept() is None
+    now = datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York"))
+    assert store.read_listing_kept(now) is None
     meetings = {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")}
-    store.write_listing_kept(meetings, "gloucester", datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York")))
-    assert store.read_listing_kept() == meetings
+    store.write_listing_kept(meetings, "gloucester", now)
+    assert store.read_listing_kept(now) == meetings
+
+
+def test_a_kept_listing_store_the_bucket_cant_read_is_kept_as_it_is(tmp_path, bucket, monkeypatch):
+    config = town(since="2025-01-01")
+    store = archive.ArchiveStore(documents.open_documents(config, tmp_path))
+
+    def fails(**kwargs):
+        raise RuntimeError("SlowDown: please reduce your request rate")
+    monkeypatch.setattr(store.storage.client, "get_object", fails)
+    assert store.read_listing_kept(datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York"))) == \
+        archive.archive_listing.UNREADABLE

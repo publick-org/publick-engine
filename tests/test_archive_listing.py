@@ -289,11 +289,68 @@ def test_a_step_stopped_three_nights_listing_nothing_new_goes_weekly_and_one_lis
     step = found["steps"]["Fetch meetings"]
     assert step["timeouts"] == 0 and "weekly" not in step["error"] and "listing 1 documents more" in step["error"]
     assert listing.step_due(step, NOW + timedelta(days=1))
+    # The third night running that lists nothing more: weekly.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 1800 seconds",
+                                                            "Fetch minutes": None}))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 3 and "listing nothing more" in step["error"] and "weekly" in step["error"]
+    assert not listing.step_due(step, NOW + timedelta(days=1))
+
+
+def test_a_kept_store_that_couldnt_be_read_is_left_as_it_was(tmp_path):
+    town = make_town(tmp_path)
+    kept = []
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}), kept=listing.UNREADABLE,
+                                   keep=kept.append)
+    assert found["complete"] and kept == []
+
+
+def test_a_real_step_asked_to_stop_saves_what_its_reader_read(tmp_path):
+    """python -m pipeline.archive_listing step <reader>, stopped at its time through update.run_alone's grace: the
+    store the reader held is saved, and the child it started doesn't outlive it."""
+    import os
+    import time
+    data = tmp_path / "data"
+    (data / "meetings").mkdir(parents=True)
+    child = tmp_path / "child"
+    (tmp_path / "slow_reader.py").write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "from pipeline.meeting_store import load_store\n"
+        "def main():\n"
+        f"    store = load_store(Path({str(data)!r}))\n"
+        "    store['1'] = {'id': '1', 'date': '2025-02-02', 'agenda_url': 'https://city.example/a1'}\n"
+        "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"    open({str(child)!r}, 'w').write(str(p.pid))\n"
+        "    time.sleep(60)\n")
+    env = {**os.environ, http.LISTING_ENV: "2025-01-01",
+           "PYTHONPATH": os.pathsep.join([str(tmp_path), os.getcwd()])}
+    started = time.monotonic()
+    code, timed_out = update.run_alone([sys.executable, "-m", "pipeline.archive_listing", "step", "slow_reader"],
+                                       env, 8, grace=30)
+    assert timed_out and time.monotonic() - started < 30
+    assert set(json.loads((data / "meetings" / "meetings.json").read_text())) >= {"1"}
+    pid = int(child.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the step's child outlived it")
 
 
 def test_the_kept_store_is_read_back_and_one_that_cant_be_is_none():
     store = {"1": meeting("1", "2025-02-02", agenda_url="https://city.example/a1")}
     assert listing.kept_meetings(listing.kept_file(store, "gloucester", NOW)) == store
+    kept = listing.kept_file(store, "gloucester", NOW)
+    assert listing.kept_meetings(kept, NOW + timedelta(days=listing.KEPT_DAYS - 1)) == store
+    # Stale: its readers read from the start, finding what was posted since for the meetings it had read.
+    assert listing.kept_meetings(kept, NOW + timedelta(days=listing.KEPT_DAYS)) is None
     assert listing.kept_meetings(None) is None and listing.kept_meetings(b"not gzip") is None
     import gzip
     assert listing.kept_meetings(gzip.compress(b'{"format": "other", "meetings": {}}')) is None
@@ -309,7 +366,6 @@ def test_a_step_asked_to_stop_saves_what_its_reader_holds(tmp_path, monkeypatch)
     monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
     monkeypatch.setattr(meeting_store, "_OPEN", {})
     monkeypatch.setattr(listing, "open_constants", lambda since, today: None)
-    monkeypatch.setattr(config_module, "load_config", lambda town: {"town": {"name": "Gloucester"}})
     import pipeline.fetch_meetings as fm
 
     def main():
@@ -320,7 +376,7 @@ def test_a_step_asked_to_stop_saves_what_its_reader_holds(tmp_path, monkeypatch)
     monkeypatch.setattr(fm, "main", main)
     previous = signal.getsignal(signal.SIGTERM)
     try:
-        assert listing.step_main(["pipeline.fetch_meetings", "--town", "gloucester"]) == listing.STOPPED
+        assert listing.step_main(["pipeline.fetch_meetings", "--town", "gloucester"]) == 0
     finally:
         signal.signal(signal.SIGTERM, previous)
     assert set(meeting_store.load_store(data)) == {"1"}
