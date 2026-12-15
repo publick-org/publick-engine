@@ -40,7 +40,11 @@ withdrawn, or other) and a quote: the minutes' own words for it
 ("decision_evidence", beside "decisions", one entry each). More checks:
 - The quote is in the document, word for word, with the document's spacing,
   line breaks, and punctuation ignored, and a page header or line number
-  allowed inside it ("quote").
+  allowed inside it ("quote"). A recording's quote may slip from its
+  transcript by a word or two (SLIPS): a word left out or heard another way,
+  never a figure or a word that says how a vote went. Of the 1,092 decisions
+  of 281 recordings' summaries (December 2026), 23 quotes weren't found word
+  for word, and 8 aren't with the slips.
 - The decision's numbers, dates, and names are near the quote: in the
   passage from a little before it, where the motion usually is, to a little
   after ("away"), so an amount or name can't move from one motion to another.
@@ -748,7 +752,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
                      for p in recording_checks(kind, record["short_headline"], streets, on_agenda, False, meeting_date)]
     on_page = None
     if kind in QUOTED and "decision_evidence" in record:
-        located = Located(doc)
+        located = Located(doc, SLIPS if kind == "recording" else 0)
         at = page_at(pages, record.get("transcript_pages"))
         on_page = [decision_page(located, (evidence or {}).get("quote"), at)
                    for evidence in record["decision_evidence"][:len(record.get("decisions") or [])]]
@@ -870,6 +874,19 @@ GAP, GAPS, LATER = 150, 300, 12000
 # Sica and Winslow3"), once at least this many of its words, and half of them, are found in order: each
 # of the rest must be in the next stretch of the document.
 IN_ORDER, REST = 12, 600
+# A recording's transcript is a machine's hearing of the meeting, and its summary's quotes slip from it by a word
+# ("via voice voice, voted 8-0" for "via voice vote"; "Councillor Mollain" for "McLaughlin"): a recording's quote is
+# found with up to SLIPS of its words left out or heard another way, one in each SLIP_WORDS of its words, a word heard
+# another way at most SLIP_CHARS longer than the quote's. Never a word that holds a figure or says how a vote went
+# (SLIP_GUARDED), in the quote or in what the transcript has in its place: those are what the check reads from the
+# quote.
+SLIPS, SLIP_WORDS, SLIP_CHARS = 2, 6, 8
+# And how many places a recording's quote's next part (after "...") is tried at, in order, where its first words are heard.
+LATER_TRIES = 10
+SLIP_GUARDED = re.compile(r"\d|^(?:not?|n't|nays?|yeas?|yes|ayes?|opposed?|against|favou?r|abstain\w*|carri\w*|fail\w*|"
+                          r"pass\w*|approv\w*|adopt\w*|den(?:y|ied|ies|ial)|defeat\w*|reject\w*|unanim\w*|tabl\w*|"
+                          r"refer\w*|withdr\w*|continu\w*|postpon\w*|seconds?|motion|zero|one|two|three|four|five|six|"
+                          r"seven|eight|nine|ten|eleven|twelve|none|all|without|objection)$", re.I)
 # A motion that didn't carry, in the minutes' words: "the motion failed", "Motion fails (2-3)", "MOTION TO
 # RECONSIDER FAILS", "failed by a vote of 3-8", "was defeated", "did not carry", "voted not to". Failing
 # about something else ("plants must be replaced if they fail") isn't.
@@ -1206,8 +1223,10 @@ class Located:
     """A document's text without spaces or punctuation, lowercased, with where each of its
     characters came from, to find a quote however the PDF's text broke it up."""
 
-    def __init__(self, doc: str):
+    def __init__(self, doc: str, slips: int = 0):
         self.doc = doc
+        # How many of a quote's words may slip (SLIPS): none in a PDF's text.
+        self.slips = slips
         kept = [(c.lower(), i) for i, c in enumerate(doc) if c.isalnum()]
         self.text = "".join(c for c, _ in kept)
         self.at = [i for _, i in kept]
@@ -1235,48 +1254,83 @@ class Located:
         parts = [p for p in parts if p]
         if not parts or not self.text:
             return []
+        found = self.starting(parts, 0)
+        # A recording's quote whose first word the transcript doesn't have ("Um, hearing no clear consensus" for
+        # "All right. Hearing no clear consensus"): from its second, the first word a slip (SLIPS).
+        if not found and self.slips and len(parts[0]) > 3 and not SLIP_GUARDED.search(parts[0][0]):
+            found = self.starting([parts[0][1:], *parts[1:]], 1)
+        return found
+
+    def starting(self, parts: list[list[str]], slipped: int) -> list[tuple[int, int]]:
         found = []
         first = "".join(parts[0][:3])
+        slips = min(self.slips, (sum(map(len, parts)) + slipped) // SLIP_WORDS)
         start = self.text.find(first)
         while start != -1 and len(found) < 20:
-            end = self.match(parts, start)
+            end = self.match(parts, start, slipped, slips)
             if end is not None:
                 found.append((self.at[start], self.at[end - 1] + 1))
             start = self.text.find(first, start + 1)
         return found
 
-    def match(self, parts: list[list[str]], start: int) -> int | None:
-        """Where the quote's words, starting at start, end in the text (None if they don't match)."""
-        pos, skipped = start, 0
-        for n, part in enumerate(parts):
-            if n:
-                # A quote cut with "...": the next part, anywhere in the next stretch of the minutes.
-                nxt = self.text.find("".join(part[:3]), pos, pos + LATER)
-                if nxt == -1:
-                    return None
-                pos = nxt
-            i = 0
-            while i < len(part):
-                if self.text.startswith(part[i], pos):
-                    pos += len(part[i])
-                    i += 1
-                    continue
-                # Something of the document's own between two of the quote's words: the rest of the
-                # quote's words must carry on within GAP characters.
-                if i == 0:
-                    return None
-                nxt = self.text.find("".join(part[i:i + 2]), pos, pos + GAP + 1)
-                if nxt != -1 and skipped + (nxt - pos) <= GAPS:
-                    skipped += nxt - pos
-                    pos = nxt
-                    continue
-                # Or the rest in another order, close by.
-                rest = self.text[pos:pos + REST]
-                if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
-                    pos += max(rest.rfind(w) + len(w) for w in part[i:])
-                    break
+    def match(self, parts: list[list[str]], start: int, slipped: int = 0, slips: int = 0, skipped: int = 0) -> int | None:
+        """Where the quote's words, starting at start, end in the text (None if they don't match); slipped: how
+        many of its words have slipped already, of the slips it may have (SLIPS); skipped: how much of the
+        document's own text it has skipped (GAPS)."""
+        pos, part = start, parts[0]
+        i = 0
+        while i < len(part):
+            if self.text.startswith(part[i], pos):
+                pos += len(part[i])
+                i += 1
+                continue
+            # Something of the document's own between two of the quote's words: the rest of the
+            # quote's words must carry on within GAP characters.
+            if i == 0:
                 return None
-        return pos
+            nxt = self.text.find("".join(part[i:i + 2]), pos, pos + GAP + 1)
+            if nxt != -1 and skipped + (nxt - pos) <= GAPS:
+                skipped += nxt - pos
+                pos = nxt
+                continue
+            # Or the rest in another order, close by.
+            rest = self.text[pos:pos + REST]
+            if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
+                pos += max(rest.rfind(w) + len(w) for w in part[i:])
+                break
+            # Or a word of a recording's quote that the transcript leaves out or has another way (SLIPS).
+            if slipped < slips and not SLIP_GUARDED.search(part[i]):
+                if i + 1 == len(part) and len(parts) == 1:
+                    slipped, i = slipped + 1, i + 1
+                    continue
+                if i + 1 < len(part):
+                    then = "".join(part[i + 1:i + 3])
+                    nxt = self.text.find(then, pos, pos + len(part[i]) + SLIP_CHARS + len(then) + 1)
+                    heard = re.findall(r"[^\W_]+", self.doc[self.at[pos]:self.at[nxt]]) if nxt > pos else []
+                    if nxt != -1 and len(heard) <= 1 and not any(SLIP_GUARDED.search(w) for w in heard):
+                        slipped, pos, i = slipped + 1, nxt, i + 1
+                        continue
+            return None
+        return self.later(parts[1:], pos, slipped, slips, skipped) if len(parts) > 1 else pos
+
+    def later(self, parts: list[list[str]], pos: int, slipped: int, slips: int, skipped: int) -> int | None:
+        """Where a quote cut with "..." ends, its next part anywhere in the next stretch of the minutes (LATER). In
+        a recording's (slips), the part where its words go on, not only where its first words are first heard
+        ("Okay, so the motion was um ..." before "Okay, so the motion passes"), and its first word a slip ("Okay, so
+        the motion passes" for "So the motion passes"); in a PDF's, where its first words are first found."""
+        part = parts[0]
+        tries = [(part, slipped)]
+        if slipped < slips and len(part) > 3 and not SLIP_GUARDED.search(part[0]):
+            tries.append((part[1:], slipped + 1))
+        for words, slid in tries:
+            first = "".join(words[:3])
+            nxt, n = self.text.find(first, pos, pos + LATER), 0
+            while nxt != -1 and n < (LATER_TRIES if slips else 1):
+                end = self.match([words, *parts[1:]], nxt, slid, slips, skipped)
+                if end is not None:
+                    return end
+                nxt, n = self.text.find(first, nxt + 1, pos + LATER), n + 1
+        return None
 
 
 # ---- A decision's result, read after its quote ----------------------------------------

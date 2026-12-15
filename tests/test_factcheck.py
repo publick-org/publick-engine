@@ -1982,3 +1982,33 @@ def test_a_recording_isnt_held_to_a_minutes_outcome_shown_without_it():
     # Given its outcome, as before, the recording is held to it.
     minutes["fact_check"] = {**minutes["fact_check"], "problems": []}
     assert factcheck.against_minutes(recording, minutes)
+
+
+def test_a_recording_quote_may_slip_by_a_word_or_two():
+    heard = ("All right. Hearing no clear consensus, I think it makes sense for us to table this. The Board, via voice "
+             "vote, voted 8-0 to table the noise ordinance amendment. Okay, so the motion was um do you support moving "
+             "the item to the next agenda, with the changes the solicitor asked for, and with the report the "
+             "department of public works will give the board on the cost of the work? Yes. Okay, so the motion passes. "
+             "Motion carried 8-1.")
+    recording, pdf = factcheck.Located(heard, factcheck.SLIPS), factcheck.Located(heard)
+    # A word repeated, or heard another way.
+    for quote in ("The Board, via voice voice, voted 8-0 to table the noise ordinance amendment.",
+                  "The Board, via voice vote, voted 8-0 to table the noise ordnance amendment."):
+        assert recording.find(quote) and not pdf.find(quote), quote
+    # A first word the transcript doesn't have.
+    quote = "Um, hearing no clear consensus, I think it makes sense for us to table this."
+    assert recording.find(quote) and not pdf.find(quote)
+    # A part after "..." found where its words go on, not only where its first words are first heard.
+    quote = "via voice vote, voted 8-0 to table the noise ordinance amendment. ... Okay, so the motion passes."
+    assert recording.find(quote) and not pdf.find(quote)
+    # Never a figure, or a word that says how a vote went, in the quote or in the transcript in its place.
+    for quote in ("The Board, via voice vote, voted 8-1 to table the noise ordinance amendment.",
+                  "The Board, via voice vote, voted unanimously to table the noise ordinance amendment.",
+                  "Okay, so the motion was um do you support moving the item? Yes. Okay, so the motion failed.",
+                  "Okay, so the motion passes. Motion carried 8-0.",
+                  "Okay, so the motion passes. Motion failed 8-1."):
+        assert not recording.find(quote), quote
+    # Nor more than one word in each six of the quote's, or two in all.
+    for quote in ("Hearing no clear consensus, I think it really makes good sense for them to table this.",
+                  "The Board, via voice voice, voted 8-0 to table the noise ordnance amendmint."):
+        assert not recording.find(quote), quote

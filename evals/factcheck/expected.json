@@ -241,7 +241,6 @@
    "decisions 8: away 2025",
    "decisions 8: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 9: unanchored the minutes don't say how the motion ended near the quote",
-   "decisions 10: away Cherise",
    "decisions 11: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 12: agenda 46 Windsor Avenue",
    "decisions 12: away 46",
@@ -250,10 +249,7 @@
    "decisions 15: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 16: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 17: unanchored the minutes don't say how the motion ended near the quote",
-   "decisions 19: agenda 66 Jackson Street",
-   "transcript: unlisted I do as a for- as a formal recommendation. There is a motion in front of us to order a public hearing, properly second. Discussion? I hear none. All those in favor, please say aye. Aye. Any nays? The ayes have it",
-   "transcript: unlisted and I make as a formal motion. There's a There's a motion in front of us, properly second. Discussion? I hear none. This is to order a public hearing. Um, all those in favor, please say aye. Aye. The ayes have it",
-   "transcript: unlisted ull council to order a public hearing, and I make as a formal motion. There's a There's a motion in front of us, properly second. Discussion? I hear none. All those in favor, please say aye. Aye. The ayes have it"
+   "decisions 19: agenda 66 Jackson Street"
   ],
   "result": "failed",
   "shown": {
@@ -486,8 +482,6 @@
  "malden-ma 95ca81687ade": {
   "document": "95ca81687ade3331c732f4e70376fd32382ef565c89525494a7a1351ef211461",
   "hidden": [
-   "decisions 2",
-   "decisions 3",
    "decisions 10",
    "discussion 2"
   ],
@@ -495,10 +489,11 @@
   "meeting": "City Council, 2026-10-27",
   "problems": [
    "decision_titles 3: spelling 6 Blane Street",
-   "decisions 2: quote Yes, so I'll make a motion to split the paper. Okay. So, motion by Councilor Sica to split the paper. ... You don't need a vote to split the paper, Yeah.",
+   "decisions 3: away 6",
+   "decisions 3: away Blane",
    "decisions 3: off_agenda 6 Blaine Street",
-   "decisions 3: quote Okay, on a Councillor Sica's motion to grant, seconded by Councilor Croll with the following conditions, ... Okay, so those petitions have been granted.",
    "decisions 3: spelling 6 Blane Street",
+   "decisions 3: unanchored the minutes don't say how the motion ended near the quote",
    "decisions 5: away 0",
    "decisions 5: away 9",
    "decisions 5: unanchored the minutes don't say how the motion ended near the quote",
@@ -520,12 +515,13 @@
    "decisions 15: away 9",
    "decisions 15: off_agenda $220,000",
    "discussion 2: number 0.7",
-   "discussion 3: spelling 6 Blane Street",
-   "transcript: unlisted s. Council Member Macdonald? Yes. Councillor O'Malley? Yes. Councillor Sica? Yes. Councillor Simonelli? Councillor Taylor? Yes. Councillor Winslow? Yes. Council President Linehan? Yes. Okay, so those petitions have been granted"
+   "discussion 3: spelling 6 Blane Street"
   ],
   "result": "failed",
   "shown": {
-   "decisions": {},
+   "decisions": {
+    "3": "Granted National Grid's pole and conduit petitions at four locations, with conditions, including moving the new pole at 6 Blaine Street to 30 feet south of pole 2023."
+   },
    "discussion": {
     "3": "6 Blaine Street pole: Residents asked that the pole be moved away from the house, and petitioners agreed to move it 20 feet, to 30 feet south of pole 2023."
    },
@@ -840,8 +836,7 @@
    "decisions 1",
    "decisions 10",
    "decisions 11",
-   "decisions 12",
-   "decisions 13"
+   "decisions 12"
   ],
   "kind": "recording",
   "meeting": "City Council, 2026-11-02",
@@ -870,7 +865,7 @@
    "decisions 12: off_agenda $735,000",
    "decisions 12: tally 8-1",
    "decisions 12: unanchored the minutes don't say how the motion ended near the quote",
-   "decisions 13: quote Councillor Sykes is going to move that order 682627 be postponed indefinitely. ... item is postponed indefinitely",
+   "decisions 13: away 350,000",
    "discussion 3: tally 4-5",
    "headline: number 735,000"
   ],
