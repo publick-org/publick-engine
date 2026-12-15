@@ -984,7 +984,7 @@ def test_the_lead_is_skipped_and_kept_for_later_tries(monkeypatch):
     recording = {"id": "youtube-d_k-q2QTVVY", "video_id": "d_k-q2QTVVY", "seconds": 5393, "title": "City Council",
                  "date": "2026-12-14"}
     client = SimpleNamespace(get=stream_api(), post=None)
-    post = FakeHTTP(*[(200, interaction(f"[{h}:{m:02d}:05] Words.")) for h, m in ((0, 41), (1, 1), (1, 21))])
+    post = FakeHTTP(*[(200, interaction(f"[{h}:{m:02d}:05] Words.")) for h, m in ((0, 45), (1, 1), (1, 21))])
     youtube.transcript(client, METHUEN_SCHOOLS, recording, post=post, starts=seven)
     skipped = (51 * 60 + 42) - youtube.LEAD_MARGIN
     assert recording["lead_skipped"] == skipped and recording["lead_for"] == seven.isoformat()
@@ -996,3 +996,31 @@ def test_parts_kept_from_another_start_are_asked_for_again():
     post = FakeHTTP((200, interaction("[0:41:00] The meeting.")))
     text, _ = gemini.transcribe(post, "abc", 3000, "x", "2026-12-14", "k", done=done, start=2400)
     assert text == "[0:41:00] The meeting.\n" and len(post.calls) == 1
+
+
+def test_speech_at_the_lead_asks_for_the_part_before(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "yt-key")
+    seven = datetime(2026, 12, 14, 19, 0, tzinfo=ZoneInfo("America/New_York"))
+    skipped = (51 * 60 + 42) - youtube.LEAD_MARGIN
+
+    def run(first_line, before):
+        recording = {"id": "youtube-d_k-q2QTVVY", "video_id": "d_k-q2QTVVY", "seconds": 5393, "title": "City Council",
+                     "date": "2026-12-14"}
+        post = FakeHTTP((200, interaction(first_line)), (200, interaction("[1:01:00] More.")),
+                        (200, interaction("[1:21:00] Adjourned.")), (200, interaction(before)))
+        text, _ = youtube.transcript(SimpleNamespace(get=stream_api(), post=None), METHUEN_SCHOOLS, recording,
+                                     post=post, starts=seven)
+        return recording, post, text
+
+    # The meeting already under way at the lead: the part before is asked for, from the lead less a part.
+    recording, post, text = run("[0:41:50] continuing the discussion.", "[0:23:30] Call to order.")
+    back = skipped - gemini.CLIP_SECONDS
+    assert post.calls[3][1]["json"]["input"][0]["processing"]["start_offset"] == f"{back}s"
+    assert text.startswith("[0:23:30] Call to order.\n") and recording["lead_skipped"] == back
+    # Silence at the lead, speech later: nothing more is asked for.
+    recording, post, text = run("[0:53:18] Call to order.", "unused")
+    assert len(post.responses) == 1 and recording["lead_skipped"] == skipped
+    assert youtube.speaks_at("[0:41:50] Hello.", skipped) and not youtube.speaks_at("[0:43:00] Hello.", skipped)

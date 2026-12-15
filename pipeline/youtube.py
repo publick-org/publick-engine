@@ -128,7 +128,7 @@ import requests
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
-from pipeline import cost_log, gemini, recordings, vocabulary
+from pipeline import cost_log, gemini, recordings, transcribe, vocabulary
 from pipeline.config import network_dir
 from pipeline.http import FetchError
 
@@ -483,6 +483,19 @@ def lead(recording: dict, starts: datetime | None, get, key: str | None) -> int 
     return seconds if LEAD_MIN <= seconds < int(recording["seconds"]) - gemini.CLIP_SECONDS else 0
 
 
+# Speech this many seconds into a part asked for from a lead means the meeting may have begun before the lead.
+LEAD_SPEECH = 60
+
+
+def speaks_at(text: str, start: int) -> bool:
+    """Whether the transcript's first paragraph comes within LEAD_SPEECH seconds of start."""
+    for line in text.splitlines():
+        m = gemini.LINE.match(line)
+        if m:
+            return gemini.seconds_of(m) - start < LEAD_SPEECH
+    return False
+
+
 def transcript(client, source: dict, recording: dict, storage=None, post=None,
                today: date | None = None, meter: Meter | None = None, agenda: str = "",
                starts: datetime | None = None) -> tuple[str, dict] | None:
@@ -524,14 +537,29 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
         if storage is not None:
             storage.put(recordings.TRANSCRIPT_FOLDER, parts, json.dumps(done).encode("utf-8"))
 
+    gate = meter.gate if meter else None
+    paid = (lambda model, data: meter.paid(model, data, recording["id"])) if meter else None
+    hint = vocabulary.phrase(agenda, gemini.VOCABULARY_CHARS) if agenda else ""
+    skipped = int(recording.get("lead_skipped") or 0)
     try:
         text, _ = gemini.transcribe(post or client.post, recording["video_id"], int(recording["seconds"]), recording["title"],
-                                        recording["date"], key, model, done=done, keep=keep,
-                                        start=int(recording.get("video_start") or recording.get("lead_skipped") or 0),
-                                        gate=meter.gate if meter else None,
-                                        paid=(lambda model, data: meter.paid(model, data, recording["id"]))
-                                        if meter else None,
-                                        vocabulary=vocabulary.phrase(agenda, gemini.VOCABULARY_CHARS) if agenda else "")
+                                    recording["date"], key, model, done=done, keep=keep,
+                                    start=int(recording.get("video_start") or skipped), gate=gate, paid=paid,
+                                    vocabulary=hint)
+        # Speech from the first moments of a recording asked for from its lead: the meeting began before its listing's
+        # time less LEAD_MARGIN, and some of it may be before the lead. The part before is asked for too, and again
+        # while it too starts with speech, back to the recording's start.
+        while skipped and not recording.get("video_start") and speaks_at(text, skipped):
+            back = max(0, skipped - gemini.CLIP_SECONDS)
+            try:
+                before, _ = gemini.transcribe(post or client.post, recording["video_id"], skipped, recording["title"],
+                                              recording["date"], key, model, start=back, gate=gate, paid=paid,
+                                              vocabulary=hint)
+            except transcribe.TranscribeError:
+                # Nothing heard before the lead (or a transcript of it that isn't kept): the lead stands.
+                break
+            text, skipped = before + text, back
+            recording["lead_skipped"] = skipped
     except gemini.Unavailable:
         return None
     except gemini.NotPublic:
