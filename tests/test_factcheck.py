@@ -397,23 +397,29 @@ def test_a_policy_marked_hold_is_continued():
     # A hold in a sentence isn't the mark; nor "Hold" that isn't in capitals, or a mark and the next one.
     for decision, quote in (("Held the hazardous waste policy for review.", "The committee will hold a hearing"),
                             ("Held the household hazardous waste policy for review.", "household hazardous waste policy"),
-                            ("Held the Hold Harmless agreement for review.", "JLB: Hold Harmless agreement PASSED"),
-                            ("Held policy JLC for review.", "JLC: Hold"),
-                            ("Held policy JLA for review.", "JL: HOLD\n- JLA: Removed")):
+                            ("Held policy JLC for review.", "JLC: Hold")):
         assert "unsaid" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
+    # Where the quote says another outcome, the decision is held back.
+    for decision, quote in (("Held the Hold Harmless agreement for review.", "JLB: Hold Harmless agreement PASSED"),
+                            ("Held policy JLA for review.", "JL: HOLD\n- JLA: Removed")):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
     # Nor does the mark make a decision continued whose words don't say it was held or put off, or held for review.
-    for decision in ("Approved policy JL.", "Reviewed policy JL.", "Held a hearing on policy JL.",
-                     "Held a hearing for policy JL.", "Held a vote for policy JL and passed it."):
+    for decision in ("Reviewed policy JL.", "Held a hearing on policy JL.", "Held a hearing for policy JL.",
+                     "Held a vote for policy JL and passed it."):
         assert "unsaid" in [p["kind"] for p in decisions((decision, "continued", "JL: HOLD"), doc=doc)["problems"]], decision
+    # And one whose words start with a yes is held back.
+    for decision in ("Approved policy JL.",):
+        assert "outcome" in [p["kind"] for p in decisions((decision, "continued", "JL: HOLD"), doc=doc)["problems"]], decision
     # A policy's mark is that policy's: not another's, and a mark without a code isn't one that names a code.
     for decision, quote in (("Held policy JLCA for further review.", "JL: HOLD"),
                             ("Held policy JLCA for further review.", "HOLD")):
         assert "unsaid" in [p["kind"] for p in decisions((decision, "continued", quote), doc=doc)["problems"]], quote
     # Other lines that start with HOLD aren't the mark.
     other = doc + "HOLD PUBLIC HEARING ON ZONING AMENDMENT\nHOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0\n"
-    for decision, quote in (("Held a public hearing for the zoning amendment.", "HOLD PUBLIC HEARING ON ZONING AMENDMENT"),
-                            ("Held the YMCA agreement pending review.", "HOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0")):
-        assert "unsaid" in [p["kind"] for p in decisions((decision, "continued", quote), doc=other)["problems"]], quote
+    assert "unsaid" in [p["kind"] for p in decisions(("Held a public hearing for the zoning amendment.", "continued",
+                                                      "HOLD PUBLIC HEARING ON ZONING AMENDMENT"), doc=other)["problems"]]
+    assert "outcome" in [p["kind"] for p in decisions(("Held the YMCA agreement pending review.", "continued",
+                                                       "HOLD-HARMLESS AGREEMENT with the YMCA: approved 5-0"), doc=other)["problems"]]
     # The subcommittee's other marks (2026's minutes).
     for quote in ("JL: HOLD", "JLCD: Hold for review by our nurses", "HOLD", "HOLD for now", "J-1.2: HOLD.", "IKB- HOLD",
                   "JIHA: HOLD", "JFABC: HOLD contingent on title", "JI: HOLD for questions about rights listed",
@@ -474,7 +480,7 @@ def test_an_item_held_under_privilege_is_continued():
         assert "unsaid" in [p["kind"] for p in decisions(("Held the item under privilege.", "continued", quote),
                                                           doc=held_before)["problems"]], quote
     # Nor another item's hold that the quote runs on into, nor an earlier hold whose date runs onto the next line.
-    assert "unsaid" in [p["kind"] for p in decisions(("Held the Rule 39 change under privilege.", "continued",
+    assert "outcome" in [p["kind"] for p in decisions(("Held the Rule 39 change under privilege.", "continued",
                                                        "Order adopted on a roll call vote of \n11 Yeas and 0 Nays.\n"
                                                        "Held Under Privilege as Amended – King"), doc=doc)["problems"]]
     wrapped = COUNCIL + ("(Original submitted to City Council on November 10, 2026,\nHeld Under Privilege - Petty November\n"
@@ -1936,3 +1942,43 @@ def test_more_of_an_outcomes_own_words():
         ("withdrawn", "Withdrew the item.", "Motion to approve the item. All in favor."),
     ):
         assert not factcheck.in_its_words(outcome, text, quote), quote
+
+
+def test_an_outcome_another_outcomes_words_contradict_is_held_back():
+    # The quote, or the decision, says it was approved, or says another outcome, where it lacks its own words.
+    for decision, outcome, quote in (
+            ("Tabled the $175,000 transfer to Public Works Salaries.", "tabled",
+             "that the Order be\napproved. The motion carried by a unanimous vote."),
+            ("Withdrew the Main Street lighting order.", "withdrawn", "to move the Order forward to the full Council."),
+            ("Approved $175,000 for Public Works Salaries, unanimously.", "referred",
+             "that the Order be\napproved. The motion carried by a unanimous vote.")):
+        kinds = [p["kind"] for p in decisions((decision, outcome, quote), doc=MOTIONS)["problems"]]
+        assert "outcome" in kinds and "unsaid" not in kinds, decision
+    # Not a noun that reads as a yes ("the appointment"), nor an akin outcome's words (held: tabled or continued).
+    assert factcheck.says_otherwise("continued", "Held the appointment.",
+                                    "The Mayor's Appointment of Alphonse Wright was held under the rules.") is None
+    assert factcheck.says_otherwise("referred", "Recommended the order to the full council.", "Recommend: refer") is None
+    assert factcheck.says_otherwise("continued", "Held policy JLA.", "Policy JLA: Removed") == "Removed"
+    # A motion carrying is the hold's, or the referral's: "Motion Passes", "moved to approve ... and forward this item
+    # to the full Board".
+    assert factcheck.says_otherwise("continued", "Continued the ordinance to November 19.",
+                                    "Motion to put this item on the agenda for November 19 Final Resolution: Motion Passes") is None
+    assert factcheck.says_otherwise("recommended", "Recommended revisions to Fiscal 924.",
+                                    "it was moved to approve the proposed revisions, and forward this item to the full Board") is None
+    # Withdrawn's words: not an item pulled from consent to be voted on, nor a motion to rescind another vote.
+    for quote in ("Item 5 was pulled from the consent agenda. Motion to approve carried 5-0.",
+                  "Motion to rescind the vote of October 3 carried 6-1.", "to approve the removal of two trees"):
+        assert not factcheck.SAYS["withdrawn"].search(quote), quote
+
+
+def test_a_recording_isnt_held_to_a_minutes_outcome_shown_without_it():
+    minutes = {"kind": "minutes", "headline": "", "summary": "",
+               "decisions": ["Referred the Main Street lighting order to committee."],
+               "decision_evidence": [{"outcome": "referred", "quote": "204-26 Order: Lighting on Main Street."}]}
+    minutes["fact_check"] = factcheck.check(minutes, "minutes", [MOTIONS])
+    assert [p["kind"] for p in minutes["fact_check"]["problems"]] == ["unsaid"]
+    recording = {"kind": "recording", "summary": "The council approved the Main Street lighting order.", "discussion": []}
+    assert factcheck.against_minutes(recording, minutes) == []
+    # Given its outcome, as before, the recording is held to it.
+    minutes["fact_check"] = {**minutes["fact_check"], "problems": []}
+    assert factcheck.against_minutes(recording, minutes)

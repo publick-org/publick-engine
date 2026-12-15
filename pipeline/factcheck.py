@@ -761,7 +761,9 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             problems += [{"field": "decisions", "entry": i + 1, **p} for p in found]
             # The headline and the summary are held to how the motion ended, where the minutes say it didn't
             # carry, not to the outcome the model gave it.
-            outcomes.append("denied" if any(didnt_carry(p) for p in found) else labeled(text, (evidence or {}).get("outcome")))
+            # A decision shown without its outcome ("unsaid") holds the headline and the summary to none.
+            outcomes.append("denied" if any(didnt_carry(p) for p in found) else
+                            None if any(p["kind"] == "unsaid" for p in found) else labeled(text, (evidence or {}).get("outcome")))
         problems += [{"field": "headline", **p} for p in says_outcome(record, record.get("headline") or "", outcomes)]
         problems += [{"field": "short_headline", **p} for p in says_outcome(record, record.get("short_headline") or "", outcomes)]
         problems += [{"field": "summary", **p} for sentence in sentences(record.get("summary") or "")
@@ -1020,14 +1022,59 @@ SAYS = {
                            r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?(?:forward|along|on)\s+(?:\S+\s+){0,3}?(?:to|for)\s+" + BODY + "|"
                            r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?to\s+the\s+full\b", re.I),
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
-    # "Policy JIH was removed", "Policy BBBA is being pulled", "Item pulled", "rescinded his motion".
-    "withdrawn": re.compile(r"\bwithdr\w*|\bremov(?:e|ed|es|ing|al)\b|\bpull(?:ed|s|ing)?\b|\brescind\w*", re.I),
+    # "Policy JIH was removed", "Policy BBBA is being pulled", "Item pulled", "rescinded his motion", "that's been
+    # rescinded". Not an item pulled from the consent agenda to be voted on alone, nor a vote to rescind another.
+    "withdrawn": re.compile(r"\bwithdr\w*|\bremov(?:e|ed|es|ing)\b|\bpull(?:ed|s|ing)?\b(?![^.;]{0,60}\bconsent\b)|"
+                            r"\brescind\w*\s+(?:his|her|their|its|the|this|that)\s+(?:own\s+)?motion\b|"
+                            r"\b(?:motion|it|that)(?:'s|\s+(?:is|was|has))?\s+(?:been\s+)?rescinded\b", re.I),
 }
 
 
 def in_its_words(outcome: str, text: str, quote: str) -> bool:
     """Whether a decision and its quote each say its outcome in the outcome's own words (SAYS)."""
     return bool(SAYS[outcome].search(text) and SAYS[outcome].search(quote))
+
+
+# Outcomes whose words may stand for each other's: an item held is tabled or continued, a committee's
+# recommendation is sent on to its body, and an item referred comes back at a later meeting.
+AKIN = {"tabled": {"continued"}, "continued": {"tabled", "referred"}, "referred": {"recommended", "continued"},
+        "recommended": {"referred"}}
+# A yes that is the item's, not only the motion's: an item tabled or continued wasn't also approved. Not
+# "passed" or "carried" (a motion to hold carries), nor "ok"; but an item's own mark, "JLB: Hold Harmless agreement
+# PASSED", "RESULT: PASSED".
+ITEM_YES = re.compile(r"\b(?:approv(?:e|ed|es|ing)|adopt(?:s|ed|ing)?|accept(?:s|ed|ing)?|grant(?:s|ed|ing)?|award(?:s|ed|ing)?|"
+                      r"authoriz(?:e|ed|es|ing)|ratif(?:y|ied|ies)|endors(?:e|ed|es))\b|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
+
+
+def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
+    """Where a decision and its quote don't both say its outcome in its words (SAYS), what says another: the
+    decision's own first word, a yes or a no, where its words lack the outcome's ("Approved ...", referred; not
+    "Accepted the report and referred it"); in the quote, lacking the outcome's words, the item approved, for an
+    outcome that can't go with it (tabled, continued: "that the Order be
+    approved. The motion carried", tabled), or another outcome's own words ("JLA: Removed", continued). Not a
+    recommendation, which goes with any outcome, nor a motion named for what it would do (PROPOSED). None where
+    nothing does."""
+    first = re.match(r"\W*(\w+)", text)
+    if first and not SAYS[outcome].search(text) and (
+            SAYS_YES.fullmatch(first.group(1)) or DECISION_NO.fullmatch(first.group(1))):
+        return first.group(1)
+    if SAYS[outcome].search(quote):
+        return None
+    said = PROPOSED.sub(" ", quote)
+    if outcome in ("tabled", "continued") and (yes := ITEM_YES.search(said)):
+        return yes.group(0)
+    for other in SAYS:
+        if other not in (outcome, "recommended", *AKIN.get(outcome, ())) and (found := SAYS[other].search(said)):
+            return found.group(0)
+    return None
+    # A yes as a verb, not a noun: "Held the appointment", "the approval of the minutes".
+    yes = next((m for m in SAYS_YES.finditer(PROPOSED.sub(" ", text))
+                if not re.search(r"(?:ments?|als?|ances?|ions?)$", m.group(0), re.I)), None)
+    for found in (yes, DECISION_NO.search(text),
+                  *(SAYS[o].search(text) for o in SAYS if o != outcome and o not in AKIN.get(outcome, ()))):
+        if found:
+            return found.group(0)
+    return None
 # Worcester's council: an item a councilor holds is marked "Held Under Privilege – Rosen" (or "Held Under Privilege as
 # Amended – King", "Held Under Privilege - Petty (See Item #8a CC)") on a line of its own, and taken up at the next
 # regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
@@ -1419,10 +1466,15 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
         # Words the outcome has of its own, missing from the decision or its quote: noted ("unsaid"), and the decision
-        # shown without its outcome (shown()), where nothing above says the motion went the other way.
+        # shown without its outcome (shown()), where nothing above says the motion went the other way, and neither
+        # says another outcome where it lacks its own ("JLB: Hold Harmless agreement PASSED", continued).
         if outcome in SAYS and not in_its_words(outcome, text, quote) and not (
                 outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
-            problems.append({"kind": "unsaid", "what": f"{outcome}, but the decision or the minutes don't say so"})
+            other = says_otherwise(outcome, text, quote)
+            if other:
+                problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes say: {other[:120]}"})
+            else:
+                problems.append({"kind": "unsaid", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)
         # The quote may say no as a decision does, or move to: "To formally reject the received bid".
@@ -1548,8 +1600,11 @@ def against_minutes(recording: dict, minutes: dict) -> list[dict]:
     Of the 32 meetings in the network with both summaries (2026-11-17), it finds that one."""
     mfc = minutes.get("fact_check") or {}
     gone = {p.get("entry") for p in mfc.get("problems", []) if p["field"] == "decisions" and hides(mfc, p)}
+    # A decision shown without its outcome ("unsaid") has none to hold the recording to.
+    unsaid = {p.get("entry") for p in mfc.get("problems", []) if p["field"] == "decisions" and p["kind"] == "unsaid"}
     evidence = minutes.get("decision_evidence") or []
-    decided = [(subject_words(d), labeled(d, (evidence[i] or {}).get("outcome") if i < len(evidence) else None), d)
+    decided = [(subject_words(d), labeled(d, (evidence[i] or {}).get("outcome") if i < len(evidence) and i + 1 not in unsaid
+                                          else None), d)
                for i, d in enumerate(minutes.get("decisions") or []) if i + 1 not in gone]
     texts = [("summary", None, s) for s in sentences(recording.get("summary") or "")] + \
             [("discussion", i + 1, d) for i, d in enumerate(recording.get("discussion") or [])]
