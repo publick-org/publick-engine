@@ -30,7 +30,11 @@ leaves the rest marked for a person:
    map (find_revize()). A CivicLive site (its files on CivicLive's hosts) has
    its page of boards found from the homepage's links ("Municipal Meetings"
    first) and each board's page read: a [civiclive_meetings] table of that
-   page, with the pages that have no document library excluded. A Rhode Island
+   page, with the pages that have no document library excluded. A GovOffice
+   site (Catalis's: its design under /repository/designs/templates/GO_, or
+   its footer) has its menu's pages of agendas, minutes and boards found, and a
+   few read to see their files are dated: a [govoffice_meetings] table of the
+   site alone, which finds its boards' pages itself (find_govoffice()). A Rhode Island
    town's bodies on the Secretary of State's Open Meetings portal, where every
    public body files its agendas and minutes, are found by the town's name as
    their prefix (find_opengov()): an [opengov_meetings] table that reads every
@@ -116,7 +120,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, opengov, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, govoffice, laserfiche, legistar, meeting_sources, opengov, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -147,7 +151,9 @@ OTHER_PLATFORMS = {"Govstack": r"govstack", "Legistar, without its public API": 
 # What on a site's homepage says it's WordPress: its files' folder, or its REST API's link.
 WORDPRESS = re.compile(r"/wp-content/|/wp-json/|api\.w\.org")
 # Platforms the engine reads that the helper doesn't set up: a config by hand, from the town named.
-BY_HAND = {"a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
+BY_HAND = {"a GovOffice site whose pages of agendas and minutes the helper found no dated files on "
+           "([govoffice_meetings], as Alna's)": r"/repository/designs/templates/GO_|Government Websites by Catalis",
+           "a DotNetNuke calendar ([meetings.dnn], as Manchester's)": r"DotNetNuke|dnn_ctr",
            # A Revize site whose boards' pages and calendar weren't found (find_revize()).
            "a Revize website ([revize_meetings] for its boards' Agendas & Minutes pages, as Quincy's, and "
            "[revize_calendar_meetings] for its calendar, as Fall River's), whose boards' pages and calendar of "
@@ -408,9 +414,12 @@ def find_platform(town: NewTown, client) -> None:
     if re.search(civiclive.MARK, page, re.I):
         site["platforms"].append("CivicLive")
         find_civiclive(town, client, page, home.url or town.url)
+    if govoffice.is_govoffice(page):
+        site["platforms"].append("GovOffice")
+        find_govoffice(town, client, page, home.url or town.url)
     find_opengov(town, client)
     own = any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche",
-                                  "revize", "revize_calendar", "civiclive")) or any(c["chosen"] for c in site.get("calendars", []))
+                                  "revize", "revize_calendar", "civiclive", "govoffice")) or any(c["chosen"] for c in site.get("calendars", []))
     if not own and "opengov" in site:
         # The state's portal alone is enough to go on with; a platform of the town's own that the helper doesn't set
         # up is said, for a person to add beside it.
@@ -477,6 +486,44 @@ def find_opengov(town: NewTown, client) -> None:
     town.found(1, "Open Meetings portal", f"{len(items)} meetings of bodies named for {prefix}, the last "
                f"{OPENGOV_DAYS} days and ahead; upcoming: " + (", ".join(f"{n} ({names[n]})" for n in bodies) or "none"),
                opengov.DASHBOARD)
+
+
+# GovOffice pages of agendas or minutes read to see the site's files are dated: at most GOVOFFICE_PAGES.
+GOVOFFICE_PAGES = 3
+
+
+def find_govoffice(town: NewTown, client, page: str, page_url: str) -> None:
+    """A GovOffice site's (Catalis's) pages of boards' agendas and minutes, from its menu (pipeline/govoffice.py
+    document_pages(), from January of last year on); up to GOVOFFICE_PAGES of them read, to see their files are an
+    agenda or minutes with a date. town.site["govoffice"] = {"site_url", "pages": [{"url", "name", "board", "kind"}],
+    "dated": the files read that are}, where the menu has such pages and a file read is dated."""
+    base = f"{urlsplit(page_url).scheme}://{urlsplit(page_url).netloc}"
+    since = date(town.today.year - 1, 1, 1).isoformat()
+    pages = govoffice.document_pages(govoffice.menu(page, page_url), since)
+    if not pages:
+        town.note(1, f"{base} is a GovOffice site, but its menu names no page of agendas or minutes.")
+        return
+    dated = 0
+    for found in pages[:GOVOFFICE_PAGES]:
+        listed = try_get(client, found["url"])
+        if listed is None:
+            continue
+        files = govoffice.attachments(listed.text, found["url"])
+        # A section page lists its items ("2026 Agendas"), whose pages have the files: the first is read.
+        item = next((i for i in govoffice.items(listed.text, found["url"])
+                     if not files and govoffice.follows(i["name"], since)), None)
+        if item and (listed := try_get(client, item["url"])) is not None:
+            files = govoffice.attachments(listed.text, item["url"])
+        for file in files:
+            dated += govoffice.document(file["label"], file["url"], found["kind"], town.today) is not None
+    if not dated:
+        town.note(1, f"{base} is a GovOffice site; its menu names {len(pages)} pages of agendas or minutes, but the "
+                  f"first {min(len(pages), GOVOFFICE_PAGES)} list no dated agenda or minutes.")
+        return
+    town.site["govoffice"] = {"site_url": base, "pages": pages, "dated": dated}
+    town.found(1, "GovOffice website", f"{len(pages)} pages of agendas or minutes, of "
+               f"{len({p['board'] for p in pages if p['board']})} boards; {dated} dated files on the first "
+               f"{min(len(pages), GOVOFFICE_PAGES)}", base)
 
 
 # A CivicLive homepage's link to the page that lists the boards, by its label: "Municipal Meetings" before "Agendas &
@@ -1379,8 +1426,8 @@ def readers(config: dict) -> set[str]:
     meetings = config.get("meetings", {})
     return ({k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings}
             | ({"civicplus"} if "calendar_feed" in meetings else set())
-            | {s for s in ("proudcity", "wordpress", "laserfiche", "revize", "revize_calendar", "civiclive", "opengov")
-               if meeting_sources.table_of(s) in config})
+            | {s for s in ("proudcity", "wordpress", "laserfiche", "revize", "revize_calendar", "civiclive", "opengov",
+                         "govoffice") if meeting_sources.table_of(s) in config})
 
 
 def closest_town(town: NewTown, network: Path) -> None:
@@ -1417,7 +1464,7 @@ def town_readers(town: NewTown) -> set[str]:
         {"civicplus"} if any(c["chosen"] for c in site.get("calendars", [])) else set()) | (
         {"civicclerk"} if "civicclerk" in site else set()) | ({"legistar"} if "legistar" in site else set()) | ({"primegov"} if "primegov" in site else set()) | (
         {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set()) | (
-        {"laserfiche"} if "laserfiche" in site else set()) | {s for s in ("revize", "revize_calendar", "civiclive", "opengov")
+        {"laserfiche"} if "laserfiche" in site else set()) | {s for s in ("revize", "revize_calendar", "civiclive", "opengov", "govoffice")
                                                               if s in site}
 
 
@@ -1425,7 +1472,7 @@ def town_readers(town: NewTown) -> set[str]:
 PORTALS = {"civicclerk", "legistar", "primegov"}
 # A city website's own tables, read without [meetings]: a town with only them has no [meetings] reader to pace, and no
 # meetings/status.json.
-WEBSITE_TABLES = {"revize", "revize_calendar", "civiclive"}
+WEBSITE_TABLES = {"revize", "revize_calendar", "civiclive", "govoffice"}
 # Tables read without [meetings]: the city website's own, and a state's portal ([opengov_meetings]).
 OWN_TABLES = WEBSITE_TABLES | {"opengov"}
 
@@ -1669,6 +1716,9 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     if "revize" in site:
         sources.append({"label": "Agendas and minutes (city website)", "file": "meetings/" + meeting_sources.status_file("revize"),
                         "max_days": 2})
+    if "govoffice" in site:
+        sources.append({"label": "Agendas and minutes (town website)",
+                        "file": "meetings/" + meeting_sources.status_file("govoffice"), "max_days": 2})
     if "opengov" in site:
         sources.append({"label": "Meetings (Open Meetings portal)",
                         "file": "meetings/" + meeting_sources.status_file("opengov"), "max_days": 2})
@@ -1708,6 +1758,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         archive_url, archive_name = tribe.page_url(site["wordpress"]), f"{place}'s calendar"
     elif "civiclive" in site:
         archive_url, archive_name = site["civiclive"]["index_url"], f"{place}'s website"
+    elif "govoffice" in site:
+        archive_url, archive_name = site["govoffice"]["site_url"], f"{place}'s website"
     elif "revize" in site:
         found = site["revize"]
         archive_url = found["index"][0] if found["index"] else next(iter(found["boards"].values()))
@@ -1725,6 +1777,7 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
                                     ("revize_calendar", "its website's calendar (Revize)"),
                                     ("revize", "its boards' Agendas & Minutes pages (Revize)"),
                                     ("civiclive", "its website's boards' pages ([civiclive_meetings] below)"),
+                                    ("govoffice", "its website's agendas and minutes pages ([govoffice_meetings] below)"),
                                     ("opengov", "Rhode Island's Open Meetings portal ([opengov_meetings] below)"))
                      if k in town_readers(town)]
     # A city website's meeting posts (ProudCity's, a Revize or CivicLive site's) are read by a table of their own, not
@@ -1796,7 +1849,7 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.fill_in(5, "check the calendars read, and any left out that list meetings.")
 
     c.table("meetings.aliases")
-    if town_readers(town) == {"civiclive"}:
+    if town_readers(town) in ({"civiclive"}, {"govoffice"}):
         c.comment("Names a file gives for a board other than its page's (python -m pipeline.listings).")
     else:
         c.fill_in(5, "board names the engine doesn't fix itself: a calendar meeting next to an Agenda Center one of "
@@ -1840,6 +1893,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_laserfiche(c, town, since)
     if "civiclive" in site:
         config_civiclive(c, town, since)
+    if "govoffice" in site:
+        config_govoffice(c, town, since)
     if "revize" in site:
         config_revize(c, town, since)
     if "revize_calendar" in site:
@@ -1927,6 +1982,27 @@ def config_civiclive(c: Config, town: NewTown, since: date) -> None:
                   "and leave the other's boards out.")
     c.fill_in(5, "exclude any other page on the list that isn't one public body's own meetings (a department's page, "
               "a shared page of notices).")
+
+
+def config_govoffice(c: Config, town: NewTown, since: date) -> None:
+    """[govoffice_meetings]: the site alone; its reader finds the boards' pages of agendas and minutes from the site's
+    menu each run, and names each board from it, so nothing is left to map."""
+    found = town.site["govoffice"]
+    c.table("govoffice_meetings", f"Every board's agendas and minutes, from the pages of the {town.kind}'s GovOffice "
+            f"website that its menu names for them ({len(found['pages'])} found, of "
+            f"{len({p['board'] for p in found['pages'] if p['board']})} boards), read each run, so a page added later is read too.",
+            site_url=found["site_url"], source_name=f"City of {town.name}" if town.kind == "city" else f"Town of {town.name}",
+            since=since.isoformat())
+    c.comment("Found: " + "; ".join(f"{p['name']} ({p['board'] or 'its folders name the boards'})" for p in found["pages"][:12])
+              + ("; ..." if len(found["pages"]) > 12 else "") + ".")
+    kinds: dict[str, set] = {}
+    for page in found["pages"]:
+        if page["board"]:
+            kinds.setdefault(page["board"], set()).add(page["kind"])
+    one = sorted(b for b, k in kinds.items() if None not in k and len(k) == 1)
+    if one:
+        c.comment("Boards with pages of only agendas or only minutes in the menu (a board the site names two ways is "
+                  "two; pages = {...} can name a page's board): " + ", ".join(one) + ".")
 
 
 def config_laserfiche(c: Config, town: NewTown, since: date) -> None:

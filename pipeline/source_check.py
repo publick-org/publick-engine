@@ -221,6 +221,7 @@ READERS = {
     "wordpress": Reader("wordpress", "WordPress", "wordpress"),
     "laserfiche": Reader("laserfiche", "Laserfiche", "laserfiche"),
     "civiclive": Reader("civiclive", "CivicLive", "civiclive"),
+    "govoffice": Reader("govoffice", "Catalis GovOffice", "govoffice"),
     "revize": Reader("revize", "Revize", "revize", by_hand=True),
     "revize_calendar": Reader("revize_calendar", "Revize", "revize_calendar", by_hand=True),
     # Found only past a refused homepage (vendor_portals()): each read from a table written by hand.

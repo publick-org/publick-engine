@@ -181,6 +181,16 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's agendas and minutes, from the pages of the town's GovOffice website.
+      - name: Fetch the town's GovOffice agendas and minutes
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_govoffice_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # Every board's agendas and minutes, from the town's repository on a Laserfiche portal.
       - name: Fetch the town's Laserfiche documents
         if: inputs.sources != '311'

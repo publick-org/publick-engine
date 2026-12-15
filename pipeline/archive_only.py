@@ -61,7 +61,8 @@ PLACE_KINDS = ("city", "town")
 READERS = {"agenda_center": "agenda_center", "civicplus_calendar": "civicplus", "civicplus": "civicplus",
            "civicclerk": "civicclerk", "legistar": "legistar", "primegov": "primegov", "proudcity": "proudcity",
            "wordpress": "wordpress", "laserfiche": "laserfiche", "revize": "revize", "revize_calendar": "revize_calendar",
-           "civiclive": "civiclive", "archive": "archive", "opengov": "opengov"}
+           "civiclive": "civiclive", "archive": "archive", "opengov": "opengov",
+           "govoffice": "govoffice"}
 # A portal the helper guesses from a town's name when its homepage links none: its site key, and how a link to it reads.
 GUESSED = {"civicclerk": lambda f: f"{urlsplit(f['portal_url']).hostname}",
            "legistar": lambda f: f"{f['client']}.legistar.com",
