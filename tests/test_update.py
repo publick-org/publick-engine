@@ -448,3 +448,20 @@ def test_a_step_stopped_at_its_timeout_is_stopped_with_its_children(tmp_path):
         time.sleep(0.1)
     else:
         pytest.fail("the step's child outlived it")
+
+
+def test_a_step_given_a_grace_is_asked_to_stop_and_saves_before_its_killed(tmp_path):
+    import os
+    saved = tmp_path / "saved"
+    script = ("import signal, sys, time\n"
+              "def stop(*a):\n"
+              f"    open({str(saved)!r}, 'w').write('kept')\n"
+              "    sys.exit(3)\n"
+              "signal.signal(signal.SIGTERM, stop)\n"
+              "time.sleep(60)\n")
+    code, timed_out = update.run_alone([sys.executable, "-c", script], dict(os.environ), 2, grace=10)
+    assert timed_out and code is None and saved.read_text() == "kept"
+    # One that doesn't stop within its grace is killed all the same.
+    stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    code, timed_out = update.run_alone([sys.executable, "-c", stubborn], dict(os.environ), 1, grace=1)
+    assert timed_out and code is None
