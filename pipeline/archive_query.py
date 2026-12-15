@@ -83,8 +83,15 @@ class Archive:
 
     # Where it is.
 
+    def export(self, town: Town) -> dict:
+        """The town's export, or, for an archive-only town (no site), one with no meetings."""
+        return self.meetings.export(town) if town.site else {"meetings": []}
+
     def base(self, town: Town, export: dict) -> str:
-        """The archive's address, from the saved copies in the town's export: <public_url>/<prefix>/archive/."""
+        """The archive's address: an archive-only town's own, else from the saved copies in the town's export:
+        <public_url>/<prefix>/archive/."""
+        if town.archive and not town.site:
+            return town.archive
         site_host = urlsplit(town.site).hostname
         for m in export.get("meetings", []):
             for kind in KINDS:
@@ -127,7 +134,7 @@ class Archive:
         archive has run for those years and found nothing to keep: a manifest for them, and none with a document
         or a failed link)."""
         place = self.meetings.town(town)
-        export = self.meetings.export(place)
+        export = self.export(place)
         base = self.base(place, export)
         # Every year the archive can have, not only the export's: an export can start later than the archive (a site's
         # data from 2026 on, its archive from 2025). A year with no manifest is a 404, skipped (Archive.manifests).
@@ -202,7 +209,7 @@ class Archive:
         fallback = None
         if document_search.match_query(text):
             place = self.meetings.town(town)
-            export = self.meetings.export(place)
+            export = self.export(place)
             base = self.base(place, export)
             try:
                 found = self.full_text(place, export, base, text, board, kind, start, end, sort, limit)

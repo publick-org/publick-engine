@@ -83,6 +83,9 @@ class FakeReader(mq.SiteReader):
         self.reads.append(("network", "/sitemap.xml"))
         return [mq.Town(s, f"https://{s}.publick.org/") for s in ("bristol-ct", "gloucester-ma", "salem-ma")]
 
+    def sites(self):
+        return [t for t in self.towns() if t.site]
+
     def _get(self, url):
         slug, path = url.removeprefix("https://").split(".publick.org", 1)
         self.reads.append((slug, path))

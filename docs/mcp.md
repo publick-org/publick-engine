@@ -241,7 +241,12 @@ cut off rather than left to the function's timeout. One `SiteReader` is shared b
 file is kept), and the servers are kept built, one
 a scope, up to `MAX_SERVERS` (64). The function reads two settings from its environment: `NETWORK` (the
 network's address) and `ORIGIN_SECRET`, which it requires in the `x-publick-origin-secret` header, so it
-answers only through the distribution. The site's hostname comes in `x-publick-host`, put there by the
+answers only through the distribution. Two more are optional: `PUBLICK_MCP_ARCHIVE_ONLY` (`on`, `true` or `1`)
+lists the towns with a document archive and no site of their own, from each state's public coverage file
+(`coverage/<st>.json` on the documents host, `PUBLICK_MCP_FILES`, by default `https://files.publick.org`), for
+the states the sites are in; unset, the town list is the sitemap's alone. Such a town is named as the file names
+it (`slug`, `pipeline/archive_only.py`'s), never with a name the sitemap has; `list_towns` gives it with `"site": null` and its `archive`, the archive
+tools read it, and the tools that read a site's files say it has none. The site's hostname comes in `x-publick-host`, put there by the
 distribution's viewer function, since the function URL is asked by its own hostname. The SDK's guard
 against DNS rebinding, which it turns on for a server on localhost, is off: the server is on public
 addresses, and reached only through the distribution.
