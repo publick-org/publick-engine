@@ -596,3 +596,18 @@ def test_a_platform_that_cant_be_noted_is_warned_of_once_and_stops_no_fetch(tmp_
     monkeypatch.delenv(http.PLATFORMS_ENV)
     http.note_platform("city.example", page)
     assert capsys.readouterr().out == ""
+
+
+def test_release_lets_go_of_one_turn_and_forgets_a_busy_one(monkeypatch):
+    gate, calls = gated(monkeypatch, {"boardbook": http.VENDOR_BUSY_EXIT})
+    gate.enter("granicus")
+    with pytest.raises(http.FetchError):
+        gate.enter("boardbook")
+    gate.release("granicus")
+    gate.release("boardbook")
+    assert gate.held == set() and gate.busy == {}
+    assert calls[-1] == ["gate", "release", "granicus", gate.holder]
+    # Asked again, rather than refused from memory.
+    with pytest.raises(http.FetchError):
+        gate.enter("boardbook")
+    assert calls[-1][:3] == ["gate", "acquire", "boardbook"]
