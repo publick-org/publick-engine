@@ -2719,3 +2719,27 @@ def test_a_sample_checked_doesn_t_stand_for_every_page():
     assert network.checked_before({"checked": every}, {"digest": "abc", "engine": "v1", "pages": "sample"}) == every
     assert network.checked_before({}, {"digest": "abc", "engine": "v1", "pages": "sample"}) is None
     assert network.checked_before({"checked": last}, {"digest": "abc", "engine": None, "pages": "sample"}) is None
+
+
+def test_an_engine_move_s_publish_takes_the_canaries_alone(tmp_path):
+    root = make_root(tmp_path, ("gloucester-ma", "salem-ma", "beverly-ma", "manchester-nh", "keene-nh"))
+    configs = {
+        "gloucester": '[town]\nstate = "Massachusetts"\n[meetings.civicplus]\nurl = "x"\n[permits]\nfile = "x"\n',
+        "salem": '[town]\nstate = "Massachusetts"\n[meetings.civicplus]\nurl = "x"\n',
+        "beverly": '[town]\nstate = "Massachusetts"\n[meetings.agenda_center]\nurl = "x"\n',
+        "manchester": '[town]\nstate = "New Hampshire"\n[meetings.civicclerk]\nurl = "x"\n[seeclickfix]\nplace = 1\n',
+        "keene": '[town]\nstate = "New Hampshire"\n[meetings.civicclerk]\nurl = "x"\n',
+    }
+    for name, text in configs.items():
+        next((root / "towns").glob(f"{name}-*/config")).joinpath(f"{name}.toml").write_text(text)
+    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))
+    canaries = ["beverly-ma", "gloucester-ma", "manchester-nh"]
+    assert planned(["engine-version"], engine_canaries=True) == canaries
+    # With a town's own change: that town too.
+    assert planned(["engine-version", "towns/keene-nh/config/keene.toml"], engine_canaries=True) == sorted(canaries + ["keene-nh"])
+    # Another shared input still takes every town; and a pull request's plan (no engine_canaries) checks them all.
+    assert len(planned(["engine-version", "defaults/network.toml"], engine_canaries=True)) == 5
+    assert len(planned(["engine-version"])) == 5
+    # Only towns asked for are planned.
+    assert sorted(sum(batches(network.plan(root, only=["salem-ma", "keene-nh"], changed=["engine-version"],
+                                           engine_canaries=True)), [])) == ["keene-nh", "salem-ma"]

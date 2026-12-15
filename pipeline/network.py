@@ -135,7 +135,8 @@ STATE_FAILURES = 3
 # rest every town), the town's own folder less its data/, and the daily worker that runs it on AWS Batch. Anything
 # else, the workflows under .github/ among them, touches no town. build_inputs() gives the same list as paths for a
 # workflow's `paths:` filter.
-SHARED_FILES = ("engine-version", "workers/daily-town.sh", "workers/daily_aws.py")
+ENGINE_FILE = "engine-version"
+SHARED_FILES = (ENGINE_FILE, "workers/daily-town.sh", "workers/daily_aws.py")
 SHARED_FOLDERS = (f"{LAYERS}/",)
 STATE_LAYERS = f"{LAYERS}/states/"
 # A town's config table that says only where and how the town's runs are done (the daily, recordings and archive
@@ -631,7 +632,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
-         at: datetime | None = None, since: str | None = None) -> dict:
+         at: datetime | None = None, since: str | None = None, engine_canaries: bool = False) -> dict:
     _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
@@ -645,7 +646,13 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             runs_only = runs_only_changes(root, changed, since)
             changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None
-        towns = changed_towns(changed, towns, states)
+        if engine_canaries and ENGINE_FILE in changed:
+            # A publish of an engine move (engine_canaries): the canaries take it now, with what else changed;
+            # every other town takes it at its next daily run, which builds with the engine-version it reads then.
+            rest = [f for f in changed if f != ENGINE_FILE]
+            towns = sorted(set(changed_towns(rest, towns, states)) | (set(canaries(root, towns)) & set(towns)))
+        else:
+            towns = changed_towns(changed, towns, states)
     if run_slot is not None:
         towns = [t for t in towns if slot(t, slots) == run_slot]
     if due_hours is not None:
@@ -2734,6 +2741,8 @@ def main() -> int:
     p.add_argument("--slot", type=int, help="which of those runs this is (default: all towns)")
     p.add_argument("--towns", help="only these town folders, comma-separated")
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
+    p.add_argument("--engine-canaries", action="store_true", help="with --changed, a publish's: an engine-version "
+                   "change publishes the canaries alone, and every other town takes the engine at its next daily run")
     p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
                    "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)
@@ -2818,7 +2827,8 @@ def main() -> int:
         changed = args.changed.read_text().split() if args.changed else None
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
-                              args.due_hours, since=args.since if changed is not None else None)))
+                              args.due_hours, since=args.since if changed is not None else None,
+                              engine_canaries=args.engine_canaries)))
         if args.unread:
             left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
             args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))
