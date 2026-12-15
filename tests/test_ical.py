@@ -840,10 +840,28 @@ def test_minutes_linked_before_the_meeting_are_another_meetings(stamford, tmp_pa
     status = fetch_meetings.run(stamford, FeedAndFiles(feed(linked)), tmp_path, now=at(12))
     assert not next(iter(load_store(tmp_path).values())).get("minutes_url")
     assert status["calendars"]["Stamford Board of Representatives"]["rejected_links"] == {
-        "other_date": [STEERING_MINUTES]}
-    # Linked after the meeting, they're its own.
+        "other_date": ["Board of Representatives Steering Committee 2026-12-14 minutes"]}
+    # Still linked after the meeting, they're still the earlier meeting's; minutes linked then are its own.
     fetch_meetings.run(stamford, FeedAndFiles(feed(linked)), tmp_path, now=at(15))
-    assert next(iter(load_store(tmp_path).values()))["minutes_url"] == STEERING_MINUTES
+    assert not next(iter(load_store(tmp_path).values())).get("minutes_url")
+    own = STEERING_MINUTES.replace("261214", "261214m")
+    fetch_meetings.run(stamford, FeedAndFiles(feed(steering(f'<a href="{own}">Minutes</a>'))), tmp_path, now=at(16))
+    assert next(iter(load_store(tmp_path).values()))["minutes_url"] == own
+
+
+def test_a_past_meetings_link_relinked_before_is_taken_off(stamford, tmp_path):
+    # Linked again by the earlier version after its 30 days (or before a retry could run): taken off once past.
+    stamford["ical_meetings"].update(board="School Board", committees=[])
+    export = f"https://docs.google.com/document/d/{DOC_ID}/export?format=pdf"
+    doc = f"https://docs.google.com/document/d/{DOC_ID}/edit"
+    fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER), {export: 401}), tmp_path, now=at(12))
+    store = load_store(tmp_path)
+    next(iter(store.values()))["agenda_url"] = doc
+    fetch_meetings.save_store(tmp_path, store, stamford)
+    status = fetch_meetings.run(stamford, FeedAndFiles(feed(MONTPELIER)), tmp_path,
+                                now=datetime(2027, 1, 20, 7, 0, tzinfo=TZ))
+    assert not next(iter(load_store(tmp_path).values())).get("agenda_url")
+    assert "rejected_links" not in status["calendars"]["Stamford Board of Representatives"]
 
 
 def test_links_held_back_are_counted_as_unavailable(stamford, tmp_path):
@@ -893,3 +911,27 @@ def test_a_stored_link_another_boards_meeting_now_links_is_taken_off(beverly, tm
     assert [m.get("agenda_url") for m in store.values()] == [None, None]
     # The copy saved the day before is kept.
     assert len(store["ical-55000001"]["agendas"]) == 1
+
+
+def test_a_held_back_file_another_boards_meeting_links_isnt_the_archives(beverly, tmp_path):
+    from pipeline import document_archive
+    beverly["meetings"].pop("agenda_center")
+    committees = ["School Committee Curriculum, Instruction and Student Life Subcommittee",
+                  "School Committee Finance and Facilities Subcommittee"]
+    beverly["ical_meetings"].update(board="School Committee", committees=committees, since="2026-12-01")
+    beverly["ical_meetings"].pop("bodies")
+    drive = "https://drive.google.com/file/d/1Gd18OFeiLBf4CIJnAi7UgnjiT5nCk5h0/view?usp=sharing"
+
+    def event(time, uid, title):
+        return [f"DTSTART;TZID=America/New_York:20261216T{time}", f"UID:{uid}@www.beverlyschools.org",
+                f"SUMMARY:{title}", f'DESCRIPTION:<a href="{drive}">2026 12 16 Agenda</a>']
+
+    curriculum = event("180000", "55000001", "Curriculum\\, Instruction & Student Life Meeting")
+    download = "https://drive.google.com/uc?export=download&id=1Gd18OFeiLBf4CIJnAi7UgnjiT5nCk5h0"
+    fetch_meetings.run(beverly, FeedAndFiles(feed(curriculum), {download: 403}), tmp_path, now=at(12))
+    assert load_store(tmp_path)["ical-55000001"]["unavailable_links"]
+    both = feed(curriculum, event("190000", "55000002", "Finance & Facilities Meeting"))
+    fetch_meetings.run(beverly, FeedAndFiles(both), tmp_path, now=at(20))
+    store = load_store(tmp_path)
+    assert not store["ical-55000001"].get("unavailable_links")
+    assert document_archive.wanted(store, "2026-12-01", "2026-12-20") == []

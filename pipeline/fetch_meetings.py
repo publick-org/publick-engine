@@ -934,7 +934,8 @@ def ical_calendar(config: dict) -> Calendar:
     (pipeline/document_archive.py). A file that isn't to be had (a sign-in page, or Google's 401, 403, 404 or 410)
     isn't linked, nor asked for again for UNAVAILABLE_DAYS (unavailable_links), and is counted in rejected as
     unavailable meanwhile; once its meeting is past it isn't linked at all, and the archive reads it from
-    unavailable_links. Minutes linked from a meeting not yet held are another meeting's (rejected as other_date)."""
+    unavailable_links. Minutes linked from a meeting not yet held are another meeting's (rejected as other_date), then
+    and once it's past (early_minutes)."""
     settings = config["ical_meetings"]
     unmatched: list[str] = []
     rejected: dict[str, list[str]] = {}
@@ -967,11 +968,6 @@ def ical_calendar(config: dict) -> Calendar:
                     if listed:
                         rejected.setdefault(ical.OTHER_BOARDS, []).append(f"{meeting['body']} {meeting['date']}")
                     del meeting[field]
-            # A meeting not yet held has no minutes of its own: those it links are an earlier meeting's, to approve.
-            if meeting.get("minutes_url") and meeting["date"] > today.isoformat():
-                if listed:
-                    rejected.setdefault(ical.OTHER_DATE, []).append(meeting["minutes_url"])
-                del meeting["minutes_url"]
             if settings.get("uid_changes"):
                 ids = {m["id"] for m in found}
                 meeting["id"] = ical.dated_id(meeting["date"], meeting["body"])
@@ -984,12 +980,32 @@ def ical_calendar(config: dict) -> Calendar:
             for field in ("agenda_url", "minutes_url"):
                 if stored.get(field) and ical.link_key(stored[field]) in shared:
                     stored[field] = None
-            if stored.get("minutes_url") and meeting["date"] > today.isoformat():
-                stored["minutes_url"] = None
-            if meeting.get("agenda_url") and unavailable(stored, meeting["agenda_url"], meeting["date"], today):
+            # Nor is a file held back as unavailable, for the archive to read (document_archive.wanted).
+            held = stored.get("unavailable_links") or {}
+            for url in [u for u in held if ical.link_key(u) in shared]:
+                del held[url]
+            # A meeting not yet held (today's included) has no minutes of its own: those it links are an earlier
+            # meeting's, to approve, and are remembered (early_minutes) so they aren't taken as its own once it's past.
+            upcoming = meeting["date"] >= today.isoformat()
+            early = stored.get("early_minutes") or {}
+            early_keys = {ical.link_key(u) for u in early}
+            url = meeting.get("minutes_url")
+            if url and (upcoming or ical.link_key(url) in early_keys):
                 if listed:
-                    rejected.setdefault(ical.UNAVAILABLE, []).append(meeting["agenda_url"])
+                    rejected.setdefault(ical.OTHER_DATE, []).append(f"{meeting['body']} {meeting['date']} minutes")
+                if upcoming and url not in early:
+                    meeting["early_minutes"] = {**early, url: today.isoformat()}
+                del meeting["minutes_url"]
+            if stored.get("minutes_url") and (upcoming or ical.link_key(stored["minutes_url"]) in early_keys):
+                stored["minutes_url"] = None
+            url = meeting.get("agenda_url")
+            if url and unavailable(stored, url, meeting["date"], today):
+                # Counted while it's held back for now; a past meeting's is the archive's.
+                if listed and upcoming:
+                    rejected.setdefault(ical.UNAVAILABLE, []).append(url)
                 del meeting["agenda_url"]
+                if stored.get("agenda_url") == url:   # linked before (merge() keeps a field the listing leaves out)
+                    stored["agenda_url"] = None
             if listed:
                 found.append({**meeting, "source_url": meeting["source_url"] or settings["page_url"],
                               "source_name": settings["source_name"]})
