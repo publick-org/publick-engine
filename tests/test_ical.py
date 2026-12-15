@@ -873,16 +873,30 @@ def test_links_held_back_are_counted_as_unavailable(stamford, tmp_path):
         "unavailable": [f"https://docs.google.com/document/d/{DOC_ID}/edit"]}
 
 
-@pytest.mark.parametrize("name", ["Draft Minutes for Approval", "Minutes to be approved"])
-def test_undated_minutes_for_approval_are_an_earlier_meetings(name):
-    assert documents(steering(f'<a href="{STEERING_MINUTES}">{name}</a>'), **STAMFORD) == {
-        "rejected_links": [("other_date", name)]}
-
-
-def test_minutes_for_approval_dated_the_meetings_day_are_its_own():
-    name = "Draft Minutes 12-14-2026 for Approval"
+@pytest.mark.parametrize("name", ["Draft Minutes for Approval", "Draft Minutes 12-14-2026 for Approval"])
+def test_minutes_for_approval_are_read_as_minutes(name):
+    # Whose they are is the meeting's date's to say (test_undated_minutes_for_approval_before_the_meeting).
     assert documents(steering(f'<a href="{STEERING_MINUTES}">{name}</a>'), **STAMFORD) == {
         "minutes_url": STEERING_MINUTES}
+
+
+def test_undated_minutes_for_approval_before_the_meeting_are_an_earlier_meetings(stamford, tmp_path):
+    early = steering(f'<a href="{STEERING_MINUTES}">Draft Minutes for Approval</a>')
+    fetch_meetings.run(stamford, FeedAndFiles(feed(early)), tmp_path, now=at(12))
+    fetch_meetings.run(stamford, FeedAndFiles(feed(early)), tmp_path, now=at(15))
+    assert not next(iter(load_store(tmp_path).values())).get("minutes_url")
+    # Posted after the meeting, the meeting's own.
+    own = STEERING_MINUTES.replace("261214", "261214d")
+    later = steering(f'<a href="{own}">Draft Minutes for Approval</a>')
+    fetch_meetings.run(stamford, FeedAndFiles(feed(later)), tmp_path, now=at(16))
+    assert next(iter(load_store(tmp_path).values()))["minutes_url"] == own
+
+
+@pytest.mark.parametrize("name, field", [("BoardMeetingAgenda", "agenda_url"), ("SchoolBoardMinutes", "minutes_url")])
+def test_an_attachments_camel_case_name_without_an_extension(name, field):
+    doc = f"https://docs.google.com/document/d/{DOC_ID}/edit"
+    event = MONTPELIER[:3] + [f"ATTACH;FILENAME={name};FMTTYPE=application/vnd.google-apps.document:{doc}"]
+    assert documents(event)[field] == doc
 
 
 @pytest.mark.parametrize("name", ["AgendaCenter", "NovusAGENDA", "eMinutes"])
