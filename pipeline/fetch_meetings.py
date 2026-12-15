@@ -64,7 +64,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missin
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, RateLimited, note_failed_source, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, RateLimited, Refused, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -713,8 +713,9 @@ def agenda_center_calendar(config: dict) -> Calendar:
             raise
         except Exception as e:
             meeting["past_agenda_tries"] = meeting.get("past_agenda_tries", 0) + 1
-            refused = (isinstance(e, FetchError) and e.kind == "http" and e.status is not None
-                       and 400 <= e.status < 500 and e.status not in (408, 429))
+            # Refused: another process's cool-down on the address, with no request sent.
+            refused = (isinstance(e, FetchError) and not isinstance(e, Refused) and e.kind == "http"
+                       and e.status is not None and 400 <= e.status < 500 and e.status not in (408, 429))
             if refused or meeting["past_agenda_tries"] >= PAST_AGENDA_TRIES:
                 meeting["agenda_link_checked"] = stamp
             raise
@@ -1372,9 +1373,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             if e.status in (404, 410):
                 meeting["agenda_link_checked"] = stamp
             errors.append(str(e))
-            # A refusal of the reader (a browser check) is never worked around, and a rate limit is waited out: a
-            # calendar with its own limit asks for no more this run.
-            if isinstance(e, (BrowserCheck, RateLimited)) and calendar.past_limit is not None:
+            # A refusal of the reader (a browser check) is never worked around, and a rate limit (or a 429 or 503
+            # its retries didn't outlast) is waited out: a calendar with its own limit asks for no more this run.
+            if (calendar.past_limit is not None
+                    and (isinstance(e, (BrowserCheck, RateLimited)) or e.status in (429, 503))):
                 asked[calendar.name] = calendar.past_limit
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(f"{meeting['id']}: {e!r}")
