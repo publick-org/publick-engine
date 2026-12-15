@@ -510,11 +510,13 @@ def test_gemini_errors_are_a_failed_try():
     with pytest.raises(FetchError, match="HTTP 400"):
         gemini.transcribe(FakeHTTP((400, {"error": {"message": "Invalid input"}})), "abc", 600, "x", "2026-10-26", "k",
                           sleep=waits.append)
-    # Busy every time: asked once and again after each wait, then unavailable for now.
+    # Busy every time: shed by Flex twice, then asked of the standard tier at once and after a wait, then unavailable
+    # for now.
     post = FakeHTTP(*[(503, {"error": {"message": "high demand"}})] * 4)
     with pytest.raises(gemini.Unavailable, match="HTTP 503"):
         gemini.transcribe(post, "abc", 600, "x", "2026-10-26", "k", sleep=waits.append)
-    assert len(post.calls) == 4 and waits == list(gemini.RETRY_WAITS)
+    assert len(post.calls) == 4 and waits == [gemini.RETRY_WAITS[0], gemini.RETRY_WAITS[2]]
+    assert [kwargs["json"]["service_tier"] for _, kwargs in post.calls] == ["flex", "flex", "standard", "standard"]
     # Answered with nothing every time.
     with pytest.raises(transcribe.TranscribeError, match="answered a part with nothing"):
         gemini.transcribe(FakeHTTP(*[(200, interaction("\n"))] * 4), "abc", 600, "x", "2026-10-26", "k", sleep=lambda s: None)
@@ -524,13 +526,31 @@ def test_gemini_errors_are_a_failed_try():
 
 
 def test_a_part_flex_sheds_is_asked_of_the_standard_tier():
-    waits, paid = [], []
+    waits, paid, gated = [], [], []
     shed = (503, {"error": {"message": "gemini-3.8-flash is currently experiencing high demand"}})
-    post = FakeHTTP(shed, (429, {"error": {"message": "too many requests"}}), (200, interaction("[0:00:05] Good evening.")))
+    busy = (429, {"error": {"message": "The flex tier is at capacity"}})
+    post = FakeHTTP(shed, busy, (200, interaction("[0:00:05] Good evening.")))
     data, text = gemini.ask(post, gemini.request("abc", 0, 600, "x", "2026-10-26"), "k", sleep=waits.append,
-                            paid=lambda model, d: paid.append(d["service_tier"]))
+                            gate=lambda: gated.append(1), paid=lambda model, d: paid.append(d["service_tier"]))
+    # Shed twice: the standard tier at once, without another of the day's requests counted for the sheds.
     assert [kwargs["json"]["service_tier"] for _, kwargs in post.calls] == ["flex", "flex", "standard"]
-    assert waits == list(gemini.RETRY_WAITS[:2]) and paid == ["standard"]
+    assert waits == [gemini.RETRY_WAITS[0]] and paid == ["standard"] and len(gated) == 1
+    # A limit on requests a minute isn't a shed: waited out on Flex.
+    waits.clear()
+    post = FakeHTTP((429, {"error": {"message": "too many requests a minute"}}), (200, interaction("[0:00:05] Hi.")))
+    gemini.ask(post, gemini.request("abc", 0, 600, "x", "2026-10-26"), "k", sleep=waits.append)
+    assert [kwargs["json"]["service_tier"] for _, kwargs in post.calls] == ["flex", "flex"] and waits == [30]
+    # Past TIMEOUT on Flex counts as a shed.
+    calls = []
+
+    def slow_then_answer(url, **kwargs):
+        calls.append(kwargs["json"]["service_tier"])
+        if len(calls) <= 2:
+            raise TimeoutError("Read timed out. (read timeout=960)")
+        return SimpleNamespace(status_code=200, json=lambda: interaction("[0:00:05] Late."), text="")
+
+    gemini.ask(slow_then_answer, gemini.request("abc", 0, 600, "x", "2026-10-26"), "k", sleep=lambda s: None)
+    assert calls == ["flex", "flex", "standard"]
     # Answered by Flex: paid as Flex.
     paid.clear()
     gemini.ask(FakeHTTP((200, interaction("[0:00:05] Hello."))), gemini.request("abc", 0, 600, "x", "2026-10-26"), "k",

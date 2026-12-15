@@ -53,8 +53,9 @@ theirs with one key, whose requests a day are limited (Meter):
 
 - Each answered request is a line in the town's cost log, kind "recording",
   with the recording's id, the model, and its tokens (pipeline/cost_log.py),
-  at the prices [recordings] gemini_prices gives the model, dollars per
-  million tokens of input (the video's frames and sound, and the prompt) and
+  at the prices [recordings] gemini_prices gives the model (the standard
+  tier's; an answer from the Flex tier costs FLEX_SHARE of them), dollars per
+  million tokens of input (the video's sound, and the prompt) and
   of output (the transcript, and the model's thoughts); a model with no
   price there is logged with its tokens, at no cost. It counts in the
   month's recording_cost. A town of a network without the private store
