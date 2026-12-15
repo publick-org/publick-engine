@@ -64,7 +64,7 @@ from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missin
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, note_failed_source, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, RateLimited, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
@@ -432,7 +432,9 @@ class Calendar:
     kept in the run's status so a board's new committee isn't left out unseen. rejected, if given, lists by
     reason the document links of the last events() it left out (ical.event_documents), kept in the run's status the same way. past_link(client, meeting,
     storage, stamp), if given, reads a past meeting's own page for the other listing it links (its agenda
-    in an Agenda Center, agenda_listing), once (PAST_LINK_DAYS). filed_by_title, if given, lists the
+    in an Agenda Center, agenda_listing), once (PAST_LINK_DAYS); past_limit, if set, is how many past_link a run asks
+    for, counted apart from the pages of max_event_pages (an Agenda Center's past agendas), with those it left
+    for later counted in the run's status (past_waiting). filed_by_title, if given, lists the
     listings of the last events() filed under a committee their title names, not under the board the source
     files them under (an Agenda Center's category: agendacenter.body_for), kept in the run's status
     (FILED_BY_TITLE) so a wrong filing is seen in the status, not only on the site. videos(client, today), if
@@ -454,6 +456,7 @@ class Calendar:
     past_link: Callable[..., None] | None = None
     filed_by_title: list[str] | None = None
     past_wants: Callable[..., bool] | None = None
+    past_limit: int | None = None
     videos: Callable[..., dict[str, dict]] | None = None
     on_page: int | None = None
     table: str | None = None
@@ -650,6 +653,13 @@ def civicplus_list_calendar(config: dict) -> Calendar:
                     past_link=text_past_link if settings.get("agenda_text") else None, past_wants=no_agenda)
 
 
+# How many past agendas an Agenda Center's past_agendas asks for a run (max_past_agendas_per_run), the newest
+# first: a busy town's first runs reach back as far as these allow before the oldest pass PAST_LINK_DAYS.
+MAX_PAST_AGENDAS = 20
+# How many runs a past agenda that fails (not refused by the site: a timeout, HTTP 5xx, not a PDF) is tried on.
+PAST_AGENDA_TRIES = 3
+
+
 def agenda_center_calendar(config: dict) -> Calendar:
     """Every board's agendas in a CivicPlus Agenda Center ([meetings.agenda_center])."""
     source = config["meetings"]
@@ -691,8 +701,34 @@ def agenda_center_calendar(config: dict) -> Calendar:
     def details(client, meeting, storage, stamp):
         fetch_agenda(client, meeting, meeting, storage, stamp, packets=True)
 
+    def past_agenda(client, meeting, storage, stamp):
+        # A past meeting's agenda, which details() saves only while the meeting is today or ahead: with
+        # past_agendas, one whose meeting was held before the town's first run, or listed only after it. One the
+        # site refuses (HTTP 4xx, not 408 or 429) is reported once; another failure is tried on PAST_AGENDA_TRIES
+        # runs, then left, so it doesn't hold the newest-first queue for the 90 days. A browser check or a rate
+        # limit, where no request may have been sent, counts no try (run() stops asking for the run).
+        try:
+            fetch_agenda(client, meeting, meeting, storage, stamp, packets=True)
+        except (BrowserCheck, RateLimited):
+            raise
+        except Exception as e:
+            meeting["past_agenda_tries"] = meeting.get("past_agenda_tries", 0) + 1
+            refused = (isinstance(e, FetchError) and e.kind == "http" and e.status is not None
+                       and 400 <= e.status < 500 and e.status not in (408, 429))
+            if refused or meeting["past_agenda_tries"] >= PAST_AGENDA_TRIES:
+                meeting["agenda_link_checked"] = stamp
+            raise
+
+    def without_documents(meeting, store):
+        # Only a meeting with no agenda saved and no minutes, saved or posted: where minutes are posted,
+        # fetch_minutes saves them, and they're what the meeting's summary is made from. (run() also passes over
+        # one whose meeting another listing has documents for: past_limit.)
+        return not meeting.get("agendas") and not meeting.get("minutes") and not meeting.get("minutes_url")
+
     return Calendar("Agenda Center", events, lambda m: m.get("source") == "agendacenter", details,
-                    filed_by_title=filed_by_title)
+                    filed_by_title=filed_by_title,
+                    past_link=past_agenda if settings.get("past_agendas") else None, past_wants=without_documents,
+                    past_limit=settings.get("max_past_agendas_per_run", MAX_PAST_AGENDAS))
 
 
 def civicclerk_calendar(config: dict) -> Calendar:
@@ -1295,30 +1331,57 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     # A past listing's page, read once for the agenda it links, with what's left of the run's pages: newest
     # first, back PAST_LINK_DAYS, and only one whose board the Agenda Center doesn't list that day by the same
-    # name (wants). A page that's gone (404, 410) isn't asked for again.
+    # name (wants). A page that's gone (404, 410) isn't asked for again. A calendar with a past_limit (an Agenda
+    # Center's past agendas) counts its own, so upcoming pages can't use them up, and what it leaves waits.
     oldest = (today - timedelta(days=PAST_LINK_DAYS)).isoformat()
     town_calendars = calendars(config)
+    asked: dict[str, int] = {}
+    waiting: dict[str, int] = {}
+    # For a calendar with its own limit: the listings whose meeting (as the kept identities place it, by the
+    # same rules the site's pages are made by) another listing has an agenda or minutes for, which the site
+    # shows; a past link would only give it a second agenda.
+    shown: set[str] = set()
+    if any(c.past_link and c.past_limit is not None for c in town_calendars):
+        documented = lambda m: m.get("agendas") or m.get("minutes") or m.get("minutes_url")
+        for entry in ((identity.load(data_dir) or {}).get("meetings") or {}).values():
+            listings = [i for i in entry.get("listings", []) if i in store]
+            if any(documented(store[i]) for i in listings):
+                shown.update(i for i in listings if not documented(store[i]))
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
-        if pages >= source.get("max_event_pages", 40):
-            break
         if (not oldest <= meeting["date"] < today.isoformat() or meeting.get("agenda_listing")
                 or meeting.get("agenda_link_checked") or not meeting.get("source_url")):
             continue
         calendar = next((c for c in town_calendars if c.past_link and c.owns(meeting)), None)
-        if (not calendar or (calendar.wants and not calendar.wants(meeting, store, today))
+        # A calendar with its own limit that failed to list this run isn't asked again for its past agendas.
+        if (not calendar or (calendar.past_limit is None and pages >= source.get("max_event_pages", 40))
+                or (calendar.past_limit is not None and (calendar.name in failed or meeting["id"] in shown))
+                or (calendar.wants and not calendar.wants(meeting, store, today))
                 or (calendar.past_wants and not calendar.past_wants(meeting, store))):
             continue
+        if calendar.past_limit is not None and asked.get(calendar.name, 0) >= calendar.past_limit:
+            waiting[calendar.name] = waiting.get(calendar.name, 0) + 1
+            continue
         try:
-            pages += 1
+            if calendar.past_limit is None:
+                pages += 1
+            else:
+                asked[calendar.name] = asked.get(calendar.name, 0) + 1
             calendar.past_link(client, meeting, storage, stamp)
             meeting["agenda_link_checked"] = stamp
         except FetchError as e:
             if e.status in (404, 410):
                 meeting["agenda_link_checked"] = stamp
             errors.append(str(e))
+            # A refusal of the reader (a browser check) is never worked around, and a rate limit is waited out: a
+            # calendar with its own limit asks for no more this run.
+            if isinstance(e, (BrowserCheck, RateLimited)) and calendar.past_limit is not None:
+                asked[calendar.name] = calendar.past_limit
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(f"{meeting['id']}: {e!r}")
 
+    for calendar in town_calendars:
+        if calendar.past_link and calendar.past_limit is not None and calendar.name in checked and calendar.name not in failed:
+            checked[calendar.name]["past_waiting"] = waiting.get(calendar.name, 0)
     quiet = quiet_calendars(read, store, today.isoformat())
     for name, found in quiet.items():
         checked[name]["documents_missing"] = found
