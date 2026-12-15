@@ -20,13 +20,19 @@ their text, so a search reads them as it reads the rest.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import wait
 from urllib.parse import urlsplit
 
-from pipeline import document_search
-from pipeline.meetings_query import Meetings, QueryError, ReadError, Town, _dates, _has_all, _words
+from pipeline import document_search, state_search_lambda
+from pipeline.coverage_query import Coverage
+from pipeline.meetings_query import STATE_CODE, Meetings, QueryError, ReadError, Town, _dates, _has_all, _words
 
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
@@ -44,6 +50,23 @@ MAX_CHARS = 100_000
 DEFAULT_CHARS = 30_000
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
+# The state search function (pipeline/state_search_lambda.py search), by the name this setting gives; unset, a
+# search by state goes town by town.
+STATE_SEARCH_ENV = "STATE_SEARCH_FUNCTION"
+# How long a search by state waits for the function before it goes town by town, and how long the function's own
+# search may run: less, so its answer that it took too long arrives in time.
+STATE_SEARCH_SECONDS = 15
+STATE_FUNCTION_SECONDS = 10
+# Town by town, at most this many towns, the largest first where the state's coverage file gives their populations,
+# this many at a time, for at most this long: the rest of the state isn't searched, and the answer says so.
+STATE_FALLBACK_TOWNS = 8
+STATE_FALLBACK_WORKERS = 4
+STATE_FALLBACK_SECONDS = 20
+# A search by state, the function's wait and the towns searched one at a time together, ends within this, inside the
+# hosted server's own deadline (meetings_lambda.DEADLINE_SECONDS); the populations are waited for this long at most.
+STATE_TOTAL_SECONDS = 38
+POPULATION_SECONDS = 3
+
 TEXT_NOTE = ("The town's own document, its text as read from the PDF by text extraction: not a summary. "
              "Quote it as the town's, and cite the record (the town's address for it) or the archive copy.")
 OCR_NOTE = ("The town's own document, its text read by OCR from a scanned PDF: not a summary. OCR can misread "
@@ -60,6 +83,74 @@ HELD_NOTE = ("The town's site already holds this file, for the meeting named in 
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
 WITHHELD_NOTE = ("Publick doesn't give this document's text here. The town's own document (record) is the record; "
                  "read it there.")
+STATE_NOTE = ("Each document is the town's own, or a recording's machine transcript; the snippet marks the words found "
+              "«like this». get_document_text (with the document's town) gives the whole text, the record and "
+              "Publick's copy: check them before quoting a figure, a date or a name. get_meeting gives the meeting.")
+
+
+class StateUnavailable(Exception):
+    """The state search function couldn't answer: the state is searched town by town instead."""
+
+
+class StateSearch:
+    """The state search function, invoked by its name (STATE_SEARCH_ENV); or, with no name, none."""
+
+    def __init__(self, function: str | None = None, client=None, seconds: float = STATE_SEARCH_SECONDS):
+        self.function = function
+        self.seconds = seconds
+        self._client = client
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls) -> StateSearch:
+        return cls((os.environ.get(STATE_SEARCH_ENV) or "").strip() or None)
+
+    def client(self):
+        with self._lock:
+            if self._client is None:
+                # Lambda's Python runtime has boto3; the function's package doesn't carry it.
+                import boto3
+                from botocore.config import Config
+                self._client = boto3.client("lambda", config=Config(
+                    connect_timeout=3, read_timeout=self.seconds, retries={"total_max_attempts": 1}))
+            return self._client
+
+    def search(self, state: str, text: str, towns: list[str] | None, kind: str | None, start: str | None,
+               end: str | None, board: str | None, sort: str, limit: int) -> dict:
+        """{"total", "results"} from the function; StateUnavailable where it isn't set up, fails, answers with an
+        error, or doesn't answer within its seconds."""
+        if not self.function:
+            raise StateUnavailable("it isn't set up for this server")
+        event = {"state": state, "query": text, "towns": towns, "kind": kind, "start": start, "end": end,
+                 "board": board, "sort": sort, "limit": limit, "seconds": STATE_FUNCTION_SECONDS}
+
+        def invoke():
+            answer = self.client().invoke(FunctionName=self.function, InvocationType="RequestResponse",
+                                          Payload=json.dumps(event).encode())
+            return answer, answer["Payload"].read()
+
+        # A thread of its own, so the wait is bounded whatever the client does.
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            answer, body = pool.submit(invoke).result(timeout=self.seconds)
+        except FutureTimeout:
+            raise StateUnavailable(f"it didn't answer within {self.seconds:g} seconds") from None
+        except Exception as error:  # noqa: BLE001 - whatever the client raises, the state is searched town by town
+            raise StateUnavailable(f"it couldn't be reached ({type(error).__name__})") from None
+        finally:
+            pool.shutdown(wait=False)
+        if answer.get("FunctionError"):
+            raise StateUnavailable("it failed")
+        try:
+            out = json.loads(body)
+        except (ValueError, UnicodeDecodeError, TypeError):
+            raise StateUnavailable("its answer wasn't JSON") from None
+        if not isinstance(out, dict) or out.get("error"):
+            why = out.get("reason") if isinstance(out, dict) else None
+            raise StateUnavailable("it answered with an error" + (f" ({why})" if isinstance(why, str) else ""))
+        if not isinstance(out.get("total"), int) or not isinstance(out.get("results"), list):
+            raise StateUnavailable("its answer wasn't one this reads")
+        return out
 
 
 def read_by(entry: dict) -> str | None:
@@ -74,12 +165,17 @@ def read_by(entry: dict) -> str | None:
 class Archive:
     """A town's document archive, over the meetings server's Reader and within its Scope."""
 
-    def __init__(self, meetings: Meetings, workers: int = 8, search_files: document_search.SearchFiles | None = None):
+    def __init__(self, meetings: Meetings, workers: int = 8, search_files: document_search.SearchFiles | None = None,
+                 state_search: StateSearch | None = None, coverage: Coverage | None = None):
         self.meetings = meetings
         self.reader = meetings.reader
         self.workers = workers
         # The towns' full-text search files (pipeline/document_search.py): a word search reads one where a town has it.
         self.search_files = search_files or document_search.SearchFiles(self.reader)
+        # The states' search files, through the state search function: a word search by state asks it.
+        self.state_search = state_search or StateSearch.from_env()
+        # The states' coverage files, for the towns' populations when a state is searched town by town.
+        self.coverage = coverage or Coverage(meetings)
 
     # Where it is.
 
@@ -197,7 +293,7 @@ class Archive:
 
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
-               limit: int = 20, sort: str | None = None) -> dict:
+               limit: int = 20, sort: str | None = None, state: str | None = None) -> dict:
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
         if kind and kind not in SEARCH_KINDS:
@@ -206,6 +302,18 @@ class Archive:
         if sort not in document_search.SORTS:
             raise QueryError(f"sort is newest or best match, not {sort!r}.")
         limit = max(1, min(int(limit), 100))
+        town = (town or "").strip().lower() or None
+        state = (state or "").strip().lower() or None
+        if state and not STATE_CODE.match(state):
+            raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
+        one = town or self.meetings.scope.town
+        if state and not one:
+            return self.search_state(state, text, board, kind, start, end, sort, limit)
+        if not one:
+            raise QueryError("Name a town, as its site gives it (gloucester-ma), or a state (ma) to search Publick's "
+                             "towns there; list_towns gives them all.")
+        if state and one[-2:] != state:
+            raise QueryError(f"{one} isn't in {state.upper()}: give the town or the state.")
         fallback = None
         if document_search.match_query(text):
             place = self.meetings.town(town)
@@ -409,6 +517,123 @@ class Archive:
         out.update(text=part, chars=len(whole), offset=offset,
                    next_offset=offset + max_chars if offset + max_chars < len(whole) else None, note=note)
         return out
+
+    # A search by state.
+
+    def search_state(self, state: str, text: str | None, board: str | None, kind: str | None, start: str | None,
+                     end: str | None, sort: str, limit: int) -> dict:
+        """A word search of every Publick town in the state at once, through the state search function; where it
+        can't answer, a search of some of the state's towns, one at a time (state_by_town())."""
+        if not document_search.match_query(text):
+            raise QueryError("A search of a state's documents needs words (text). Name a town to list its documents "
+                             "by board, kind or dates alone.")
+        began = time.monotonic()
+        towns = self.meetings.towns(state)
+        listed = {t.slug: t for t in towns}
+        # The state's files hold each town with an archive (archive-only towns too): the function is asked for the
+        # towns these tools list, so its page and count are theirs alone.
+        try:
+            if len(listed) > state_search_lambda.MAX_TOWNS:
+                raise StateUnavailable(f"the state has more towns than one search names ({len(listed)})")
+            answer = self.state_search.search(state, text, sorted(listed), kind, start, end, board, sort, limit)
+        except StateUnavailable as why:
+            left = STATE_TOTAL_SECONDS - (time.monotonic() - began)
+            return self.state_by_town(state, towns, text, board, kind, start, end, sort, limit, str(why),
+                                      seconds=max(1.0, min(STATE_FALLBACK_SECONDS, left)))
+        documents = [_state_document(r) for r in answer["results"]
+                     if isinstance(r, dict) and r.get("town") in listed and isinstance(r.get("sha256"), str)]
+        total = min(answer["total"], document_search.MAX_MATCHES)
+        out = {"state": state.upper(), "towns": len(listed), "count": total, "documents": documents[:limit],
+               "full_text": {"searched": True, "sort": sort,
+                             "why": "Every town's documents in the state's search file, built nightly from the towns' "
+                                    "own: a document saved since then is found by a search of its town."}}
+        if total >= document_search.MAX_MATCHES:
+            out["full_text"]["count_capped_at"] = document_search.MAX_MATCHES
+        out["note"] = STATE_NOTE
+        return out
+
+    def state_by_town(self, state: str, towns: list[Town], text: str, board: str | None, kind: str | None,
+                      start: str | None, end: str | None, sort: str, limit: int, why: str,
+                      seconds: float = STATE_FALLBACK_SECONDS) -> dict:
+        """Some of the state's towns searched by their own search files, STATE_FALLBACK_WORKERS at a time: at most
+        STATE_FALLBACK_TOWNS of them, the largest first where the state's coverage file gives populations, for at most
+        seconds in all. Newest first, as a town searched without its file is. A QueryError where none could be."""
+        ends = time.monotonic() + seconds
+        people = _within(lambda: self.coverage.populations(state), min(POPULATION_SECONDS, seconds / 4)) or {}
+        chosen = sorted(towns, key=lambda t: (-people.get(t.slug, -1), t.slug))[:STATE_FALLBACK_TOWNS]
+
+        def one(place: Town) -> dict | None:
+            export = self.export(place)
+            base = self.base(place, export)
+            return self.full_text(place, export, base, text, board, kind, start, end, "newest", limit)
+
+        pool = ThreadPoolExecutor(max_workers=STATE_FALLBACK_WORKERS)
+        futures = {pool.submit(one, t): t for t in chosen}
+        done, _ = wait(futures, timeout=max(0.0, ends - time.monotonic()))
+        # A town not started is let go; one still being read finishes on its own, its file kept for the next search.
+        pool.shutdown(wait=False, cancel_futures=True)
+        searched, found, total = [], [], 0
+        for future, place in futures.items():
+            if future not in done:
+                continue
+            try:
+                answer = future.result()
+            except Exception:  # noqa: BLE001 - one town that can't be searched leaves the others' answer standing
+                continue
+            if answer is None:
+                continue
+            searched.append(place.slug)
+            total += answer["count"]
+            # The fields a search through the function gives: the meeting's page and Publick's copy are left to
+            # get_meeting and get_document_text, as there.
+            found += [{"town": place.slug, **{k: v for k, v in d.items() if k not in ("meeting_page", "archive_copy")}}
+                      for d in answer["documents"]]
+        if not searched:
+            raise QueryError(f"None of {state.upper()}'s towns could be searched just now: Publick's search of the "
+                             f"whole state couldn't be used ({why}), nor the largest towns' own search files in time. "
+                             "Name a town, or try again shortly.")
+        # document_search's order: date and meeting newest first, kind ascending within a meeting (two stable sorts).
+        found.sort(key=lambda d: d.get("kind") or "")
+        found.sort(key=lambda d: (d.get("date") or "", d.get("meeting") or ""), reverse=True)
+        searched.sort()
+        out = {"state": state.upper(), "towns": len(towns), "count": min(total, document_search.MAX_MATCHES),
+               "documents": found[:limit],
+               "full_text": {"searched": False, "sort": "newest",
+                             "why": f"Publick's search of the whole state couldn't be used just now ({why}), so "
+                                    "its towns were searched one at a time, newest first."},
+               "partial": {"towns_searched": searched, "towns_not_searched": len(towns) - len(searched),
+                           "why": f"Only part of {state.upper()} was searched: at most {STATE_FALLBACK_TOWNS} towns, "
+                                  "the largest first where known, each by its own search file. Name a town to "
+                                  "search it, or ask again shortly to search the whole state."},
+               "note": STATE_NOTE}
+        if total >= document_search.MAX_MATCHES:
+            out["full_text"]["count_capped_at"] = document_search.MAX_MATCHES
+        return out
+
+
+def _within(fn, seconds: float):
+    """fn's answer, or None where it fails or takes longer than seconds (it's left to finish on its own)."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(fn).result(timeout=seconds)
+    except Exception:  # noqa: BLE001 - only an ordering is lost
+        return None
+    finally:
+        pool.shutdown(wait=False)
+
+
+def _state_document(r: dict) -> dict:
+    """One listing from the state's files, as an answer gives it: the town-level search's fields, with its town, but
+    for the meeting's page and Publick's copy, which get_meeting and get_document_text give."""
+    ocr = r.get("ocr_pages")
+    return {
+        "town": r["town"], "document": r["sha256"], "date": r.get("date"), "board": r.get("board"),
+        "title": r.get("title"), "kind": r.get("kind"), "meeting": r.get("meeting"), "record": r.get("record"),
+        "text_read_by": read_by({"text": True, "text_from": r.get("text_from")}), "source": r.get("source"),
+        **({"ocr_pages": {"read": ocr[0], "of": ocr[1]}} if isinstance(ocr, list) and len(ocr) == 2 else {}),
+        **({"held_by_site": True} if r.get("source") == "site" else {}),
+        **({"converted_from": r["converted_from"]} if r.get("converted_from") else {}),
+        "snippet": r.get("excerpt") or ""}
 
 
 def _snippet(text: str, words: list[str], width: int = 160) -> str:
