@@ -17,8 +17,8 @@
   (switches.json, which must be there: without it every switched-off town would be switched on); and the
   observations not yet read (observations/<st>/..., each key not in the state's observations_read, the keys read
   that are still there). A file of observations that can't be read is named and passed over; so is a bad line.
-  And the archive's verifications (verify/<st>/<geoid>.json, each {source id: pipeline/archive_verify.py verify()'s
-  result}), read for the towns with a source opening, the only ones a verification can change.
+  And the archive's verifications (verify/<st>/<geoid>.json, its "sources" each {source id: pipeline/archive_verify.py
+  verify()'s result}), read for the towns with a source opening, the only ones a verification can change.
 - Archive-only towns (no site, a source opening or held in the previous state) are placed by the state itself: their
   archive is the network's [storage] public_url + archive-only/<st>/<geoid>/archive/, and their holdings are read
   from it like a site's. Theirs don't count towards HOLDINGS_FAILURE_SHARE: an opening source's town has no holdings
@@ -62,6 +62,9 @@ PUT_WORKERS = 16
 USER_AGENT = "Publick coverage job"
 SWITCHES, OBSERVATIONS, VERIFY, STATE, EVENTS = "switches.json", "observations", "verify", "state", "events"
 VERIFY_WORKERS = 16
+# A verification file: {"format": VERIFY_FORMAT, "version", "geoid", "state", "at", "sources": {source id: result}};
+# a bare {source id: result} is read too.
+VERIFY_FORMAT = "publick-archive-verify"
 # An archive-only town's archive, under the network's [storage] public_url (#426 2.10's prefix).
 ARCHIVE_ONLY_PREFIX = "archive-only"
 PUBLIC_PREFIX = "coverage"
@@ -207,6 +210,8 @@ def read_verifications(coverage: Store, st: str, previous: dict | None, observed
             body = json.loads(coverage.get(key) or b"{}")
         except ValueError as e:
             return key, None, f"isn't JSON: {e}"
+        if isinstance(body, dict) and body.get("format") == VERIFY_FORMAT:
+            body = body.get("sources")
         if not isinstance(body, dict) or not all(isinstance(v, dict) for v in body.values()):
             return key, None, "isn't {source id: result}"
         return key, body, None

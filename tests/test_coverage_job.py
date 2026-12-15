@@ -340,7 +340,9 @@ def opening_state(client, status="opening"):
 
 def test_an_archive_only_source_held_once_verified(tmp_path):
     client = bucket(**{"switches.json": b"{}",
-                       "verify/ma/2557880.json": json.dumps({SID: {"passed": True, "checked": 5}}).encode(),
+                       "verify/ma/2557880.json": json.dumps({
+                           "format": "publick-archive-verify", "version": 1, "geoid": "2557880", "state": "MA",
+                           "at": "2026-12-20T04:00:00Z", "sources": {SID: {"passed": True, "checked": 5}}}).encode(),
                        "verify/ma/2526150.json": b"{bad"})       # no source opening there: not read
     opening_state(client)
     asked = []
