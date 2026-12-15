@@ -297,6 +297,13 @@ def test_a_step_stopped_three_nights_listing_nothing_new_goes_weekly_and_one_lis
     step = found["steps"]["Fetch meetings"]
     assert step["timeouts"] == 3 and "listing nothing more" in step["error"] and "weekly" in step["error"]
     assert not listing.step_due(step, NOW + timedelta(days=1))
+    # Stopped only because it held a vendor's turn (TURN_STEP_SECONDS): not counted, so never made weekly for it.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier, gate=Gate(),
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 480 seconds",
+                                                            "Fetch minutes": None}))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 2 and "weekly" not in step["error"]
 
 
 def test_a_kept_store_that_couldnt_be_read_is_left_as_it_was(tmp_path):
@@ -824,3 +831,66 @@ def test_a_step_waiting_on_a_failed_step_doesnt_bring_it_back_nightly():
     waiting["steps"]["Fetch meetings"] = {**meetings, "timeouts": 1}
     assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"], NOW + timedelta(days=1),
                              config) == {"Fetch meetings", "Fetch minutes"}
+
+
+class Gate:
+    """A stand-in for the archive's vendor gate: each enter and release, in order; busy: the names with no turn free
+    (every name, with True)."""
+
+    def __init__(self, busy=(), only=None):
+        self.busy, self.calls, self.only = busy, [], only
+
+    def limits(self, name):
+        return self.only is None or name in self.only
+
+    def enter(self, name):
+        self.calls.append(("enter", name))
+        if self.busy is True or name in self.busy:
+            raise listing.FetchError(f"{name}: no turn free", None, "vendor_busy")
+
+    def release(self, name):
+        self.calls.append(("release", name))
+
+
+def test_turns_takes_each_name_or_none_and_lets_go_of_what_it_took():
+    assert listing.turns(None, ["a"]) == []
+    gate = Gate()
+    assert listing.turns(gate, ["a", "b"]) == ["a", "b"] and gate.calls == [("enter", "a"), ("enter", "b")]
+    gate = Gate(busy={"b"})
+    assert listing.turns(gate, ["a", "b"]) is None
+    assert gate.calls == [("enter", "a"), ("enter", "b"), ("release", "a"), ("release", "b")]
+    # A name the gate doesn't limit takes no turn.
+    gate = Gate(busy={"b"}, only={"a"})
+    assert listing.turns(gate, ["a", "b"]) == ["a"] and gate.calls == [("enter", "a")]
+
+
+def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
+    town = make_town(tmp_path)
+    seen, gate = [], Gate()
+    steps = fake_steps({}, {}, seen)
+    held_while_running = []
+
+    timeouts = []
+
+    def run_step(*a, **k):
+        # The step runs holding its turn: the gate's last word is an enter, not yet let go.
+        held_while_running.append(gate.calls[-1][0] == "enter")
+        timeouts.append(a[2])
+        return steps(*a, **k)
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=run_step, gate=gate)
+    assert seen and all(step["ok"] for step in found["steps"].values()) and all(held_while_running)
+    # Holding a turn, a step runs at most TURN_STEP_SECONDS, even in a pass with no time limit.
+    assert timeouts and all(t == listing.TURN_STEP_SECONDS - listing.STOP_GRACE for t in timeouts)
+    # Each step's turns are taken before it and all let go after it: as many releases as enters, none left held.
+    entered = [n for kind, n in gate.calls if kind == "enter"]
+    assert entered and sorted(entered) == sorted(n for kind, n in gate.calls if kind == "release")
+    # No turn free anywhere: no step runs, each says why, and it's due again.
+    seen, gate = [], Gate(busy=True)
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}, {}, seen), gate=gate)
+    # (A step that needs another one reports that one as not run.)
+    errors = [step["error"] for step in found["steps"].values()]
+    assert seen == [] and any("no turn free" in e for e in errors)
+    assert all("no turn free" in e or "wasn't run" in e for e in errors)
+    assert all(listing.step_due(step, NOW + timedelta(days=1)) for step in found["steps"].values())

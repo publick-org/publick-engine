@@ -625,7 +625,14 @@ class VendorGate:
         self.holder = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:12]}"
         self.held: set[str] = set()
         self.busy: dict[str, str] = {}
+        # The vendors the gate limits, by its names, when the caller knows them (the document archive's
+        # --gate-vendors): None for any vendor.
+        self.only: frozenset[str] | None = None
         atexit.register(self.release_all)
+
+    def limits(self, vendor: str) -> bool:
+        """Whether a turn is to be taken at the vendor: always, unless only names the vendors the gate limits."""
+        return self.only is None or gate_slug(vendor) in self.only
 
     def enter(self, vendor: str) -> None:
         key = gate_slug(vendor)
@@ -647,6 +654,18 @@ class VendorGate:
                 self.busy[key] = (f"the vendor gate couldn't be run ({e.strerror or e})", GATE_ERROR_KIND)
         why, kind = self.busy[key]
         raise FetchError(f"{key}: {why}", None, kind)
+
+    def release(self, vendor: str) -> None:
+        """Let go of the vendor's turn, if held, before the process ends (the document archive holds one only while it
+        reads the vendor), and forget a turn it found no room for, so a later enter() asks again."""
+        key = gate_slug(vendor)
+        self.busy.pop(key, None)
+        if key in self.held:
+            try:
+                self.runner([*self.command, "release", key, self.holder], timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                pass  # The gate lets go of the holder when its lease runs out.
+            self.held.discard(key)
 
     def release_all(self) -> None:
         for key in sorted(self.held):
