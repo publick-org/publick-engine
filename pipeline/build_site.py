@@ -312,20 +312,36 @@ def format_month(value: str) -> str:
 SAFE_HREF = re.compile(r"(https?://|mailto:)", re.I)
 
 
-def render_markdown(text: str) -> Markup:
+def render_markdown(text: str, links: bool = True) -> Markup:
     """Render model-written Markdown safely: escape any HTML first, keep only
     web and mail links (no javascript: and the like), marked as links the site
     doesn't vouch for (rel="nofollow ugc": a document's text can be anyone's),
     drop images (they would load from other sites), and demote headings below
-    the page's own h2."""
+    the page's own h2. links=False: a web or mail link is shown as its words and
+    its address, as text, not a link: a document's full text (a transcription the
+    model made of a scan, or a PDF's own text) can link any words anywhere, and
+    the site shouldn't make a link of what anyone wrote in it."""
     html = markdown.markdown(escape(text), extensions=["sane_lists"])
-    html = re.sub(r'<a href="([^"]*)"[^>]*>(.*?)</a>',
-                  lambda m: f'<a href="{m.group(1)}" rel="nofollow ugc">{m.group(2)}</a>'
-                  if SAFE_HREF.match(m.group(1)) else m.group(2), html, flags=re.S)
+
+    def link(m: re.Match) -> str:
+        href, words = m.group(1), m.group(2)
+        if not SAFE_HREF.match(href):
+            return words
+        if links:
+            return f'<a href="{href}" rel="nofollow ugc">{words}</a>'
+        return words if words == href else f"{words} ({href})"
+
+    html = re.sub(r'<a href="([^"]*)"[^>]*>(.*?)</a>', link, html, flags=re.S)
     html = re.sub(r'<img [^>]*?alt="([^"]*)"[^>]*>|<img [^>]*>', lambda m: m.group(1) or "", html)
     for level in (3, 2, 1):
         html = html.replace(f"<h{level}>", f"<h{level + 2}>").replace(f"</h{level}>", f"</h{level + 2}>")
     return Markup(html)
+
+
+def full_text_markdown(text: str) -> Markup:
+    """A document's full text, as its page shows it (the markdown filter): its links as text (render_markdown()), in
+    English."""
+    return in_english_block(render_markdown(text, links=False))
 
 
 def capitalize_first(text) -> Markup:
@@ -2427,7 +2443,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.policies["ext.i18n.trimmed"] = True
     env.filters.update(date=format_date, time=format_time, filesize=format_bytes, timestamp=format_timestamp,
                        duration=format_duration, runtime=format_length, number=format_number, money=format_money, month=format_month, month_long=format_month_long,
-                       markdown=lambda t: in_english_block(render_markdown(t)), duration_cell=format_duration_cell,
+                       markdown=full_text_markdown, duration_cell=format_duration_cell,
                        street=lambda a: short_address(a, config["town"]["name"]),
                        model_name=model_name, capitalize_first=capitalize_first,
                        school_year=school_year, money_bold=emphasize_money, decision=decision_text,

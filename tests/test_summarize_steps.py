@@ -430,7 +430,7 @@ def test_a_transcription_stopped_after_some_requests_keeps_them_and_counts_what_
     client = FakeAnthropic()
     run = transcribing(tmp_path, config, client, pdf)
     assert run.transcribed == 1 and len(client.calls) == 1 and run.spent == pytest.approx(REQUEST)
-    assert "pages 13 to 13 of 13" in client.calls[0]["messages"][0]["content"][1]["text"]
+    assert "pages 13 to 13 of 13" in client.calls[0]["messages"][0]["content"][-1]["text"]
     result = run.result()
     assert (result["input_tokens"], result["output_tokens"]) == (one["input_tokens"], one["output_tokens"])
     assert not (tmp_path / summarize.TRANSCRIPT_PARTS).exists()
@@ -510,7 +510,8 @@ def test_kept_pages_of_a_scan_no_longer_waiting_are_cleared(tmp_path):
 
 
 def test_a_transcription_request_is_as_it_was():
-    """The request transcribe_request() makes, field for field, as transcribe_pdf() made it inline before."""
+    """The request transcribe_request() makes, field for field, as transcribe_pdf() made it inline before, with the
+    scan between the tags the system prompt names as the town's data."""
     import base64
     request = summarize.transcribe_request("a-model", "agenda", SCAN, 7, 12, 13, "City Council", "2026-09-29", "low")
     assert request == {
@@ -520,8 +521,10 @@ def test_a_transcription_request_is_as_it_was():
         "messages": [{
             "role": "user",
             "content": [
+                {"type": "text", "text": "<town_document>"},
                 {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                 "data": base64.standard_b64encode(SCAN).decode("ascii")}},
+                {"type": "text", "text": "</town_document>"},
                 {"type": "text", "text": summarize.TRANSCRIBE["prompt"].format(
                     first=7, last=12, pages=13, kind="agenda", title="City Council", date="2026-09-29")},
             ],

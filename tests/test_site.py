@@ -259,7 +259,7 @@ def test_full_text_says_where_it_came_from(record, shown, hidden):
                       extensions=["jinja2.ext.i18n"])
     env.install_gettext_callables(i18n.gettext, i18n.ngettext, newstyle=True, pgettext=i18n.pgettext)
     env.policies["ext.i18n.trimmed"] = True
-    env.filters.update(markdown=build_site.render_markdown, date=build_site.format_date, time=build_site.format_time,
+    env.filters.update(markdown=build_site.full_text_markdown, date=build_site.format_date, time=build_site.format_time,
                        timestamp=build_site.format_timestamp, filesize=build_site.format_bytes)
     html = env.from_string('{% from "macros.html" import full_text %}{{ full_text("minutes", r) }}').render(r=record)
     assert shown in html and hidden not in html
@@ -470,6 +470,19 @@ def test_model_markdown_keeps_only_safe_links():
         "[a](javascript:alert(1)) [b](https://example.org) ![c](https://tracker.example/p.png) <script>x</script>")
     assert "javascript:" not in html and "<img" not in html and "<script" not in html
     assert '<a href="https://example.org" rel="nofollow ugc">b</a>' in html and "c" in html
+
+
+def test_a_documents_full_text_shows_its_links_as_text():
+    """A document's full text (the pages' markdown filter, full_text_markdown()) can link anyone's words anywhere: each
+    link is its words and address, as text."""
+    text = ("Join at [https://zoom.us/j/123](https://zoom.us/j/123). [Official results](https://recall.example/sign?a=1&b=2)"
+            " [x](javascript:alert(1))")
+    html = build_site.render_markdown(text, links=False)
+    assert "<a " not in html and "javascript:" not in html
+    assert "Join at https://zoom.us/j/123." in html
+    assert "Official results (https://recall.example/sign?a=1&amp;b=2)" in html
+    full = build_site.full_text_markdown(text)
+    assert "<a " not in full and "Official results (https://recall" in full
 
 
 def test_capitalize_first_escapes_plain_text_but_not_safe_html():

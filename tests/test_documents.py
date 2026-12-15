@@ -87,7 +87,7 @@ def test_summaries_read_pdfs_from_the_bucket(tmp_path, bucket):
     fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
     client = FakeAnthropic()
     assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
-    assert client.calls[0]["messages"][0]["content"][0]["type"] == "document"
+    assert client.calls[0]["messages"][0]["content"][1]["type"] == "document"
 
 
 def test_bucket_failure_leaves_the_agenda_to_retry(tmp_path, monkeypatch):

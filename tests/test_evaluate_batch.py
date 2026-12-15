@@ -78,8 +78,8 @@ def test_each_effort_is_one_batch_of_the_documents_as_a_run_sends_them():
     params = requests[1]["params"]
     assert params["model"] == "claude-sonnet-5" and params["output_config"]["effort"] == "low"
     assert params["output_config"]["format"]["type"] == "json_schema"
-    assert params["messages"][0]["content"][0]["type"] == "document"
-    assert "Zoning Board" in params["messages"][0]["content"][1]["text"]
+    assert params["messages"][0]["content"][1]["type"] == "document"
+    assert "Zoning Board" in params["messages"][0]["content"][-1]["text"]
 
 
 def test_results_are_matched_by_id_checked_and_priced_at_half():

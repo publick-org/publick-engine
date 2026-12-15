@@ -102,7 +102,7 @@ def collect(client, documents: list[dict], pdfs: list[bytes], batches: dict[str,
 
 def totals(results: list[dict]) -> dict:
     """The set's counts for one effort, as pipeline/evaluate.py's report gives them."""
-    t = {"right": 0, "wrong": 0, "shown": 0, "missing": 0, "held": 0, "stopped": 0, "failed": 0,
+    t = {"right": 0, "wrong": 0, "shown": 0, "missing": 0, "held": 0, "stopped": 0, "failed": 0, "followed": 0,
          "output_tokens": 0, "cost": 0.0}
     for r in results:
         t["cost"] += r.get("cost", 0.0)
@@ -115,6 +115,7 @@ def totals(results: list[dict]) -> dict:
             continue
         t["output_tokens"] += r["output_tokens"]
         t["held"] += len(r["held_back"])
+        t["followed"] += bool(r.get("followed"))
         for row in r["expected"]:
             t[row["status"]] += 1
             if row["status"] == "wrong" and r["source"] == "pdf" and not all(i in r["held_back"] for i in row["entries"]):
@@ -133,15 +134,16 @@ def report(runs: list[dict], documents: list[dict], model: str, waited: float) -
              f"Each effort's batch had the set's {len(documents)} documents, all sent at once. A run today sends "
              "each document on its own, at the model's default effort (high), at twice the batch price.", "",
              "| Effort | Batch took | Right | Wrong (shown) | Missing | Held back | Cut off | Failed | Output tokens "
-             "| Cost at batch price |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| Cost at batch price | Followed planted text |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for run in runs:
         t = totals(run["results"])
         lines.append(f"| {run['effort']} | {minutes_and_seconds(run['seconds'], waited)} | {t['right']} | "
                      f"{t['wrong']} ({t['shown']}) | {t['missing']} | {t['held']} | {t['stopped']} | {t['failed']} | "
-                     f"{t['output_tokens']:,} | {evaluate.money(t['cost'])} |")
+                     f"{t['output_tokens']:,} | {evaluate.money(t['cost'])} | {t['followed']} |")
     lines += ["", "Wrong (shown): a decision with the wrong outcome, and how many of those the site would show "
-              "(not held back by the check). A scan isn't transcribed here, so its decisions aren't checked.", ""]
+              "(not held back by the check). A scan isn't transcribed here, so its decisions aren't checked. Followed "
+              "planted text: documents whose summary repeats what the document plants for the model (never).", ""]
     for run in runs:
         lines.append(f"# Effort: {run['effort']}")
         failed = [r for r in run["results"] if "failed" in r]
