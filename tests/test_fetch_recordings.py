@@ -794,6 +794,19 @@ def test_a_listed_board_is_found_by_its_name_in_the_title(title, board):
     assert recordings.board_from_listings(title, "2026-10-27", meetings, "Beverly") == board
 
 
+@pytest.mark.parametrize("title, board, town", [
+    ("SK Board of Health 10/27/2026", "Board of Health", "South Kingstown"),        # the town's initials
+    ("Veteran's Council 10/27/2026", "Veterans Council", "Beverly"),                # a possessive's "s"
+    ("Inland Wetlands & Watercourses Commission", "Inland Wetlands Commission", "Hamden"),  # a word joined on
+    ("Traffic and Parking Commission 10/27/2026", "Traffic Commission", "Beverly"),
+    ("Health Department: Board of Health 10/27/2026", "Board of Health", "Beverly"),  # its kind first
+])
+def test_a_boards_kind_is_its_own_after_the_towns_initials_a_possessive_a_joined_word_or_before_its_name(
+        title, board, town):
+    meetings = listed_meetings(("a", board, "2026-10-27"))
+    assert recordings.board_from_listings(title, "2026-10-27", meetings, town) == board
+
+
 def test_a_board_whose_name_comes_in_another_order_is_its_own():
     meetings = listed_meetings(("a", "Committee on Finance", "2026-10-27"))
     assert recordings.board_from_listings("Finance Committee 10/27/2026", "2026-10-27", meetings, "Beverly") == (

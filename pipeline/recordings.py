@@ -220,9 +220,10 @@ ABBREVIATIONS = {
 
 
 def words(text: str) -> list[str]:
-    """A name's or a title's words, lowercased, with abbreviations spelled out."""
+    """A name's or a title's words, lowercased, with abbreviations spelled out, and "&" as "and" (FILLER), which
+    joins a name's words ("Wetlands & Watercourses", own_kind())."""
     out = []
-    for word in WORD.findall((text or "").lower()):
+    for word in WORD.findall((text or "").lower().replace("&", " and ")):
         out += ABBREVIATIONS.get(word, word).split()
     return out
 
@@ -285,7 +286,7 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     have = {stem(w) for w in title}
     if not wanted or not wanted <= have or (have & STEMMED_KINDS) - wanted:
         return None
-    if not own_kind(title, wanted, town_stems):
+    if not own_kind(title, wanted, list(town)):
         return None
     # A name left without its kind must keep a word of its own, not only words any title has ("Town Board"
     # isn't "Town Meeting").
@@ -298,20 +299,40 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     return len(wanted)
 
 
-def own_kind(title: list[str], wanted: set[str], town: set[str]) -> bool:
+def own_kind(title: list[str], wanted: set[str], town: list[str]) -> bool:
     """Whether each kind of body a board's name has (wanted, stemmed: "committee") is, somewhere in the title, the
-    board's own: the title's first word, or after a word of its name, the town's name, a kind of meeting or a date
-    (LEAD, NUMBER), FILLER aside. Not "School Building Committee Meeting" for the "School Committee": its committee
-    is another body's, named by a word of its own. A title can name the board's kind apart from the rest of its
-    name ("School Committee: Curriculum & Student Life/COTW Mtg" for the "School Committee of the Whole")."""
-    run = [w for w in title if w not in FILLER]
-    stems = [stem(w) for w in run]
+    board's own: the title's first word; after a word of its name, the town's name or initials, a kind of meeting
+    or a date (LEAD, NUMBER), FILLER and a possessive's "s" aside; after a word joined to one of its name ("Inland
+    Wetlands & Watercourses Commission" for the "Inland Wetlands Commission"); or before a word of its name ("Board
+    of Health"). Not "School Building Committee Meeting" for the "School Committee": its committee is another
+    body's, named by a word of its own. A title can name the board's kind apart from the rest of its name ("School
+    Committee: Curriculum & Student Life/COTW Mtg" for the "School Committee of the Whole")."""
+    initials = "".join(w[0] for w in town) if len(town) > 1 else None
+    town_stems = {stem(w) for w in town}
+    skipped = lambda w: w in FILLER or w == "s"
+
+    def near(i: int, step: int) -> int | None:
+        """The index of the word before (step -1) or after (step 1) title[i], FILLER and "s" aside."""
+        i += step
+        while 0 <= i < len(title) and skipped(title[i]):
+            i += step
+        return i if 0 <= i < len(title) else None
+
+    def named(i: int | None) -> bool:
+        if i is None:
+            return False
+        w = title[i]
+        return (stem(w) in wanted or stem(w) in town_stems or w == initials or w in LEAD or bool(NUMBER.fullmatch(w)))
 
     def own(i: int) -> bool:
-        before = run[i - 1] if i else None
-        return (before is None or stems[i - 1] in wanted or stems[i - 1] in town or before in LEAD
-                or bool(NUMBER.fullmatch(before)))
-    return all(any(own(i) for i, w in enumerate(stems) if w == kind) for kind in wanted & STEMMED_KINDS)
+        before, after = near(i, -1), near(i, 1)
+        if before is None or named(before):
+            return True
+        # A word joined to the name's: "and" just before it, a word of the name before that.
+        if before > 0 and title[before - 1] == "and" and named(near(before - 1, -1)):
+            return True
+        return after is not None and stem(title[after]) in wanted and stem(title[after]) not in STEMMED_KINDS
+    return all(any(own(i) for i, w in enumerate(title) if stem(w) == kind) for kind in wanted & STEMMED_KINDS)
 
 
 def wanted_words(name: str, town: list[str] = (), bare: bool = False) -> set[str] | None:
