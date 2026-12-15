@@ -2732,14 +2732,31 @@ def test_an_engine_move_s_publish_takes_the_canaries_alone(tmp_path):
     }
     for name, text in configs.items():
         next((root / "towns").glob(f"{name}-*/config")).joinpath(f"{name}.toml").write_text(text)
-    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))
+    (root / "engine-version").write_text("v1.9.0\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    (root / "engine-version").write_text("v1.10.0\n")
+    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))  # noqa: E731
     canaries = ["beverly-ma", "gloucester-ma", "manchester-nh"]
-    assert planned(["engine-version"], engine_canaries=True) == canaries
+    assert planned(["engine-version"], since=since, engine_canaries=True) == canaries
     # With a town's own change: that town too.
-    assert planned(["engine-version", "towns/keene-nh/config/keene.toml"], engine_canaries=True) == sorted(canaries + ["keene-nh"])
+    keene = root / "towns" / "keene-nh" / "config" / "keene.toml"
+    keene.write_text(keene.read_text() + "[permits]\nfile = \"y\"\n")
+    assert planned(["engine-version", "towns/keene-nh/config/keene.toml"], since=since, engine_canaries=True) \
+        == sorted(canaries + ["keene-nh"])
     # Another shared input still takes every town; and a pull request's plan (no engine_canaries) checks them all.
-    assert len(planned(["engine-version", "defaults/network.toml"], engine_canaries=True)) == 5
-    assert len(planned(["engine-version"])) == 5
-    # Only towns asked for are planned.
-    assert sorted(sum(batches(network.plan(root, only=["salem-ma", "keene-nh"], changed=["engine-version"],
-                                           engine_canaries=True)), [])) == ["keene-nh", "salem-ma"]
+    assert len(planned(["engine-version", "defaults/network.toml"], since=since, engine_canaries=True)) == 5
+    assert len(planned(["engine-version"], since=since)) == 5
+    # The network's canaries, among the towns asked for.
+    assert planned(["engine-version"], since=since, engine_canaries=True, only=["salem-ma", "beverly-ma"]) \
+        == ["beverly-ma"]
+    # A rollback, a move that isn't between releases, or no commit to compare with: every town.
+    (root / "engine-version").write_text("v1.8.2\n")
+    assert len(planned(["engine-version"], since=since, engine_canaries=True)) == 5
+    (root / "engine-version").write_text("my-branch\n")
+    assert len(planned(["engine-version"], since=since, engine_canaries=True)) == 5
+    (root / "engine-version").write_text("v1.10.0\n")
+    assert len(planned(["engine-version"], engine_canaries=True)) == 5

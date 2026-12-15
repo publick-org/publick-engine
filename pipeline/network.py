@@ -228,6 +228,26 @@ def changed_towns(files: list[str], towns: list[str], states: dict[str, str] | N
     return sorted(touched)
 
 
+def release(version: str | None) -> tuple[int, ...] | None:
+    """An engine release's version (v1.150.0) as numbers to compare; None for anything else (a branch, a commit)."""
+    parts = (version or "").strip().removeprefix("v").split(".")
+    return tuple(int(p) for p in parts) if parts and all(p.isdigit() for p in parts) else None
+
+
+def engine_moved_up(root: Path, since: str | None) -> bool:
+    """Whether engine-version moved to a newer release since the commit since: False for one moved back, between
+    things that aren't releases, or without the commit to compare with."""
+    if not since:
+        return False
+    try:
+        old = subprocess.run(["git", "-C", str(root), "show", f"{since}:{ENGINE_FILE}"], capture_output=True,
+                             text=True, check=True).stdout
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    before, after = release(old), release(engine_version(root))
+    return before is not None and after is not None and after > before
+
+
 def config_builds(old: str, new: str) -> bool:
     """Whether a town's config changed in a way its build reads: anything but its [runs] table (RUNS_TABLE). A
     config either side can't read is taken as a change."""
@@ -646,11 +666,12 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             runs_only = runs_only_changes(root, changed, since)
             changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None
-        if engine_canaries and ENGINE_FILE in changed:
-            # A publish of an engine move (engine_canaries): the canaries take it now, with what else changed;
-            # every other town takes it at its next daily run, which builds with the engine-version it reads then.
+        if engine_canaries and ENGINE_FILE in changed and engine_moved_up(root, since):
+            # A publish of an engine moved to a newer release (engine_canaries): the canaries take it now, with what
+            # else changed; every other town takes it at its next daily run, which builds with the engine-version it
+            # reads then. One moved back (a rollback), or whose move can't be told, takes every town, as before.
             rest = [f for f in changed if f != ENGINE_FILE]
-            towns = sorted(set(changed_towns(rest, towns, states)) | (set(canaries(root, towns)) & set(towns)))
+            towns = sorted(set(changed_towns(rest, towns, states)) | (set(canaries(root)) & set(towns)))
         else:
             towns = changed_towns(changed, towns, states)
     if run_slot is not None:
