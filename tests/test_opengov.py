@@ -648,3 +648,74 @@ def test_a_recorded_meeting_whose_page_names_a_body_outside_the_prefix_is_kept(c
                                now=datetime(2026, 12, 21 + _ * 7, 7, 0, tzinfo=TZ))
     assert store["opengov-1096662"]["portal_body"] == "Central Falls City Council"
     assert status["moved"][0]["kept"] and status["moved"][0]["to"] == "City Council"
+
+
+# ---- Every body under the prefix (every_body) -------------------------------------------------
+
+def every_body() -> dict:
+    """[opengov_meetings] as the new-town helper writes it: every body under the town's prefix, none mapped."""
+    settings = {k: v for k, v in central_falls().items() if k != "bodies"}
+    return {**settings, "every_body": True}
+
+
+def test_every_body_under_the_prefix_is_read_without_a_mapping(city, tmp_path):
+    city["opengov_meetings"] = every_body()
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # The bodies left out when a town maps its own are read too, each shown without the town's name.
+    boards = {m["portal_body"]: m["body"] for m in store.values()}
+    assert boards == {"Central Falls City Council": "City Council", "Central Falls School Board": "School Board",
+                      "Central Falls Zoning Board of Review": "Zoning Board of Review",
+                      "Central Falls Housing Authority": "Housing Authority"}
+    assert status["other_bodies"] == {} and not status["new_other_body_names"] and status["errors"] == []
+    assert status["history"]["Central Falls"]["bodies"] == ["*every body*"]
+
+
+def test_a_body_given_its_own_board_keeps_it(city, tmp_path):
+    city["opengov_meetings"] = {**every_body(), "bodies": {"Central Falls School Board": "School Committee"}}
+    _, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert store["opengov-1096219"]["body"] == "School Committee"
+    assert store["opengov-1096550"]["body"] == "Zoning Board of Review"
+
+
+def test_turning_every_body_on_reads_the_history_again(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    city["opengov_meetings"] = {**city["opengov_meetings"], "every_body": True}
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert len(feeds(client)) == 9 and {"opengov-1096550", "opengov-1096326"} <= set(store)
+
+
+@pytest.mark.parametrize("name, board", [
+    ("Bristol Town Council", "Town Council"),
+    ("Newport School Committee - Finance Advisory", "School Committee - Finance Advisory"),
+    ("Bristol Warren Regional School District School Committee",
+     "Bristol Warren Regional School District School Committee"),
+    ("Newport County Convention Bureau", "Newport County Convention Bureau"),
+    ("Warren", "Warren"),
+    ("Bristol  Harbor Commission", "Harbor Commission"),
+])
+def test_board_names(name, board):
+    assert opengov.board_name(name, ["Bristol", "Newport", "Warren"]) == board
+
+
+def test_a_prefix_is_a_whole_word():
+    bodies = opengov.Bodies({"prefix": "Newport", "every_body": True})
+    assert "Newport City Council" in bodies and "Newport-Area Task Force" in bodies
+    assert "Newportville Library Board" not in bodies and "Middletown Town Council" not in bodies
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({**every_body(), "every_body": "yes"}, "every_body must be true or false"),
+    ({k: v for k, v in every_body().items() if k != "prefix"}, "needs prefix"),
+    ({**every_body(), "since": ""}, "needs since"),
+])
+def test_every_body_config_check(settings, message):
+    with pytest.raises(SystemExit, match=message):
+        opengov.check({"slug": "central-falls", "opengov_meetings": settings})
+
+
+def test_every_body_config():
+    opengov.check({"slug": "central-falls", "opengov_meetings": every_body()})
+
+
+def test_a_towns_own_joint_committee_is_shown_without_its_name():
+    assert opengov.board_name("Bristol Joint Finance Committee", ["Bristol"]) == "Joint Finance Committee"

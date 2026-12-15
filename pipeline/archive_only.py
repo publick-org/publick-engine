@@ -61,7 +61,7 @@ PLACE_KINDS = ("city", "town")
 READERS = {"agenda_center": "agenda_center", "civicplus_calendar": "civicplus", "civicplus": "civicplus",
            "civicclerk": "civicclerk", "legistar": "legistar", "primegov": "primegov", "proudcity": "proudcity",
            "wordpress": "wordpress", "laserfiche": "laserfiche", "revize": "revize", "revize_calendar": "revize_calendar",
-           "civiclive": "civiclive", "archive": "archive"}
+           "civiclive": "civiclive", "archive": "archive", "opengov": "opengov"}
 # A portal the helper guesses from a town's name when its homepage links none: its site key, and how a link to it reads.
 GUESSED = {"civicclerk": lambda f: f"{urlsplit(f['portal_url']).hostname}",
            "legistar": lambda f: f"{f['client']}.legistar.com",
@@ -235,8 +235,8 @@ def _keep_readers(found, town: dict) -> list[str]:
             del site[key]
             dropped.append(f"{key}: guessed from the name another municipality of the state shares")
     if named:
-        for key in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche",
-                    "revize", "revize_calendar", "civiclive", "archive"):
+        # Each reader the helper keeps under its own key (a calendar is chosen within "calendars", below).
+        for key in sorted(set(READERS.values()) - {"civicplus"}):
             if key in site and key not in named:
                 del site[key]
                 dropped.append(f"{key}: no listed source names it")

@@ -233,3 +233,12 @@ def test_the_command_writes_the_list(tmp_path):
     # One town's config: a geoid not listed is an error (1); a town the helper gives nothing for is 3.
     assert archive_only.main(["config", "--towns", str(tmp_path / "out.json"), "--geoid", "5002500"]) == 1
     assert archive_only.main(["config", "--towns", str(tmp_path / "out.json"), "--geoid", "5061225"]) == 3
+
+
+def test_a_state_portal_reader_named_by_the_sources_is_kept_and_the_others_dropped():
+    from types import SimpleNamespace
+    found = SimpleNamespace(site={"agenda_center": [{"x": 1}], "opengov": {"prefix": "Barrington"}, "home": ""})
+    town = {"sources": [{"id": "state-portal/minutes/opengov", "reader": "opengov"}]}
+    dropped = archive_only._keep_readers(found, town)
+    assert set(found.site) == {"opengov", "home"}
+    assert dropped == ["agenda_center: no listed source names it"]

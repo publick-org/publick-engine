@@ -1145,3 +1145,91 @@ def test_no_link_to_the_district_is_said():
     town.site.update(home="<a href='/x'>Home</a>", base_url=BASE)
     new_town.find_school_site(town, FakeClient([]))
     assert "school_site" not in town.site and "--school-site" in town.answers[0].answer
+
+
+# ---- Rhode Island's Open Meetings portal ----------------------------------------------------
+
+OPENGOV_TODAY = date(2026, 12, 15)
+
+
+def opengov_pages(town: str, completed: str | None = None) -> list:
+    """A town's bare homepage, and the Open Meetings portal's feeds for its name: its upcoming meetings'
+    (tests/fixtures/opengov_upcoming_<town>.xml, as the portal gave them on 2026-12-15), and its completed
+    meetings' (the town's completed fixture where given, else none)."""
+    from fakes import FakeOpenGov
+    upcoming = (FIXTURES / f"opengov_upcoming_{town.lower()}.xml").read_text()
+    done = (FIXTURES / completed).read_text() if completed else FakeOpenGov.feed([])
+    return [(rf"^https://www\.{town.lower()}ri\.gov/?$", Page("<html><title>Town of " + town + "</title></html>",
+                                                              f"https://www.{town.lower()}ri.gov/")),
+            (rf"feedType=1&.*PublicBodies={town}$", Page(upcoming)),
+            (rf"feedType=3&.*PublicBodies={town}$", Page(done))]
+
+
+def rhode_island_town(name: str, pages: list) -> new_town.NewTown:
+    town = new_town.NewTown(name, "RI", f"https://www.{name.lower()}ri.gov", today=OPENGOV_TODAY)
+    new_town.find_platform(town, FakeClient(pages))
+    return town
+
+
+@pytest.mark.parametrize("name, boards", [
+    ("Bristol", {"Bristol Town Council": "Town Council", "Bristol Zoning Board of Review": "Zoning Board of Review",
+                 "Bristol Warren Regional School District School Committee":
+                     "Bristol Warren Regional School District School Committee"}),
+    ("Newport", {"Newport City Council": "City Council", "Newport School Committee - Finance Advisory":
+                 "School Committee - Finance Advisory", "Newport Bicycle & Pedestrian Advisory Commission":
+                 "Bicycle & Pedestrian Advisory Commission"}),
+    ("Warren", {"Warren Zoning Board": "Zoning Board", "Warren Recreation Board": "Recreation Board"}),
+])
+def test_a_rhode_island_towns_bodies_are_found_on_the_open_meetings_portal(name, boards):
+    # A town with no platform of its own on its site: the portal alone is its meetings' source, and step 1 goes on.
+    town = rhode_island_town(name, opengov_pages(name))
+    found = town.site["opengov"]
+    assert found["prefix"] == name and found["meetings"] >= 3
+    assert boards.items() <= found["bodies"].items()
+    assert any(a.what == "Open Meetings portal" for a in town.answers)
+
+
+def test_the_portals_table_needs_no_person():
+    town = rhode_island_town("Bristol", opengov_pages("Bristol", "opengov_town_completed.xml"))
+    town.codes["kind"] = "town"
+    c = new_town.Config({})
+    new_town.config_opengov(c, town, date(2026, 1, 1))
+    text = "\n".join(c.lines)
+    table = tomllib.loads(text)["opengov_meetings"]
+    assert table == {"page_url": "https://opengov.sos.ri.gov/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201",
+                     "source_name": "Rhode Island Open Meetings portal", "since": "2026-01-01", "prefix": "Bristol",
+                     "every_body": True}
+    assert new_town.FILL_IN not in text
+    from pipeline import opengov
+    opengov.check({"slug": "bristol", "opengov_meetings": table})
+    assert new_town.town_readers(town) == {"opengov"}
+
+
+def test_a_town_outside_rhode_island_isnt_asked_of_the_portal():
+    pages = opengov_pages("Warren")
+    town = new_town.NewTown("Warren", "VT", "https://www.warrenri.gov", today=OPENGOV_TODAY)
+    client = FakeClient(pages)
+    with pytest.raises(new_town.Stop):
+        new_town.find_platform(town, client)
+    assert not any("opengov" in u for u in client.urls)
+
+
+def test_a_portal_that_cant_be_read_is_noted():
+    pages = opengov_pages("Warren")[:1] + [(r"opengov", FetchError("HTTP 503", 503))]
+    with pytest.raises(new_town.Stop):
+        rhode_island_town("Warren", pages)
+
+
+def test_a_browser_check_at_the_portal_is_noted_not_the_towns():
+    pages = opengov_pages("Warren")[:1] + [(r"opengov", new_town.BrowserCheck("https://opengov.sos.ri.gov/RSSFeed/Rss"))]
+    town = new_town.NewTown("Warren", "RI", "https://www.warrenri.gov", today=OPENGOV_TODAY)
+    with pytest.raises(new_town.Stop):
+        new_town.find_platform(town, FakeClient(pages))
+    assert any("browser check" in text for _, text in town.notes)
+
+
+def test_a_platform_to_set_up_by_hand_beside_the_portal_is_noted():
+    pages = opengov_pages("Warren")
+    pages[0] = (pages[0][0], Page('<html><div id="dnn_ctr123">DotNetNuke</div></html>', "https://www.warrenri.gov/"))
+    town = rhode_island_town("Warren", pages)
+    assert "opengov" in town.site and any("DotNetNuke" in text for _, text in town.notes)

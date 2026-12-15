@@ -45,7 +45,7 @@ def test_every_municipality_is_a_town():
     assert set(state["towns"]) == {"2507000", "2508000"}
     assert state["towns"]["2508000"] == {"geo_type": "cousub", "name": "Other", "kind": "city", "population": 3000,
                                          "population_vintage": "2025", "site_town": None, "site": None,
-                                         "archive": None, "archive_since": None, "slug": None, "had_site": False, "switch": None, "switch_ref": None, "sources": {}}
+                                         "archive": None, "archive_since": None, "slug": None, "had_site": False, "website": None, "website_at": None, "switch": None, "switch_ref": None, "sources": {}}
     assert events == []
 
 
@@ -424,3 +424,28 @@ def test_a_source_first_seen_in_a_bare_observation_takes_its_scope_from_its_id()
     s = source(state, sid="school/agendas/boardbook")
     assert (s["scope"], s["kind"], s["place"]) == ("school", "agendas", "boardbook")
     ac.public_view(state, TODAY)
+
+
+def test_the_towns_website_is_the_latest_check_names_and_stays_private():
+    state, _ = merge(observations=[obs("none", 1, website="https://old.example.gov"),
+                                   obs("none", 0, source="town/agendas/civicclerk", website="https://www.example.gov"),
+                                   obs("none", 0, source="town/agendas/other", website="  "),
+                                   obs("none", 0, source="school/agendas/other", website="https://school.example.org")])
+    assert state["towns"]["2507000"]["website"] == "https://www.example.gov"
+    state, _ = merge(state, today=TODAY + timedelta(days=1))           # no check tonight: it stays
+    assert state["towns"]["2507000"]["website"] == "https://www.example.gov"
+    public = ac.public_view(state, TODAY)
+    assert "website" not in public["towns"][0] and "www.example.gov" not in str(public)
+
+
+def test_the_latest_website_by_its_time_not_its_text_nor_the_night_its_file_was_read():
+    def check(at, website, source=SID):
+        return {**obs("none", source=source, website=website), "at": at}
+    state, _ = merge(observations=[check("2026-12-19T22:00:00-05:00", "https://a.example.gov"),     # 03:00Z the 20th
+                                   check("2026-12-20T01:00:00Z", "https://b.example.gov", "town/agendas/x"),
+                                   check("not a time", "https://c.example.gov", "town/agendas/y"),
+                                   check("2026-12-25T00:00:00Z", "https://d.example.gov", "town/agendas/z")])
+    assert state["towns"]["2507000"]["website"] == "https://a.example.gov"
+    # A file read late, of an older check, doesn't replace it.
+    state, _ = merge(state, [check("2026-12-15T03:00:00Z", "https://e.example.gov")], today=TODAY + timedelta(days=1))
+    assert state["towns"]["2507000"]["website"] == "https://a.example.gov"
