@@ -786,7 +786,10 @@ def vendor_of(meeting: dict, url: str) -> str:
 def source_field(meeting: dict, kind: str, url: str | None, config: dict) -> dict:
     """A manifest record's source (pipeline/archive_holdings.py), from the meeting it's listed for: {"source": id},
     or {} for a transcript."""
-    found = archive_holdings.source_id(meeting, kind, url, config, vendor_of)
+    try:
+        found = archive_holdings.source_id(meeting, kind, url, config, vendor_of)
+    except Exception:  # a meeting's fields that can't be read: the record is counted by its meeting, as before
+        return {}
     return {"source": found} if found else {}
 
 
@@ -1380,7 +1383,12 @@ def main() -> int:
         summary["errors"] += summary["search"].pop("errors")
     except Exception as e:  # the search file is the archive's index, not the archive: its failure is a warning
         summary["errors"].append(f"The search file could not be built or saved: {type(e).__name__}: {e}")
-    summary["holdings"] = write_holdings(archive, config, store, now)
+    # The meetings a document can be listed for: the data's records, the site's (held documents carry their ids), and
+    # the listing pass's (meetings read back past the readers' windows, which the data needn't have).
+    known = {**store, **site, **{link["meeting"]["id"]: link["meeting"] for link in (listing or {}).get("links", [])
+                                 if isinstance(link, dict) and isinstance(link.get("meeting"), dict)
+                                 and link["meeting"].get("id")}}
+    summary["holdings"] = write_holdings(archive, config, known, now)
     if error := summary["holdings"].pop("error", None):
         summary["errors"].append(error)
     print(json.dumps(summary, indent=2))

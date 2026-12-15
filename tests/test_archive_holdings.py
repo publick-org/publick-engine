@@ -157,3 +157,33 @@ def test_a_holdings_file_that_cant_be_saved_is_a_warning(tmp_path, bucket, monke
     monkeypatch.setattr(store_, "write_holdings", fail)
     assert archive.write_holdings(store_, town(), {}, NOW) == {
         "error": "The holdings file could not be built or saved: RuntimeError: bucket down"}
+
+
+def test_a_link_that_gave_a_file_no_held_entry_lists_is_counted():
+    # The file is another meeting's, before since: the data holds it, but no held entry lists it.
+    found = summarize(manifests(("2|minutes|https://city.example/m2", record(
+        "2", "minutes", "2026-03-02", sha256="old", held="minutes/1.pdf", held_reason="other_meeting"))))
+    assert found["sources"]["town/minutes/host"]["total"] == 1
+
+
+def test_the_config_now_decides_a_known_meetings_source():
+    config = copy.deepcopy(town())
+    config["drive_meetings"] = {"folder": "x"}
+    entry = record("s", "minutes", "2026-01-05", source="school/minutes/host")
+    meetings = store_of(meeting("s", "2026-01-05", source="drive"))
+    assert list(summarize(manifests(entry), meetings, config)["sources"]) == ["school/minutes/host"]
+    config["drive_meetings"]["school"] = False   # the table is the city's after all
+    assert list(summarize(manifests(entry), meetings, config)["sources"]) == ["town/minutes/host"]
+
+
+def test_one_file_for_two_boards_counts_for_each_board():
+    found = summarize(manifests(record("1", "minutes", "2026-03-02", sha256="joint", board="Select Board"),
+                                record("2", "minutes", "2026-03-02", sha256="joint", board="Finance Committee")))
+    assert found["sources"]["town/minutes/host"]["total"] == 1
+    assert [(b["name"], b["minutes"]) for b in found["boards"]] == [("Finance Committee", 1), ("Select Board", 1)]
+
+
+def test_a_meeting_whose_source_cant_be_read_is_the_towns():
+    assert holdings.scope_of({"source": ["boardbook"]}, town()) == "town"
+    # The archive goes on, the record counted by its meeting.
+    assert archive.source_field({"source": ["x"]}, "minutes", None, town()) == {}
