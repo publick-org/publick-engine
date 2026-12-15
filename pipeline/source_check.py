@@ -9,7 +9,8 @@ merge on a later night.
         --out FILE
 
 Which towns (one of):
-- --geoids: the towns given (comma-separated geoids, or @FILE with one a line).
+- --geoids: the towns given (comma-separated geoids, @FILE with one a line, or bucket:KEY, a file of them in the
+  coverage bucket).
 - --due: the towns with a source whose recheck (pipeline/coverage_state.py recheck()) is due by today in the state
   (state/<st>.json in the coverage bucket); the state's towns with no sources there yet; and a source last seen with
   no reader, on a platform a reader here now reads (READ_PLATFORMS), on its own night of the next READER_SPREAD (the
@@ -61,8 +62,8 @@ each its own key, observations/<st>/<date>/recheck-<run>-<attempt>-<part>.jsonl.
 keeps what it found and a retried job's keys are new. A dry run writes them to OUT. Logged: a line for each source
 observed, or each town that gave none, and a line of counts at the end.
 
-seed: the same observations from another run of the helper's step 1 (one JSON line a town, as an earlier survey
-recorded it: state, town, website, result, refused, readers, listing_url, ...), joined to the municipalities by
+seed: the same observations from a file of the helper's step-1 results (one JSON line a town, as an earlier run
+recorded them: state, town, website, result, refused, readers, listing_url, ...), joined to the municipalities by
 their website, with the check name and day given.
 """
 
@@ -73,6 +74,7 @@ import collections
 import csv
 import gzip
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -106,9 +108,12 @@ TOWN_MARGIN = timedelta(minutes=20)
 DEFAULT_HOURS = "14:35-07:30"
 DEFAULT_START_BY = "06:00"
 READER_SPREAD = 14
+NEW_TOWN_PERIOD = 30
 THREADS = 8
 PART_TOWNS, PART_SECONDS = 50, 600
 OBSERVATIONS = "observations"
+# The exit status of a run refused for the time it started: nothing was done, and the job says so.
+OUTSIDE_HOURS = 3
 REFUSED_KINDS = {"browser check": "browser_check", http.BROWSER_CHECK_KIND: "browser_check",
                  "block": "network_block", http.NETWORK_BLOCK_KIND: "network_block",
                  http.RATE_LIMITED_KIND: "rate_limited"}
@@ -134,6 +139,16 @@ VENDORS = {  # a host's suffix -> its group, and the vendor an observation names
     "opengov.sos.ri.gov": "opengov", "municodemeetings.com": "municode", "ecode360.com": "ecode360",
     "civiclive.com": "civiclive", "virtualtownhall.net": "vts", "vt-s.net": "vts", "govoffice.com": "govoffice",
     "google.com": "google", "googleusercontent.com": "google", "wixsite.com": "wix", "squarespace.com": "squarespace",
+}
+
+# A host's suffix -> the vendor the archive names a source on it by (the reader's vendor, Reader.vendor in each
+# pipeline/fetch_*_meetings.py), where a reader of the engine's reads it: a listing found on such a host is that
+# vendor's source, as the archive will name it.
+ARCHIVE_VENDORS = {
+    "iqm2.com": "iqm2", "civicweb.net": "diligent", "diligent.community": "diligent", "highbond.com": "diligent",
+    "drive.google.com": "google-drive", "boardbook.org": "boardbook", "laserfiche.com": "laserfiche",
+    "civiclive.com": "civiclive", "opengov.sos.ri.gov": "opengov", "finalsite.com": "finalsite",
+    "sharpschool.com": "sharpschool", "sharpschool.net": "sharpschool",
 }
 
 # Marks on a homepage, for the platform of a site no reader matched.
@@ -193,8 +208,8 @@ READERS = {
 }
 # What else the helper's step 1 keeps in NewTown.site. A key in neither list is a reader this module doesn't know:
 # the check is partial.
-NOT_READERS = frozenset({"base_url", "boards", "calendars", "colors", "colors_how", "minutes", "resets",
-                         "school_site", "seeclickfix"})
+NOT_READERS = frozenset({"base_url", "boards", "calendars", "colors", "colors_how", "home", "minutes", "platforms",
+                         "resets", "school_site", "seeclickfix"})
 # The platforms a reader above reads: a source on one, last seen with no reader, is due again (--due).
 READ_PLATFORMS = frozenset(r.platform for r in READERS.values())
 PAGE_OF_LINKS = Reader("by hand", "page of links", by_hand=True)
@@ -234,6 +249,13 @@ def vendor_group(host: str) -> str | None:
     return next((g for suffix, g in VENDORS.items() if host == suffix or host.endswith("." + suffix)), None)
 
 
+def archive_place(host: str) -> str:
+    """A source's place for documents on a host, as the archive names it: its reader's vendor, else the host."""
+    host = (host or "").lower()
+    vendor = next((v for suffix, v in ARCHIVE_VENDORS.items() if host == suffix or host.endswith("." + suffix)), None)
+    return gate_slug(vendor or host)
+
+
 def portal_of(host: str) -> Portal | None:
     return next((p for p in PORTALS.values() if p.host == (host or "").lower()), None)
 
@@ -252,6 +274,9 @@ class Pace:
         self.limited_groups: set[str] = set()
         self.groups_seen: set[str] = set()
         self.refused_hosts: dict[str, int] = {}
+        # Whether each site's robots.txt shuts the product token out, as the first client to read it found.
+        self.robots: dict[str, bool] = {}
+        self.ids = itertools.count(1)
         self.stopping: str | None = None
         self._stop = threading.Event()
 
@@ -360,6 +385,7 @@ class Client(nt.Client):
         self.retries = RETRIES
         self.limiter = pace.limiter
         self.pace = pace
+        self.id = next(pace.ids)
         self.robots_seen: dict[str, dict] = {}
         self.refusals: list[dict] = []
         self.partial: list[str] = []
@@ -368,7 +394,7 @@ class Client(nt.Client):
             robots.parse = _keep_text
 
     def _wait(self, host, lane, crawl_delay=None, where=None):
-        if stopped := self.pace.why_stopped(host, id(self)):
+        if stopped := self.pace.why_stopped(host, self.id):
             why, kind = stopped
             if kind == "run":
                 self.skipped = self.skipped or why
@@ -383,18 +409,32 @@ class Client(nt.Client):
         super()._wait(host, lane, crawl_delay, where)
         if group != host.lower():
             self.pace.limiter.wait("group-" + group, max(DELAY, crawl_delay or 0))
+        if why := self.pace.stopped():
+            # The run stopped while this request waited its turn.
+            self.skipped = self.skipped or why
+            raise Skipped(f"{where or host}: not asked: {why}", None, "skipped")
 
     def _refusal(self, host: str, code: str, url: str, status=None) -> None:
         self.refusals.append({"host": host, "code": code, "url": url, **({"status": status} if status else {})})
         if code == "rate_limited":
             self.pace.limited(host)
         else:
-            self.pace.refused(host, id(self))
+            self.pace.refused(host, self.id)
 
     def get(self, url, *args, **kwargs):
+        sent = self.request_count
         try:
             response = super().get(url, *args, **kwargs)
         except (Skipped, NotAsked):
+            raise
+        except http.RateLimited as e:
+            if self.request_count == sent:
+                # Held back before it was sent (another town's request was asked to wait): not this town's refusal.
+                why = f"{_host(url)} was asked to wait earlier in the run"
+                if why not in self.partial:
+                    self.partial.append(why)
+                raise NotAsked(str(e), None, "not_asked") from e
+            self._refusal(_host(url), "rate_limited", url, e.status)
             raise
         except nt.BrowserCheck as e:
             # Raised for the page that showed it, which a redirect may have taken to another host.
@@ -416,7 +456,9 @@ class Client(nt.Client):
             text = getattr(_robots_text, "text", None)
             seen = {"crawl_delay": rules.crawl_delay, "unreachable": bool(rules.unreachable)}
             if text is not None:
-                seen["disallows_home"] = disallows_home(text)
+                self.pace.robots[key] = disallows_home(text)
+            if key in self.pace.robots:
+                seen["disallows_home"] = self.pace.robots[key]
             self.robots_seen[key] = seen
         return rules
 
@@ -472,17 +514,22 @@ def kind_of(text: str, url: str) -> str | None:
     return None
 
 
+def page_kind(page: str, url: str) -> str | None:
+    """What a page is, by its address and title: "minutes", "agenda", "document" (both), or None."""
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+    named = f"{urlsplit(url).path} {title.group(1) if title else ''}".replace("-", " ").replace("_", " ")
+    return ("document" if MINUTES.search(named) and AGENDA.search(named)
+            else "minutes" if MINUTES.search(named) else "agenda" if AGENDA.search(named) else None)
+
+
 def dated_docs(page: str, url: str, today: date) -> list[dict]:
     """The page's links to dated agendas and minutes files, of any age. A link labelled only with its date is what
     the page is: minutes on a page of minutes, an agenda on one of agendas, a "document" on a page of both."""
-    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
-    named = f"{urlsplit(url).path} {title.group(1) if title else ''}".replace("-", " ")
-    page_kind = ("document" if MINUTES.search(named) and AGENDA.search(named)
-                 else "minutes" if MINUTES.search(named) else "agenda" if AGENDA.search(named) else None)
+    kind = page_kind(page, url)
     found = []
     for link in linkpage.links_in(page, url):
         text = link["text"] or ""
-        what = kind_of(text, link["url"]) or page_kind
+        what = kind_of(text, link["url"]) or kind
         if not what or not DOC.search(link["url"]):
             continue
         if day := doc_date(text, link["url"], today):
@@ -706,6 +753,9 @@ def listing(client: Client, page: str, page_url: str, out: dict, today: date) ->
                 out["listing_url"] = link
             continue
         out["listing_read"], out["listing_url"] = True, link
+        out["listing_kind"] = page_kind(text, link)
+        out["listing_links_any_document"] = any(DOC.search(x["url"]) or FILE.search(x["url"])
+                                                for x in linkpage.links_in(text, link))
         listed = dated_docs(text, link, today)
         out["page_reader_meetings"] = max(out.get("page_reader_meetings", 0), page_reader(text, link, today))
         if not listed:
@@ -794,8 +844,14 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
             sid = f"town/{kind}/{place}"
             fields = {"platform": reader.platform, "reader": "by hand" if reader.by_hand else reader.name,
                       "reader_exists": True, "listing_url": url, "vendor": vendor_group(host)}
-            if r := refusal_on(host) or refusal_on(_host(url)):
+            if docs and docs.get(f"all_{kind}"):
+                # It listed documents: readable, whatever else on the host refused.
+                add(sid, result="readable", host=host, docs_found=docs.get(kind), newest=docs.get(f"newest_{kind}"),
+                    cause=_cause(old.get(sid), reader, engine), **fields)
+            elif r := refusal_on(host) or refusal_on(_host(url)):
                 add(sid, result="refused", code=r["code"], host=r["host"], **fields)
+            elif partial:
+                continue  # found, but listing nothing in a check cut short: it says nothing
             else:
                 add(sid, result="readable", host=host, docs_found=(docs or {}).get(kind),
                     newest=(docs or {}).get(f"newest_{kind}"), cause=_cause(old.get(sid), reader, engine), **fields)
@@ -811,7 +867,7 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                 if not docs.get(f"all_{kind}"):
                     continue  # this page lists none of this kind: another page may
                 host = docs[f"hosts_{kind}"][0] if docs.get(f"hosts_{kind}") else _host(listing_url)
-                sid = f"town/{kind}/{gate_slug(host)}"
+                sid = f"town/{kind}/{archive_place(host)}"
                 if r := refusal_on(host):
                     add(sid, result="refused", code=r["code"], host=host, vendor=vendor_group(host),
                         listing_url=listing_url, **fields)
@@ -821,17 +877,17 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                         **fields)
         elif listing_url:
             host = _host(listing_url)
+            kind = {"agenda": "agendas", "minutes": "minutes"}.get(check.get("listing_kind") or "", "minutes")
             if r := refusal_on(host):
-                add(f"town/minutes/{gate_slug(host)}", result="refused", code=r["code"], host=host,
+                add(f"town/{kind}/{archive_place(host)}", result="refused", code=r["code"], host=host,
                     vendor=vendor_group(host), listing_url=listing_url, **fields)
-            elif not partial and not check.get("listing_unread"):
-                # A listing read with no dated document on it, of any age.
-                add(f"town/minutes/{gate_slug(host)}", result="none", host=host, docs_found=0, listing_read=True,
-                    vendor=vendor_group(host), listing_url=listing_url, **fields)
-        elif not partial and not check.get("listing_links") and not check.get("listing_unread"):
-            # No link to agendas or minutes on a homepage read in full.
-            add(f"town/minutes/{site_place}", result="none", host=site_host, docs_found=0, listing_read=True,
-                **fields)
+            elif (not partial and not check.get("listing_unread") and check.get("listing_read")
+                  and check.get("listing_kind") and not check.get("listing_links_any_document") and not page_links):
+                # A page of agendas or minutes, read, that links no document of any kind. Anything less (a page
+                # of boards, links this module can't date, a menu it couldn't follow) says nothing.
+                for k in (("agendas", "minutes") if check["listing_kind"] == "document" else (kind,)):
+                    add(f"town/{k}/{archive_place(host)}", result="none", host=host, docs_found=0,
+                        listing_read=True, vendor=vendor_group(host), listing_url=listing_url, **fields)
     home_robots = next((r for k, r in (check.get("robots") or {}).items() if _host(k) == site_host), {})
     if home_robots.get("disallows_home"):
         # robots.txt shuts out the engine's product token: every source on the site's host is refused by it.
@@ -839,7 +895,7 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
             kept = {k: v for k, v in (out.get(sid) or {}).items()
                     if k in ("platform", "vendor", "reader", "reader_exists", "listing_url")}
             add(sid, **kept, result="refused", code="robots_disallow", host=site_host)
-    elif not partial:
+    elif not partial and "disallows_home" in home_robots:
         for sid in on_site:
             # The host answered: a refusal seen last time is over, though this check named its sources otherwise.
             last = _latest(old[sid])
@@ -886,7 +942,9 @@ def due(geoid: str, record: dict | None, today: date) -> bool:
     """Whether a town's check is due (--due)."""
     sources = (record or {}).get("sources") or {}
     if not sources:
-        return not (record or {}).get("site_town")
+        # A town whose checks have observed nothing yet: on its own night of each NEW_TOWN_PERIOD.
+        return not (record or {}).get("site_town") and (
+            today.toordinal() - spread(geoid, NEW_TOWN_PERIOD)) % NEW_TOWN_PERIOD == 0
     for sid, s in sources.items():
         if s.get("status") in ("held", "switched_off"):
             continue
@@ -968,7 +1026,7 @@ def clock(text: str) -> dtime:
 
 def run(towns: list[dict], previous: dict | None, pace: Pace, write, ends: datetime, threads: int = THREADS,
         engine: str | None = None, now=lambda: datetime.now(timezone.utc), make_client=Client, log=print,
-        today: date | None = None) -> dict:
+        today: date | None = None, start_by: datetime | None = None) -> dict:
     """Each town checked, its observations given to write (a list of JSON lines, in parts: PART_TOWNS towns, or
     PART_SECONDS, and the rest at the end). Its counts."""
     old = (previous or {}).get("towns") or {}
@@ -1008,7 +1066,8 @@ def run(towns: list[dict], previous: dict | None, pace: Pace, write, ends: datet
                 log(json.dumps({"geoid": town["geoid"], "name": town["name"], "result": result,
                                 "why": check.get("error") or check.get("partial")}))
             since_part[1] += 1
-            if since_part[1] >= PART_TOWNS or time.monotonic() - since_part[0] >= PART_SECONDS:
+            if (since_part[1] >= PART_TOWNS or time.monotonic() - since_part[0] >= PART_SECONDS
+                    or pace.stopped()):
                 flush()
 
     pending = list(towns)
@@ -1016,17 +1075,25 @@ def run(towns: list[dict], previous: dict | None, pace: Pace, write, ends: datet
         with ThreadPoolExecutor(max(1, threads)) as pool:
             running = set()
             while pending or running:
-                while pending and len(running) < threads and not pace.stopped():
+                while (pending and len(running) < threads and not pace.stopped()
+                       and not counts.get("start_by")):
                     if now() >= ends - TOWN_MARGIN:
                         pace.stop(f"within {TOWN_MARGIN} of {ends:%H:%M} UTC")
+                        break
+                    if start_by and now() >= start_by:
+                        # Towns under way finish; none is started.
+                        counts["start_by"] = f"{start_by:%H:%M} UTC"
                         break
                     if pace.too_limited():
                         pace.stop("too many groups asked to wait")
                         break
                     running.add(pool.submit(one, pending.pop(0)))
-                if not running:
+                if not running and (not pending or pace.stopped() or counts.get("start_by")):
                     break
-                finished, running = wait(running, timeout=30, return_when=FIRST_COMPLETED)
+                finished, running = wait(running, timeout=10, return_when=FIRST_COMPLETED)
+                if pace.stopped():
+                    with lock:
+                        flush()  # a stopping job may be killed before its threads end: keep what's in
                 for f in finished:
                     try:
                         done(*f.result())
@@ -1062,7 +1129,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--municipalities", required=True, type=Path)
     p.add_argument("--websites", required=True, type=Path, help="CSV with geoid and website")
     which = p.add_mutually_exclusive_group(required=True)
-    which.add_argument("--geoids", help="comma-separated geoids, or @FILE with one a line")
+    which.add_argument("--geoids", help="comma-separated geoids, @FILE with one a line, or bucket:KEY, a file in "
+                                        "the coverage bucket with one a line")
     which.add_argument("--due", action="store_true")
     which.add_argument("--unheld", action="store_true")
     p.add_argument("--bucket", help="the coverage bucket")
@@ -1090,11 +1158,11 @@ def main(argv: list[str] | None = None) -> int:
         p.error(str(e))
     if window is None:
         print(f"It's {start:%H:%M} UTC, outside the hours {a.hours}: nothing done.", file=sys.stderr)
-        return 0
+        return OUTSIDE_HOURS
     late = hours(start, f"{start_by:%H:%M}-{window[0]:%H:%M}") if start_by != window[0].time() else None
     if late:
         print(f"It's {start:%H:%M} UTC, after --start-by {a.start_by}: nothing done.", file=sys.stderr)
-        return 0
+        return OUTSIDE_HOURS
     st = a.state.lower()
     rows = _municipalities(a.municipalities, a.state)
     if not rows:
@@ -1120,7 +1188,12 @@ def main(argv: list[str] | None = None) -> int:
         from pipeline.coverage_job import sites as network_sites
         sites = network_sites(a.network, a.state, rows, problems)
     geoids = []
-    if a.geoids:
+    if a.geoids and a.geoids.startswith("bucket:"):
+        if store is None or (body := store.get(a.geoids.removeprefix("bucket:"))) is None:
+            print(f"error: {a.geoids} isn't in the coverage bucket", file=sys.stderr)
+            return 1
+        geoids = [g.strip() for g in body.decode().splitlines() if g.strip()]
+    elif a.geoids:
         text = Path(a.geoids[1:]).read_text() if a.geoids.startswith("@") else a.geoids.replace(",", "\n")
         geoids = [g.strip() for g in text.splitlines() if g.strip()]
     how = "geoids" if a.geoids else "due" if a.due else "unheld"
@@ -1143,16 +1216,22 @@ def main(argv: list[str] | None = None) -> int:
             a.dry_run.mkdir(parents=True, exist_ok=True)
             (a.dry_run / Path(key).name).write_bytes(gzip.compress(body))
         else:
-            try:
-                store.put(key, gzip.compress(body), "application/gzip")
-            except Exception as e:  # the next part is tried still; this one's lines are logged as lost
-                print(f"error: {key} not written ({len(lines)} observations): {type(e).__name__}: {e}",
-                      file=sys.stderr)
-                return
+            for attempt in range(3):
+                try:
+                    store.put(key, gzip.compress(body), "application/gzip")
+                    break
+                except Exception as e:  # tried again; then the next part is tried still, and these are logged lost
+                    if attempt == 2:
+                        print(f"error: {key} not written ({len(lines)} observations): {type(e).__name__}: {e}",
+                              file=sys.stderr)
+                        return
+                    time.sleep(5)
         written.append(key)
 
+    last_start = datetime.combine(window[0].date() + timedelta(days=start_by < window[0].time()), start_by,
+                                  timezone.utc)
     counts = run(towns, previous, pace, write, window[1], a.threads, os.environ.get("PUBLICK_ENGINE_VERSION"),
-                 today=today)
+                 today=today, start_by=last_start if last_start < window[1] else None)
     print(json.dumps({"state": a.state.upper(), "selected": len(towns), **counts, "problems": len(problems),
                       "written": written}))
     return 0
@@ -1166,9 +1245,9 @@ def from_probe(line: dict, geoid: str, today: date) -> dict:
     check = {"geoid": geoid, "name": line.get("town"), "website": line.get("website") or None,
              "site_host": _host(line.get("home_url")) or _host(_address(line.get("website"))),
              "home_url": line.get("home_url"), "marks": line.get("marks") or [],
-             "refused": [{"host": r.get("host"), "code": REFUSED_KINDS.get(r.get("kind") or "", "browser_check"),
-                          "url": r.get("url")} for r in line.get("refused") or [] if r.get("host")],
-             "robots": {k: {"disallows_home": v.get("disallows_home")} for k, v in (line.get("robots") or {}).items()}}
+             # Its robots.txt test read rules for every agent, not the product token's: it isn't taken.
+             "refused": [{"host": r["host"], "code": REFUSED_KINDS[r["kind"]], "url": r.get("url")}
+                         for r in line.get("refused") or [] if r.get("host") and r.get("kind") in REFUSED_KINDS]}
     result = line.get("result")
     check["result"] = {"read": "read", "refused": "refused", "homepage error": "homepage error",
                        "no website": "no website"}.get(result, "error")
@@ -1184,29 +1263,33 @@ def from_probe(line: dict, geoid: str, today: date) -> dict:
                "newest_agendas": line.get("newest_agenda"), "newest_minutes": line.get("newest_minutes"),
                "all_agendas": line.get("agenda_12mo") or (1 if line.get("newest_agenda") else 0),
                "all_minutes": line.get("minutes_12mo") or (1 if line.get("newest_minutes") else 0)}
-    readers = [r for r in line.get("readers") or [] if r in READERS]
+    found = [r for r in line.get("readers") or [] if r in READERS]
+    # Legistar's and PrimeGov's sources are named by the host their files are on, which the line doesn't give:
+    # they're left for a recheck to name. The line's documents are the readers' together.
+    readers = [r for r in found if r not in ("legistar", "primegov")]
+    if len(readers) < len(found):
+        check["partial"] = "readers whose documents' host isn't known"
     check["readers"] = readers
-    urls = {}
+    urls, hosts = {}, {}
     for key in readers:
         if key == "civicclerk" and line.get("listing_url"):
             tenant = _host(line["listing_url"]).split(".", 1)[0]
             urls[key] = f"https://{tenant}.api.civicclerk.com/v1"
         else:
             urls[key] = line.get("home_url")
+        hosts[key] = {"hosts_agendas": [_host(urls[key])], "hosts_minutes": [_host(urls[key])]}
     check["reader_urls"] = urls
-    if line.get("docs_source") == "engine reader":
-        check["reader_docs"] = {k: summary for k in readers if k in ("agenda_center", "civicclerk", "legistar",
-                                                                       "primegov")}
-    if not readers:
-        listing_read = "page_reader_meetings" in line
-        if line.get("listing_url") and listing_read:
-            check["listing_url"], check["listing_read"] = line["listing_url"], True
-            check["page_reader_meetings"] = line.get("page_reader_meetings") or 0
-            if line.get("docs_source") == "site page":
-                host = _host(line["listing_url"])
-                check["listing_docs"] = {**summary, "hosts_agendas": [host], "hosts_minutes": [host]}
-        elif line.get("listing_url"):
-            check["listing_unread"] = 1
+    if line.get("docs_source") == "engine reader" and len(readers) == 1:
+        check["reader_docs"] = {k: {**summary, **hosts[k]} for k in readers}
+    if not found and line.get("listing_url") and line.get("docs_source") == "site page":
+        # Read and dated; a listing the line names without dated documents may not have been read at all, and
+        # its kind isn't known: it gives nothing ("none" needs both).
+        host = _host(line["listing_url"])
+        check["listing_url"], check["listing_read"] = line["listing_url"], True
+        check["page_reader_meetings"] = line.get("page_reader_meetings") or 0
+        check["listing_docs"] = {**summary, "hosts_agendas": [host], "hosts_minutes": [host]}
+    elif not found:
+        check["listing_unread"] = 1
     return check
 
 

@@ -117,21 +117,51 @@ def test_old_documents_on_a_listing_are_not_none():
     assert o["result"] == "readable" and o["docs_found"] == 0
 
 
-def test_a_listing_read_with_nothing_dated_is_none():
-    [o] = sc.observations(check(readers=[], listing_url=SITE + "/boards", listing_read=True, listing_links=1), None,
-                          AT)
+def test_a_page_of_minutes_read_that_links_no_document_is_none():
+    [o] = sc.observations(check(readers=[], listing_url=SITE + "/minutes", listing_read=True, listing_links=1,
+                                listing_kind="minutes", listing_links_any_document=False), None, AT)
     assert (o["source"], o["result"], o["listing_read"]) == ("town/minutes/www.example.gov", "none", True)
 
 
-def test_no_listing_link_on_a_homepage_read_in_full_is_none():
-    [o] = sc.observations(check(readers=[], marks=[], listing_links=0), None, AT)
-    assert (o["source"], o["result"], o["listing_read"]) == ("town/minutes/www.example.gov", "none", True)
+@pytest.mark.parametrize("fields", [
+    {"listing_kind": None},                          # a page of boards, or anything not about agendas or minutes
+    {"listing_links_any_document": True},            # documents this module couldn't date
+    {"page_reader_meetings": 5},                     # meetings the page-of-links reader reads
+])
+def test_a_listing_that_may_hold_documents_isnt_none(fields):
+    base = {"readers": [], "listing_url": SITE + "/x", "listing_read": True, "listing_links": 1,
+            "listing_kind": "minutes", "listing_links_any_document": False}
+    assert [o for o in sc.observations(check(**{**base, **fields}), None, AT) if o["result"] == "none"] == []
+
+
+def test_no_listing_link_on_a_homepage_says_nothing():
+    # A menu this module can't follow looks the same as a site with no agendas or minutes.
+    assert sc.observations(check(readers=[], marks=[], listing_links=0), None, AT) == []
+
+
+def test_a_listing_on_a_vendors_host_is_named_by_its_vendor():
+    [o] = sc.observations(check(readers=[], listing_url="https://example.iqm2.com/Citizens", listing_read=True,
+                                listing_docs=docs(minutes=3, hosts_minutes=["example.iqm2.com"])), None, AT)
+    assert o["source"] == "town/minutes/iqm2"
+
+
+def test_a_reader_that_listed_documents_is_readable_whatever_else_refused():
+    found = by_source(sc.observations(check(
+        readers=["agenda_center"], reader_urls={"agenda_center": SITE},
+        reader_docs={"agenda_center": docs(agendas=3, minutes=2)},
+        refused=[{"host": "www.example.gov", "code": "network_block", "url": SITE + "/Calendar.aspx"}]), None, AT))
+    assert {o["result"] for o in found.values()} == {"readable"}
+
+
+def test_a_reader_that_listed_nothing_in_a_partial_check_says_nothing():
+    assert sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}, partial="x"), None, AT) == []
 
 
 @pytest.mark.parametrize("fields", [
     {"listing_links": 2, "listing_unread": 2},                                      # neither link could be read
     {"listing_links": 2, "listing_unread": 1, "listing_url": SITE + "/b", "listing_read": True},
-    {"listing_links": 0, "partial": "civicclerk refused earlier in the run"},
+    {"listing_url": SITE + "/minutes", "listing_read": True, "listing_kind": "minutes",
+     "partial": "civicclerk refused earlier in the run"},
 ])
 def test_a_partial_check_gives_no_none(fields):
     assert [o for o in sc.observations(check(readers=[], **fields), None, AT) if o["result"] == "none"] == []
@@ -147,7 +177,8 @@ def test_robots_shutting_out_the_engine_refuses_the_sites_sources():
     refused = {"observations": [{"at": "2026-12-08", "result": "refused", "host": "www.example.gov",
                                  "code": "robots_disallow"}]}
     previous = {"sources": {"town/agendas/www.example.gov": refused}}
-    found = by_source(sc.observations(check(readers=[], listing_links=0, robots={SITE: {"disallows_home": True}}),
+    found = by_source(sc.observations(check(readers=[], listing_url=SITE + "/m", listing_read=True,
+                                            listing_docs=docs(minutes=2), robots={SITE: {"disallows_home": True}}),
                                       previous, AT))
     assert [(o["result"], o["code"]) for o in found.values()] == [("refused", "robots_disallow")]
     # The source refused last week isn't taken as answered while robots.txt still shuts the engine out.
@@ -157,8 +188,13 @@ def test_robots_shutting_out_the_engine_refuses_the_sites_sources():
 def test_a_refusal_seen_last_time_on_the_sites_host_ends_when_it_answers():
     refused = {"observations": [{"at": "2026-12-08", "result": "refused", "host": "www.example.gov"}]}
     previous = {"sources": {"town/minutes/www.example.gov": refused, "town/agendas/www.example.gov": refused}}
-    found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}), previous, AT))
+    robots = {SITE: {"disallows_home": False}}
+    found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}, robots=robots),
+                                      previous, AT))
     assert found["town/agendas/www.example.gov"]["result"] == "readable"
+    # robots.txt not known this time (unreadable, or read by an earlier town's client): no refusal ends.
+    found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}), previous, AT))
+    assert "town/agendas/www.example.gov" not in found
     found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE},
                                             partial="the helper failed"), previous, AT))
     assert "town/agendas/www.example.gov" not in found
@@ -173,7 +209,7 @@ def test_a_reader_shipped_since_a_source_was_seen_is_why_it_opens():
 
 
 def test_a_state_portal_is_named_as_the_archive_names_it():
-    found = by_source(sc.observations(check(readers=[], listing_links=0, portal=3), None, AT))
+    found = by_source(sc.observations(check(readers=[], portal=3), None, AT))
     assert found["state-portal/minutes/opengov"]["result"] == "readable"
     # None found in the portal's window says nothing; a town with no website still has its portal observed.
     assert not [s for s in by_source(sc.observations(check(readers=[], portal=0), None, AT)) if "portal" in s]
@@ -248,7 +284,9 @@ def test_due_by_the_states_recheck_dates_and_new_towns():
         "2500003": {"sources": {"town/minutes/c": source("held", "2026-12-01")}},
     }}
     towns = sc.select(ROWS, {**WEBSITES, "2500005": "n.gov"}, previous, {}, "due", [], {}, TODAY, [])
-    assert sorted(t["name"] for t in towns) == ["Nosite", "Off", "Small"]
+    # Towns the state has no sources for yet come due on their own night of the month.
+    new = {r["name"] for r in ROWS if r["geoid"] in ("2500004", "2500005") and sc.due(r["geoid"], None, TODAY)}
+    assert sorted(t["name"] for t in towns) == sorted({"Small"} | new)
 
 
 def test_a_reader_launch_comes_due_on_one_night_of_its_spread():
@@ -315,6 +353,7 @@ class Canned(BaseAdapter):
         status, body, headers = self.answers.get(request.url, (404, b"", {}))
         response = requests.Response()
         response.status_code, response._content, response.url = status, body, request.url
+        response._content_consumed = True
         response.headers.update(headers)
         response.request = request
         return response
@@ -488,7 +527,7 @@ def test_main_refuses_to_start_after_start_by(tmp_path, monkeypatch, capsys):
     municipalities = tmp_path / "m.csv"
     municipalities.write_text("state,name,geoid,population\nMA,A,2500001,1\n")
     assert sc.main(["ma", "--municipalities", str(municipalities), "--websites", str(municipalities),
-                    "--geoids", "2500001", "--dry-run", str(tmp_path / "out")]) == 0
+                    "--geoids", "2500001", "--dry-run", str(tmp_path / "out")]) == sc.OUTSIDE_HOURS
     assert "after --start-by" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
@@ -521,3 +560,55 @@ def test_seed_makes_an_earlier_runs_lines_observations(tmp_path):
     assert found["town/minutes/andovervt.org"]["result"] == "readable"
     assert {o["check"] for o in found.values()} == {"site-check-2026-12-14"}
     assert {o["at"] for o in found.values()} == {"2026-12-14T12:00:00+00:00"}
+
+
+def test_each_client_of_a_run_has_its_own_id(tmp_path):
+    p = pace(tmp_path)
+    assert len({sc.Client(p).id for _ in range(20)}) == 20
+
+
+def test_a_request_held_back_for_another_towns_429_isnt_this_towns_refusal(tmp_path, monkeypatch):
+    c, _ = client(tmp_path, {}, monkeypatch)
+
+    def held(self, url, *a, **k):
+        raise http.RateLimited(f"{url}: asked to wait", 429, http.RATE_LIMITED_KIND)
+    monkeypatch.setattr(sc.nt.Client, "get", held)
+    with pytest.raises(sc.NotAsked):
+        c.get("https://opengov.sos.ri.gov/x")
+    assert c.refusals == [] and c.partial
+
+
+def test_robots_read_by_one_client_is_known_to_the_next(tmp_path, monkeypatch):
+    p = pace(tmp_path)
+    robots_txt = b"User-agent: publick\nDisallow: /\n"
+    for _ in range(2):
+        c, _ = client(tmp_path, {SITE + "/robots.txt": (200, robots_txt, {})}, monkeypatch, p)
+        c._robots_for(SITE + "/", "www.example.gov", 10)
+        assert c.robots_seen[SITE]["disallows_home"] is True
+
+
+def test_the_real_helper_on_a_plain_site_isnt_partial(tmp_path, monkeypatch):
+    home = b"<html><head><title>Town of Example, Massachusetts</title></head><body>Welcome</body></html>"
+    c, _ = client(tmp_path, {SITE + "/": (200, home, {})}, monkeypatch)
+    out = sc.check_town(TOWN, c, TODAY)
+    assert out["result"] == "read"
+    assert not out.get("partial"), out.get("partial")
+
+
+def test_no_town_starts_after_start_by(tmp_path, monkeypatch):
+    monkeypatch.setattr(sc, "check_town", refused_town)
+    clock = [START]
+
+    def later(town, client, today):
+        clock[0] += timedelta(hours=1)
+        return refused_town(town, client, today)
+    monkeypatch.setattr(sc, "check_town", later)
+    counts = sc.run(towns(5), None, pace(tmp_path), lambda lines: None, START + timedelta(hours=8), threads=1,
+                    make_client=FakeClient, log=lambda line: None, now=lambda: clock[0],
+                    start_by=START + timedelta(hours=2, minutes=30))
+    assert counts["checked"] == 3 and counts["not_started"] == 2 and counts["start_by"]
+
+
+def test_a_town_with_no_sources_yet_is_due_one_night_a_month():
+    nights = [d for d in range(sc.NEW_TOWN_PERIOD) if sc.due("2500001", {}, TODAY + timedelta(days=d))]
+    assert len(nights) == 1
