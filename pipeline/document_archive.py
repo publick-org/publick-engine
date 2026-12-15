@@ -1537,6 +1537,7 @@ def main() -> int:
                         help="a town with no site: its entry in its state's list (pipeline/archive_only.py, as JSON); "
                              "its sources' first documents are checked, and its holdings count those that passed")
     parser.add_argument("--verify", type=Path, help="with --archive-only: the check's file, read and written again")
+    parser.add_argument("--summary", type=Path, help="also write the run's summary here, as JSON")
     parser.add_argument("--municipalities", type=Path, nargs="*", default=[],
                         help="with --archive-only: every state's municipalities (pipeline/municipalities.py's CSV)")
     args = parser.parse_args()
@@ -1645,6 +1646,12 @@ def main() -> int:
     if error := summary["holdings"].pop("error", None):
         summary["errors"].append(error)
     print(json.dumps(summary, indent=2))
+    if args.summary:
+        # For whatever runs the town next (when it's due again: more_now, errors).
+        try:
+            args.summary.write_text(json.dumps(summary, sort_keys=True, default=str), encoding="utf-8")
+        except OSError as e:
+            print(f"::warning::The run's summary could not be written to {args.summary}: {e}")
     for error in summary["errors"]:
         print(f"::warning::{error}")
     if dry_run():
