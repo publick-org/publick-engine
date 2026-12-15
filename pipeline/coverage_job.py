@@ -7,12 +7,13 @@
   is placed at its municipality by its [housing] census_geo (a county subdivision's code, or a Census place's whose
   code is the subdivision's), else by its name where only one municipality of the state has it; one that can't be
   placed is named and left out. Its site is its [site] domain; its archive, its [storage] public_url and prefix.
-- Each placed town's holdings are read over HTTPS from its archive (holdings.json, pipeline/archive_holdings.py),
+- Each placed town with a [document_archive] has its holdings read over HTTPS from its archive (holdings.json, pipeline/archive_holdings.py),
   but not a switched-off town's. One that can't be read, or isn't a holdings file's shape, is named and left out of
-  the night's holdings, so what it held stands for a few nights (coverage_state.ABSENT_NIGHTS); more than
+  the night's holdings (its detail file kept), so what it held stands for a few nights (coverage_state.ABSENT_NIGHTS),
+  as does that of a town whose site is gone; more than
   HOLDINGS_FAILURE_SHARE of them stops the night.
 - From the coverage bucket (private): the previous state (state/<st>.json), refused where it isn't this version's,
-  ran today already, or names towns the municipalities drop (coverage_state.check_previous()); the switches
+  ran today already (then it does nothing, and says so), or names towns the municipalities drop (coverage_state.check_previous()); the switches
   (switches.json, which must be there: without it every switched-off town would be switched on); and the
   observations not yet read (observations/<st>/..., each key not in the state's observations_read, the keys read
   that are still there). A file of observations that can't be read is named and passed over; so is a bad line.
@@ -76,8 +77,11 @@ class Store:
 
     def delete(self, keys: list[str]) -> None:
         for i in range(0, len(keys), 1000):
-            self.client.delete_objects(Bucket=self.bucket,
-                                       Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+            answer = self.client.delete_objects(
+                Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+            if errors := (answer or {}).get("Errors"):
+                raise OSError(f"{len(errors)} keys not deleted, the first {errors[0].get('Key')}: "
+                              f"{errors[0].get('Code')}")
 
     def keys(self, prefix: str) -> list[str]:
         found, token = [], None
@@ -139,11 +143,15 @@ def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> d
         if not geoid:
             problems.append(f"{slug}: no municipality of {state.upper()} matches its census_geo or name")
             continue
-        storage = config.get("storage") or {}
+        if geoid in out:
+            problems.append(f"{slug}: placed at {geoid}, as {out[geoid]['site_town']} is: left out")
+            continue
+        storage, archiving = config.get("storage") or {}, config.get("document_archive")
         archive = (f"{storage['public_url'].rstrip('/')}/{storage.get('prefix', path.stem).strip('/')}/archive/"
-                   if storage.get("public_url") else None)
+                   if storage.get("public_url") and archiving is not None else None)
         domain = (config.get("site") or {}).get("domain")
-        out[geoid] = {"site_town": slug, "site": f"https://{domain}" if domain else None, "archive": archive}
+        out[geoid] = {"site_town": slug, "site": f"https://{domain}" if domain else None, "archive": archive,
+                      "since": (archiving or {}).get("since")}
     return out
 
 
@@ -157,9 +165,11 @@ def holdings_problem(h) -> str | None:
     for sid, s in sources.items():
         if not isinstance(s, dict):
             return f"{sid}: not an object"
-        counts = [s.get("total"), s.get("scanned", 0), *((s.get("by_kind") or {}).values())]
-        if not isinstance(s.get("by_kind") or {}, dict) or \
-                not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+        by_kind = s.get("by_kind") or {}
+        if not isinstance(by_kind, dict):
+            return f"{sid}: its counts aren't counts"
+        counts = [s.get("total"), s.get("scanned", 0), *by_kind.values()]
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
             return f"{sid}: its counts aren't counts"
         for field in ("first_document", "last_document"):
             if s.get(field) is not None:
@@ -173,17 +183,17 @@ def holdings_problem(h) -> str | None:
 
 
 def fetch_holdings(places: dict[str, dict], get: Callable[[str], tuple[dict | None, str | None]],
-                   problems: list[str]) -> tuple[dict[str, dict], int]:
-    """Each town's holdings file, read from its archive, and how many couldn't be read or used: each of those is
-    left out and named in problems."""
+                   problems: list[str]) -> tuple[dict[str, dict], set[str]]:
+    """Each town's holdings file, read from its archive, and the towns whose file couldn't be read or used: each of
+    those is left out and named in problems."""
     wanted = {g: s["archive"] + "holdings.json" for g, s in places.items() if s.get("archive")}
     with ThreadPoolExecutor(HOLDINGS_WORKERS) as pool:
         found = dict(zip(wanted, pool.map(get, wanted.values()), strict=True))
-    holdings, failed = {}, 0
+    holdings, failed = {}, set()
     for geoid, (body, error) in sorted(found.items()):
         why = error or holdings_problem(body)
         if why:
-            failed += 1
+            failed.add(geoid)
             problems.append(f"{geoid}: its holdings ({wanted[geoid]}) left out: {why}")
         else:
             holdings[geoid] = body
@@ -261,11 +271,13 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
     previous = json.loads(previous_body) if previous_body else None
     coverage_state.check_previous(previous, rows, allow_drop)
     if previous and previous.get("generated_at") == today.isoformat():
-        raise coverage_state.InputError(f"{STATE}/{st}.json was written today already: a night runs once")
+        # A night runs once: a second run (a retry after the state was written) would count it twice.
+        problems.append(f"{STATE}/{st}.json was written today already: nothing done")
+        return {"done_already": True}
     off = (switches or {}).get("off") or {}
     holdings, failed = fetch_holdings({g: p for g, p in places.items() if g not in off}, get, problems)
-    if failed > max(1, (len(holdings) + failed) * HOLDINGS_FAILURE_SHARE):
-        raise coverage_state.InputError(f"{failed} of {len(holdings) + failed} towns' holdings can't be read")
+    if len(failed) > max(1, (len(holdings) + len(failed)) * HOLDINGS_FAILURE_SHARE):
+        raise coverage_state.InputError(f"{len(failed)} of {len(holdings) + len(failed)} towns' holdings can't be read")
     listed = coverage.keys(f"{OBSERVATIONS}/{st}/")
     read = set((previous or {}).get("observations_read") or [])
     observations = read_observations(coverage, [k for k in listed if k not in read], problems)
@@ -282,11 +294,12 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         _put_all(documents, details)
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.csv", public / f"{st}.csv")])
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.json", public / f"{st}.json")])
-        written = {k for k, _ in details}
-        documents.delete([k for k in documents.keys(f"{PUBLIC_PREFIX}/{st}/") if k not in written])
+        # A town's file stays where its holdings weren't read tonight (they stand a few nights).
+        keep = {k for k, _ in details} | {f"{PUBLIC_PREFIX}/{st}/{g}.json" for g in failed}
+        documents.delete([k for k in documents.keys(f"{PUBLIC_PREFIX}/{st}/") if k not in keep])
         coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
-            "observations": len(observations), "holdings": len(holdings), "holdings_failed": failed,
+            "observations": len(observations), "holdings": len(holdings), "holdings_failed": len(failed),
             "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}
 
 
@@ -298,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bucket", required=True, help="the coverage bucket")
     p.add_argument("--documents-bucket", help="the documents bucket the public files go to")
     p.add_argument("--dry-run", type=Path, metavar="OUT", help="write the outputs here, to neither bucket")
-    p.add_argument("--since")
+    p.add_argument("--since", help="the archive's first meeting date, for a town whose config gives none")
     p.add_argument("--today")
     p.add_argument("--allow-drop", type=int, default=0, metavar="N",
                    help="go ahead though up to N of last night's towns aren't municipalities any more")

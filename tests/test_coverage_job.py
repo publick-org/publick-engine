@@ -59,7 +59,7 @@ class FakeS3:
 def network(tmp_path):
     town = tmp_path / "towns" / "gloucester-ma" / "config"
     town.mkdir(parents=True)
-    shutil.copy(FIXTURE, town / "gloucester.toml")
+    (town / "gloucester.toml").write_text(FIXTURE.read_text() + '\n[document_archive]\nsince = "2025-03-01"\n')
     return tmp_path
 
 
@@ -88,7 +88,7 @@ def test_sites_from_the_configs(network):
     problems = []
     found = job.sites(network, "MA", ROWS, problems)
     assert found == {"2526150": {"site_town": "gloucester-ma", "site": "https://gloucester-ma.publick.org",
-                                 "archive": "https://files.publick.org/gloucester-ma/archive/"}}
+                                 "archive": "https://files.publick.org/gloucester-ma/archive/", "since": "2025-03-01"}}
     assert problems == []
     assert job.sites(network, "NH", ROWS, problems) == {}
 
@@ -107,7 +107,7 @@ def test_holdings_read_from_each_archive():
     def get(url):
         asked.append(url)
         return (holdings(), None) if "/g/" in url else (None, "HTTP 404")
-    assert job.fetch_holdings(places, get, problems) == ({"2526150": holdings()}, 1)
+    assert job.fetch_holdings(places, get, problems) == ({"2526150": holdings()}, {"2557880"})
     assert sorted(asked) == ["https://files.example/g/archive/holdings.json", "https://files.example/r/archive/holdings.json"]
     assert problems == ["2557880: its holdings (https://files.example/r/archive/holdings.json) left out: HTTP 404"]
 
@@ -120,12 +120,13 @@ def test_holdings_read_from_each_archive():
     lambda h: h["sources"][SID]["by_kind"].update(agenda=-1),
     lambda h: h.update(sources=[]),
     lambda h: h.update(boards={}),
+    lambda h: h["sources"][SID].update(by_kind=[1]),
 ])
 def test_a_holdings_file_of_another_shape_is_left_out(change):
     h = holdings()
     change(h)
     problems = []
-    assert job.fetch_holdings({"2526150": {"archive": "https://a/"}}, lambda url: (h, None), problems) == ({}, 1)
+    assert job.fetch_holdings({"2526150": {"archive": "https://a/"}}, lambda url: (h, None), problems) == ({}, {"2526150"})
     assert len(problems) == 1
 
 
@@ -219,8 +220,10 @@ def test_unreadable_holdings_stop_the_night_past_a_share(tmp_path):
 def test_a_night_runs_once(tmp_path):
     client = bucket(**{"switches.json": b"{}"})
     run(client, tmp_path)
-    with pytest.raises(coverage_state.InputError, match="today already"):
-        run(client, tmp_path)
+    state = client.objects[("coverage", "state/ma.json")]
+    summary, problems = run(client, tmp_path)       # a retry after the state was written: nothing done
+    assert summary == {"done_already": True} and "today already" in problems[0]
+    assert client.objects[("coverage", "state/ma.json")] == state
 
 
 def test_a_night_that_stops_part_way_runs_again_from_the_same_state(tmp_path):
@@ -279,3 +282,45 @@ def test_a_dry_run_writes_to_neither_bucket(tmp_path):
     run(client, tmp_path, documents=False)
     assert client.put == []
     assert (tmp_path / f"out-{TODAY}" / "coverage" / "ma.json").exists()
+
+
+def test_a_town_whose_holdings_arent_read_keeps_its_card_a_few_nights(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    run(client, tmp_path)
+    assert ("documents", "coverage/ma/2526150.json") in client.objects
+    places = {"2526150": {"site_town": "gloucester-ma", "archive": "https://files.example/g/archive/"},
+              "2557880": {"site_town": "rockport-ma", "archive": "https://files.example/r/archive/"}}
+    statuses = []
+    for day in range(21, 25):
+        run(client, tmp_path, today=date(2026, 12, day), places=places, held={"2557880": holdings()})
+        public = json.loads(client.objects[("documents", "coverage/ma.json")])
+        statuses.append({t["geoid"]: t["status"] for t in public["towns"]}["2526150"])
+        if statuses[-1] == "held":
+            assert ("documents", "coverage/ma/2526150.json") in client.objects
+    assert statuses[0] == "held" and statuses[-1] != "held"
+
+
+def test_a_town_whose_site_is_gone_isnt_held_for_good(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    run(client, tmp_path)
+    for day in range(21, 25):
+        run(client, tmp_path, today=date(2026, 12, day), places={}, held={})
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert state["towns"]["2526150"]["sources"][SID]["holdings"]["total"] == 0
+
+
+def test_two_configs_at_one_municipality(network):
+    other = network / "towns" / "gloucester-copy" / "config"
+    other.mkdir(parents=True)
+    shutil.copy(network / "towns" / "gloucester-ma" / "config" / "gloucester.toml", other / "gloucester.toml")
+    problems = []
+    assert list(job.sites(network, "MA", ROWS, problems)) == ["2526150"]
+    assert problems == ["gloucester-ma: placed at 2526150, as gloucester-copy is: left out"]
+
+
+def test_a_delete_that_fails_says_so():
+    class Refusing(FakeS3):
+        def delete_objects(self, Bucket, Delete, **_):
+            return {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Code": "AccessDenied"}]}
+    with pytest.raises(OSError, match="AccessDenied"):
+        job.Store(Refusing(), "documents").delete(["coverage/ma/1.json"])
