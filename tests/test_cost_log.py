@@ -788,7 +788,9 @@ def test_two_runs_of_a_town_at_once_both_count_in_the_ledger_and_the_total(tmp_p
     assert cost_log.month_cost(ledger[MONTH]) == 1.5
     if bucket:
         total = json.loads(bucket.objects[f"costs/_network/{MONTH}.json"])
-        assert total["towns"][cost_log.town_prefix(config)] == 1.5
+        # The summary budget's total leaves Gemini's transcripts out: they're its own budget's.
+        assert total["towns"][cost_log.town_prefix(config)] == 0.5
+        assert total["recordings"][cost_log.town_prefix(config)] == 1.0
 
 
 def test_a_ledger_written_by_another_run_between_its_read_and_write_is_read_again(tmp_path, monkeypatch):

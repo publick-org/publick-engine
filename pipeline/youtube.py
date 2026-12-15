@@ -57,7 +57,11 @@ theirs with one key, whose requests a day are limited (Meter):
   million tokens of input (the video's frames and sound, and the prompt) and
   of output (the transcript, and the model's thoughts); a model with no
   price there is logged with its tokens, at no cost. It counts in the
-  month's recording_cost. A town of a network without the private store
+  month's recording_cost, which the summary budget leaves out: once the
+  network's recording_cost for the month reaches [recordings]
+  gemini_monthly_budget, if set, no request is sent (Meter.gate(), from the
+  network's total in the private store, cost_log.NetworkTotal), and videos
+  wait for the next month. A town of a network without the private store
   logs none of them: its data folder is committed to the network's
   repository, and the costs never go there (Meter.open()).
 - [recordings] gemini_daily_requests, if set, is how many requests the
@@ -65,12 +69,13 @@ theirs with one key, whose requests a day are limited (Meter):
   time), counted across every town at once (cost_log.DailyRequests). A
   request it has no room for isn't sent: the video waits for a later run, as
   when Gemini's own limit is reached. Without it, only Gemini's limit for the
-  key applies. A network sets both in its defaults/network.toml, for every
+  key applies. A network sets these in its defaults/network.toml, for every
   town (pipeline/config.py).
 
   [recordings]
   gemini_daily_requests = <requests a day>
   gemini_prices = { "gemini-3.8-flash" = { input_price = <dollars>, output_price = <dollars> } }
+  gemini_monthly_budget = <dollars a month>
 
 A source with neither channel nor playlist takes the videos the town's own
 meeting listings link (a meeting's video_id, from PrimeGov's videoUrl,
@@ -364,6 +369,7 @@ class Meter:
         settings = config.get("recordings") or {}
         self.config, self.data_dir, self.now, self.warn = config, data_dir, now, warn
         self.limit = settings.get("gemini_daily_requests")
+        self.budget = settings.get("gemini_monthly_budget")
         self.prices = settings.get("gemini_prices") or {}
         self.store, self.sleep, self.log, self.unpriced = store, sleep, None, set()
         self.stopped: str | None = None
@@ -392,7 +398,15 @@ class Meter:
         if self.stopped:
             raise gemini.Unavailable(self.stopped)
         try:
-            self.open()
+            log = self.open()
+            if self.budget is not None and self.store.private and log is not None:
+                # The network's month, as its total keeps it (the town's own month, from its time zone).
+                spent = cost_log.NetworkTotal(self.store.client, self.store.bucket).recordings(log.month)
+                if spent >= self.budget:
+                    self.stopped = ("Gemini: the network's budget for the month is spent "
+                                    "([recordings] gemini_monthly_budget)")
+                    self.warn(f"::warning::{self.stopped}")
+                    raise gemini.Unavailable(self.stopped)
             if self.limit is None:
                 return
             if not self.store.private and network_dir(self.data_dir.parent) and not self.local_said:
