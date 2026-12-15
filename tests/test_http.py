@@ -4,7 +4,7 @@ import json
 import os
 import socket
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -325,8 +325,10 @@ def test_an_api_that_reads_its_errors_is_never_taken_for_a_refusal(monkeypatch, 
     read, not a browser check noted or held, and a host held for another step's browser check is still asked."""
     noted = tmp_path / "checks"
     monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    # A hold that ends a week from now, whenever the test runs.
+    until = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(timespec="seconds")
     monkeypatch.setenv(http.BROWSER_CHECK_HOLD_ENV, json.dumps(
-        {"api.example": {"since": "2026-12-01", "until": "2026-12-15"}}))
+        {"api.example": {"since": "2026-12-01", "until": until}}))
     c = PoliteClient("test", delay=0)
     c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: SimpleNamespace(
         status_code=503, headers={}, text="Just a moment... the model is busy"))
