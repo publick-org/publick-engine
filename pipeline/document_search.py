@@ -4,10 +4,9 @@ The archive run builds archive/search/fulltext.sqlite.gz for each town, with arc
 (its format, version, digest and sizes). This module reads them over HTTPS with the server's Reader, keeps each
 town's file unpacked in a folder (SEARCH_CACHE, the function's /tmp on Lambda) up to a number of bytes
 (SEARCH_CACHE_BYTES, least recently used out first, room made before a file is written), and searches it: every
-word of three letters or more as the start of a word (porter-stemmed, so "rental" finds "rentals"), a shorter one
-whole, a word with marks inside it ("5-0", "3.5%") and any "quoted phrase" as a phrase, newest first or by how well
-it matches, with an excerpt marked «like this». A search that runs past SEARCH_SECONDS is stopped, and the town is
-searched without its file.
+word as the start of a word (porter-stemmed, so "rental" finds "rentals"), a word with marks inside it ("5-0",
+"3.5%") and any "quoted phrase" as a phrase, newest first or by how well it matches, with an excerpt marked
+«like this». A search that runs past SEARCH_SECONDS is stopped, and the town is searched without its file.
 
 A town with no search file, a file in a format this doesn't read, one larger than the folder may hold, one that
 can't be fetched or read, or a Python whose SQLite lacks FTS5, is answered without it: archive_query.py searches the
@@ -49,8 +48,6 @@ SEARCH_SECONDS = 15
 PROGRESS_STEPS = 10_000
 # The characters of text on each side of the first match in an excerpt.
 EXCERPT_CHARS = 120
-# A word this short or shorter is matched whole: as a prefix, "a" or "th" expands to thousands of terms.
-WHOLE_WORD_CHARS = 2
 
 # One process's fetches, whichever server (scope) asks: a file is fetched once at a time, and room made once at a time.
 _LOCK = threading.Lock()
@@ -80,9 +77,8 @@ def _tokens(text: str) -> list[str]:
 
 def match_query(text: str | None) -> str | None:
     """An FTS5 query for the words of text, all of them: each "quoted phrase" as it stands, a word with marks
-    inside it ("5-0", "3.5%") as the phrase of its parts, a word of WHOLE_WORD_CHARS or fewer whole, every other
-    word as the start of a word. None for no words. Each term is quoted, so nothing in text is read as FTS5's own
-    syntax."""
+    inside it ("5-0", "3.5%") as the phrase of its parts, every other word as the start of a word. None for no
+    words. Each term is quoted, so nothing in text is read as FTS5's own syntax."""
     text = text or ""
     parts = []
     for phrase in re.findall(r'"([^"]*)"', text):
@@ -95,7 +91,7 @@ def match_query(text: str | None) -> str | None:
             # A figure ("5-0", "3.5%", "1,000,000"): its parts together.
             parts.append('"' + " ".join(words) + '"')
         else:
-            parts += [f'"{w}"' if len(w) <= WHOLE_WORD_CHARS else f'"{w}"*' for w in words]
+            parts += [f'"{w}"*' for w in words]
     return " AND ".join(parts) or None
 
 

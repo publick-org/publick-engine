@@ -73,25 +73,20 @@ def make(reader, tmp_path, max_bytes=10_000_000):
     return aq.Archive(meetings, search_files=ds.SearchFiles(reader, tmp_path / "cache", max_bytes))
 
 
-def test_match_query_takes_longer_words_as_starts_and_quoted_phrases_as_they_stand():
+def test_match_query_takes_words_as_starts_and_quoted_phrases_as_they_stand():
     assert ds.match_query("Short-term rental") == '"short"* AND "term"* AND "rental"*'
     assert ds.match_query("voted 5-0") == '"voted"* AND "5 0"'
-    assert ds.match_query("' _") == '"_"'
-    assert ds.match_query('NEAR(a b) OR col:x ^y') == '"near"* AND "a" AND "b" AND "or" AND "col"* AND "x" AND "y"'
-    assert ds.match_query("3.5% of $1,000,000") == '"3 5" AND "of" AND "1 000 000"'
+    assert ds.match_query("' _") == '"_"*'
+    assert ds.match_query('NEAR(a b) OR col:x ^y') == '"near"* AND "a"* AND "b"* AND "or"* AND "col"* AND "x"* AND "y"*'
+    assert ds.match_query("3.5% of $1,000,000") == '"3 5" AND "of"* AND "1 000 000"'
     assert ds.match_query('"order of conditions" wetlands') == '"order of conditions" AND "wetlands"*'
     assert ds.match_query('" "') is None and ds.match_query(None) is None
-
-
-def test_a_word_of_one_or_two_letters_is_matched_whole():
-    assert ds.match_query("a th the") == '"a" AND "th" AND "the"*'
-    assert ds.match_query("10 percent") == '"10" AND "percent"*'
 
 
 def test_excerpts_mark_the_words_found_where_most_of_them_are():
     pattern = ds._pattern(ds.match_query('"public hearing" rental a 5-0'))
     text = "Agenda. The PUBLIC  hearing on rentals: voted 5-0, a motion."
-    assert ds._excerpt(text, pattern) == "Agenda. The «PUBLIC hearing» on «rentals»: voted «5-0», «a» motion."
+    assert ds._excerpt(text, pattern) == "«Agenda». The «PUBLIC hearing» on «rentals»: voted «5-0», «a» motion."
     # A common word near the start doesn't take the excerpt from where the vote is.
     vote = ds._pattern(ds.match_query("of 5-0"))
     text = "MINUTES OF THE BOARD " + "word " * 300 + "the motion of Smith passed 5-0 today " + "word " * 300
@@ -101,7 +96,7 @@ def test_excerpts_mark_the_words_found_where_most_of_them_are():
     assert ds._excerpt("Bias was a rental here", ds._pattern(ds.match_query("a rental")), width=10) == \
         "…was «a» «rental» here"
     assert ds._excerpt("x" * 300 + " rental " + "y" * 300, pattern, width=10) is None  # not every term is there
-    assert ds._excerpt("an area", ds._pattern('"a"')) is None  # a short word whole, not the start of "an"
+    assert ds._excerpt("an area", ds._pattern('"a"')) is None  # a term without a star is a whole word
 
 
 def test_a_text_where_a_term_isnt_found_as_written_is_excerpted_by_the_index():

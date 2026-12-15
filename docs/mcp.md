@@ -109,13 +109,11 @@ night from every document the archive lists with text ([storage](storage.md#the-
 `archive/search/fulltext.json` beside it giving its format, version and digest. The server fetches the file
 once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` on Lambda) and keeps it there
 until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
-first. A search there matches every word of three letters or more as the start of a word (porter-stemmed:
-"rental" finds "rentals"), a shorter one whole ("a" doesn't match every word starting with "a"), and each
-"quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
+first. A search there matches every word as the start of a word (porter-stemmed: "rental" finds "rentals")
+and each "quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
 `sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». A snippet is
 cut from the text in Python, where the most of the words are found together; a text where a word is found only
-by its stem is snippeted by FTS5 in an index of that page's texts alone. (Without a search file, below, every
-word is matched as the start of a word.) A search that runs past 15 seconds
+by its stem is snippeted by FTS5 in an index of that page's texts alone. A search that runs past 15 seconds
 (`SEARCH_SECONDS`) is stopped, and the town is searched as below without its file. An answer
 from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
 documents the town's export has saved since then. At most 5,000 matches are counted.
