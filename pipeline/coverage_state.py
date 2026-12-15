@@ -3,29 +3,36 @@ what each town's archive holds and whether its new sources' first documents chec
 into the new state and the night's events (pipeline/archive_coverage.py has the state's format and its public view).
 
 merge() is the whole of it and does no I/O; the command around it reads its inputs from files and writes its
-outputs to files, so the job that runs it decides where they live.
+outputs to files, so the job that runs it decides where they live. An input it's given that can't be read stops it:
+a switches file it can't read would switch every town back on.
 
 - Each municipality of the state (pipeline/municipalities.py's rows) is a town of the state, keyed by its geoid,
-  with its Census name, kind and population; a town no longer listed is dropped.
-- An observation ({source, at, check, result, ...}: a check of one source, by the recheck or the archive) is added
-  to its source's observations, at most one a day for each kind of check, the last OBSERVATION_DAYS kept. Its
-  source is made if it's new, with the platform, vendor and reader the observation names.
-- A town's holdings (pipeline/archive_holdings.py's file) give each held source's counts; its source's last_grew
-  is the night its total rose.
-- A source's status follows, in this order: switched off (a switch names it or its town); held (holdings, and
-  either a town with a site of its own or a verification that passed, pipeline/archive_verify.py); opening (a reader
-  exists and its documents are being checked); then its observations: refused (blocked once confirm() agrees,
-  blocked_unconfirmed until then), nothing found (not_online once confirm_none() agrees, not_found until then), an
-  error (unverified), or readable with no reader (no_reader) or a reader set by hand (needs_config).
-- Each change that matters is an event: opened, blocked, unblocked, stopped_growing, switched_off, gap_flagged,
-  gap_closed.
-- A night that opens or newly blocks more of the state's sources than unusual_limit() allows is held: those
-  changes aren't applied, the sources keep their status with a pending {hold_id, transition}, and a "held" event
-  says so. A switches' release naming the hold applies them. Openings caused by a reader that shipped are counted
-  apart (their observations say so: cause).
-- Each source's recheck: weekly while a refusal isn't confirmed or a block stands, a second check a week after a
-  first that found nothing, quarterly while nothing is found, monthly otherwise, each on a day spread by its id's
-  digest, so no night carries a whole state.
+  with its Census name, kind and population. A town no longer listed is dropped, and named in the problems; the
+  command refuses a night that drops more than DROP_SHARE of the towns.
+- An observation ({geoid, source, at, check, result, ...}: a check of one source, by the recheck or the archive) is
+  added to its source's observations, at most one a day for each kind of check, the last OBSERVATION_DAYS kept. Its
+  source is made if it's new, with the platform, vendor and reader the observation names; a "cause" (a reader that
+  shipped) is kept on the source until it opens. One without a geoid or source, or for a geoid not of the state, is
+  left out and named in the problems.
+- A town's holdings (pipeline/archive_holdings.py's file) give each source's counts. A town with a holdings file
+  that doesn't list a source holds none of it. Its last_grew is the night its total first passed the most it held.
+- A source's status follows, in this order: switched off (a switch names it or its town); held (holdings, and a town
+  with a site of its own, a verification that passed, or held already: a later check doesn't take it back);
+  then its observations: refused (blocked once confirm() agrees, blocked_unconfirmed until then), nothing found
+  (not_online once confirm_none() agrees, not_found until then), an error (unverified), or readable: opening with a
+  reader, needs_config with one set by hand, no_reader with none.
+- Each change that matters is an event: opened (a source switched back on included), blocked, unblocked,
+  stopped_growing, switched_off, gap_flagged, gap_closed.
+- A night that opens or newly blocks more of the state's sources than unusual_limit() allows is held: those changes
+  aren't applied, the sources keep their status with a pending {hold_id, transition}, and a "held" event says so,
+  until a switches' release names the hold. Openings a reader's launch caused, and sources switched back on, are
+  counted apart, each against the same limit. A state's first night, with no previous state, is never held: it has
+  nothing to compare with.
+- Each source's recheck: weekly while a refusal isn't confirmed or a block stands; weekly while nothing is found and
+  not yet confirmed, for NOT_FOUND_WEEKLY_DAYS; quarterly once nothing found is confirmed, or after that; monthly
+  otherwise, counted from its last recheck (the archive's nightly observations aren't a recheck). Each falls on a day
+  spread by the digest of its town and id, so no night carries a whole vendor, and overdue ones are spread over the
+  week ahead.
 """
 
 from __future__ import annotations
@@ -42,24 +49,34 @@ from pipeline import archive_coverage as ac
 
 FORMAT = ac.INTERNAL_FORMAT
 UNUSUAL_MIN, UNUSUAL_SHARE = 10, 0.05
+DROP_SHARE = 0.01
 STOPPED_DAYS, STOPPED_MIN_DOCUMENTS = 60, 10
-CADENCE_DAYS = {"weekly": 7, "second": 7, "quarterly": 91, "monthly": 30}
+NOT_FOUND_WEEKLY_DAYS = 60
+CADENCE_DAYS = {"weekly": 7, "quarterly": 91, "monthly": 30}
+RECHECKS = ("recheck", "site-check")
 EVENTS = ("held", "opened", "blocked", "unblocked", "stopped_growing", "switched_off", "gap_flagged", "gap_closed")
 SOURCE_FIELDS = ("scope", "kind", "place", "platform", "vendor", "listing_url", "reader_exists", "reader")
 
 
+class InputError(ValueError):
+    pass
+
+
 def _day(value) -> date | None:
-    return date.fromisoformat(str(value)[:10]) if value else None
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
 
 
 def unusual_limit(sources: int) -> int:
-    """How many sources a night may open or newly block in a state before it's held for a person."""
+    """How many sources a night may open or newly block in a state before the night is held until released."""
     return max(UNUSUAL_MIN, int(sources * UNUSUAL_SHARE))
 
 
-def spread(source_id: str, period: int) -> int:
-    """A source's day in a period, the same night after night: its id's digest, not Python's salted hash()."""
-    return int(hashlib.sha256(source_id.encode()).hexdigest()[:8], 16) % period
+def spread(key: str, period: int) -> int:
+    """A day in a period, the same night after night: the key's digest, not Python's salted hash()."""
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % max(period, 1)
 
 
 def add_observations(source: dict, new: list[dict], today: date) -> None:
@@ -72,22 +89,21 @@ def add_observations(source: dict, new: list[dict], today: date) -> None:
             continue
         key = (day, o.get("check"))
         if key not in keep or str(o.get("at")) >= str(keep[key].get("at")):
-            keep[key] = {k: v for k, v in o.items() if k != "source"}
+            keep[key] = {k: v for k, v in o.items() if k not in ("source", "geoid")}
     source["observations"] = sorted(keep.values(), key=lambda o: str(o["at"]), reverse=True)
 
 
-def status_of(source: dict, town: dict, today: date) -> str:
+def status_of(source: dict, town: dict, today: date, before: str | None) -> str:
     """A source's status, from its switch, holdings, verification and observations."""
     if town.get("switch") == "off" or source.get("switch") == "off":
         return "switched_off"
-    holdings = source.get("holdings") or {}
-    verified = (source.get("verified") or {}).get("passed")
-    if holdings.get("total") and (town.get("site_town") or verified):
+    if (source.get("holdings") or {}).get("total") and (
+            town.get("site_town") or (source.get("verified") or {}).get("passed") or before == "held"):
         return "held"
     observations = source.get("observations") or []
     latest = next((o for o in observations if o.get("result") != "error"), None)
     if latest is None:
-        return "unverified" if observations else ("opening" if source.get("reader_exists") else "unverified")
+        return "unverified" if observations or not source.get("reader_exists") else "opening"
     if latest["result"] == "refused":
         return "blocked" if ac.confirm(observations, today) else "blocked_unconfirmed"
     if latest["result"] == "none":
@@ -97,36 +113,43 @@ def status_of(source: dict, town: dict, today: date) -> str:
     return "no_reader"
 
 
-def recheck(source_id: str, status: str, observations: list[dict], today: date) -> dict:
-    """When a source is checked next: {cadence, next_at, last_at}."""
-    last = _day(observations[0]["at"]) if observations else None
+def recheck(key: str, status: str, observations: list[dict], today: date) -> dict:
+    """When a source is checked next: {cadence, next_at, last_at}. key: its town and id."""
+    rechecks = [o for o in observations if str(o.get("check", "")).startswith(RECHECKS)]
+    last = _day(rechecks[0]["at"]) if rechecks else None
+    nones = [_day(o["at"]) for o in rechecks if o.get("result") == "none"]
     if status in ("blocked", "blocked_unconfirmed"):
         cadence = "weekly"
-    elif status == "not_found" and len([o for o in observations if o.get("result") == "none"]) < 2:
-        cadence = "second"
+    elif status == "not_found" and nones and (today - min(nones)).days <= NOT_FOUND_WEEKLY_DAYS:
+        cadence = "weekly"
     elif status in ("not_found", "not_online"):
         cadence = "quarterly"
     else:
         cadence = "monthly"
     period = CADENCE_DAYS[cadence]
-    base = last or today
-    if cadence in ("weekly", "second"):
-        due = base + timedelta(days=period + spread(source_id, 3))
+    if last is None:
+        due = today + timedelta(days=1 + spread(key, min(period, 28)))
+    elif cadence == "weekly":
+        due = last + timedelta(days=period + spread(key, 3))
     else:
-        due = base + timedelta(days=period - period // 4 + spread(source_id, period // 2))
-    return {"cadence": cadence, "next_at": max(due, today + timedelta(days=1)).isoformat(),
-            "last_at": last.isoformat() if last else None}
+        due = last + timedelta(days=period - period // 4 + spread(key, period // 2))
+    if due <= today:
+        due = today + timedelta(days=1 + spread(key, 7))
+    return {"cadence": cadence, "next_at": due.isoformat(), "last_at": last.isoformat() if last else None}
 
 
-def _grow(source: dict, holdings: dict | None, today: date) -> None:
-    """A source's holdings from its town's file, with the night it last grew."""
-    before = source.get("holdings") or {}
-    if holdings is None:
+def _grow(source: dict, holdings: dict | None, listed: bool, today: date) -> None:
+    """A source's holdings from its town's file: none where the file doesn't list it; last_grew, the night its total
+    first passed the most it had held."""
+    if not listed:
         return
+    before = source.get("holdings") or {}
+    most = max(before.get("most", 0), before.get("total", 0))
+    holdings = holdings or {"total": 0, "by_kind": {"agenda": 0, "minutes": 0}, "scanned": 0}
     grew = before.get("last_grew")
-    if holdings.get("total", 0) > before.get("total", 0):
+    if holdings.get("total", 0) > most:
         grew = today.isoformat()
-    source["holdings"] = {**holdings, "last_grew": grew}
+    source["holdings"] = {**holdings, "last_grew": grew, "most": max(most, holdings.get("total", 0))}
 
 
 def stopped_since(source: dict, today: date) -> str | None:
@@ -143,142 +166,200 @@ def stopped_since(source: dict, today: date) -> str | None:
     return grew.isoformat() if (today - grew).days > usual else None
 
 
+def _source_id_ok(sid: str) -> bool:
+    parts = sid.split("/", 2)
+    return len(parts) == 3 and parts[0] in ac.SCOPES and parts[1] in ac.KINDS and bool(parts[2])
+
+
 def merge(previous: dict | None, state: str, municipalities: list[dict], observations: list[dict],
           holdings: dict[str, dict], verifications: dict[str, dict], switches: dict, sites: dict[str, dict],
-          today: date, since: str | None = None) -> tuple[dict, list[dict]]:
+          today: date, since: str | None = None, problems: list[str] | None = None) -> tuple[dict, list[dict]]:
     """The state's new coverage state and the night's events.
 
     previous: last night's state, or None; municipalities: the state's rows; observations: the night's, each with its
     "geoid" and "source"; holdings: {geoid: a town's holdings file}; verifications: {geoid: {source_id: verify()'s
     result}}; switches: {"off": {"<geoid>" or "<geoid>:<source>": why}, "release": [hold ids]}; sites: {geoid:
     {"site_town", "site", "archive"}} for the towns with a site of their own, or an archive the MCP reads; since:
-    the archive's first meeting date, for the gap."""
+    the archive's first meeting date, for the gap; problems, given, gets what was left out and why."""
+    problems = problems if problems is not None else []
     old_towns = (previous or {}).get("towns") or {}
     off = (switches or {}).get("off") or {}
     released = set((switches or {}).get("release") or [])
-    by_source: dict[tuple[str, str], list[dict]] = {}
+    geoids = {row["geoid"] for row in municipalities}
+    by_town: dict[str, dict[str, list[dict]]] = {}
     for o in observations:
-        by_source.setdefault((str(o.get("geoid")), str(o.get("source"))), []).append(o)
+        geoid, sid = o.get("geoid"), o.get("source")
+        if not geoid or not sid or not _source_id_ok(str(sid)):
+            problems.append(f"an observation with no geoid or source, or a source id that isn't one: {geoid} {sid}")
+        elif geoid not in geoids:
+            problems.append(f"an observation of {geoid}, not a municipality of {state.upper()}")
+        else:
+            by_town.setdefault(geoid, {}).setdefault(sid, []).append(o)
+    for geoid in sorted(set(old_towns) - geoids):
+        problems.append(f"{geoid} ({old_towns[geoid].get('name')}) is no longer a municipality of {state.upper()}: "
+                        f"dropped with {len(old_towns[geoid].get('sources') or {})} sources")
+    for geoid in sorted(set(holdings) - geoids):
+        problems.append(f"holdings for {geoid}, not a municipality of {state.upper()}")
     towns, events, proposed = {}, [], []
     for row in municipalities:
         geoid = row["geoid"]
-        old = old_towns.get(geoid) or {}
-        site = sites.get(geoid) or {}
-        town = {"geo_type": row.get("geo_type") or "cousub", "name": row["name"], "kind": row.get("kind") or "",
-                "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
-                "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
-                "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
-                "sources": {sid: dict(s) for sid, s in (old.get("sources") or {}).items()}}
-        for (g, sid), new in by_source.items():
-            if g == geoid:
-                source = town["sources"].setdefault(sid, {})
-                for field in SOURCE_FIELDS:
-                    value = next((o[field] for o in new if o.get(field) is not None), None)
-                    if value is not None:
-                        source[field] = value
-        town_holdings = (holdings.get(geoid) or {}).get("sources") or {}
-        for sid, h in town_holdings.items():
-            town["sources"].setdefault(sid, {"scope": sid.split("/")[0], "kind": sid.split("/")[1],
-                                             "place": sid.split("/", 2)[2]})
-        for sid, source in town["sources"].items():
-            add_observations(source, by_source.get((geoid, sid), []), today)
-            _grow(source, town_holdings.get(sid), today)
-            if (v := (verifications.get(geoid) or {}).get(sid)) is not None:
-                source["verified"] = {**v, "at": v.get("at") or today.isoformat()}
-            source["switch"] = "off" if f"{geoid}:{sid}" in off else None
-            before = source.get("status")
-            status = status_of(source, town, today)
-            change = _transition(before, status)
-            pending = source.pop("pending", None)
-            if pending and pending.get("hold_id") not in released and change in ("opened", "blocked"):
-                # Held on an earlier night and not released: it waits as it was.
-                source["pending"] = pending
-                _derive(source, sid, today, since)
-                continue
-            cause = next((o.get("cause") for o in by_source.get((geoid, sid), []) if o.get("cause")), None)
-            if change in ("opened", "blocked") and not pending:
-                proposed.append((geoid, sid, change, cause))
-            source["status"] = status
-            _derive(source, sid, today, since)
-            events += _events(geoid, town, sid, source, before, status, change, old, today)
+        town, town_events = _town(row, old_towns.get(geoid) or {}, sites.get(geoid) or {}, by_town.get(geoid, {}),
+                                  holdings.get(geoid), verifications.get(geoid) or {}, off, released, today, since,
+                                  problems)
         towns[geoid] = town
-    _hold(towns, events, proposed, state, today, released, previous)
+        events += town_events
+        proposed += [(geoid, sid, change, why) for sid, change, why in town.pop("_proposed")]
+    if previous:
+        _hold(towns, events, proposed, state, today, released, old_towns, since)
     return {"format": FORMAT, "version": ac.VERSION, "state": state.lower(), "generated_at": today.isoformat(),
             "towns": towns}, events
 
 
+def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], holdings: dict | None,
+          verifications: dict, off: dict, released: set, today: date, since: str | None,
+          problems: list[str]) -> tuple[dict, list[dict]]:
+    geoid = row["geoid"]
+    town = {"geo_type": row.get("geo_type") or "cousub", "name": row["name"], "kind": row.get("kind") or "",
+            "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
+            "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
+            "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
+            "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
+    for sid, new in observed.items():
+        scope, kind, place = sid.split("/", 2)
+        source = town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
+        for field in SOURCE_FIELDS:
+            value = next((o[field] for o in new if o.get(field) is not None), None)
+            if value is not None:
+                source[field] = value
+        if cause := next((o["cause"] for o in new if o.get("cause")), None):
+            source["cause"] = cause
+    listed = ((holdings or {}).get("sources") or {})
+    for sid in listed:
+        if not _source_id_ok(sid):
+            problems.append(f"{geoid}: holdings for a source id that isn't one: {sid}")
+            continue
+        scope, kind, place = sid.split("/", 2)
+        town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
+    events, proposed = [], []
+    if town["switch"] == "off" and old.get("switch") != "off" and not town["sources"]:
+        events.append({"geoid": geoid, "name": town["name"], "source": None, "event": "switched_off"})
+    for sid, source in town["sources"].items():
+        add_observations(source, observed.get(sid, []), today)
+        _grow(source, listed.get(sid), holdings is not None, today)
+        if (v := verifications.get(sid)) is not None:
+            source["verified"] = {**v, "at": v.get("at") or today.isoformat()}
+        source["switch"] = "off" if f"{geoid}:{sid}" in off else None
+        before = source.get("status")
+        status = status_of(source, town, today, before)
+        change = _transition(before, status)
+        pending = source.pop("pending", None)
+        if pending and pending.get("hold_id") not in released and change in ("opened", "blocked"):
+            # Held on an earlier night and not released: it waits as it was.
+            source["pending"] = {**pending, "transition": change}
+            _derive(source, f"{geoid}:{sid}", today, since)
+            continue
+        why = "switch" if before == "switched_off" else source.get("cause")
+        if change in ("opened", "blocked") and not pending:
+            proposed.append((sid, change, why))
+        old_source = (old.get("sources") or {}).get(sid) or {}
+        source["status"] = status
+        _derive(source, f"{geoid}:{sid}", today, since)
+        events += _events(geoid, town, sid, source, change, old_source, today, why)
+    town["_proposed"] = proposed
+    return town, events
+
+
 def _transition(before: str | None, after: str) -> str | None:
+    if after == "switched_off":
+        return "switched_off" if before != "switched_off" else None
     if after == "held" and before != "held":
         return "opened"
     if after == "blocked" and before != "blocked":
         return "blocked"
     if before == "blocked" and after != "blocked":
         return "unblocked"
-    if after == "switched_off" and before != "switched_off":
-        return "switched_off"
     return None
 
 
-def _derive(source: dict, sid: str, today: date, since: str | None) -> None:
+def _derive(source: dict, key: str, today: date, since: str | None) -> None:
     """A source's derived fields: its confirmed block, last check, recheck, public status, gap, stopped growing."""
     observations = source.get("observations") or []
-    block = ac.confirm(observations, today) if source["status"] == "blocked" else None
+    status = source["status"]
+    block = ac.confirm(observations, today) if status == "blocked" else None
     latest_refusal = next((o for o in observations if o.get("result") == "refused"), None)
-    source["reason"] = (block or latest_refusal or {}).get("code") if source["status"].startswith("blocked") else None
+    source["reason"] = (block or latest_refusal or {}).get("code") if status.startswith("blocked") else None
     source["blocked_host"] = (block or latest_refusal or {}).get("host") if source["reason"] else None
     source["blocked_since"] = block["since"] if block else None
     source["confirmed_at"] = block["confirmed_at"] if block else None
     source["last_checked"] = ac.last_checked(observations, today)
-    source["recheck"] = recheck(sid, source["status"], observations, today)
+    source["recheck"] = recheck(key, status, observations, today)
     source["public_status"] = ac.public_status(source, today)
-    source["gap"] = ac.gap(source, since) if source["status"] == "held" else None
-    source["stopped_growing_since"] = stopped_since(source, today) if source["status"] == "held" else None
+    source["gap"] = ac.gap(source, since) if status == "held" else None
+    source["stopped_growing_since"] = stopped_since(source, today) if status == "held" else None
 
 
-def _events(geoid: str, town: dict, sid: str, source: dict, before: str | None, after: str, change: str | None,
-            old: dict, today: date) -> list[dict]:
+def _events(geoid: str, town: dict, sid: str, source: dict, change: str | None, old_source: dict, today: date,
+            why: str | None) -> list[dict]:
     base = {"geoid": geoid, "name": town["name"], "source": sid}
     out = []
-    if change:
-        out.append({**base, "event": change, **({"reason": source.get("reason"), "vendor": source.get("vendor")}
-                                                if change == "blocked" else {})})
-        if change == "opened":
-            source["opened_at"] = today.isoformat()
-    old_source = (old.get("sources") or {}).get(sid) or {}
+    if change == "opened":
+        source["opened_at"] = source.get("opened_at") or today.isoformat()
+        source.pop("cause", None)
+        out.append({**base, "event": "opened", **({"cause": why} if why else {})})
+    elif change == "blocked":
+        out.append({**base, "event": "blocked", "reason": source.get("reason"), "vendor": source.get("vendor")})
+    elif change:
+        out.append({**base, "event": change})
     if source.get("stopped_growing_since") and not old_source.get("stopped_growing_since"):
         out.append({**base, "event": "stopped_growing"})
     if source.get("gap") and not old_source.get("gap"):
         out.append({**base, "event": "gap_flagged", "gap_days": source["gap"]["days"]})
-    if old_source.get("gap") and not source.get("gap"):
+    if old_source.get("gap") and not source.get("gap") and source["status"] == "held":
         out.append({**base, "event": "gap_closed"})
     return out
 
 
 def _hold(towns: dict, events: list[dict], proposed: list, state: str, today: date, released: set,
-          previous: dict | None) -> None:
-    """Hold an unusual night: more sources opened or newly blocked (reader launches apart) than unusual_limit()."""
+          old_towns: dict, since: str | None) -> None:
+    """Hold an unusual night: more sources opened or newly blocked than unusual_limit(), counted apart for openings
+    a reader's launch caused and for sources switched back on."""
     total = sum(len(t["sources"]) for t in towns.values())
-    counted = [p for p in proposed if not p[3]]
     hold_id = f"{state.lower()}-{today.isoformat()}"
-    if len(counted) <= unusual_limit(total) or hold_id in released:
+    if hold_id in released:
         return
-    old_towns = (previous or {}).get("towns") or {}
-    held = {(g, s) for g, s, _, cause in counted}
-    for geoid, sid, change, _ in counted:
+    groups: dict[str, list] = {}
+    for p in proposed:
+        groups.setdefault("switch" if p[3] == "switch" else "launch" if p[3] else "night", []).append(p)
+    held = [p for group in groups.values() if len(group) > unusual_limit(total) for p in group]
+    if not held:
+        return
+    keys = {(g, s) for g, s, _, _ in held}
+    for geoid, sid, change, _ in held:
         source = towns[geoid]["sources"][sid]
         old = ((old_towns.get(geoid) or {}).get("sources") or {}).get(sid) or {}
-        source["pending"] = {"hold_id": hold_id, "transition": change}
         source["status"] = old.get("status") or ("opening" if change == "opened" else "blocked_unconfirmed")
-        source["public_status"] = ac.public_status(source, today)
-        source.pop("opened_at", None) if not old.get("opened_at") else None
-    events[:] = [e for e in events if (e["geoid"], e["source"]) not in held or e["event"] not in ("opened", "blocked")]
-    for geoid, sid, change, _ in counted:
+        source["pending"] = {"hold_id": hold_id, "transition": change}
+        if old.get("opened_at"):
+            source["opened_at"] = old["opened_at"]
+        else:
+            source.pop("opened_at", None)
+        _derive(source, f"{geoid}:{sid}", today, since)
+        source["gap"], source["stopped_growing_since"] = old.get("gap"), old.get("stopped_growing_since")
+    events[:] = [e for e in events if (e["geoid"], e["source"]) not in keys
+                 or e["event"] not in ("opened", "blocked", "gap_flagged", "stopped_growing", "gap_closed")]
+    for geoid, sid, change, why in held:
         events.append({"geoid": geoid, "name": towns[geoid]["name"], "source": sid, "event": "held",
-                       "hold_id": hold_id, "transition": change})
+                       "hold_id": hold_id, "transition": change, **({"cause": why} if why else {})})
 
 
-def _read_json(path) -> dict:
-    return json.loads(Path(path).read_text()) if path and Path(path).exists() else {}
+def _read_json(path: str | None, what: str) -> dict:
+    """A named input's JSON, or {} where none is named; one named that can't be read stops the night."""
+    if not path:
+        return {}
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise InputError(f"{what} ({path}) can't be read: {e}") from e
 
 
 def write_outputs(out, state: dict, events: list[dict], holdings: dict[str, dict], today: date) -> list[tuple[str, str]]:
@@ -310,7 +391,8 @@ def main(argv: list[str] | None = None) -> int:
 
     holdings, verifications and sites are JSON objects keyed by geoid (each town's holdings file, its sources'
     verify() results, its site and archive); observations are JSON-lines files, each line one check with its geoid
-    and source."""
+    and source. A file named that can't be read stops it, as does a night that drops more than DROP_SHARE of the
+    previous night's towns."""
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("state")
     p.add_argument("--municipalities", required=True)
@@ -323,18 +405,32 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--today")
     a = p.parse_args(argv)
     today = date.fromisoformat(a.today) if a.today else datetime.now(timezone.utc).date()
-    with open(a.municipalities) as f:
-        rows = [r for r in csv.DictReader(f) if r["state"].upper() == a.state.upper()]
+    try:
+        with open(a.municipalities) as f:
+            rows = [r for r in csv.DictReader(f) if r["state"].upper() == a.state.upper()]
+        previous = _read_json(a.previous, "the previous state") or None
+        if previous and (previous.get("format") != FORMAT or previous.get("version") != ac.VERSION):
+            raise InputError(f"the previous state isn't {FORMAT} version {ac.VERSION}")
+        observations = []
+        for path in a.observations:
+            with open(path) as f:
+                observations += [json.loads(line) for line in f if line.strip()]
+        inputs = {name: _read_json(getattr(a, name), name) for name in ("holdings", "verifications", "switches", "sites")}
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     if not rows:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
-    observations = []
-    for path in a.observations:
-        with open(path) as f:
-            observations += [json.loads(line) for line in f if line.strip()]
-    holdings = _read_json(a.holdings)
-    state, events = merge(_read_json(a.previous) or None, a.state, rows, observations, holdings,
-                          _read_json(a.verifications), _read_json(a.switches), _read_json(a.sites), today, a.since)
-    rejected = write_outputs(a.out, state, events, holdings, today)
+    dropped = set(((previous or {}).get("towns") or {})) - {r["geoid"] for r in rows}
+    if previous and len(dropped) > max(1, len(previous.get("towns") or {}) * DROP_SHARE):
+        print(f"error: {len(dropped)} of last night's towns aren't in {a.municipalities}: not merged", file=sys.stderr)
+        return 1
+    problems: list[str] = []
+    state, events = merge(previous, a.state, rows, observations, inputs["holdings"], inputs["verifications"],
+                          inputs["switches"], inputs["sites"], today, a.since, problems)
+    rejected = write_outputs(a.out, state, events, inputs["holdings"], today)
+    for problem in problems:
+        print(f"warning: {problem}", file=sys.stderr)
     for geoid, error in rejected:
         print(f"warning: {geoid} left out of the public file: {error}", file=sys.stderr)
     counts = {e: sum(1 for x in events if x["event"] == e) for e in EVENTS}

@@ -411,3 +411,11 @@ def test_one_bad_town_is_left_out_not_the_state():
 def test_any_census_kind():
     doc = ac.public_view(state({"2507000": town({}, kind="borough")}), TODAY)
     assert doc["towns"][0]["kind"] == "borough"
+
+
+def test_a_block_waiting_on_a_held_night_isnt_public():
+    src = source("blocked_unconfirmed", observations=[refused(1), refused(9)],
+                 pending={"hold_id": "ma-2026-12-20", "transition": "blocked"})
+    assert ac.public_status(src, TODAY) == "not_in_archive"
+    src.pop("pending")
+    assert ac.public_status(src, TODAY) == "blocked"
