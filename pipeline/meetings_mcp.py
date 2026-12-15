@@ -5,7 +5,8 @@ up, what a board has done on a subject, what was decided across a state. Every t
 sites already publish, and every answer carries the meeting's page and the town's own document, which
 is the record; summaries are labeled as a model's. Two tools read a town's document archive
 (pipeline/archive_query.py): the agendas and minutes its listings link beyond what its site saved, with their
-text as read from the PDF, from the town's files host.
+text as read from the PDF, from the town's files host; one of them searches a whole state's at once. One says what
+the archive holds for each municipality in a state, from the public coverage files (pipeline/coverage_query.py).
 
 A server answers about every town, one state's towns, or one town (meetings_query.Scope):
 
@@ -29,6 +30,7 @@ from mcp.types import Icon, ToolAnnotations
 from pydantic import Field
 
 from pipeline.archive_query import Archive
+from pipeline.coverage_query import Coverage
 from pipeline.meetings_query import (MAX_TOWNS_PER_SEARCH, NETWORK, Meetings, QueryError, Reader, Scope,
                                      SiteReader)
 
@@ -72,13 +74,16 @@ these tools have nothing more on it.
 
 Summaries and decisions are an index, for finding things. The record is the town's own document: before \
 quoting a figure, a date, a name or a vote, read it with get_document_text, and cite the record. \
-search_documents searches the full text of every document Publick holds for a town: the agendas and \
-minutes its site saved, past meetings' documents in its archive beyond them (with no summary), and its \
+search_documents searches the full text of every document Publick holds for a town{documents_state}: the \
+agendas and minutes its site saved, past meetings' documents in its archive beyond them (with no summary), and its \
 recordings' machine transcripts. Each agenda, minutes and recording that search_meetings and get_meeting \
 give carries its id (document) for get_document_text, which gives its text a part at a time, as read from the PDF, not a summary, with links to \
 the record and Publick's copy. Each says how its text was read: by text extraction; by OCR or a language \
 model's reading of a scan, either of which can misread words and figures; or, for a recording, by speech to \
-text: a machine transcript, which isn't the official record (the minutes are, once posted)."""
+text: a machine transcript, which isn't the official record (the minutes are, once posted).
+
+archive_coverage says what Publick's archive holds for {coverage_where}, and what it can't hold and why: \
+a site that refuses Publick's reader, or no agendas or minutes posted online."""
 
 
 # The most states the instructions name; past it they give how many, and list_towns gives the towns.
@@ -119,7 +124,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     reader = reader or SiteReader(network)
     meetings = Meetings(reader, scope)
     covered, states = coverage(reader, scope)
-    archive = Archive(meetings)
+    coverage_files = Coverage(meetings)
+    archive = Archive(meetings, coverage=coverage_files)
     one_town = scope.town is not None
     town_help = (f"Always {scope.town}; may be left out." if one_town
                  else "The town, as its site names it: gloucester-ma.")
@@ -137,7 +143,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                        instructions=INSTRUCTIONS.format(
                            coverage=covered, only=only(scope, states),
                            decisions_where="in this town" if one_town
-                           else "in one town or across Publick's towns in a state, a state at a time"),
+                           else "in one town or across Publick's towns in a state, a state at a time",
+                           documents_state="" if one_town else ", or for every Publick town in a state at once",
+                           coverage_where="this town" if one_town
+                           else "every city and town in a state, including those these tools don't cover"),
                        website_url=network,
                        icons=[Icon(src=f"{network}/favicon.svg", mime_type="image/svg+xml", sizes=["any"]),
                               Icon(src=f"{network}/apple-touch-icon.png", mime_type="image/png",
@@ -255,25 +264,39 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
         return await answer(meetings.search_decisions, text, town, state, kind, date_from, date_to, limit)
 
     @server.tool(title="Search a town's document archive", annotations=read_only("Search a town's document archive"),
-                 description="The full text of a town's documents: every agenda and minutes Publick holds for it "
-                             "(those its site saved, and past meetings' documents in its archive beyond them) and its "
-                             "recordings' machine transcripts. Narrowed by any of: all the words in text (each as "
-                             "the start of a word; \"a phrase\" in quotes as it stands), the board (board), kind "
-                             "(agenda, minutes or transcript) and dates (date_from, date_to, YYYY-MM-DD); newest "
-                             "first, or sort=\"best match\". limit: up to 100, 20 if left out. Each has the town's "
-                             "address for it (record), Publick's copy, its meeting's page, how its text was read "
-                             "(text extraction, OCR, a language model's reading of a scan, or machine transcript), "
-                             "and with words, a snippet with them marked «like this». get_document_text gives the "
-                             f"whole text. {town_help}")
+                 description=("The full text of a town's documents: every agenda and minutes Publick holds for it "
+                              "(those its site saved, and past meetings' documents in its archive beyond them) and its "
+                              "recordings' machine transcripts. " if one_town else
+                              "The full text of a town's documents, or of every Publick town's in a state at once "
+                              "(state): every agenda and minutes Publick holds (those the town's site saved, and past "
+                              "meetings' documents in its archive beyond them) and recordings' machine transcripts. ")
+                             + "Narrowed by any of: all the words in text (each as the start of a word, though a word "
+                             "of one or two letters is matched whole where a search file is read; \"a phrase\" in "
+                             "quotes as it stands), the board (board), kind (agenda, minutes or transcript) and dates "
+                             "(date_from, date_to, YYYY-MM-DD); newest first, or sort=\"best match\". limit: up to "
+                             "100, 20 if left out. "
+                             + ("Each has the town's address for it (record), Publick's copy, its meeting's page, how "
+                                "its text was read (text extraction, OCR, a language model's reading of a scan, or "
+                                "machine transcript), and with words, a snippet with them marked «like this». "
+                                if one_town else
+                                "Each has the town's address for it (record), how its text was read (text extraction, "
+                                "OCR, a language model's reading of a scan, or machine transcript), and with words, a "
+                                "snippet with them marked «like this»; a town's search also gives Publick's copy and "
+                                "its meeting's page. A search by state needs words (text), gives each document's "
+                                "town, and says so where it could search only part of the state (partial). ")
+                             + f"get_document_text gives the whole text. {town_help}")
     async def search_documents(
-            town: TownArg = None,
+            town: Annotated[str | None, about(
+                town_help if one_town else
+                "One town, as its site names it: gloucester-ma. Leave it out to search a state's towns (state).")]
+            = None,
             text: Annotated[str | None, about(
-                "Words that must all be in the document's text, each as the start of a word; \"a phrase\" in "
-                "quotes as it stands.")] = None,
+                "Words that must all be in the document's text, each as the start of a word (one or two letters "
+                "whole, where a search file is read); \"a phrase\" in quotes as it stands.")] = None,
             board: Annotated[str | None, about(
                 "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
             kind: Annotated[str | None, about(
-                "agenda, minutes or transcript. Left out, every kind where the town's search file is read; "
+                "agenda, minutes or transcript. Left out, every kind where a search file is read; "
                 "otherwise agendas and minutes, and its answer says so (full_text): ask for transcript to search "
                 "those.")] = None,
             date_from: DateFrom = None,
@@ -281,9 +304,47 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             limit: Annotated[int, about("How many documents to give, up to 100; 20 if left out.")] = 20,
             sort: Annotated[str | None, about(
                 "newest (newest first, if left out) or best match (best match to text first, for a search by words "
-                "where the town's search file is read; newest first otherwise).")] = None,
+                "where a search file is read; newest first otherwise).")] = None,
+            state: Annotated[str | None, about(
+                f"{scope.town}'s state's two-letter code; may be left out." if one_town else
+                "A state's two-letter code, such as ma, to search the documents of every Publick town in it at once "
+                "(not the state's other towns), by words (text).")] = None,
     ) -> dict[str, Any]:
-        return await answer(archive.search, town, text, board, kind, date_from, date_to, limit, sort)
+        return await answer(archive.search, town, text, board, kind, date_from, date_to, limit, sort, state)
+
+    @server.tool(title="What the archive holds", annotations=read_only("What the archive holds"),
+                 description=(f"What Publick's document archive holds for {scope.town}, and what it can't hold "
+                              "and why: " if one_town else
+                              "What Publick's document archive holds for each city and town in a state, and what it "
+                              "can't hold and why: every municipality in the state, not only those these tools "
+                              "cover. With state alone (ma): the state's counts, the share of its residents whose "
+                              "municipality's documents are held, and its municipalities a page at a "
+                              "time (offset, limit up to 500; next_offset for the next page), each with its status, "
+                              "and status to list one status only. With town (gloucester-ma, or a name with its "
+                              "state: Gloucester, ma): ")
+                             + "its sources (agendas or minutes, for the town's, the school's or a state portal's "
+                             "boards), each with its status, the dates and counts of the documents held, and for a "
+                             "blocked one, why and since when; and the boards whose documents are held. A status is "
+                             "held, held_scanned (held, mostly scans), blocked (the site refuses Publick's reader), "
+                             "not_online (no agendas or minutes posted online) or not_in_archive. as_of is the date "
+                             "of Publick's coverage file the answer is from"
+                             + ("." if one_town else "; town, the name these tools give a municipality they cover."))
+    async def archive_coverage(
+            state: Annotated[str | None, about(
+                f"{scope.town}'s state's two-letter code; may be left out." if one_town else
+                "A state's two-letter code, such as ma.")] = None,
+            town: Annotated[str | None, about(
+                town_help if one_town else
+                "One municipality: as these tools name it (gloucester-ma), or by its name with state (Gloucester). "
+                "Left out, the state's municipalities are listed.")] = None,
+            status: Annotated[str | None, about(
+                "held, held_scanned, blocked, not_online or not_in_archive, to list only the state's "
+                "municipalities with that status.")] = None,
+            offset: Annotated[int, about("How many municipalities to skip: the next_offset the page before gave. 0 if "
+                                         "left out.")] = 0,
+            limit: Annotated[int, about("How many municipalities to give, up to 500; 100 if left out.")] = 100,
+    ) -> dict[str, Any]:
+        return await answer(coverage_files.answer, town, state, status, offset, limit)
 
     @server.tool(title="One archived document's text", annotations=read_only("One archived document's text"),
                  description="The full text of one document: the town's own agenda or minutes as read from the "

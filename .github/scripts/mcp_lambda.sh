@@ -27,7 +27,7 @@ mkdir "$build/pipeline"
 # run from the same package. (pipeline/__init__.py imports request_log only when PUBLICK_REQUEST_LOG is
 # set, which the function never is.)
 for f in __init__.py meetings_query.py archive_query.py document_search.py meetings_mcp.py meetings_lambda.py \
-    state_query.py state_search_lambda.py; do
+    coverage_query.py archive_coverage.py state_query.py state_search_lambda.py; do
   cp "pipeline/$f" "$build/pipeline/$f"
 done
 

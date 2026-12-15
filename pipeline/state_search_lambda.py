@@ -3,7 +3,8 @@
 
 search: one search of one state's files, for the meetings server, which searches the state town by town if this
     answers with an error or not at all. Event: {"state", "query", "towns" (slugs, optional), "kind", "start",
-    "end", "board", "sort", "limit"}. Answer: {"total", "results"}, or {"error", "reason"}.
+    "end", "board", "sort", "limit", "seconds" (optional: how long it may run, up to SEARCH_SECONDS)}.
+    Answer: {"total", "results"}, or {"error", "reason"}.
 
 load: an S3 event for a state's staged.json, which names the state's base and delta under the staging prefix
     (STATE_SEARCH_PREFIX/<st>/, in STATE_SEARCH_BUCKET):
@@ -26,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote_plus
 
-from pipeline import state_query
+from pipeline import document_search, state_query
 from pipeline.meetings_query import _has_all, _words
 
 STAGED_FORMAT, STAGED_VERSION = "publick-statesearch-staged", 1
@@ -34,7 +35,8 @@ STAGED = "staged.json"
 # A file the pointer no longer names is kept this long: no search holds a file longer than the function's timeout.
 GRACE_SECONDS = 3600
 MAX_LIMIT = 100
-MAX_TOWNS = 1000
+# Towns named in one search: more than any state's municipalities (about 2,600 in the largest).
+MAX_TOWNS = 5000
 NAME = re.compile(r"(?P<st>[a-z]{2})-(?P<kind>base|delta)-(?P<digest>[0-9a-f]{64})\.sqlite")
 
 _files: state_query.StateFiles | None = None
@@ -60,12 +62,16 @@ def _request(event: dict) -> dict:
     if towns is not None and (not isinstance(towns, list) or len(towns) > MAX_TOWNS
                               or not all(isinstance(t, str) for t in towns)):
         raise BadRequest(f"towns: up to {MAX_TOWNS} slugs")
+    seconds = event.get("seconds")
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                                or not 0 < seconds <= document_search.SEARCH_SECONDS):
+        raise BadRequest(f"seconds: more than 0, up to {document_search.SEARCH_SECONDS}")
     for field in ("query", "kind", "start", "end", "board"):
         if event.get(field) is not None and not isinstance(event[field], str):
             raise BadRequest(f"{field}: a string")
     return {"state": state, "text": event.get("query") or "", "towns": towns, "kind": event.get("kind"),
             "start": event.get("start"), "end": event.get("end"), "board_words": _words(event.get("board")),
-            "sort": sort, "limit": limit}
+            "sort": sort, "limit": limit, "seconds": seconds}
 
 
 def search(event, context=None) -> dict:
@@ -82,7 +88,7 @@ def search(event, context=None) -> dict:
     try:
         db, stats = _files.get(r["state"])
         found, total = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
-                                          r["board_words"], r["sort"], r["limit"], _has_all)
+                                          r["board_words"], r["sort"], r["limit"], _has_all, r["seconds"])
     except state_query.SearchTooLong as e:
         return {"error": str(e), "reason": "too long"}
     except (state_query.StateFileError, sqlite3.Error) as e:

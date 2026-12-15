@@ -160,6 +160,10 @@ def test_search_handler(state, monkeypatch):
     assert sl.search({"state": "MA", "query": "x", "limit": 500})["reason"] == "request"
     assert sl.search({"state": "Massachusetts"})["reason"] == "request"
     assert sl.search({"state": "ct", "query": "budget"})["reason"] == "unavailable"
+    # How long it may run: the caller's limit, within the function's own.
+    assert sl.search({"state": "MA", "query": "budget", "seconds": 5})["total"] == answer["total"]
+    for seconds in (0, -1, 16, True, "5"):
+        assert sl.search({"state": "MA", "query": "budget", "seconds": seconds})["reason"] == "request"
 
 
 def test_pointer_checks(tmp_path):
