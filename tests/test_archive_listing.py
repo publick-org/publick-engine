@@ -290,7 +290,8 @@ def test_still_wanted_drops_what_the_data_has_since_held_or_linked():
 
 def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_ago():
     config = {"slug": "gloucester", **CITY}
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     assert listing.due(None, "2025-01-01", NOW, config)
     done = {"listed_from": "2025-01-01", "steps": {"Fetch meetings": ok, "Fetch minutes": ok}}
     assert not listing.due(done, "2025-01-01", NOW + timedelta(days=60), config)
@@ -307,7 +308,8 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
 def test_a_listing_is_refreshed_when_a_reader_leaves_the_config():
     config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
     website = "Fetch the city website's meetings"
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     failed = {"ok": False, "error": "refused", "at": NOW.isoformat()}
     earlier = {"listed_from": "2025-01-01", "complete": False, "links": [],
                "steps": {"Fetch meetings": ok, "Fetch minutes": ok, website: failed}}
@@ -575,3 +577,52 @@ def test_a_first_pass_from_since_takes_the_nights_hours_and_a_later_one_a_share(
     # since moved earlier: every reader reads back further, as on a town's first night.
     assert listing.pass_share({"listed_from": "2026-01-01", "steps": {}}, "2025-01-01") == 1.0
     assert listing.pass_share({"listed_from": "2025-01-01", "steps": {}}, "2025-01-01") == listing.SHARE
+
+
+def test_a_step_whose_reader_lists_more_now_runs_once_more(tmp_path):
+    """A town listed back to since, every step done, before the Archive Center's collections were read in full: its
+    minutes step (and the meetings step it reads against) runs once more, its links added to those kept, and the
+    step records the version it ran at, so it isn't run again."""
+    assert listing.step_version("Fetch minutes", CITY) == 2
+    assert listing.step_version("Fetch minutes", {"meetings": CITY["meetings"]}) == 1  # no Archive Center
+    assert listing.step_version("Fetch meetings", CITY) == 1
+    kept = {"key": "1|minutes|https://city.example/m1", "kind": "minutes", "url": "https://city.example/m1",
+            "meeting": meeting("1", "2026-07-14")}
+    earlier = {"listed_from": "2025-01-01", "links": [kept], "complete": True,
+               "steps": {"Fetch meetings": {"ok": True, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    config = {"slug": "gloucester", **CITY}
+    assert listing.due(earlier, "2025-01-01", NOW, config)
+    assert not listing.due(earlier, "2025-01-01", NOW, {"slug": "gloucester", "meetings": CITY["meetings"],
+                                                         "agenda_center": {"since": "2026-01-01"}})
+    town = make_town(tmp_path)
+    seen = []
+    lists = {"Fetch minutes": {"7": meeting("7", "2025-03-04", minutes=[doc("https://city.example/m7")])}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   earlier, run_step=fake_steps(lists, seen=seen))
+    assert [name for name, *_ in seen] == ["Fetch meetings", "Fetch minutes"]
+    assert found["steps"]["Fetch minutes"] == {"ok": True, "at": NOW.isoformat(timespec="seconds"), "version": 2}
+    assert "version" not in found["steps"]["Fetch meetings"]
+    assert {w["url"] for w in found["links"]} == {"https://city.example/m1", "https://city.example/m7"}
+    assert not listing.due(found, "2025-01-01", NOW, config)
+    # A step that ran at a version that isn't a number runs again.
+    assert listing.step_due({"ok": True, "version": "2"}, NOW, 2)
+
+
+def test_a_step_waiting_on_a_failed_step_doesnt_bring_it_back_nightly():
+    """Fetch minutes not run because Fetch meetings timed out its third night: neither runs until Fetch meetings'
+    weekly retry, rather than Fetch minutes bringing it back every night."""
+    config = {"slug": "gloucester", **CITY}
+    meetings = {"ok": False, "timed_out": True, "timeouts": listing.MAX_TIMEOUTS, "at": NOW.isoformat(),
+                "error": "stopped after 1800 seconds"}
+    waiting = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": meetings,
+                         "Fetch minutes": {"ok": False, "not_run": True, "at": NOW.isoformat(),
+                                           "error": "not run: Fetch meetings failed"}}}
+    assert not listing.due(waiting, "2025-01-01", NOW + timedelta(days=1), config)
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"],
+                             NOW + timedelta(days=listing.RELIST_DAYS), config) == {"Fetch meetings", "Fetch minutes"}
+    # Before its third night, Fetch meetings is due anyway, and Fetch minutes runs after it.
+    waiting["steps"]["Fetch meetings"] = {**meetings, "timeouts": 1}
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"], NOW + timedelta(days=1),
+                             config) == {"Fetch meetings", "Fetch minutes"}
