@@ -41,6 +41,8 @@ import argparse
 import csv
 import gzip
 import json
+import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -73,6 +75,8 @@ VERIFY_FORMAT, VERIFY_VERSION = "publick-archive-verify", 1
 ARCHIVE_ONLY_PREFIX = "archive-only"
 PUBLIC_PREFIX = "coverage"
 PUBLIC_CACHE = "public, max-age=3600"
+# The exit code of a night whose coverage was saved but whose state search failed.
+STATE_SEARCH_FAILED = 3
 
 
 class Store:
@@ -432,9 +436,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--today")
     p.add_argument("--allow-drop", type=int, default=0, metavar="N",
                    help="go ahead though up to N of last night's towns aren't municipalities any more")
-    p.add_argument("--state-search", action="store_true",
+    p.add_argument("--state-search", action="store_true", default=os.environ.get("STATE_SEARCH") == "1",
                    help="after the night, build and stage the state's search files in the coverage bucket "
-                        "(pipeline/state_search_job.py)")
+                        "(pipeline/state_search_job.py); also STATE_SEARCH=1")
     a = p.parse_args(argv)
     if not a.dry_run and not a.documents_bucket:
         p.error("--documents-bucket, or --dry-run")
@@ -461,23 +465,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     search_towns = summary.pop("search_towns", None)
+    search_failed = False
     if a.state_search and not a.dry_run and search_towns is not None:
         # After the night is saved, so a failure here never stops the coverage files; it's named, and the state's
         # search keeps its files of the night before.
+        work = out / "state-search"
         try:
             summary["state_search"] = state_search_job.night(
-                a.state, search_towns, state_search_job.Staging(coverage, a.state), out / "state-search",
+                a.state, search_towns, state_search_job.Staging(coverage, a.state), work,
                 state_search_job.now_utc(), problems)
         except Exception as e:  # noqa: BLE001 - reported, and the job's own outputs are already saved
             problems.append(f"state search: {type(e).__name__}: {e}")
             summary["state_search"] = {"error": type(e).__name__}
+            search_failed = True
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     # One line: the night's counts, with the towns left out (configs not placed, holdings not read, records not in
     # the public file), so a state's log says at a glance what its warnings add up to.
     print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "sites_left_out": unplaced,
                       "problems": len(problems)}))
-    return 0
+    # The coverage files are saved either way; a state search that failed is the job's failure, so it's seen.
+    return STATE_SEARCH_FAILED if search_failed else 0
 
 
 if __name__ == "__main__":

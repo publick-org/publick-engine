@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -38,9 +39,13 @@ PREFIX = "statesearch"
 BASE_DAYS = 7
 BASE_SHARE = 0.05
 FETCH_FAILURE_SHARE = 0.2
+# More of the state's towns than this missing from tonight's list stages nothing: a short list, not towns gone.
+REMOVE_SHARE = 0.2
 FETCH_WORKERS = 8
 FETCH_TIMEOUT = (10, 120)
 USER_AGENT = "Publick state search job"
+# A town whose archive has no search file yet (a 404): not a failure.
+MISSING = "no search file yet"
 
 _local = threading.local()
 
@@ -59,6 +64,8 @@ def fetch_about(archive: str) -> tuple[dict | None, str | None]:
         response = _session().get(archive + document_search.ABOUT, timeout=FETCH_TIMEOUT)
     except requests.RequestException as e:
         return None, type(e).__name__
+    if response.status_code == 404:
+        return None, MISSING
     if response.status_code != 200:
         return None, f"HTTP {response.status_code}"
     try:
@@ -73,6 +80,8 @@ def fetch_file(archive: str, path: Path) -> str | None:
     part = path.with_name(path.name + ".part")
     try:
         with _session().get(archive + document_search.FILE, timeout=FETCH_TIMEOUT, stream=True) as response:
+            if response.status_code == 404:
+                return MISSING
             if response.status_code != 200:
                 return f"HTTP {response.status_code}"
             response.raw.decode_content = True
@@ -94,12 +103,19 @@ class Staging:
     def key(self, name: str) -> str:
         return f"{PREFIX}/{self.st}/{name}"
 
-    def staged(self) -> dict | None:
+    def staged(self, problems: list[str]) -> dict | None:
         body = self.store.get(self.key(STAGED))
         if body is None:
             return None
-        staged = json.loads(body)
-        return staged if staged.get("format") == STAGED_FORMAT and staged.get("version") == STAGED_VERSION else None
+        try:
+            staged = json.loads(body)
+        except ValueError:
+            staged = None
+        if not isinstance(staged, dict) or staged.get("format") != STAGED_FORMAT \
+                or staged.get("version") != STAGED_VERSION:
+            problems.append(f"state search: {STAGED} isn't one this reads: a base again")
+            return None
+        return staged
 
     def download(self, name: str, path: Path) -> None:
         self.store.client.download_file(self.store.bucket, self.key(name), str(path))
@@ -132,83 +148,109 @@ def _base_due(staged: dict | None, now: datetime) -> str | None:
 
 
 def _fetch_all(towns: dict[str, str], folder: Path, fetch: Callable[[str, Path], str | None],
-               problems: list[str]) -> dict[str, Path]:
+               problems: list[str]) -> tuple[dict[str, Path], set[str]]:
+    """Each town's file, fetched: those fetched, and those that failed. A town with no search file yet (404) is
+    neither, and isn't named."""
     def one(item):
         slug, archive = item
         path = folder / f"{slug}.sqlite"
         return slug, path, fetch(archive, path)
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
         results = list(pool.map(one, sorted(towns.items())))
-    got = {}
+    got, failed = {}, set()
     for slug, path, error in results:
-        if error:
-            problems.append(f"{slug}: its search file can't be fetched: {error}")
-        else:
+        if error is None:
             got[slug] = path
-    return got
+        elif error not in (MISSING, "HTTP 404"):
+            problems.append(f"{slug}: its search file can't be fetched: {error}")
+            failed.add(slug)
+    return got, failed
 
 
 def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: datetime, problems: list[str],
           fetch_about_=fetch_about, fetch_file_=fetch_file) -> dict:
-    """Build and stage tonight's base or delta for the state's towns (slug: archive address). Gives a summary."""
+    """Build and stage tonight's base or delta for the state's towns (slug: archive address). Gives a summary.
+
+    A base again is built only when every town the state's files hold could be fetched; otherwise the night builds a
+    delta, so no town drops out for a night. A night that would remove more than REMOVE_SHARE of the base's towns
+    stages nothing (a town list that came out short, not towns gone from the state)."""
     st = state.lower()
+    if not towns:
+        problems.append("state search: the state has no towns with an archive tonight: nothing staged")
+        return {"kind": None, "reason": "no towns"}
     files = work / "towns"
     files.mkdir(parents=True, exist_ok=True)
-    staged = staging.staged()
-    why = _base_due(staged, now)
+    # SQLite's temporary files (VACUUM's copy of a base) in the work folder, beside the files, not in /tmp.
+    os.environ["SQLITE_TMPDIR"] = str(work)
+    staged = staging.staged(problems)
+    manifest = None
+    if staged and staged.get("base"):
+        manifest_path = work / "manifest.json.gz"
+        try:
+            staging.download(_manifest_name(staged["base"]), manifest_path)
+            manifest = state_search.read_manifest(manifest_path.read_bytes())
+        except Exception as e:  # noqa: BLE001 - a base is built again instead
+            problems.append(f"state search: the base's manifest can't be read ({type(e).__name__}): a base again")
+    why = _base_due(staged, now) if manifest else "no base yet" if not staged else "no manifest for the base"
     built_at = now.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+    held = set((manifest or {}).get("towns") or {}) | set((staged or {}).get("delta_towns") or {})
+    removed = held - set(towns)
+    if len(removed) > max(1, len(held) * REMOVE_SHARE):
+        problems.append(f"state search: tonight's towns leave out {len(removed)} of the {len(held)} the state's files "
+                        f"hold: nothing staged")
+        return {"kind": None, "reason": "too many towns left out", "removed": len(removed)}
     if why:
-        got = _fetch_all(towns, files, fetch_file_, problems)
-        if len(towns) - len(got) > max(1, len(towns) * FETCH_FAILURE_SHARE):
-            problems.append(f"{len(towns) - len(got)} of {len(towns)} towns' files can't be fetched: no base tonight")
-            if not (staged and staged.get("base")):
-                return {"kind": None, "reason": why, "fetched": len(got)}
+        got, failed = _fetch_all(towns, files, fetch_file_, problems)
+        if manifest is None and len(failed) > max(1, len(towns) * FETCH_FAILURE_SHARE):
+            problems.append(f"state search: {len(failed)} of {len(towns)} towns' files can't be fetched: no base")
+            return {"kind": None, "reason": why, "fetched": len(got)}
+        if manifest is not None and failed & held:
+            problems.append(f"state search: {len(failed & held)} towns' files can't be fetched: a delta tonight, "
+                            f"not a base")
         else:
             out = work / "base.sqlite"
-            about, manifest = state_search.build_base(out, st, got, problems, built_at)
+            about, built = state_search.build_base(out, st, got, problems, built_at)
             name = _name(about)
-            if staged and staged.get("base") == name and not staged.get("delta"):
-                return {"kind": "base", "reason": why, "unchanged": True}
-            staging.upload(out, name)
-            manifest_path = work / "manifest.json.gz"
-            manifest_path.write_bytes(state_search.manifest_bytes(manifest))
-            staging.upload(manifest_path, _manifest_name(name))
+            if not (staged and staged.get("base") == name):
+                staging.upload(out, name)
+                manifest_path = work / "manifest.json.gz"
+                manifest_path.write_bytes(state_search.manifest_bytes(built))
+                staging.upload(manifest_path, _manifest_name(name))
             new = {"base": name, "delta": None, "base_built_at": built_at, "base_entries": about["entries"],
                    "delta_changes": 0, "delta_towns": {}}
-            return _stage(staging, st, staged, new, {"kind": "base", "reason": why, "towns": about["towns"],
-                                                     "entries": about["entries"], "file": name})
+            return _stage(staging, st, new, {"kind": "base", "reason": why, "towns": about["towns"],
+                                             "entries": about["entries"], "file": name})
     # A delta of the current base.
-    manifest_path = work / "manifest.json.gz"
-    staging.download(_manifest_name(staged["base"]), manifest_path)
-    manifest = state_search.read_manifest(manifest_path.read_bytes())
     previous = None
     if staged.get("delta"):
         previous = work / "previous.sqlite"
-        staging.download(staged["delta"], previous)
+        try:
+            staging.download(staged["delta"], previous)
+        except Exception as e:  # noqa: BLE001 - the delta is built from the base's manifest alone
+            problems.append(f"state search: the last delta can't be read ({type(e).__name__})")
+            previous = None
     known = {s: t.get("digest") for s, t in (manifest.get("towns") or {}).items()}
-    last = staged.get("delta_towns") or {}
+    last = (staged.get("delta_towns") or {}) if previous else {}
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
         abouts = dict(zip(sorted(towns), pool.map(lambda s: fetch_about_(towns[s]), sorted(towns)), strict=True))
     wanted = {}
     for slug, (about, error) in abouts.items():
         if about is None:
-            problems.append(f"{slug}: its search file's about can't be read ({error}): kept as it was")
+            if error not in (MISSING, "HTTP 404"):
+                problems.append(f"{slug}: its search file's about can't be read ({error}): kept as it was")
         elif about["digest"] != (last[slug] if slug in last else known.get(slug)):
             # Changed since what the last delta (or, for a town it doesn't hold, the base) has for it.
             wanted[slug] = towns[slug]
-    got = _fetch_all(wanted, files, fetch_file_, problems)
-    removed = set(known) - set(towns)
+    got, _ = _fetch_all(wanted, files, fetch_file_, problems)
     out = work / "delta.sqlite"
     about = state_search.build_delta(out, st, manifest, got, problems, removed, previous, built_at)
     name = _name(about)
-    if staged.get("delta") == name:
-        return {"kind": "delta", "unchanged": True, "fetched": len(got)}
-    staging.upload(out, name)
-    delta_towns = _delta_towns(out)
+    if staged.get("delta") != name:
+        staging.upload(out, name)
     new = {**{k: staged[k] for k in ("base", "base_built_at", "base_entries")}, "delta": name,
-           "delta_changes": about["entries"] + about["gone"], "delta_towns": delta_towns}
-    return _stage(staging, st, staged, new, {"kind": "delta", "fetched": len(got), "entries": about["entries"],
-                                             "gone": about["gone"], "removed": len(removed), "file": name})
+           "delta_changes": about["entries"] + about["gone"], "delta_towns": _delta_towns(out)}
+    return _stage(staging, st, new, {"kind": "delta", "fetched": len(got), "entries": about["entries"],
+                                     "gone": about["gone"], "removed": len(removed), "file": name})
 
 
 def _delta_towns(path: Path) -> dict[str, str]:
@@ -219,8 +261,8 @@ def _delta_towns(path: Path) -> dict[str, str]:
         db.close()
 
 
-def _stage(staging: Staging, st: str, old: dict | None, new: dict, summary: dict) -> dict:
-    """Write STAGED, then delete what it no longer names."""
+def _stage(staging: Staging, st: str, new: dict, summary: dict) -> dict:
+    """Write STAGED (each night, so a load that failed is tried again), then delete what it no longer names."""
     staged = {"format": STAGED_FORMAT, "version": STAGED_VERSION, "state": st.upper(), **new}
     staging.store.put(staging.key(STAGED), json.dumps(staged, sort_keys=True).encode(), "application/json")
     keep = {staging.key(STAGED), staging.key(new["base"]), staging.key(_manifest_name(new["base"]))}

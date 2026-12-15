@@ -56,12 +56,16 @@ class Towns:
     def about(self, archive):
         if archive in self.broken:
             return None, "HTTP 503"
+        if archive not in self.files:
+            return None, job.MISSING
         return {"digest": sq.sqlite3.connect(self.files[archive]).execute(
             "SELECT value FROM meta WHERE key = 'digest'").fetchone()[0]}, None
 
     def file(self, archive, path):
         if archive in self.broken:
             return "HTTP 503"
+        if archive not in self.files:
+            return job.MISSING
         self.fetched.append(archive.split("/")[3])
         shutil.copyfile(self.files[archive], path)
         return None
@@ -184,7 +188,7 @@ def test_no_first_base_when_too_many_files_fail(tmp_path):
     problems = []
     night = run(store, towns, towns.slugs("alpha-ma", "beta-ma", "gamma-ma"), tmp_path, problems=problems)
     assert night["kind"] is None and "statesearch/ma/staged.json" not in store.objects
-    assert "no base tonight" in problems[-1]
+    assert "can't be fetched: no base" in problems[-1]
 
 
 def test_towns_of():
@@ -210,3 +214,78 @@ def test_a_town_back_as_the_base_has_it_is_fetched_again(tmp_path, monkeypatch):
     towns.fetched.clear()
     night = run(store, towns, slugs, tmp_path, NOW + timedelta(days=2))
     assert towns.fetched == ["alpha-ma"] and (night["entries"], night["gone"]) == (0, 0)
+
+
+def test_a_town_added_then_dropped_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "BASE_SHARE", 10)
+    monkeypatch.setattr(job, "REMOVE_SHARE", 1)
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    run(store, towns, towns.slugs("alpha-ma"), tmp_path)
+    towns.set("beta-ma", [entry("b1", C)])
+    run(store, towns, towns.slugs("alpha-ma", "beta-ma"), tmp_path, NOW + timedelta(days=1))
+    assert "beta-ma" in staged(store)["delta_towns"]
+    night = run(store, towns, towns.slugs("alpha-ma"), tmp_path, NOW + timedelta(days=2))
+    assert night["removed"] == 1 and "beta-ma" not in staged(store)["delta_towns"]
+
+
+def test_a_base_again_waits_for_every_town_it_holds(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    for n in ("alpha-ma", "beta-ma"):
+        towns.set(n, [entry(n[0] + "1", A)])
+    slugs = towns.slugs("alpha-ma", "beta-ma")
+    run(store, towns, slugs, tmp_path)
+    towns.broken.add(slugs["beta-ma"])
+    problems = []
+    night = run(store, towns, slugs, tmp_path, NOW + timedelta(days=8), problems)
+    assert night["kind"] == "delta" and any("a delta tonight" in p for p in problems)
+    towns.broken.clear()
+    assert run(store, towns, slugs, tmp_path, NOW + timedelta(days=9))["kind"] == "base"
+
+
+def test_a_town_with_no_search_file_yet_is_not_a_failure(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    slugs = {**towns.slugs("alpha-ma"), **towns.slugs("new-1-ma", "new-2-ma", "new-3-ma")}
+    problems = []
+    night = run(store, towns, slugs, tmp_path, problems=problems)
+    assert (night["kind"], night["towns"], problems) == ("base", 1, [])
+
+
+def test_a_short_town_list_stages_nothing(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    for n in ("alpha-ma", "beta-ma", "gamma-ma", "delta-ma", "epsilon-ma", "zeta-ma"):
+        towns.set(n, [entry(n[0] + "1", A)])
+    run(store, towns, towns.slugs("alpha-ma", "beta-ma", "gamma-ma", "delta-ma", "epsilon-ma", "zeta-ma"), tmp_path)
+    before = dict(store.objects)
+    problems = []
+    night = run(store, towns, towns.slugs("alpha-ma"), tmp_path, NOW + timedelta(days=1), problems)
+    assert night["kind"] is None and store.objects == before
+    assert run(store, towns, {}, tmp_path, NOW + timedelta(days=1))["reason"] == "no towns"
+
+
+def test_an_unchanged_base_is_restaged_not_uploaded_again(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    slugs = towns.slugs("alpha-ma")
+    run(store, towns, slugs, tmp_path)
+    name = staged(store)["base"]
+    body = store.objects[f"statesearch/ma/{name}"]
+    del store.objects["statesearch/ma/staged.json"]
+    store.objects["statesearch/ma/staged.json"] = json.dumps({**json.loads(json.dumps({
+        "format": "publick-statesearch-staged", "version": 1, "state": "MA", "base": name, "delta": None,
+        "base_built_at": NOW.isoformat(), "base_entries": 1, "delta_changes": 0, "delta_towns": {}}))}).encode()
+    again = run(store, towns, slugs, tmp_path, NOW + timedelta(days=8))
+    assert again["file"] == name and store.objects[f"statesearch/ma/{name}"] is body
+    assert staged(store)["base_built_at"] == (NOW + timedelta(days=8)).isoformat()
+
+
+def test_a_missing_manifest_means_a_base_again(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    slugs = towns.slugs("alpha-ma")
+    run(store, towns, slugs, tmp_path)
+    del store.objects[f"statesearch/ma/{job._manifest_name(staged(store)['base'])}"]
+    problems = []
+    night = run(store, towns, slugs, tmp_path, NOW + timedelta(days=1), problems)
+    assert night["kind"] == "base" and "manifest" in problems[0]
