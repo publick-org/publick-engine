@@ -435,7 +435,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--since", help="the archive's first meeting date, for a town whose config gives none")
     p.add_argument("--today")
     p.add_argument("--allow-drop", type=int, default=0, metavar="N",
-                   help="go ahead though up to N of last night's towns aren't municipalities any more")
+                   help="go ahead though up to N of last night's towns aren't municipalities any more (and, with "
+                        "--state-search, though up to N of the towns the state's search files hold are left out)")
     p.add_argument("--state-search", action="store_true", default=os.environ.get("STATE_SEARCH") == "1",
                    help="after the night, build and stage the state's search files in the coverage bucket "
                         "(pipeline/state_search_job.py); also STATE_SEARCH=1")
@@ -473,7 +474,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             summary["state_search"] = state_search_job.night(
                 a.state, search_towns, state_search_job.Staging(coverage, a.state), work,
-                state_search_job.now_utc(), problems)
+                state_search_job.now_utc(), problems, allow_remove=a.allow_drop)
+            search_failed = bool(summary["state_search"].get("stalled"))
         except Exception as e:  # noqa: BLE001 - reported, and the job's own outputs are already saved
             problems.append(f"state search: {type(e).__name__}: {e}")
             summary["state_search"] = {"error": type(e).__name__}

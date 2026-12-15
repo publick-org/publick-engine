@@ -188,7 +188,7 @@ def test_no_first_base_when_too_many_files_fail(tmp_path):
     problems = []
     night = run(store, towns, towns.slugs("alpha-ma", "beta-ma", "gamma-ma"), tmp_path, problems=problems)
     assert night["kind"] is None and "statesearch/ma/staged.json" not in store.objects
-    assert "can't be fetched: no base" in problems[-1]
+    assert "fetched: no base" in problems[-1] and night["stalled"]
 
 
 def test_towns_of():
@@ -289,3 +289,75 @@ def test_a_missing_manifest_means_a_base_again(tmp_path):
     problems = []
     night = run(store, towns, slugs, tmp_path, NOW + timedelta(days=1), problems)
     assert night["kind"] == "base" and "manifest" in problems[0]
+
+
+def test_a_lost_manifest_is_written_again(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    slugs = towns.slugs("alpha-ma")
+    run(store, towns, slugs, tmp_path)
+    key = f"statesearch/ma/{job._manifest_name(staged(store)['base'])}"
+    del store.objects[key]
+    run(store, towns, slugs, tmp_path, NOW + timedelta(days=1))
+    assert key in store.objects
+    assert run(store, towns, slugs, tmp_path, NOW + timedelta(days=2))["kind"] == "delta"
+
+
+def test_a_held_town_gone_404_is_a_failure_and_no_empty_base(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    for n in ("alpha-ma", "beta-ma"):
+        towns.set(n, [entry(n[0] + "1", A)])
+    slugs = towns.slugs("alpha-ma", "beta-ma")
+    run(store, towns, slugs, tmp_path)
+    del towns.files[slugs["beta-ma"]]
+    night = run(store, towns, slugs, tmp_path, NOW + timedelta(days=8))
+    assert night["kind"] == "delta"
+    # Every archive a 404 on a first night: no base, not an empty one.
+    empty = FakeStore()
+    night = run(empty, Towns(tmp_path / "none"), slugs, tmp_path)
+    assert night["kind"] is None and night["stalled"] and not empty.objects
+
+
+def test_a_failing_download_is_that_towns_alone(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    for n in ("alpha-ma", "beta-ma", "gamma-ma", "delta-ma", "epsilon-ma", "zeta-ma"):
+        towns.set(n, [entry(n[0] + "1", A)])
+    slugs = towns.slugs("alpha-ma", "beta-ma", "gamma-ma", "delta-ma", "epsilon-ma", "zeta-ma")
+    real = towns.file
+
+    def flaky(archive, path):
+        if "beta" in archive:
+            raise RuntimeError("a protocol error mid-stream")
+        return real(archive, path)
+    problems = []
+    night = job.night("ma", slugs, job.Staging(store, "ma"), tmp_path / "w", NOW, problems, towns.about, flaky)
+    assert night["kind"] == "base" and night["towns"] == 5
+
+
+def test_a_large_removal_needs_allowing(tmp_path):
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    names = ("alpha-ma", "beta-ma", "gamma-ma", "delta-ma", "epsilon-ma", "zeta-ma")
+    for n in names:
+        towns.set(n, [entry(n[0] + "1", A)])
+    run(store, towns, towns.slugs(*names), tmp_path)
+    night = job.night("ma", towns.slugs("alpha-ma"), job.Staging(store, "ma"), tmp_path / "w2",
+                      NOW + timedelta(days=1), [], towns.about, towns.file, allow_remove=5)
+    assert night["kind"] == "delta" and night["removed"] == 5
+
+
+def test_a_town_read_unchanged_is_not_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "BASE_SHARE", 10)
+    store, towns = FakeStore(), Towns(tmp_path / "towns")
+    towns.set("alpha-ma", [entry("a1", A)])
+    slugs = towns.slugs("alpha-ma")
+    run(store, towns, slugs, tmp_path)
+    # A new file (another digest) with the same listings: read once, then not again.
+    towns.set("alpha-ma", [entry("a1", A)])
+    db = sq.sqlite3.connect(towns.files[slugs["alpha-ma"]])
+    db.execute("UPDATE meta SET value = 'f' || value WHERE key = 'digest'")
+    db.commit()
+    db.close()
+    towns.fetched.clear()
+    run(store, towns, slugs, tmp_path, NOW + timedelta(days=1))
+    run(store, towns, slugs, tmp_path, NOW + timedelta(days=2))
+    assert towns.fetched == ["alpha-ma"]
