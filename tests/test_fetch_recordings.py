@@ -773,6 +773,14 @@ def listed_meetings(*rows):
     # Another body's: a kind of body the board's name hasn't.
     ("City Council Finance Committee 10/27/2026", None),
     ("Joint Meeting of the City Council and School Committee 10/27/2026", None),
+    # Another body's: its kind of body named by a word the board's name hasn't (Somerville's of 2026-12-07).
+    ("School Building Committee Meeting - October 27, 2026", None),
+    ("City Charter Council 10/27/2026", None),
+    # The board's own, its kind after the town's name, a kind of meeting, a date, or the title's start.
+    ("Special School Committee Meeting 10/27/2026", "School Committee"),
+    ("Beverly School Committee 10/27/2026", "School Committee"),
+    ("10/27/2026 School Committee", "School Committee"),
+    ("Council, City: 10/27/2026", "City Council"),
     # No board listed that day, or no body at all.
     ("Conservation Commission 10/27/2026", None),
     ("Coffee with the Mayor 10/27/2026", None),
@@ -784,6 +792,12 @@ def test_a_listed_board_is_found_by_its_name_in_the_title(title, board):
                                ("e", "Conservation Commission", "2026-10-27", {"status": "cancelled"}),
                                ("f", "Conservation Commission", "2026-10-28"))
     assert recordings.board_from_listings(title, "2026-10-27", meetings, "Beverly") == board
+
+
+def test_a_board_whose_name_comes_in_another_order_is_its_own():
+    meetings = listed_meetings(("a", "Committee on Finance", "2026-10-27"))
+    assert recordings.board_from_listings("Finance Committee 10/27/2026", "2026-10-27", meetings, "Beverly") == (
+        "Committee on Finance")
 
 
 def test_a_listed_board_named_with_the_town_and_another_places_board():

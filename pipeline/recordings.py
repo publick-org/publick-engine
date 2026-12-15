@@ -285,6 +285,8 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     have = {stem(w) for w in title}
     if not wanted or not wanted <= have or (have & STEMMED_KINDS) - wanted:
         return None
+    if not own_kind(title, wanted, town_stems):
+        return None
     # A name left without its kind must keep a word of its own, not only words any title has ("Town Board"
     # isn't "Town Meeting").
     if bare and (have & STEMMED_KINDS or wanted <= {stem(w) for w in LEAD}):
@@ -294,6 +296,22 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     if not own_lead(title[:next(i for i, w in enumerate(title) if stem(w) in wanted)], list(town)):
         return None
     return len(wanted)
+
+
+def own_kind(title: list[str], wanted: set[str], town: set[str]) -> bool:
+    """Whether each kind of body a board's name has (wanted, stemmed: "committee") is, somewhere in the title, the
+    board's own: the title's first word, or after a word of its name, the town's name, a kind of meeting or a date
+    (LEAD, NUMBER), FILLER aside. Not "School Building Committee Meeting" for the "School Committee": its committee
+    is another body's, named by a word of its own. A title can name the board's kind apart from the rest of its
+    name ("School Committee: Curriculum & Student Life/COTW Mtg" for the "School Committee of the Whole")."""
+    run = [w for w in title if w not in FILLER]
+    stems = [stem(w) for w in run]
+
+    def own(i: int) -> bool:
+        before = run[i - 1] if i else None
+        return (before is None or stems[i - 1] in wanted or stems[i - 1] in town or before in LEAD
+                or bool(NUMBER.fullmatch(before)))
+    return all(any(own(i) for i, w in enumerate(stems) if w == kind) for kind in wanted & STEMMED_KINDS)
 
 
 def wanted_words(name: str, town: list[str] = (), bare: bool = False) -> set[str] | None:
