@@ -86,6 +86,51 @@ def parcel_stats(client, geocode: str, uses: tuple[str, ...] | None = None) -> d
     return {"count": found["count"], "total": found["sum"], "average": found["avg"]}
 
 
+def town_values(client, geocode: str) -> dict:
+    """Every parcel of the town: how many, the sum of their land values and of their building values, and how
+    many have each (a count on a field counts the parcels where it isn't empty, NULL). Summed apart, so a parcel
+    with one of them empty (a vacant lot's building value) still counts its other: LAND_VAL + BLDG_VAL is empty
+    for it. A statistic the answer leaves out is None, not 0, so it isn't taken for an empty field."""
+    fields = (("count", "OBJECTID", "count"), ("sum", "LAND_VAL", "land"), ("sum", "BLDG_VAL", "buildings"),
+              ("count", "LAND_VAL", "land_values"), ("count", "BLDG_VAL", "building_values"))
+    stats = [{"statisticType": t, "onStatisticField": f, "outStatisticFieldName": n} for t, f, n in fields]
+    where = f"GEOCODE = {quoted(geocode)}"
+    data = client.get(PARCELS + "?" + urlencode({"where": where, "outStatistics": json.dumps(stats), "f": "json"})).json()
+    if "error" in data:
+        raise FetchError(f"parcel table: {data['error'].get('message')}")
+    found = data["features"][0]["attributes"] if data.get("features") else {}
+    return {n: (int(found[n]) if t == "count" else found[n]) if found.get(n) is not None else None
+            for t, _, n in fields}
+
+
+def parcels(n: int) -> str:
+    return f"{n:,} parcel" + ("" if n == 1 else "s")
+
+
+def missing_values(values: dict, at_least: float = 0.0) -> str:
+    """The town's parcels whose land or building value is empty (NULL) or 0 in the table, for an error or
+    warning: "" when none is (or the answer didn't count them). With at_least, only a field empty on at least that
+    share of the parcels: fewer couldn't explain the gap it's given for.
+    {"count": 7805, "building_values": 0, "buildings": None, ...} -> "all 7,805 parcels have no building value
+    (BLDG_VAL is empty)"."""
+    count, said = values["count"] or 0, []
+    for total, filled, what, field in (("land", "land_values", "land", "LAND_VAL"),
+                                       ("buildings", "building_values", "building", "BLDG_VAL")):
+        if values[filled] is None or not count:
+            continue
+        empty, zero = count - values[filled], bool(values[filled]) and not values[total]
+        if empty and empty / count >= at_least:
+            some = ("its only parcel has" if count == 1 else f"all {parcels(count)} have" if empty == count else
+                    f"{empty:,} of {parcels(count)} {'has' if empty == 1 else 'have'}")
+            said.append(f"{some} no {what} value ({field} is empty)")
+        if zero:
+            # A sum of 0 over the parcels that have the value: every one of them is 0.
+            some = ("its only parcel has" if count == 1 else f"all {parcels(count)} have" if not empty else
+                    f"the other {values[filled]:,} {'has' if values[filled] == 1 else 'have'}")
+            said.append(f"{some} a {what} value of 0 ({field})")
+    return "; ".join(said)
+
+
 def mills(rate: float) -> float:
     """MRS's rate as dollars per $1,000 of assessed value: 0.03177 -> 31.77."""
     return round(rate * 1000, 3)
@@ -111,12 +156,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() and not force else {}
     years = {y["tax_year"]: y for y in saved.get("years", [])}
 
-    everything = parcel_stats(client, geocode)
-    if not everything["total"]:
-        raise FetchError(f"no assessed values for GEOCODE {geocode} in the parcel table")
-    ratio = everything["total"] / mvr["land_buildings"]
+    values = town_values(client, geocode)
+    if not values["count"]:
+        raise FetchError(f"no parcels for GEOCODE {geocode} in the parcel table")
+    # A tax bill needs both: a town whose table has land values but no building values (or the reverse, or all 0)
+    # is said so, rather than given the value check's reason (another year's values), and keeps a saved bill.
+    whole = bool(values["land"]) and bool(values["buildings"])
+    ratio = ((values["land"] or 0) + (values["buildings"] or 0)) / mvr["land_buildings"]
     result = {"tax_year": tax_year, "value_ratio": round(ratio, 3)}
-    if VALUE_CHECK[0] <= ratio <= VALUE_CHECK[1]:
+    if whole and VALUE_CHECK[0] <= ratio <= VALUE_CHECK[1]:
         homes = parcel_stats(client, geocode, uses)
         if not homes["count"]:
             raise FetchError(f"no parcels with land use {', '.join(uses)} for GEOCODE {geocode}; set [finance] "
@@ -129,14 +177,26 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, force
             "calculated": method(tax_year, homes["count"], uses),
         }
         result["average_bill"] = years[tax_year]["average_bill"]
-    else:
-        # The parcel table's values aren't the MVR's newest year's (an old submission, most often).
-        print(f"::warning::{name}'s parcels add up to {ratio:.2f} times its {tax_year} taxable land and buildings "
-              f"in the MVR, outside {VALUE_CHECK[0]}–{VALUE_CHECK[1]}: the town's values in the parcel table may be "
-              "from another year. " + ("Kept the saved tax bill." if years else "No tax bill saved."))
+    elif not whole:
+        missing = missing_values(values) or "its land or building values add up to 0"
+        print(f"::warning::{name}'s parcels in the parcel table (GEOCODE {geocode}) can't make a tax bill: {missing}. "
+              + ("Kept the saved tax bill." if years else "No tax bill saved."))
         result["kept"] = sorted(years)
         if not years:
-            raise FetchError(f"{name}'s parcel values don't match its {tax_year} MVR valuation; no tax bill yet")
+            raise FetchError(f"no assessed values for GEOCODE {geocode} in the parcel table: {missing}")
+    else:
+        # The parcel table's values aren't the MVR's newest year's (an old submission, most often). Where the sum
+        # is short, parcels with empty values may be why too, if there are enough of them to make up the gap
+        # (at about the average parcel's value); they can't make it too high.
+        missing = missing_values(values, at_least=1 - ratio / VALUE_CHECK[0]) if ratio < VALUE_CHECK[0] else ""
+        print(f"::warning::{name}'s parcels add up to {ratio:.2f} times its {tax_year} taxable land and buildings "
+              f"in the MVR, outside {VALUE_CHECK[0]}–{VALUE_CHECK[1]}: the town's values in the parcel table may be "
+              f"from another year{f', or {missing}' if missing else ''}. "
+              + ("Kept the saved tax bill." if years else "No tax bill saved."))
+        result["kept"] = sorted(years)
+        if not years:
+            raise FetchError(f"{name}'s parcel values don't match its {tax_year} MVR valuation"
+                             + (f" ({missing})" if missing else "") + "; no tax bill yet")
     data = {
         "updated_at": now.isoformat(timespec="seconds"),
         "figures_extracted_at": figures.extracted_at("tax"),
