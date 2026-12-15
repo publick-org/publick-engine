@@ -261,7 +261,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         allow_drop: int = 0) -> dict:
     """The night's merge, from the towns' holdings (read with get) and the coverage bucket's inputs; its outputs
     saved (to the buckets, or under out when documents is None, a dry run). Its summary: towns, sources,
-    observations, holdings read and not, events by kind."""
+    observations, holdings read and not, towns left out of the public file, events by kind."""
     st = state.lower()
     switches_body = coverage.get(SWITCHES)
     if switches_body is None:
@@ -286,6 +286,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
     new["observations_read"] = listed
     rejected = coverage_state.write_outputs(out, new, events, holdings, today)
     problems += [f"{g} left out of the public file: {e}" for g, e in rejected]
+    left_out = {g for g, _ in rejected}
     if documents is not None:
         coverage.put(f"{EVENTS}/{st}/{today.isoformat()}.jsonl",
                      (out / EVENTS / st / f"{today.isoformat()}.jsonl").read_bytes(), "application/x-ndjson")
@@ -300,6 +301,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
             "observations": len(observations), "holdings": len(holdings), "holdings_failed": len(failed),
+            "public_left_out": len(left_out),
             "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}
 
 
@@ -326,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
     problems: list[str] = []
     places = sites(a.network, a.state, rows, problems)
+    unplaced = len(problems)
     client = boto3.client("s3")
     coverage = Store(client, a.bucket)
     documents = None if a.dry_run else Store(client, a.documents_bucket)
@@ -340,7 +343,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
-    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "problems": len(problems)}))
+    # One line: the night's counts, with the towns left out (configs not placed, holdings not read, records not in
+    # the public file), so a state's log says at a glance what its warnings add up to.
+    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "sites_left_out": unplaced,
+                      "problems": len(problems)}))
     return 0
 
 
