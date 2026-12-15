@@ -566,7 +566,9 @@ def model_reading(record: dict | None) -> str | None:
 
 def wanted(store: dict, since: str, today: str) -> list[dict]:
     """The documents to archive, newest meeting first: for each past meeting from since on, not cancelled, each kind
-    it links and holds none of. Each is {"key", "kind", "url", "meeting"}, keyed by meeting, kind and address."""
+    it links and holds none of. Each is {"key", "kind", "url", "meeting"}, keyed by meeting, kind and address. A
+    meeting with no agenda link has as its agenda the last of its unavailable_links, if any: an agenda its calendar
+    linked that wasn't public before the meeting, kept off the site (fetch_meetings.unavailable)."""
     found = []
     for meeting in store.values():
         day = meeting.get("date") or ""
@@ -574,6 +576,8 @@ def wanted(store: dict, since: str, today: str) -> list[dict]:
             continue
         for kind, field, link in KINDS:
             url = meeting.get(link)
+            if not url and kind == "agenda" and meeting.get("unavailable_links"):
+                url = max(meeting["unavailable_links"].items(), key=lambda u: u[1])[0]
             if url and not meeting.get(field):
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url, "meeting": meeting})
     found.sort(key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True)

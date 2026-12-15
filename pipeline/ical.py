@@ -34,7 +34,8 @@ minutes, and neither when it says both or names a recording, a transcript or a v
 (Winooski's calendar attaches its meetings' Google Meet recordings and transcripts), or isn't a
 file that can be saved (is_file: a PDF, a Google Doc or a Drive file, not a Sheet or an image).
 A name with a date that isn't the event's is another meeting's ("Minutes of 11-12-2026 for
-approval"), and a file meetings of two boards link is neither's (shared_across_boards: Beverly's
+approval"), as are minutes linked from a meeting not yet held (an undated "Draft Minutes for
+Approval" then is the earlier meeting's, approved at this one: fetch_meetings.ical_calendar), and a file meetings of two boards link is neither's (shared_across_boards: Beverly's
 calendar links one subcommittee's agenda from another's event the same night); both are left
 out, and counted in the run's status. A repeating event's own attachments are the series', so
 its meetings have none but a meeting changed from the rule, which has its own.
@@ -198,7 +199,8 @@ PLAIN_WORDS = {"agenda", "agendas", "minutes", "meeting", "meetings", "the", "of
 # A revision of a document, taken over the one it revises where an event links both.
 REVISED = re.compile(r"(?<![a-z])(?:revised|amended|updated|corrected)(?![a-z])", re.I)
 # A link to another meeting's document, by what its name says ("Draft Minutes of Previous Meeting"): left out as
-# another date's. "For approval" alone doesn't say so: a meeting's own draft minutes are posted for approval too.
+# another date's. "For approval" alone doesn't say so: a meeting's own draft minutes are posted for approval too,
+# after it; minutes linked before the meeting are left out by the calendar's reader (fetch_meetings.ical_calendar).
 ANOTHER_MEETING = re.compile(r"(?<![a-z])(?:previous|prior|last)\s+meetings?(?![a-z])", re.I)
 # A file's name, by its extension ("MeetingAgenda.pdf").
 FILE_NAME = re.compile(r"\.(?:pdf|docx?|odt|rtf|txt)$", re.I)
@@ -207,7 +209,8 @@ OTHER_DATE, OTHER_BOARDS, NOT_A_FILE, UNAVAILABLE = "other_date", "other_boards"
 
 
 def attachments(block: str) -> list[dict]:
-    """An event's attachments (ATTACH with an address), as {"url", "name" (its FILENAME), "type" (its FMTTYPE)}. A
+    """An event's attachments (ATTACH with an address), as {"url", "name" (its FILENAME), "type" (its FMTTYPE),
+    "attached"}. A
     Google Doc attached by its Drive address ("drive.google.com/open?id=<id>", FMTTYPE a Google document) is given
     by the Doc's own, which exports as a PDF."""
     found = []
@@ -220,7 +223,7 @@ def attachments(block: str) -> list[dict]:
         key = finalsite.file_key(url)
         if kind == GOOGLE_DOC_TYPE and key and not finalsite.is_google_doc(url):
             url = f"https://docs.google.com/document/d/{key}/edit"
-        found.append({"url": url, "name": params.get("FILENAME", ""), "type": kind})
+        found.append({"url": url, "name": params.get("FILENAME", ""), "type": kind, "attached": True})
     return found
 
 
@@ -263,10 +266,11 @@ def event_documents(event: dict, body: str = "") -> tuple[dict, list[tuple[str, 
     for kind, pattern, other in (("agenda", AGENDA, MINUTES), ("minutes", MINUTES, AGENDA)):
         candidates = []
         for x in event.get("links", []):
-            # A file's name in CamelCase ("MeetingAgenda.pdf") read as words; not other names, where it's a
-            # vendor's word ("AgendaCenter", "NovusAGENDA", "eMinutes").
+            # A file's name in CamelCase ("MeetingAgenda.pdf"; an attachment's FILENAME, which a Google Doc's has no
+            # extension in, "BoardMeetingAgenda") read as words; not other names, where it's a vendor's word
+            # ("AgendaCenter", "NovusAGENDA", "eMinutes").
             name = x["name"]
-            if FILE_NAME.search(name):
+            if x.get("attached") or FILE_NAME.search(name):
                 name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
             if not pattern.search(name) or other.search(name) or NOT_A_DOCUMENT.search(name):
                 continue
