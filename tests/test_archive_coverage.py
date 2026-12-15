@@ -419,3 +419,9 @@ def test_a_block_waiting_on_a_held_night_isnt_public():
     assert ac.public_status(src, TODAY) == "not_in_archive"
     src.pop("pending")
     assert ac.public_status(src, TODAY) == "blocked"
+
+
+def test_a_block_held_for_another_change_is_still_public():
+    src = source("blocked", observations=[refused(1), refused(9)],
+                 pending={"hold_id": "ma-2026-12-20", "transition": "opened"})
+    assert ac.public_status(src, TODAY) == "blocked"

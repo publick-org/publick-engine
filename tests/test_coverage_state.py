@@ -105,11 +105,19 @@ def test_last_grew_is_the_night_the_total_rose():
     assert source(state)["holdings"]["last_grew"] == (later + timedelta(days=1)).isoformat()
 
 
-def test_a_source_the_holdings_no_longer_list_holds_nothing():
+def test_a_source_the_holdings_no_longer_list_is_closed_after_some_nights():
     sites = {"2507000": {"site_town": "example-ma"}}
     state, _ = merge(holdings={"2507000": held()}, sites=sites)
-    state, _ = merge(state, holdings={"2507000": {"sources": {}}}, sites=sites, today=TODAY + timedelta(days=1))
+    for n in range(1, cs.ABSENT_NIGHTS):
+        state, events = merge(state, holdings={"2507000": {"sources": {}}}, sites=sites, today=TODAY + timedelta(days=n))
+        assert source(state)["status"] == "held" and events == []
+    # Back the next night: still held, nothing said.
+    back, events = merge(state, holdings={"2507000": held()}, sites=sites, today=TODAY + timedelta(days=cs.ABSENT_NIGHTS))
+    assert source(back)["status"] == "held" and events == [] and "absent" not in source(back)["holdings"]
+    state, events = merge(state, holdings={"2507000": {"sources": {}}}, sites=sites,
+                          today=TODAY + timedelta(days=cs.ABSENT_NIGHTS))
     assert source(state)["status"] != "held" and source(state)["holdings"]["total"] == 0
+    assert [e["event"] for e in events] == ["closed"]
     # No file for the town (its fetch failed): what it held stands.
     state2, _ = merge(state, holdings={"2507000": held()}, sites=sites, today=TODAY + timedelta(days=2))
     state2, _ = merge(state2, holdings={}, sites=sites, today=TODAY + timedelta(days=3))
@@ -217,6 +225,26 @@ def test_a_held_block_isnt_public():
     assert ac.public_view(state, TODAY)["counts"]["blocked"] == 0
 
 
+def test_a_launch_cause_expires():
+    state, _ = merge(observations=[obs("readable", reader_exists=True, reader="by hand", cause="reader in v1")])
+    assert source(state)["status"] == "needs_config" and "cause" not in source(state)
+    state, _ = merge(observations=[obs("readable", reader_exists=True, reader="civicclerk", cause="reader in v1")])
+    assert source(state)["cause"] == "reader in v1"
+    state, _ = merge(state, today=TODAY + timedelta(days=cs.CAUSE_DAYS + 1))
+    assert "cause" not in source(state)
+
+
+def test_switched_back_on_and_held_waits_as_opening():
+    rows = many_towns(30)
+    sites = {r["geoid"]: {"site_town": r["name"]} for r in rows}
+    holdings = {r["geoid"]: held() for r in rows}
+    off = {"off": {r["geoid"]: "why" for r in rows}}
+    state, _ = merge(holdings=holdings, sites=sites, rows=rows, switches=off)
+    state, events = merge(state, holdings=holdings, sites=sites, rows=rows, today=TODAY + timedelta(days=1))
+    assert [e["event"] for e in events] == ["held"] * 30 and events[0]["cause"] == "switch"
+    assert source(state, "2500000")["status"] == "opening"
+
+
 def test_a_readers_launch_is_counted_apart():
     rows = many_towns(30)
     observations = [obs("readable", geoid=r["geoid"], reader_exists=True, reader="civicclerk", cause="reader in v2")
@@ -267,6 +295,23 @@ def test_the_monthly_recheck_counts_from_the_last_recheck_not_the_archive():
 def test_overdue_rechecks_are_spread_over_the_week():
     due = {cs.recheck(f"25{i:05d}:{SID}", "held", [obs("readable", n=120)], TODAY)["next_at"] for i in range(100)}
     assert len(due) > 3 and all(TODAY < date.fromisoformat(d) <= TODAY + timedelta(days=7) for d in due)
+
+
+def test_a_recheck_not_yet_made_or_overdue_comes_due():
+    for observations in ([], [obs("readable", n=120)]):
+        key = "2507000:town/minutes/x"
+        due = date.fromisoformat(cs.recheck(key, "held", observations, TODAY)["next_at"])
+        # The nights before it give the same day; on it, it's due (next_at moves past it only then).
+        for n in range(1, (due - TODAY).days):
+            later = [dict(o, at=o["at"]) for o in observations]
+            assert cs.recheck(key, "held", later, TODAY + timedelta(days=n))["next_at"] == due.isoformat()
+
+
+def test_slot():
+    days = {cs.slot(f"k{i}", 7, TODAY) for i in range(100)}
+    assert days == {TODAY + timedelta(days=n) for n in range(1, 8)}
+    assert cs.slot("k", 7, TODAY) == cs.slot("k", 7, TODAY + timedelta(days=1)) or \
+        cs.slot("k", 7, TODAY) == TODAY + timedelta(days=1)
 
 
 def test_a_gap_is_flagged_once():
@@ -369,6 +414,8 @@ def test_the_command_refuses_a_night_that_drops_towns(tmp_path):
     (tmp_path / "prev.json").write_text(json.dumps(many))
     assert cs.main(["ma", "--municipalities", str(muni), "--out", str(tmp_path / "o"), "--previous",
                     str(tmp_path / "prev.json")]) == 1
+    assert cs.main(["ma", "--municipalities", str(muni), "--out", str(tmp_path / "o"), "--previous",
+                    str(tmp_path / "prev.json"), "--allow-drop", "4"]) == 0
 
 
 def test_a_source_first_seen_in_a_bare_observation_takes_its_scope_from_its_id():

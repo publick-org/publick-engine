@@ -21,18 +21,20 @@ a switches file it can't read would switch every town back on.
   then its observations: refused (blocked once confirm() agrees, blocked_unconfirmed until then), nothing found
   (not_online once confirm_none() agrees, not_found until then), an error (unverified), or readable: opening with a
   reader, needs_config with one set by hand, no_reader with none.
-- Each change that matters is an event: opened (a source switched back on included), blocked, unblocked,
-  stopped_growing, switched_off, gap_flagged, gap_closed.
+- Each change that matters is an event: opened (a source switched back on included), closed (a held source its
+  town's holdings haven't listed for ABSENT_NIGHTS nights), blocked, unblocked, stopped_growing, switched_off,
+  gap_flagged, gap_closed. A reader's launch given as why a source opens (cause) is kept CAUSE_DAYS, while the source
+  is opening.
 - A night that opens or newly blocks more of the state's sources than unusual_limit() allows is held: those changes
   aren't applied, the sources keep their status with a pending {hold_id, transition}, and a "held" event says so,
-  until a switches' release names the hold. Openings a reader's launch caused, and sources switched back on, are
-  counted apart, each against the same limit. A state's first night, with no previous state, is never held: it has
+  until a switches' release names the hold. Openings each reader's launch caused, and sources switched back on, are
+  counted apart, each group against the same limit. A state's first night, with no previous state, is never held: it has
   nothing to compare with.
 - Each source's recheck: weekly while a refusal isn't confirmed or a block stands; weekly while nothing is found and
   not yet confirmed, for NOT_FOUND_WEEKLY_DAYS; quarterly once nothing found is confirmed, or after that; monthly
   otherwise, counted from its last recheck (the archive's nightly observations aren't a recheck). Each falls on a day
-  spread by the digest of its town and id, so no night carries a whole vendor, and overdue ones are spread over the
-  week ahead.
+  spread by the digest of its town and id, so no night carries a whole vendor; one not checked yet, or overdue, on its
+  fixed day of the calendar's weeks (slot()), so it comes due rather than moving a night each night.
 """
 
 from __future__ import annotations
@@ -52,9 +54,15 @@ UNUSUAL_MIN, UNUSUAL_SHARE = 10, 0.05
 DROP_SHARE = 0.01
 STOPPED_DAYS, STOPPED_MIN_DOCUMENTS = 60, 10
 NOT_FOUND_WEEKLY_DAYS = 60
+# A held source its town's holdings file doesn't list: held still for this many nights (a night's file can miss one),
+# then closed.
+ABSENT_NIGHTS = 3
+# How long a reader's launch is taken as why a source opens.
+CAUSE_DAYS = 30
 CADENCE_DAYS = {"weekly": 7, "quarterly": 91, "monthly": 30}
 RECHECKS = ("recheck", "site-check")
-EVENTS = ("held", "opened", "blocked", "unblocked", "stopped_growing", "switched_off", "gap_flagged", "gap_closed")
+EVENTS = ("held", "opened", "closed", "blocked", "unblocked", "stopped_growing", "switched_off", "gap_flagged",
+          "gap_closed")
 SOURCE_FIELDS = ("scope", "kind", "place", "platform", "vendor", "listing_url", "reader_exists", "reader")
 
 
@@ -77,6 +85,14 @@ def unusual_limit(sources: int) -> int:
 def spread(key: str, period: int) -> int:
     """A day in a period, the same night after night: the key's digest, not Python's salted hash()."""
     return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % max(period, 1)
+
+
+def slot(key: str, period: int, after: date) -> date:
+    """The key's day in each period of the calendar, the first after `after`: the same day night after night, so a
+    source not checked yet, or overdue, comes due on it rather than a night that moves."""
+    period = max(period, 1)
+    offset = (spread(key, period) - (after.toordinal() + 1)) % period
+    return after + timedelta(days=1 + offset)
 
 
 def add_observations(source: dict, new: list[dict], today: date) -> None:
@@ -128,23 +144,29 @@ def recheck(key: str, status: str, observations: list[dict], today: date) -> dic
         cadence = "monthly"
     period = CADENCE_DAYS[cadence]
     if last is None:
-        due = today + timedelta(days=1 + spread(key, min(period, 28)))
+        due = slot(key, min(period, 28), today)
     elif cadence == "weekly":
         due = last + timedelta(days=period + spread(key, 3))
     else:
         due = last + timedelta(days=period - period // 4 + spread(key, period // 2))
     if due <= today:
-        due = today + timedelta(days=1 + spread(key, 7))
+        due = slot(key, 7, today)
     return {"cadence": cadence, "next_at": due.isoformat(), "last_at": last.isoformat() if last else None}
 
 
 def _grow(source: dict, holdings: dict | None, listed: bool, today: date) -> None:
-    """A source's holdings from its town's file: none where the file doesn't list it; last_grew, the night its total
-    first passed the most it had held."""
+    """A source's holdings from its town's file; last_grew, the night its total first passed the most it had held.
+    Where the file doesn't list a source, what it held stands for ABSENT_NIGHTS nights (absent counts them), then
+    it holds none."""
     if not listed:
         return
     before = source.get("holdings") or {}
     most = max(before.get("most", 0), before.get("total", 0))
+    if holdings is None and before.get("total"):
+        absent = before.get("absent", 0) + 1
+        if absent < ABSENT_NIGHTS:
+            source["holdings"] = {**before, "absent": absent}
+            return
     holdings = holdings or {"total": 0, "by_kind": {"agenda": 0, "minutes": 0}, "scanned": 0}
     grew = before.get("last_grew")
     if holdings.get("total", 0) > most:
@@ -232,7 +254,7 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             if value is not None:
                 source[field] = value
         if cause := next((o["cause"] for o in new if o.get("cause")), None):
-            source["cause"] = cause
+            source["cause"], source["cause_at"] = cause, today.isoformat()
     listed = ((holdings or {}).get("sources") or {})
     for sid in listed:
         if not _source_id_ok(sid):
@@ -252,6 +274,9 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
         before = source.get("status")
         status = status_of(source, town, today, before)
         change = _transition(before, status)
+        cause_at = _day(source.get("cause_at"))
+        if status not in ("opening", "held") or (cause_at and (today - cause_at).days > CAUSE_DAYS):
+            source.pop("cause", None), source.pop("cause_at", None)
         pending = source.pop("pending", None)
         if pending and pending.get("hold_id") not in released and change in ("opened", "blocked"):
             # Held on an earlier night and not released: it waits as it was.
@@ -274,6 +299,8 @@ def _transition(before: str | None, after: str) -> str | None:
         return "switched_off" if before != "switched_off" else None
     if after == "held" and before != "held":
         return "opened"
+    if before == "held" and after != "held":
+        return "closed"
     if after == "blocked" and before != "blocked":
         return "blocked"
     if before == "blocked" and after != "blocked":
@@ -304,7 +331,7 @@ def _events(geoid: str, town: dict, sid: str, source: dict, change: str | None, 
     out = []
     if change == "opened":
         source["opened_at"] = source.get("opened_at") or today.isoformat()
-        source.pop("cause", None)
+        source.pop("cause", None), source.pop("cause_at", None)
         out.append({**base, "event": "opened", **({"cause": why} if why else {})})
     elif change == "blocked":
         out.append({**base, "event": "blocked", "reason": source.get("reason"), "vendor": source.get("vendor")})
@@ -329,7 +356,9 @@ def _hold(towns: dict, events: list[dict], proposed: list, state: str, today: da
         return
     groups: dict[str, list] = {}
     for p in proposed:
-        groups.setdefault("switch" if p[3] == "switch" else "launch" if p[3] else "night", []).append(p)
+        # Openings switched back on, and each reader's launch's, apart; a block is always the night's.
+        group = "night" if p[2] == "blocked" or not p[3] else "switch" if p[3] == "switch" else f"launch {p[3]}"
+        groups.setdefault(group, []).append(p)
     held = [p for group in groups.values() if len(group) > unusual_limit(total) for p in group]
     if not held:
         return
@@ -337,7 +366,9 @@ def _hold(towns: dict, events: list[dict], proposed: list, state: str, today: da
     for geoid, sid, change, _ in held:
         source = towns[geoid]["sources"][sid]
         old = ((old_towns.get(geoid) or {}).get("sources") or {}).get(sid) or {}
-        source["status"] = old.get("status") or ("opening" if change == "opened" else "blocked_unconfirmed")
+        was = old.get("status")
+        source["status"] = was if was and was != "switched_off" else (
+            "opening" if change == "opened" else "blocked_unconfirmed")
         source["pending"] = {"hold_id": hold_id, "transition": change}
         if old.get("opened_at"):
             source["opened_at"] = old["opened_at"]
@@ -403,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(f"--{name}")
     p.add_argument("--since")
     p.add_argument("--today")
+    p.add_argument("--allow-drop", type=int, default=0, metavar="N",
+                   help="go ahead though up to N of last night's towns aren't municipalities any more")
     a = p.parse_args(argv)
     today = date.fromisoformat(a.today) if a.today else datetime.now(timezone.utc).date()
     try:
@@ -422,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
     dropped = set(((previous or {}).get("towns") or {})) - {r["geoid"] for r in rows}
-    if previous and len(dropped) > max(1, len(previous.get("towns") or {}) * DROP_SHARE):
+    if previous and len(dropped) > max(1, len(previous.get("towns") or {}) * DROP_SHARE, a.allow_drop):
         print(f"error: {len(dropped)} of last night's towns aren't in {a.municipalities}: not merged", file=sys.stderr)
         return 1
     problems: list[str] = []

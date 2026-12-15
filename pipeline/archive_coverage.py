@@ -226,12 +226,12 @@ def mostly_scanned(holdings: dict | None) -> bool:
 
 
 def public_status(source: dict, today: date) -> str:
-    """A source's status as the public file gives it. A source whose change waits on a held night (pending) isn't
+    """A source's status as the public file gives it. A source whose block waits on a held night (pending) isn't
     shown blocked, whatever its checks say, until the hold is released."""
     status = source.get("status")
     if status == "held" and (source.get("holdings") or {}).get("total"):
         return "held_scanned" if mostly_scanned(source["holdings"]) else "held"
-    if status in ("blocked", "blocked_unconfirmed") and not source.get("pending"):
+    if status in ("blocked", "blocked_unconfirmed") and (source.get("pending") or {}).get("transition") != "blocked":
         block = confirm(source.get("observations"), today)
         if block and REASONS[block["code"]].public:
             return "blocked"
