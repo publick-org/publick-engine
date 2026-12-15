@@ -18,7 +18,8 @@ from pipeline.http import FetchError, PoliteClient, vendor_client
 from pipeline.states import USER_AGENT
 
 PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-total-cities-and-towns.html"
-# A state's file, by vintage and the state's FIPS code (State.fips).
+# A state's file, by vintage and the state's FIPS code (State.fips), written without a leading zero: Connecticut's,
+# "09", is sub-est2025_9.csv (file_url()).
 URL = "https://www2.census.gov/programs-surveys/popest/datasets/2020-{year}/cities/totals/sub-est{year}_{fips}.csv"
 SOURCE = "U.S. Census Bureau, Population Estimates Program (city and town totals)"
 # The vintages asked for, newest first, from last year's back: a year's file comes out the next spring, so
@@ -44,13 +45,18 @@ def client() -> PoliteClient:
     return vendor_client("census", USER_AGENT, timeout=60.0)
 
 
+def file_url(year: int, fips: str) -> str:
+    """A state's file of a vintage: the Census names it by the FIPS code as a number ("09" -> "9")."""
+    return URL.format(year=year, fips=int(fips))
+
+
 def fetch(fips: str, now: datetime, http: PoliteClient | None = None) -> str:
     """The newest file for a state (census.gov allows scripts), of last year's vintage or the two before. One
     not out yet (404) is passed over; another error is raised."""
     http = http or client()
     for year in range(now.year - 1, now.year - 1 - VINTAGES, -1):
         try:
-            response = http.get(URL.format(year=year, fips=fips))
+            response = http.get(file_url(year, fips))
         except FetchError as e:
             if e.status == 404:
                 continue
