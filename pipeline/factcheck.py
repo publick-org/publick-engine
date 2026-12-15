@@ -1414,6 +1414,33 @@ def passage(doc: str, end: int, quote: str) -> str:
     return text[:cut]
 
 
+# How far past a decision's quote the minutes are read for how its motion ended, where the quote lacks its outcome's
+# words, past the passage (to the next motion) if need be: up to the next item's heading.
+BEYOND = 800
+# A motion or item put aside, in a sentence about it: "the motion was withdrawn", "The item was tabled".
+PUT_ASIDE = re.compile(r"\b(?:motion|it|item|matter|order|request|petition|resolution)\b[^.;\n]{0,40}?\b(?:was|is|were|has\s+been)\s+"
+                       r"(?:withdrawn|tabled|postponed|rescinded|continued)\b", re.I)
+
+
+def went_on(outcome: str, doc: str, places: list[tuple[int, int]]) -> str | None:
+    """Where a decision lacks its outcome's own words (an "unsaid" outcome, shown without it), what the minutes say
+    of how the motion ended, past its passage, that goes against it, wherever the quote is: it failed (RESULT_NO), or
+    it was withdrawn, tabled or put off, where that isn't the outcome or one akin to it (AKIN), in a sentence about it
+    (PUT_ASIDE: not a section's heading, "TABLED IN COMMITTEE - None"). Worcester's council: "Councilor King then moved to Hold
+    Item #10c CC Under Privilege.", then the roll call on it in a motion of its own, "Motion failed on a roll call
+    vote of 3 Yeas and 8 Nays". None where one place doesn't."""
+    said = []
+    for _, e in places:
+        text = doc[e:e + BEYOND]
+        text = text[:next((m.start() for m in HEADING.finditer(text)), len(text))]
+        found = RESULT_NO.search(text) or next((m for m in PUT_ASIDE.finditer(text) if not any(
+            SAYS[o].search(m.group(0)) for o in (outcome, *AKIN.get(outcome, ())))), None)
+        if not found:
+            return None
+        said.append(re.split(r"(?<=[.;])\s", text[found.start():found.start() + 150])[0])
+    return " ".join(said[0].split()) if said else None
+
+
 def result(text: str) -> tuple[bool, str] | None:
     """How the first motion to end in a passage ended, if it says: whether it carried, and the minutes'
     words for it, to the end of their sentence ("The motion carried, 9-2", "Did Not Pass - Vote 4-3").
@@ -1524,7 +1551,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         # says another outcome where it lacks its own ("JLB: Hold Harmless agreement PASSED", continued).
         if outcome in SAYS and not in_its_words(outcome, text, quote) and not (
                 outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
-            other = says_otherwise(outcome, text, quote)
+            other = says_otherwise(outcome, text, quote) or went_on(outcome, doc, places)
             if other:
                 problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes say: {other[:120]}"})
             else:

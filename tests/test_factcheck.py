@@ -455,7 +455,8 @@ def test_an_item_held_under_privilege_is_continued():
              "on Councilor King's motion to Hold Item #10c CC Under Privilege. Motion failed on a roll call vote of "
              "3 Yeas and 8 Nays.\nMayor Petty moved for a roll call vote to adopt item #10c CC. Order adopted on a roll "
              "call vote of 11 Yeas and 0 Nays.\n")
-    assert "unsaid" in [p["kind"] for p in decisions(("Councilor King moved to hold item 10c under privilege.", "continued",
+    # The roll call on it is a motion of its own, past the hold's passage: read there all the same (went_on()), it's held back.
+    assert "outcome" in [p["kind"] for p in decisions(("Councilor King moved to hold item 10c under privilege.", "continued",
                                                        "Councilor King then moved to Hold Item #10c CC Under Privilege."),
                                                       doc=moved)["problems"]]
     # Nor is the heading of the items held at the last meeting, taken up at this one.
@@ -2012,3 +2013,22 @@ def test_a_recording_quote_may_slip_by_a_word_or_two():
     for quote in ("Hearing no clear consensus, I think it really makes good sense for them to table this.",
                   "The Board, via voice voice, voted 8-0 to table the noise ordnance amendmint."):
         assert not recording.find(quote), quote
+
+
+def test_a_result_past_the_passage_holds_back_an_outcome_its_words_dont_say():
+    doc = ("5. Senior Center roof\nCouncilor Lucas moved to send the roof order to the Finance Committee.\n"
+           "Councilor Sica moved for a roll call vote on the motion to send it. The motion was withdrawn.\n"
+           "6. Elm Street\nCouncilor Sica moved to take up the Elm Street item next month.\n"
+           "Councilor Lucas moved for a roll call vote. Motion carried 9-0.\n7. Main Street\n"
+           "The motion to postpone the Main Street item failed 2-7.\n"
+           "TABLED IN COMMITTEE - None\n")
+    # Withdrawn, past the passage, where the decision says referred: held back.
+    assert [p["kind"] for p in decisions(("Referred the roof order to Finance.", "referred",
+                                          "Councilor Lucas moved to send the roof order"), doc=doc)["problems"]] == ["outcome"]
+    # Carried, or nothing past it before the next item's heading (whose motion failed): shown without its outcome.
+    assert [p["kind"] for p in decisions(("Continued the Elm Street item.", "continued",
+                                          "Councilor Sica moved to take up the Elm Street item"), doc=doc)["problems"]] == ["unsaid"]
+    # Nor a section's heading.
+    heading = "Councilor Lucas recommended the plan to the board.\nTABLED IN COMMITTEE - None\n"
+    assert [p["kind"] for p in decisions(("Referred the plan to the board.", "referred", "Councilor Lucas recommended the plan"),
+                                         doc=heading)["problems"]] == ["unsaid"]
