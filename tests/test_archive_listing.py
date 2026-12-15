@@ -833,6 +833,53 @@ def test_a_step_waiting_on_a_failed_step_doesnt_bring_it_back_nightly():
                              config) == {"Fetch meetings", "Fetch minutes"}
 
 
+
+def portal_item(i: str, day: str, body: str, kind: str = "agenda", start: str | None = None, source="opengov") -> dict:
+    return {"key": f"{i}|{kind}|p{i}", "kind": kind, "url": f"p{i}",
+            "meeting": {**meeting(i, day), "source": source, "body": body},
+            **({"start_time": start} if start else {})}
+
+
+def test_a_state_portals_copy_of_a_document_the_towns_own_listings_give_isnt_archived_too():
+    # The town's data holds the Town Council's agenda of February 3; its own listing gives the Planning Board's of
+    # February 4. The portal has both, the Harbor Commission's (the town's own don't), and the council's minutes.
+    store = {"1": {**meeting("1", "2025-02-03"), "body": "Town Council", "agendas": [doc("t1")]}}
+    wanted = [portal_item("opengov-1", "2025-02-03", "Town Council"),
+              portal_item("opengov-1", "2025-02-03", "Town Council", "minutes"),
+              portal_item("opengov-2", "2025-02-04", "Planning Board"),
+              portal_item("opengov-3", "2025-02-04", "Harbor Commission"),
+              portal_item("2", "2025-02-04", "Planning Board", source="civicplus")]
+    assert listing.portal_copies(wanted, store, lambda w: True) == {"opengov-1|agenda|popengov-1",
+                                                                    "opengov-2|agenda|popengov-2"}
+    # A town link that won't be archived (given up, or linked only) leaves the portal's wanted.
+    assert listing.portal_copies(wanted, store, lambda w: False) == {"opengov-1|agenda|popengov-1"}
+    # Without the town's own, every portal link is wanted.
+    assert listing.portal_copies(wanted[:4], {}, lambda w: True) == set()
+
+
+def test_a_boards_two_meetings_of_a_day_on_the_portal_are_two():
+    # The town's own listing has the council's 7 PM meeting; the portal has its 6 PM work session too.
+    wanted = [portal_item("opengov-10", "2026-03-10", "Town Council", start="18:00"),
+              portal_item("opengov-11", "2026-03-10", "Town Council", start="19:00"),
+              portal_item("5", "2026-03-10", "Town Council", start="19:00", source="civicplus")]
+    assert listing.portal_copies(wanted, {}, lambda w: True) == {"opengov-11|agenda|popengov-11"}
+    # A town agenda with no time, and both on the portal: which is the copy can't be told, so both are kept.
+    untimed = [*wanted[:2], {k: v for k, v in wanted[2].items() if k != "start_time"}]
+    assert listing.portal_copies(untimed, {}, lambda w: True) == set()
+    # Neither side timed (links listed before times were kept): one portal link for one town document is a copy.
+    bare = [{k: v for k, v in w.items() if k != "start_time"} for w in (wanted[0], wanted[2])]
+    assert listing.portal_copies(bare, {}, lambda w: True) == {"opengov-10|agenda|popengov-10"}
+    # A portal link already archived isn't counted as left out.
+    assert listing.portal_copies(bare, {}, lambda w: True, archived=lambda w: w["meeting"]["source"] == "opengov") == set()
+
+
+def test_a_cancelled_town_meeting_gives_no_document():
+    cancelled = portal_item("5", "2026-03-10", "Town Council", source="civicplus")
+    cancelled["meeting"]["status"] = "cancelled"
+    wanted = [portal_item("opengov-10", "2026-03-10", "Town Council"), cancelled]
+    assert listing.portal_copies(wanted, {}, lambda w: True) == set()
+
+
 class Gate:
     """A stand-in for the archive's vendor gate: each enter and release, in order; busy: the names with no turn free
     (every name, with True)."""
@@ -894,3 +941,20 @@ def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
     assert seen == [] and any("no turn free" in e for e in errors)
     assert all("no turn free" in e or "wasn't run" in e for e in errors)
     assert all(listing.step_due(step, NOW + timedelta(days=1)) for step in found["steps"].values())
+
+
+@pytest.mark.parametrize("town, own, portal, copy", [
+    # Bristol's own site names its council with the town's name; the portal's every_body board doesn't.
+    ("Bristol", "Bristol Town Council", "Town Council", True),
+    ("Bristol", "Town Council", "Town Council", True),
+    # Warren's School Committee isn't the regional district's, whose name has Warren in it, nor is Bristol's.
+    ("Warren", "School Committee", "Bristol Warren Regional School District School Committee", False),
+    ("Bristol", "School Committee", "Bristol Warren Regional School District School Committee", False),
+    ("Warren", "Warren Town Council", "Town Council", True),
+    ("Warren", "Zoning Board", "Zoning Board of Review", False),
+])
+def test_namesake_boards(town, own, portal, copy):
+    wanted = [portal_item("opengov-1", "2026-03-10", portal),
+              portal_item("1", "2026-03-10", own, source="civicplus")]
+    found = listing.portal_copies(wanted, {}, lambda w: True, town=town)
+    assert found == ({"opengov-1|agenda|popengov-1"} if copy else set())

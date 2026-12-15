@@ -4,7 +4,13 @@ Any Rhode Island public body files its notices, agendas and minutes with the
 Secretary of State (see pipeline/opengov.py); South Kingstown's School
 Committee is read this way. Meetings are recorded alongside the town's under
 data/meetings/: [opengov_meetings] bodies maps each public body, named exactly
-as the portal has it, to the site's board.
+as the portal has it, to the site's board. A town read by prefix can set
+every_body = true instead: every body under its prefix is read, each shown as
+its name less the town's ("Bristol Town Council" is the Town Council; a body
+shared with other places, a regional school district's, keeps its whole name:
+opengov.board_name()), and bodies, if given, names only those shown otherwise.
+That's the table the new-town helper writes for a Rhode Island town
+(pipeline/new_town.py find_opengov), so nothing is left for a person to map.
 
 Each run reads each body's upcoming, completed and cancelled feeds once; a
 town with `prefix` reads them once a prefix instead, the completed and
@@ -180,7 +186,8 @@ def town_feeds(client, settings: dict, since: str, today, history: dict, not_mee
     `since` moved earlier, or whose town added a body, or not read for LONGEST_GAP_DAYS. A window's meetings of
     other years are dropped. Each meeting has its status, and its body's name if a feed gave it."""
     found = {}
-    bodies = sorted(settings["bodies"])
+    # A town that reads every body under its prefixes is marked so: setting every_body reads the history again.
+    bodies = sorted(settings.get("bodies") or {}) + (["*every body*"] if settings.get("every_body") is True else [])
     for prefix in opengov.prefixes(settings):
         last = history.get(prefix)
         read = date.fromisoformat(last["read"]) if isinstance(last, dict) else None
@@ -224,8 +231,7 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
     with its board and portal_body; pages, those read, by id; other, unread, moved; failing, the ids whose page
     couldn't be read this run; tries, those still to try again; waited, those counted as waiting."""
     since = str(settings["since"])
-    bodies = {opengov.normalize(k): v for k, v in settings["bodies"].items()}
-    portal = {opengov.normalize(k): k for k in settings["bodies"]}
+    bodies = opengov.Bodies(settings)
     # (A status from before other_bodies kept dates gave the body alone.)
     other = {int(k): v if isinstance(v, dict) else {"body": v, "date": since}
              for k, v in previous.get("other_bodies", {}).items()}
@@ -242,7 +248,7 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
         remembered = other.pop(meeting_id, None)
         name = item.get("name") or (remembered or {}).get("body")
         if name in bodies:
-            found[meeting_id] = {**item, "board": bodies[name], "portal_body": portal[name]}
+            found[meeting_id] = {**item, "board": bodies[name], "portal_body": bodies.portal_name(name)}
         elif name:
             other[meeting_id] = {"body": name, "date": item["date"]}
         else:
@@ -285,11 +291,11 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
         if meeting is None:
             item = unread.pop(meeting_id)
             if body in bodies:
-                found[meeting_id] = {**item, "id": meeting_id, "board": bodies[body], "portal_body": portal[body]}
+                found[meeting_id] = {**item, "id": meeting_id, "board": bodies[body], "portal_body": bodies.portal_name(body)}
             else:
                 other[meeting_id] = {"body": body, "date": day}
         elif body in bodies:
-            meeting["portal_body"] = portal[body]
+            meeting["portal_body"] = bodies.portal_name(body)
             if bodies[body] != meeting["body"]:
                 moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[body]})
         elif any(body.lower().startswith(opengov.normalize(p).lower()) for p in opengov.prefixes(settings)):
@@ -310,7 +316,8 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
                 del pages[meeting_id]
             else:
                 tries.pop(meeting_id, None)
-                meeting["portal_body"] = next((k for k, v in settings["bodies"].items() if v == meeting["body"]), "")
+                meeting["portal_body"] = next((k for k, v in (settings.get("bodies") or {}).items()
+                                               if v == meeting["body"]), "")
                 moved.append({"id": meeting["id"], "from": meeting["body"], "to": meeting["body"],
                               "portal_body": body, "kept": "its page names a body under none of the town's prefixes"})
                 errors.append(f"{opengov.meeting_url(meeting_id)}: names {body!r}, under none of the town's prefixes; "
@@ -353,10 +360,11 @@ def read(job: Run) -> dict:
             if change["to"]:
                 merge(store[change["id"]], {"body": change["to"], "title": title_for(change["to"], False)}, stamp,
                       track=True)
+        bodies = opengov.Bodies(settings)
         for meeting_id, item in items.items():
             meeting = store.get(f"{opengov.SOURCE}-{meeting_id}")
             if meeting is not None:
-                found[meeting_id] = {**item, "board": settings["bodies"].get(meeting.get("portal_body"), meeting["body"])}
+                found[meeting_id] = {**item, "board": bodies.board(meeting.get("portal_body") or "") or meeting["body"]}
     else:
         found = body_feeds(client, settings, since, not_meetings)
 

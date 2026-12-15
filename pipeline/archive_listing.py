@@ -66,11 +66,12 @@ import shutil
 import signal
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pipeline import data_format, meeting_sources, meeting_store, update
+from pipeline import data_format, identity, meeting_sources, meeting_store, update
 from pipeline.http import LISTING_ENV, FetchError, gate_slug
 from pipeline.meeting_store import load_store, meetings_dir
 
@@ -302,8 +303,77 @@ def listed_links(listed: dict) -> list[dict]:
             url = urls[-1] if urls else meeting.get(link)
             if url:
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url,
-                              "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None}})
+                              "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None},
+                              # Its start, to tell a board's meetings of a day apart (portal_copies()).
+                              **({"start_time": meeting["start_time"]} if meeting.get("start_time") else {})})
     return found
+
+
+# The sources that are a state's portal (Rhode Island's Open Meetings portal): every public body files its documents
+# there, and many post the same ones on the town's own listings too.
+STATE_PORTALS = frozenset(s.source for s in meeting_sources.SOURCES if s.state_portal)
+
+
+def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool],
+                  archived: Callable[[dict], bool] = lambda w: False, town: str = "") -> set[str]:
+    """The keys of the wanted links (pipeline/document_archive.py's, the town's and the listing's) that are a state
+    portal's copy of a document the town's own listings give: the portal and the town's own platform are separate
+    sources, but where both have a meeting's agenda or minutes, the town's is the one archived, and the portal's
+    fills only what the town's lack.
+
+    The town's documents of a board (compared as pipeline/identity.py compares boards, the town's name in front aside:
+    Bristol's "Bristol Town Council" is the portal's "Town Council"; a regional body naming the town later isn't the
+    town's own board of that name), day and kind are those of its
+    meetings from other sources, not cancelled, held in its data or wanted and counted (counts(): archived, or still
+    to be downloaded, not linked only or given up). The portal's links of the same board, day and kind, not yet
+    archived (archived()), are paired with them one for one: first those with the same start time; then, where one
+    side gives no time, only where the pairing can't be wrong: one portal link left, and a town document left for
+    it. Where it's ambiguous (a town agenda with no time, and the board's work session and regular meeting on the
+    portal), every portal link is kept: a document twice is better than one lost. Links kept in listing.json are
+    never dropped for this: a copy left out tonight is wanted again if the town's own document is given up."""
+    portal: dict[tuple, list[dict]] = {}
+    for item in wanted:
+        if (item.get("meeting") or {}).get("source") in STATE_PORTALS and not archived(item):
+            portal.setdefault(day_board_kind(item["meeting"], item["kind"], town), []).append(item)
+    if not portal:
+        return set()
+    own: dict[tuple, list[str | None]] = {}
+    for meeting in store.values():
+        if meeting.get("source") in STATE_PORTALS or meeting.get("status") == "cancelled":
+            continue
+        for kind, field, _ in KINDS:
+            if meeting.get(field):
+                own.setdefault(day_board_kind(meeting, kind, town), []).append(meeting.get("start_time"))
+    fields = {k: f for k, f, _ in KINDS}
+    for item in wanted:
+        meeting = item.get("meeting") or {}
+        if meeting.get("source") in STATE_PORTALS or meeting.get("status") == "cancelled" or not counts(item):
+            continue
+        record = store.get(meeting.get("id")) or {}
+        if record.get(fields.get(item["kind"], "")):
+            continue  # its held document is counted above
+        own.setdefault(day_board_kind(meeting, item["kind"], town), []).append(
+            item.get("start_time") or meeting.get("start_time") or record.get("start_time"))
+    copies = set()
+    for key, items in portal.items():
+        starts = list(own.get(key) or [])
+        left = []
+        for item in sorted(items, key=lambda w: w["key"]):
+            start = item.get("start_time") or (store.get(item["meeting"].get("id")) or {}).get("start_time")
+            if start and start in starts:
+                starts.remove(start)
+                copies.add(item["key"])
+            else:
+                left.append((item, start))
+        if len(left) == 1 and starts:
+            item, start = left[0]
+            if not start or any(not s for s in starts):
+                copies.add(item["key"])
+    return copies
+
+
+def day_board_kind(meeting: dict, kind: str, town: str = "") -> tuple[str, str, str]:
+    return meeting.get("date") or "", identity.board_key(meeting.get("body") or "", town), kind
 
 
 def still_wanted(found: list[dict], store: dict, since: str, today: str) -> list[dict]:

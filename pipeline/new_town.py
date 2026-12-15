@@ -30,7 +30,12 @@ leaves the rest marked for a person:
    map (find_revize()). A CivicLive site (its files on CivicLive's hosts) has
    its page of boards found from the homepage's links ("Municipal Meetings"
    first) and each board's page read: a [civiclive_meetings] table of that
-   page, with the pages that have no document library excluded. A site that answers
+   page, with the pages that have no document library excluded. A Rhode Island
+   town's bodies on the Secretary of State's Open Meetings portal, where every
+   public body files its agendas and minutes, are found by the town's name as
+   their prefix (find_opengov()): an [opengov_meetings] table that reads every
+   body under it (every_body), with nothing to map, beside any platform of the
+   town's own. A site that answers
    with a browser check ("Just a moment...") stops here: Publick never works
    around one, and asks the town to allow its crawler. So does a meeting
    platform the engine doesn't read, since that reader is its own piece of
@@ -111,7 +116,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, opengov, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -403,8 +408,21 @@ def find_platform(town: NewTown, client) -> None:
     if re.search(civiclive.MARK, page, re.I):
         site["platforms"].append("CivicLive")
         find_civiclive(town, client, page, home.url or town.url)
-    if not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche",
-                                   "revize", "revize_calendar", "civiclive")) and not any(c["chosen"] for c in site.get("calendars", [])):
+    find_opengov(town, client)
+    own = any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche",
+                                  "revize", "revize_calendar", "civiclive")) or any(c["chosen"] for c in site.get("calendars", []))
+    if not own and "opengov" in site:
+        # The state's portal alone is enough to go on with; a platform of the town's own that the helper doesn't set
+        # up is said, for a person to add beside it.
+        by_hand = [n for n, mark in BY_HAND.items() if re.search(mark, page, re.I)]
+        others = [n for n, mark in OTHER_PLATFORMS.items() if re.search(mark, page, re.I)]
+        if by_hand:
+            town.note(1, f"{town.url} also has {', '.join(by_hand)}, which the engine reads but the helper doesn't set "
+                      "up: add its table by hand from that town's config, beside [opengov_meetings].")
+        if others:
+            town.note(1, f"{town.url} also has its meetings on {', '.join(others)}, which the engine doesn't read: "
+                      "only the Open Meetings portal's are read.")
+    elif not own:
         by_hand = [n for n, mark in BY_HAND.items() if re.search(mark, page, re.I)]
         if by_hand:
             raise Stop(f"{town.url} has {', '.join(by_hand)}. The engine reads it, but the helper doesn't set it up: "
@@ -414,6 +432,51 @@ def find_platform(town: NewTown, client) -> None:
                 else "no Agenda Center, city calendar of meetings, CivicClerk or PrimeGov portal, or Legistar system")
         raise Stop(f"{town.url} has {what}. The engine needs a reader for it first: that's its own piece of work "
                    "(ADDING-A-TOWN.md, step 1).")
+
+
+# A Rhode Island town's bodies on the state's Open Meetings portal, read by its name as their prefix: its upcoming
+# meetings' feed (which names each body) and its completed meetings' of the last OPENGOV_DAYS (which doesn't).
+OPENGOV_DAYS = 60
+
+
+def find_opengov(town: NewTown, client) -> None:
+    """A Rhode Island town's public bodies on the Secretary of State's Open Meetings portal, where every public body
+    files its notices, agendas and minutes (pipeline/opengov.py): its upcoming and recently completed meetings,
+    read by the town's name as their bodies' prefix. town.site["opengov"] is {"prefix", "meetings": the count, "bodies":
+    {portal name: board, as every_body names it}} where it lists any; the config reads every body under the prefix
+    ([opengov_meetings] every_body), so nothing is left to map. A town in another state, or one the portal lists
+    nothing for, isn't asked or gets a note."""
+    if town.state != "RI":
+        return
+    prefix = town.name
+    window = (town.today - timedelta(days=OPENGOV_DAYS), town.today)
+    items: dict[int, dict] = {}
+    try:
+        for feed, span in (("upcoming", None), *(("completed", w) for w in opengov.windows("completed", town.today,
+                                                                                            back=OPENGOV_DAYS))):
+            for item in opengov.parse_feed(client.get(opengov.feed_url(feed, prefix, span)).text):
+                if span is None or window[0].isoformat() <= item["date"] <= window[1].isoformat():
+                    items.setdefault(item["id"], item)
+    except (FetchError, ValueError) as e:
+        town.note(1, f"The Open Meetings portal couldn't be read for {prefix} ({e}): add [opengov_meetings] by hand.")
+        return
+    except BrowserCheck as e:
+        # The state's server, not the town's: said, never worked around, and the town's own platform still read.
+        town.note(1, f"The Open Meetings portal answered with a browser check ({e}): add [opengov_meetings] by hand "
+                  "once it lets the helper in.")
+        return
+    # A body the feeds name that isn't under the prefix as a word ("Newportville") isn't the town's.
+    items = {i: item for i, item in items.items() if not item.get("name") or opengov.under(item["name"], prefix)}
+    if not items:
+        town.note(1, f"The Open Meetings portal lists no meetings of bodies named for {prefix} in the last "
+                  f"{OPENGOV_DAYS} days or ahead.")
+        return
+    names = Counter(i["name"] for i in items.values() if i.get("name") and opengov.under(i["name"], prefix))
+    bodies = {name: opengov.board_name(name, [prefix]) for name in sorted(names)}
+    town.site["opengov"] = {"prefix": prefix, "meetings": len(items), "bodies": bodies}
+    town.found(1, "Open Meetings portal", f"{len(items)} meetings of bodies named for {prefix}, the last "
+               f"{OPENGOV_DAYS} days and ahead; upcoming: " + (", ".join(f"{n} ({names[n]})" for n in bodies) or "none"),
+               opengov.DASHBOARD)
 
 
 # A CivicLive homepage's link to the page that lists the boards, by its label: "Municipal Meetings" before "Agendas &
@@ -1316,7 +1379,7 @@ def readers(config: dict) -> set[str]:
     meetings = config.get("meetings", {})
     return ({k for k in ("agenda_center", "civicplus", "civicclerk", "legistar", "primegov", "dnn", "file_list") if k in meetings}
             | ({"civicplus"} if "calendar_feed" in meetings else set())
-            | {s for s in ("proudcity", "wordpress", "laserfiche", "revize", "revize_calendar", "civiclive")
+            | {s for s in ("proudcity", "wordpress", "laserfiche", "revize", "revize_calendar", "civiclive", "opengov")
                if meeting_sources.table_of(s) in config})
 
 
@@ -1354,7 +1417,8 @@ def town_readers(town: NewTown) -> set[str]:
         {"civicplus"} if any(c["chosen"] for c in site.get("calendars", [])) else set()) | (
         {"civicclerk"} if "civicclerk" in site else set()) | ({"legistar"} if "legistar" in site else set()) | ({"primegov"} if "primegov" in site else set()) | (
         {"proudcity"} if "proudcity" in site else set()) | ({"wordpress"} if "wordpress" in site else set()) | (
-        {"laserfiche"} if "laserfiche" in site else set()) | {s for s in ("revize", "revize_calendar", "civiclive") if s in site}
+        {"laserfiche"} if "laserfiche" in site else set()) | {s for s in ("revize", "revize_calendar", "civiclive", "opengov")
+                                                              if s in site}
 
 
 # Meeting systems with an address of their own (not the city website's), which a town on them alone links to.
@@ -1362,6 +1426,8 @@ PORTALS = {"civicclerk", "legistar", "primegov"}
 # A city website's own tables, read without [meetings]: a town with only them has no [meetings] reader to pace, and no
 # meetings/status.json.
 WEBSITE_TABLES = {"revize", "revize_calendar", "civiclive"}
+# Tables read without [meetings]: the city website's own, and a state's portal ([opengov_meetings]).
+OWN_TABLES = WEBSITE_TABLES | {"opengov"}
 
 
 def left_to_fill_in(text: str) -> list[str]:
@@ -1603,8 +1669,11 @@ def config_text(town: NewTown, short: bool = False) -> Config:
     if "revize" in site:
         sources.append({"label": "Agendas and minutes (city website)", "file": "meetings/" + meeting_sources.status_file("revize"),
                         "max_days": 2})
-    if not town_readers(town) - WEBSITE_TABLES:
-        # A Revize or CivicLive site alone: no [meetings] reader writes meetings/status.json.
+    if "opengov" in site:
+        sources.append({"label": "Meetings (Open Meetings portal)",
+                        "file": "meetings/" + meeting_sources.status_file("opengov"), "max_days": 2})
+    if not town_readers(town) - OWN_TABLES:
+        # A Revize or CivicLive site, or the state's portal, alone: no [meetings] reader writes meetings/status.json.
         sources = sources[1:]
     fr = shared(town, "freshness", "summary_grace_days")
     c.table("freshness", "How often each data source should update. Figures published monthly or yearly are judged by "
@@ -1645,6 +1714,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         archive_name = f"{place}'s website"
     elif "revize_calendar" in site:
         archive_url, archive_name = f"{base}/calendar.php", f"{place}'s website"
+    elif "opengov" in site and "CivicPlus" not in site.get("platforms", []):
+        archive_url, archive_name = opengov.DASHBOARD, "Rhode Island's Open Meetings portal"
     else:
         archive_url, archive_name = f"{base}/Archive.aspx", f"{place}'s Archive Center"
     readers_found = [n for k, n in (("civicplus", f"the {place} calendar"), ("agenda_center", "its Agenda Center"),
@@ -1653,17 +1724,18 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
                                     ("wordpress", "its website's calendar"),
                                     ("revize_calendar", "its website's calendar (Revize)"),
                                     ("revize", "its boards' Agendas & Minutes pages (Revize)"),
-                                    ("civiclive", "its website's boards' pages ([civiclive_meetings] below)"))
+                                    ("civiclive", "its website's boards' pages ([civiclive_meetings] below)"),
+                                    ("opengov", "Rhode Island's Open Meetings portal ([opengov_meetings] below)"))
                      if k in town_readers(town)]
     # A city website's meeting posts (ProudCity's, a Revize or CivicLive site's) are read by a table of their own, not
     # [meetings]: a town with only them, or them and a portal, has no CivicPlus site for [meetings] base_url to name.
-    portal_only = town_readers(town) - {"proudcity", "wordpress"} - WEBSITE_TABLES <= PORTALS
+    portal_only = town_readers(town) - {"proudcity", "wordpress"} - OWN_TABLES <= PORTALS
     c.table("meetings", f"Public meetings, from {' and '.join(readers_found)}.",
             base_url=base if not portal_only else None,
             calendar_url=archive_url if portal_only else None,
             archive_url=archive_url, archive_name=archive_name,
             governing_body=governing if governing != "City Council" else None)
-    website_only = not town_readers(town) - WEBSITE_TABLES
+    website_only = not town_readers(town) - OWN_TABLES
     if website_only:
         # A Revize or CivicLive site alone: its tables have their own pace, and [meetings] reads nothing to pace.
         pass
@@ -1772,6 +1844,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_revize(c, town, since)
     if "revize_calendar" in site:
         config_revize_calendar(c, town, since)
+    if "opengov" in site:
+        config_opengov(c, town, since)
     if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
                                                          "wordpress", "laserfiche", "revize", "revize_calendar")):
         agendas = any(civicplus.collection_body(col["name"])[1] == "agendas" for col in site["archive"])
@@ -1823,6 +1897,19 @@ def config_proudcity(c: Config, town: NewTown, since: date) -> None:
               f"{town.kind} names it; leave out any that isn't a public body.")
     for name, n in proudcity_bodies(found["titles"], town.name):
         c.lines.append(f"{toml(name)} = {toml(name)}   # {n}")
+
+
+def config_opengov(c: Config, town: NewTown, since: date) -> None:
+    """[opengov_meetings]: every public body named for the town on the state's Open Meetings portal, each shown as its
+    name less the town's (opengov.board_name()), so no body is left to map."""
+    found = town.site["opengov"]
+    c.table("opengov_meetings", "Every public body's meetings, agendas and minutes from the Secretary of State's Open "
+            f"Meetings portal, where each files them: every body whose name begins with {found['prefix']!r}, shown "
+            f"without it ({found['meetings']} meetings in the last {OPENGOV_DAYS} days and ahead).",
+            page_url=opengov.DASHBOARD, source_name="Rhode Island Open Meetings portal", since=since.isoformat(),
+            prefix=found["prefix"], every_body=True)
+    if found["bodies"]:
+        c.comment("Upcoming, as shown: " + "; ".join(f"{k} as {v}" for k, v in found["bodies"].items()) + ".")
 
 
 def config_civiclive(c: Config, town: NewTown, since: date) -> None:
