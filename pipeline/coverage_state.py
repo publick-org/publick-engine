@@ -201,8 +201,8 @@ def merge(previous: dict | None, state: str, municipalities: list[dict], observa
     previous: last night's state, or None; municipalities: the state's rows; observations: the night's, each with its
     "geoid" and "source"; holdings: {geoid: a town's holdings file}; verifications: {geoid: {source_id: verify()'s
     result}}; switches: {"off": {"<geoid>" or "<geoid>:<source>": why}, "release": [hold ids]}; sites: {geoid:
-    {"site_town", "site", "archive"}} for the towns with a site of their own, or an archive the MCP reads; since:
-    the archive's first meeting date, for the gap; problems, given, gets what was left out and why."""
+    {"site_town", "site", "archive", "since"}} for the towns with a site of their own, or an archive the MCP reads
+    (its since, the archive's first meeting date, for the gap); since: the same, for a town whose site gives none; problems, given, gets what was left out and why."""
     problems = problems if problems is not None else []
     old_towns = (previous or {}).get("towns") or {}
     off = (switches or {}).get("off") or {}
@@ -244,6 +244,7 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
     town = {"geo_type": row.get("geo_type") or "cousub", "name": row["name"], "kind": row.get("kind") or "",
             "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
             "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
+            "archive_since": site.get("since"),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
             "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
     for sid, new in observed.items():
@@ -262,12 +263,17 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             continue
         scope, kind, place = sid.split("/", 2)
         town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
+    since = site.get("since") or since
+    # A town with a site (or that had one) whose file wasn't read tonight: each source's holdings age as an unlisted
+    # source's do, so what it held stands ABSENT_NIGHTS nights, not for good.
+    read = holdings is not None or bool(town["site_town"] or old.get("site_town"))
     events, proposed = [], []
     if town["switch"] == "off" and old.get("switch") != "off" and not town["sources"]:
         events.append({"geoid": geoid, "name": town["name"], "source": None, "event": "switched_off"})
     for sid, source in town["sources"].items():
         add_observations(source, observed.get(sid, []), today)
-        _grow(source, listed.get(sid), holdings is not None, today)
+        # A source already aging keeps aging, though its town's site has gone since.
+        _grow(source, listed.get(sid), read or bool((source.get("holdings") or {}).get("absent")), today)
         if (v := verifications.get(sid)) is not None:
             source["verified"] = {**v, "at": v.get("at") or today.isoformat()}
         source["switch"] = "off" if f"{geoid}:{sid}" in off else None
@@ -374,7 +380,7 @@ def _hold(towns: dict, events: list[dict], proposed: list, state: str, today: da
             source["opened_at"] = old["opened_at"]
         else:
             source.pop("opened_at", None)
-        _derive(source, f"{geoid}:{sid}", today, since)
+        _derive(source, f"{geoid}:{sid}", today, towns[geoid].get("archive_since") or since)
         source["gap"], source["stopped_growing_since"] = old.get("gap"), old.get("stopped_growing_since")
     events[:] = [e for e in events if (e["geoid"], e["source"]) not in keys
                  or e["event"] not in ("opened", "blocked", "gap_flagged", "stopped_growing", "gap_closed")]
@@ -395,8 +401,9 @@ def _read_json(path: str | None, what: str) -> dict:
 
 def write_outputs(out, state: dict, events: list[dict], holdings: dict[str, dict], today: date) -> list[tuple[str, str]]:
     """The night's files under out: state/<st>.json and events/<st>/<date>.jsonl (private); coverage/<st>.json,
-    coverage/<st>.csv and coverage/<st>/<geoid>.json for each town with boards (public). The public ones are cut from
-    the validated public view; a town whose record doesn't fit is left out of them and returned as (geoid, error)."""
+    coverage/<st>.csv and coverage/<st>/<geoid>.json for each held town with boards (public). The public ones are cut
+    from the validated public view; a town whose record or boards don't fit is left out of them and returned as
+    (geoid, error)."""
     out, st = Path(out), state["state"]
     (out / "state").mkdir(parents=True, exist_ok=True)
     (out / "state" / f"{st}.json").write_text(json.dumps(state, indent=1, sort_keys=True))
@@ -408,12 +415,29 @@ def write_outputs(out, state: dict, events: list[dict], holdings: dict[str, dict
     (out / "coverage" / st).mkdir(parents=True, exist_ok=True)
     (out / "coverage" / f"{st}.json").write_text(json.dumps(public, separators=(",", ":")))
     (out / "coverage" / f"{st}.csv").write_text(ac.public_csv(public))
-    public_towns = {t["geoid"] for t in public["towns"]}
+    held = {t["geoid"] for t in public["towns"] if t["status"] in ("held", "held_scanned")}
     for geoid, h in holdings.items():
-        if geoid in public_towns and h.get("boards"):
-            detail = ac.detail_view(geoid, h["boards"])
+        if geoid in held and h.get("boards"):
+            try:
+                detail = ac.detail_view(geoid, h["boards"])
+            except (ac.PublicSchemaError, AttributeError, TypeError, ValueError) as e:
+                rejected.append((geoid, f"its boards: {e}"))
+                continue
             (out / "coverage" / st / f"{geoid}.json").write_text(json.dumps(detail, separators=(",", ":")))
     return rejected
+
+
+def check_previous(previous: dict | None, municipalities: list[dict], allow_drop: int = 0) -> None:
+    """Raises InputError for a previous state of another format or version, or a night whose municipalities drop
+    more than DROP_SHARE of the previous night's towns (or allow_drop of them): their history would be lost."""
+    if not previous:
+        return
+    if previous.get("format") != FORMAT or previous.get("version") != ac.VERSION:
+        raise InputError(f"the previous state isn't {FORMAT} version {ac.VERSION}")
+    towns = previous.get("towns") or {}
+    dropped = set(towns) - {r["geoid"] for r in municipalities}
+    if len(dropped) > max(1, len(towns) * DROP_SHARE, allow_drop):
+        raise InputError(f"{len(dropped)} of last night's towns aren't among the municipalities: not merged")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -442,8 +466,6 @@ def main(argv: list[str] | None = None) -> int:
         with open(a.municipalities) as f:
             rows = [r for r in csv.DictReader(f) if r["state"].upper() == a.state.upper()]
         previous = _read_json(a.previous, "the previous state") or None
-        if previous and (previous.get("format") != FORMAT or previous.get("version") != ac.VERSION):
-            raise InputError(f"the previous state isn't {FORMAT} version {ac.VERSION}")
         observations = []
         for path in a.observations:
             with open(path) as f:
@@ -454,9 +476,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not rows:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
-    dropped = set(((previous or {}).get("towns") or {})) - {r["geoid"] for r in rows}
-    if previous and len(dropped) > max(1, len(previous.get("towns") or {}) * DROP_SHARE, a.allow_drop):
-        print(f"error: {len(dropped)} of last night's towns aren't in {a.municipalities}: not merged", file=sys.stderr)
+    try:
+        check_previous(previous, rows, a.allow_drop)
+    except InputError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 1
     problems: list[str] = []
     state, events = merge(previous, a.state, rows, observations, inputs["holdings"], inputs["verifications"],
