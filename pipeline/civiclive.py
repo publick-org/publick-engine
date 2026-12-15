@@ -13,8 +13,12 @@ holding the year's files, or folders of them by kind ("Agendas", "Minutes", "MIN
 folder that isn't a year's but holds folders of years is a group (group_board): its board's, by its name, when one
 page holds more than one board's files ("Library Board of Trustees/2026" and "Grand Army of the Republic (GAR)/2026"
 on the Library and GAR Trustees' page), a committee's ("Ways And Means Committee/2023" on the City Council's), or the
-page's own board's for a name that says only what it holds ("Minutes/2026"). [civiclive_meetings.pages] names a page's
-board otherwise than its link's label.
+page's own board's for a name that says only what it holds ("Minutes/2026"). A folder that holds a board's files
+directly, with no folders of years, is read when its name says whose (flat_board): the page's board's ("MEETING
+MINUTES" on the Housing Authority's page), a committee's, or another board's on the list ("Redevelopment Authority
+Board" on the EDIC's). A fiscal or calendar year's folder ("FY26", "FY 25-26", "Calendar Year 2026") is a year's, a
+fiscal year the year it ends (year_of). [civiclive_meetings.pages] names a page's board otherwise than its link's
+label.
 
 The service gives each file its name as the clerk typed it, when it was filed (CreationDate) and last changed
 (ModifiedDate), its extension, and its download link. There is no calendar of meetings: a meeting is known when
@@ -133,9 +137,15 @@ JOINING = frozenset("and of the for on to at with".split())
 # Words that say what a folder of a year's meetings holds (year_of): beside the year and its board's name, a folder's
 # name with any other word is a folder of something else ("Budget 2026", "Interview Schedule 2023/2024").
 YEAR_FOLDER_WORDS = frozenset("agenda agendas minutes minute meeting meetings document documents notice notices posting "
-                              "postings packet packets file files record records archive archives fy fiscal school year "
-                              "board and of the".split())
-FISCAL_YEAR = re.compile(r"\bFY\s?-?(20\d{2})\b", re.I)
+                              "postings packet packets file files record records archive archives fy cy fiscal "
+                              "calendar school year board and of the".split())
+# Words for a folder of meetings' files, without a board's name (flat_board): "MEETING MINUTES", "Agendas".
+MEETING_FOLDER_WORDS = frozenset("agenda agendas minutes minute meeting meetings notice notices posting postings packet "
+                                 "packets".split())
+# A fiscal or calendar year written with its prefix, its year in two figures or four, or a fiscal year by the two it
+# spans: "FY2026", "FY26", "FY 25-26", "CY2026", "Fiscal Year 26", "Calendar Year 2026" (year_of).
+PREFIXED_YEAR = re.compile(r"\b(?:[FC]Y|(?:fiscal|calendar)\s+year)\s?['-]?\s?(20\d{2}|\d{2})"
+                           r"(?:\s?[-–/]\s?(20\d{2}|\d{2}))?\b", re.I)
 
 
 # ---- The list of boards -------------------------------------------------------------------
@@ -243,17 +253,25 @@ def year_of(item: dict, board: str = "", town: str = "") -> int | None:
     """The year a folder of a year is for ("2026 Meetings" -> 2026; a school year's, "2025-2026", its later year), or
     None for another folder or a file. A folder is a year's when its name, without the year, its board's name, and
     words that say what a folder of meetings holds (YEAR_FOLDER_WORDS), is nothing: "2026", "MINUTES 2026", "FY2026",
-    "Planning Board 2026", "Lynn Planning Board 2026" (the town's name too), "2026 Board Meetings"; not "Budget 2026",
-    "Election 2026" or "City Council Meeting Schedule 2026", which are folders of something else."""
+    "FY26", "Calendar Year 2026", "Planning Board 2026", "Lynn Planning Board 2026" (the town's name too), "2026 Board
+    Meetings"; not "Budget 2026", "Election 2026" or "City Council Meeting Schedule 2026", which are folders of
+    something else. A fiscal year is the year it ends, as a school year is: FY2026 (July 2025 to June 2026 in most
+    towns) is 2026, so its folder is read for a `since` in 2026, and for one in 2025 too, as it holds that year's
+    meetings from July."""
     if not contentitems.is_folder(item):
         return None
-    name = FISCAL_YEAR.sub(r" \1 ", str(item.get("Name") or ""))
+    name = PREFIXED_YEAR.sub(lambda m: " ".join(f" {full_year(y)} " for y in m.groups() if y), str(item.get("Name") or ""))
     years = sorted({int(y) for y in contentitems.YEAR.findall(name)})
     if not years or len(years) > 2 or (len(years) == 2 and years[1] - years[0] != 1):
         return None
     rest = (set(words(contentitems.YEAR.sub(" ", name)).split()) - set(words(board).split()) - set(words(town).split())
             - YEAR_FOLDER_WORDS)
     return None if rest else years[-1]
+
+
+def full_year(year: str) -> int:
+    """A year written in two figures or four: "26" is 2026, "99" 1999 (a folder older than any `since`)."""
+    return int(year) if len(year) == 4 else (1900 if int(year) > 50 else 2000) + int(year)
 
 
 def other_folders(top: list[dict], board: str = "", town: str = "", known: dict | None = None) -> list[str]:
@@ -309,6 +327,49 @@ def group_board(name: str, board: str, town: str = "") -> tuple[str, str] | None
     return board, ""
 
 
+def flat_board(name: str, board: str, others: list[str] | tuple[str, ...] = (), town: str = ""
+               ) -> tuple[str, str] | None:
+    """The board a folder of a library holding its files directly, with no folders of years, is of, by its name, as
+    group_board gives it, or None for a folder of something else, which isn't read. Its name says whose meetings it
+    holds: its page's `board`'s whole name or initials ("Human Rights Commission" on that board's page, "LHA Minutes"),
+    or words for meetings' files alone ("MEETING MINUTES", "Agendas"); a committee's name ("Charter Review Committee"
+    on the City Council's); or another board's whole name from the list, `others` ("Redevelopment Authority Board" on
+    the EDIC's page); each with nothing else but words that say what a folder of meetings holds (YEAR_FOLDER_WORDS) and
+    the town's name. Any other name is a folder of something else: one with another word ("City Council Meeting
+    Schedule 2026", "Statement from the Lynn City Council", "Proposed Ordinances"), part of a board's name only
+    ("Council", or "Committee Meetings", not the School Committee's), or no word for meetings ("Documents",
+    "Archive")."""
+    name = " ".join(name.split())
+    town_words = set(words(town).split())
+
+    def words_of(of: str) -> set[str]:
+        return {w for w in set(words(contentitems.YEAR.sub(" ", of)).split()) - town_words - JOINING
+                if not w.isdigit()}
+
+    found = words_of(name)
+    board_words = words_of(board)
+    # Its whole name, with or without what it's called for short in brackets: "Grand Army of the Republic (GAR)".
+    whole = board_words <= found or words_of(re.sub(r"\([^)]*\)", " ", board)) <= found
+    # Its board's initials, with the town's or not: "ZBA", "LHA" for the (Lynn) Housing Authority.
+    own = "".join(w[0] for w in words(board).split() if w not in JOINING and w not in town_words)
+    initials = ({own, "".join(w[0] for w in words(town).split()) + own}
+                | set(words(" ".join(re.findall(r"\(([^)]*)\)", board))).split())) & found
+    if found and not found - board_words - initials - YEAR_FOLDER_WORDS and (
+            whole or initials or (found & MEETING_FOLDER_WORDS and found <= YEAR_FOLDER_WORDS)):
+        return board, ""
+    named = [o for o in others if words(o) != words(board) and words_of(o)
+             and words_of(o) <= found and not found - words_of(o) - YEAR_FOLDER_WORDS]
+    if named:
+        other = max(named, key=lambda o: len(words_of(o)))
+        return other, other
+    if re.search(r"\bcom+it+e+s?\b|\bsub-?\s*com+it+e+s?\b", name, re.I):
+        committee = committee_of(name, board, town)
+        if committee and committee[1] and not (found - words_of(committee[1]) - YEAR_FOLDER_WORDS
+                                               - {"committee", "subcommittee"}):
+            return committee[0], committee[1]
+    return None
+
+
 def folder_kind(name: str) -> str | None:
     """The kind of file a folder holds, by its name: "minutes" ("Minutes", "MINUTES 2026"), "agenda" ("Agendas",
     "Meeting Notices"), or None, for a folder that names both ("Agendas & Minutes") or neither."""
@@ -318,7 +379,8 @@ def folder_kind(name: str) -> str | None:
 
 def walk(folders: list[dict], folder_items: Callable[[str], list[dict]]
          ) -> Iterator[tuple[dict, str, str | None, str]]:
-    """Every file in the folders of years given (year_folders), and in their folders one level down: (the file's
+    """Every file in the folders of years given (year_folders), and in their folders one level down (but a board's
+    folder with no years, "flat", its own files only): (the file's
     item, the folder it's in, as "2026/Agendas" for showing only, the kind that folder holds, or None, and the id
     of the folder of a year it's in, by which the folder is known whatever it's named). folder_items(id) asks the
     service for a folder's items."""
@@ -327,6 +389,9 @@ def walk(folders: list[dict], folder_items: Callable[[str], list[dict]]
             if not contentitems.is_folder(item):
                 # A folder of a year in a folder of a kind ("Minutes/2026"): that kind.
                 yield item, folder["name"], folder.get("kind"), folder["id"]
+                continue
+            if folder.get("flat"):
+                # A board's folder with no years: its own files only, so it's a request a run, however it's filled.
                 continue
             name = str(item.get("Name") or "")
             kind = folder_kind(name) or folder.get("kind")
