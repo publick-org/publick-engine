@@ -438,6 +438,160 @@ def test_a_file_moved_to_the_other_writer_is_never_lost(store, s3, tmp_path, mon
     assert "nashua-nh/data/meetings/youtube.json" in s3.objects
 
 
+def test_a_push_of_some_files_alone_uploads_them_and_the_manifest_without_listing_the_store(store, s3, tmp_path):
+    s3.versioned = True
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS})
+    saved(store, s3, data)
+    before = json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    snapshots = [k for k in s3.objects if "/snapshots/" in k]
+    # A step after the run changes run.json; another file changed too isn't saved, since it isn't named.
+    folder(data, {"run.json": '{"run": 1, "alerts_send": {"status": "sent"}}', "summaries/en/a.json": '{"a": 2}'})
+    s3.puts.clear()
+    s3.list_objects_v2 = None  # never listed
+    result = town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    assert result == {"uploaded": 1, "deleted": 0, "files": len(before)}
+    assert s3.puts == ["nashua-nh/data/run.json", "nashua-nh/manifests/daily.json"]
+    manifest = json.loads(s3.objects["nashua-nh/manifests/daily.json"])
+    after = manifest["files"]
+    assert after["run.json"]["sha256"] == hashlib.sha256((data / "run.json").read_bytes()).hexdigest()
+    assert after["run.json"]["version"] == list(s3.versions["nashua-nh/data/run.json"])[-1]
+    assert {n: e for n, e in after.items() if n != "run.json"} == {n: e for n, e in before.items() if n != "run.json"}
+    assert manifest["formats"] == town_data.formats("daily") and manifest["run"] == "d"
+    assert [k for k in s3.objects if "/snapshots/" in k] == snapshots and not s3.deletes
+    assert town_data.record_listed(data)
+    # No snapshot even once one is due.
+    town_data.lock(store, "daily", "d", hours=24 * 7, at=AT + timedelta(days=8))
+    town_data.push(store, data, "daily", "d", at=AT + timedelta(days=8), only=["run.json"])
+    assert [k for k in s3.objects if "/snapshots/" in k] == snapshots
+    # The folder's mark follows the manifest: another push --only, and a full push, go on from it.
+    folder(data, {"run.json": '{"run": 1, "alerts_send": {"status": "nothing"}}'})
+    town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    del s3.list_objects_v2
+    s3.puts.clear()
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert [k for k in s3.puts if "/data/" in k] == ["nashua-nh/data/summaries/en/a.json"]
+
+
+def test_files_pushed_alone_are_uploaded_run_json_last(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    folder(data, {"run.json": '{"run": 2}', "summaries/en/a.json": '{"a": 2}'})
+    s3.puts.clear()
+    town_data.push(store, data, "daily", "d", at=AT, only=["run.json", "summaries/en/a.json", "run.json"])
+    assert s3.puts == ["nashua-nh/data/summaries/en/a.json", "nashua-nh/data/run.json",
+                       "nashua-nh/manifests/daily.json"]
+    # One that couldn't be uploaded fails the push, before run.json, with the manifest as it was.
+    folder(data, {"run.json": '{"run": 3}', "summaries/en/a.json": '{"a": 3}'})
+    manifest = s3.objects["nashua-nh/manifests/daily.json"]
+    s3.broken.add(("put", "nashua-nh/data/summaries/en/a.json"))
+    with pytest.raises(town_data.TownDataError, match="couldn't"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["summaries/en/a.json", "run.json"])
+    assert s3.objects["nashua-nh/data/run.json"] == b'{"run": 2}'
+    assert s3.objects["nashua-nh/manifests/daily.json"] == manifest
+    # The next push saves them.
+    s3.broken.clear()
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert s3.objects["nashua-nh/data/run.json"] == b'{"run": 3}'
+
+
+def test_files_are_pushed_alone_only_after_a_push_that_saved_every_file(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    # A folder only pulled, never pushed from: its other files may not be the manifest's.
+    town_data.lock(store, "daily", "d", at=AT)
+    town_data.pull(store, data, "daily", store_only=False, first=True)
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    assert s3.puts == [LOCK]
+    town_data.push(store, data, "daily", "d", at=AT)
+    pulled = tmp_path / "b"
+    town_data.pull(store, pulled, "daily", store_only=True)
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, pulled, "daily", "d", at=AT, only=["run.json"])
+    # A push that failed partway: the files it couldn't save aren't the manifest's.
+    folder(data, {"summaries/en/a.json": '{"a": 2}', "run.json": '{"run": 2}'})
+    s3.broken.add(("put", "nashua-nh/data/summaries/en/a.json"))
+    with pytest.raises(town_data.TownDataError, match="weren't saved"):
+        town_data.push(store, data, "daily", "d", at=AT)
+    s3.broken.clear()
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    town_data.push(store, data, "daily", "d", at=AT)
+    town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+
+
+@pytest.mark.parametrize("stop", ["list", "lock"])
+def test_a_full_push_stopped_before_its_end_is_never_followed_by_files_pushed_alone(store, s3, tmp_path, stop):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    # The run writes a new file and a new run.json; its full push stops before saving them, without failing a file.
+    folder(data, {"summaries/en/new.json": '{"n": 1}', "run.json": '{"run": 2}'})
+    if stop == "list":
+        s3.list_objects_v2 = lambda **kw: (_ for _ in ()).throw(error("InternalError"))
+        with pytest.raises(town_data.TownDataError, match="couldn't list"):
+            town_data.push(store, data, "daily", "d", at=AT)
+        del s3.list_objects_v2
+    else:
+        # Another run takes the lock over while the files upload: the check after them stops the push.
+        s3.before[("put", "nashua-nh/data/summaries/en/new.json")] = lambda: town_data.lock(
+            store, "daily", "other", at=AT + timedelta(hours=8))
+        with pytest.raises(town_data.TownDataError, match="doesn't hold"):
+            town_data.push(store, data, "daily", "d")
+        town_data.unlock(store, "daily", "other")
+        town_data.lock(store, "daily", "d", at=AT)
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+    assert_listed(s3, "summaries/en/new.json", False)
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert_listed(s3, "summaries/en/new.json", True)
+    town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+
+
+def test_files_are_never_pushed_alone_over_a_first_push_stopped_before_its_manifest(store, s3, tmp_path):
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    manifest, etag = store.manifest("daily")
+    s3.objects["nashua-nh/manifests/daily.json"] = (json.dumps({**manifest, "first": True}) + "\n").encode()
+    mark = town_data.read_mark(data)
+    town_data.write_mark(data, {**mark["manifests"], "daily": s3.etag("nashua-nh/manifests/daily.json")},
+                         mark["unfinished"], mark.get("recorded"), mark["pushed"])
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+
+
+def test_the_recordings_writer_pushes_its_files_alone(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS})
+    saved(store, s3, data)
+    saved(store, s3, data, "recordings", "r")
+    folder(data, {"meetings/recordings_status.json": '{"ok": false}'})
+    s3.puts.clear()
+    town_data.push(store, data, "recordings", "r", at=AT, only=["meetings/recordings_status.json"])
+    assert s3.puts == ["nashua-nh/data/meetings/recordings_status.json", "nashua-nh/manifests/recordings.json"]
+    with pytest.raises(town_data.TownDataError, match="isn't the recordings writer's"):
+        town_data.push(store, data, "recordings", "r", at=AT, only=["run.json"])
+
+
+def test_a_file_pushed_alone_must_be_the_writer_s_and_in_the_folder(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {**DAILY, **RECORDINGS, **SETUP, **PRIVATE})
+    saved(store, s3, data)
+    s3.puts.clear()
+    for name in ["meetings/recordings.json", "README.md", "summary-costs.json", "costs/runs/r.json", "../x.json",
+                 "/etc/passwd", f"{town_data.MARK}"]:
+        with pytest.raises(town_data.TownDataError, match="isn't the daily writer's"):
+            town_data.push(store, data, "daily", "d", at=AT, only=[name])
+    for name in ["summaries/en/b.json", "summaries"]:
+        with pytest.raises(town_data.TownDataError, match="isn't in"):
+            town_data.push(store, data, "daily", "d", at=AT, only=[name])
+    # A link in the folder is never read through.
+    (data / "summaries/en/link.json").symlink_to(data / "summary-costs.json")
+    with pytest.raises(town_data.TownDataError, match="isn't in"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["summaries/en/link.json"])
+    assert not s3.puts
+    # And it's the lock's run, from the folder pulled, as any push.
+    with pytest.raises(town_data.TownDataError, match="doesn't hold"):
+        town_data.push(store, data, "daily", "other", at=AT, only=["run.json"])
+
+
 # ---- Pull ---------------------------------------------------------------------------------------------
 
 def test_a_pull_compares_the_folder_with_the_store_and_leaves_it_as_it_is_while_both_are_kept(store, s3, tmp_path):
@@ -670,6 +824,27 @@ def test_the_command_line_compares_and_reports(monkeypatch, tmp_path, s3, capsys
     assert town_data.main() == 0
     held = town_data.held_by(store, "daily")
     assert datetime.fromisoformat(held["until"]) - datetime.fromisoformat(held["taken_at"]) == timedelta(hours=5.5)
+
+
+def test_the_command_line_pushes_files_alone(monkeypatch, tmp_path, s3, capsys):
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    monkeypatch.setattr(town_data, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    store = town_data.Store(CONFIG, client=s3, bucket="town-data")
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    folder(data, {"run.json": '{"run": 2}'})
+    s3.puts.clear()
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(data), "--run", "d", "--only", "run.json"])
+    assert town_data.main() == 0
+    assert s3.puts == ["nashua-nh/data/run.json", "nashua-nh/manifests/daily.json"]
+    capsys.readouterr()
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(data), "--run", "d", "--only", "nope.json"])
+    assert town_data.main() == 1
+    assert "::error::town data: data/nope.json isn't in" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["town_data", "pull", "--data", str(data), "--only", "run.json"])
+    with pytest.raises(SystemExit):
+        town_data.main()
 
 
 # ---- A run whose lock ran out, and a versioned bucket -------------------------------------------------------
