@@ -80,7 +80,8 @@ With the private store, the network's budget step reads one object for the month
 ledger: costs/_network/<YYYY-MM>.json, each town's cost for the month so far by its prefix, as its ledger's
 month row counts it against the summary budget (summary_month_cost: all but Gemini's transcripts), with
 "complete" once every town is in it; and, apart, each town's Gemini transcripts (recording_month_cost), which
-count against [recordings] gemini_monthly_budget alone (pipeline/youtube.py's Meter):
+count against [recordings] gemini_monthly_budget alone (pipeline/youtube.py's Meter; the budget step doesn't
+fill them from the towns' ledgers, so a town whose writes keep failing counts less there until one works):
 
     {"towns": {"gloucester-ma": 12.3456, ...}, "recordings": {"gloucester-ma": 1.25, ...}, "complete": true}
 
@@ -551,10 +552,14 @@ class NetworkTotal:
             raise StoreError("the network's total couldn't be read (not a total)")
         return total, response.get("ETag")
 
-    def recordings(self, month: str) -> float:
-        """What every town's Gemini transcripts cost in the month so far (record()'s recordings)."""
+    def recordings(self, month: str, leave_out: str | None = None) -> float:
+        """What every town's Gemini transcripts cost in the month so far (record()'s recordings), less the town whose
+        prefix is leave_out (its own run counts its own, which the total can have from up to TOTAL_EVERY ago)."""
         total, _ = self.read(month)
-        return sum((total or {}).get("recordings", {}).values())
+        kept = (total or {}).get("recordings", {})
+        if not isinstance(kept, dict) or not all(isinstance(v, (int, float)) for v in kept.values()):
+            raise StoreError("the network's total couldn't be read (its recordings aren't amounts)")
+        return sum(v for prefix, v in kept.items() if prefix != leave_out)
 
     def update(self, month: str, change) -> dict | None:
         """The month's total changed by change(total or None), which gives the new total, or None to leave
@@ -576,8 +581,10 @@ class NetworkTotal:
             if total["towns"].get(prefix, -1) < cost:
                 total["towns"][prefix] = cost
                 grew = True
-            if recordings is not None and total.setdefault("recordings", {}).get(prefix, -1) < recordings:
-                total["recordings"][prefix] = recordings
+            # Only a town that has paid Gemini something is listed (most towns have no YouTube source).
+            kept = total.get("recordings") if isinstance(total.get("recordings"), dict) else {}
+            if recordings and kept.get(prefix, 0.0) < recordings:
+                total["recordings"] = {**kept, prefix: recordings}
                 grew = True
             return total if grew else None
 

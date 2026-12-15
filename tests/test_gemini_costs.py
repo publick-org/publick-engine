@@ -284,6 +284,22 @@ def test_gemini_s_own_budget_stops_it_and_not_the_summaries(tmp_path, key, monke
     assert youtube.transcript(None, SOURCE, video(video_id="def"), post=post, meter=salem, today=NOW.date()) is None
     assert len(post.calls) == 1 and "budget for the month is spent" in salem.stopped
     assert any("gemini_monthly_budget" in w for w in warned)
+    # A town that paid Gemini nothing isn't listed in the total.
+    cost_log.NetworkTotal(bucket, "private").record(MONTH, "beverly-ma", 1.0, recordings=0.0)
+    assert "beverly-ma" not in cost_log.NetworkTotal(bucket, "private").read(MONTH)[0]["recordings"]
+
+
+def test_a_town_s_own_spend_counts_at_once_against_the_budget(tmp_path, key):
+    """The network's total has a town's own Gemini spend from up to TOTAL_EVERY ago: its run counts its own from
+    its log, so a run alone can't pass the budget between the total's writes."""
+    bucket, warned = FakePrivateBucket(), []
+    store = cost_log.BucketStore(bucket, "private", "lowell-ma", tmp_path)
+    meter = youtube.Meter(town("lowell-ma", gemini_monthly_budget=0.2), tmp_path, NOW, warn=warned.append,
+                          store=store, sleep=lambda s: None)
+    post = FakeHTTP((200, answer("[0:00:05] One.", "l1")), (200, answer("[0:20:05] Two.", "l2")))
+    assert youtube.transcript(None, SOURCE, video(), post=post, meter=meter, today=NOW.date()) is None
+    # 0.225 paid after the first part, past 0.2: the second isn't asked for.
+    assert len(post.calls) == 1 and "budget for the month is spent" in meter.stopped
 
 
 def test_the_summary_budget_leaves_gemini_out():

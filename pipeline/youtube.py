@@ -401,7 +401,10 @@ class Meter:
             log = self.open()
             if self.budget is not None and self.store.private and log is not None:
                 # The network's month, as its total keeps it (the town's own month, from its time zone).
-                spent = cost_log.NetworkTotal(self.store.client, self.store.bucket).recordings(log.month)
+                # Every other town's, and this town's own from its log (the total has it from up to TOTAL_EVERY ago).
+                spent = (cost_log.NetworkTotal(self.store.client, self.store.bucket)
+                         .recordings(log.month, leave_out=self.store.prefix)
+                         + cost_log.recording_month_cost(log.row))
                 if spent >= self.budget:
                     self.stopped = ("Gemini: the network's budget for the month is spent "
                                     "([recordings] gemini_monthly_budget)")
@@ -421,7 +424,8 @@ class Meter:
             self.stopped = "Gemini: the network's requests for today are used up ([recordings] gemini_daily_requests)"
         except (cost_log.StoreError, OSError, ValueError) as e:
             # OSError, ValueError: a local count or ledger that can't be read or written.
-            self.stopped = f"Gemini: not asked, since the day's requests or the cost log couldn't be read ({e})"
+            self.stopped = (f"Gemini: not asked, since the day's requests, the month's budget or the cost log couldn't be "
+                            f"read ({e})")
         self.warn(f"::warning::{self.stopped}")
         raise gemini.Unavailable(self.stopped)
 

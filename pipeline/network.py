@@ -2511,7 +2511,7 @@ def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | 
         spent = network_spent(root, towns, today, client)
     else:
         # A summary (and one made again since), a cut-off request, a transcription, or a translation:
-        # all paid for this month (cost_log.COSTS).
+        # all paid for this month but Gemini's transcripts, which have their own budget (cost_log.SUMMARY_COSTS).
         spent = sum(cost_log.summary_month_cost(town_ledger(root, name).get(month, {})) for name in towns)
     left = max(monthly - spent, 0.0)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
