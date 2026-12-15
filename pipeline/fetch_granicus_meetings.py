@@ -30,7 +30,10 @@ Each run:
   any other target (a city's page, a page with no text) is kept as the meeting's link, and listed in not_pdf. A
   link that leads to Granicus's empty template ("No Template provided.") is no document: the meeting doesn't keep
   it, and it's listed in no_document and asked again next run. A host that refuses or fails isn't asked again this run:
-  it's listed in failed_hosts, and the meeting keeps the link. A document that failed is tried again a week on.
+  it's listed in failed_hosts, and the meeting keeps the link. A document that failed is tried again a week on, and
+  the run counts the links it held back (documents_held). One that wasn't a document this reader saves keeps the
+  address it led to (target) and what the reader saved (reads, READS): kept by a reader that saved less, it's tried
+  again at once (still_failing()).
   A cancelled meeting's documents aren't saved; once saved, a document isn't read again.
 
 Requests are spaced request_delay (default 3) seconds apart per host. A browser check on the Granicus site,
@@ -65,6 +68,11 @@ POSTED_ON = "the city's Granicus site"
 # How long a document that failed waits before it's tried again.
 RETRY_DAYS = 7
 DOCUMENTS = (("agendas", "agenda", "agenda_url"), ("minutes", "minutes", "minutes_url"))
+# The error kept for a document whose link led to something other than a PDF or a page this reader reads.
+NOT_PDF = "not a PDF"
+# What this reader saves a link's document as: a PDF, and a web page Granicus publishes (granicus.html_document()).
+# A kind it learns to save is added here, so a NOT_PDF failure kept by a reader that didn't save it is tried again.
+READS = ("pdf", "html")
 # The most redirects a document's link is followed through, each read before it's asked for.
 MAX_HOPS = 4
 
@@ -219,6 +227,21 @@ def record(store: dict, key: tuple, group: dict, settings: dict, stamp: str, cho
     return meeting, created
 
 
+def still_failing(failure: dict, retry_after: str) -> bool:
+    """Whether a document that failed waits before it's asked again: one tried since retry_after, but not one that
+    wasn't a document a reader saving less than this one kept (NOT_PDF, its `reads` not READS, or none, from
+    before readers kept it): what it led to may be one this reader saves, such as an agenda Granicus publishes as
+    a web page, kept as not a PDF before the reader read them. It's asked again, and waits the week if it fails."""
+    try:
+        tried = date.fromisoformat(str(failure["tried"]))
+    except (TypeError, KeyError, ValueError):
+        # An entry that isn't one this reader kept (a status edited by hand): asked again.
+        return False
+    if tried.isoformat() <= retry_after:
+        return False
+    return not (failure.get("error") == NOT_PDF and failure.get("reads") != list(READS))
+
+
 class Saver:
     """Saves meetings' documents, up to a run's limit, skipping hosts that failed this run and documents that
     failed less than RETRY_DAYS ago."""
@@ -228,11 +251,14 @@ class Saver:
         self.limit = settings.get("max_documents_per_run", 60)
         self.today = today
         self.retry_after = (date.fromisoformat(today) - timedelta(days=RETRY_DAYS)).isoformat()
-        self.failed_documents = {k: v for k, v in failed_documents.items() if v.get("tried", "") > self.retry_after}
+        self.failed_documents = {k: v for k, v in failed_documents.items() if still_failing(v, self.retry_after)}
         self.failed_hosts: dict[str, str] = {}
         self.not_pdf: list[str] = []
         # Viewer links that lead to Granicus's empty template (granicus.empty_template()).
         self.no_document: list[str] = []
+        # Links not asked this run, their document having failed on an earlier run less than RETRY_DAYS ago.
+        self.earlier = set(self.failed_documents)
+        self.held: set[str] = set()
         self.added = 0
         self.waiting = Waiting()
         # The address last asked for, whose host a failure is.
@@ -246,7 +272,11 @@ class Saver:
 
     def save(self, meeting: dict, field: str, kind: str, link: str, errors: list) -> None:
         viewer = meeting[link]
-        if viewer in self.failed_documents or granicus.host_of(viewer) in self.failed_hosts:
+        if viewer in self.failed_documents:
+            if viewer in self.earlier:
+                self.held.add(viewer)
+            return
+        if granicus.host_of(viewer) in self.failed_hosts:
             return
         if self.added >= self.limit:
             self.waiting.add(meeting["date"])
@@ -289,7 +319,8 @@ class Saver:
                     if granicus.html_document(target) else None)
             if page is None:
                 self.not_pdf.append(target)
-                self.failed_documents[viewer] = {"tried": self.today, "error": "not a PDF"}
+                self.failed_documents[viewer] = {"tried": self.today, "error": NOT_PDF, "target": target,
+                                                 "reads": list(READS)}
                 return
             content, converted = page, {"converted_from": "html"}
         sha = hashlib.sha256(content).hexdigest()
@@ -373,6 +404,7 @@ def read(job: Run) -> dict:
             "failed_hosts": saver.failed_hosts,
             "not_pdf": saver.not_pdf,
             "no_document": saver.no_document,
+            "documents_held": len(saver.held),
             "requests": getattr(client, "request_count", None),
             **new_names("unrecognized", unknown, previous),
             "errors": errors,

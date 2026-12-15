@@ -313,6 +313,38 @@ def test_an_agenda_published_as_a_web_page(town, tmp_path):
     assert len(agendas) == sum(len(m.get("agendas", [])) for m in before.values() if m["body"] == "Board of Education")
 
 
+def test_a_web_page_kept_as_not_a_pdf_by_an_older_reader_is_asked_again(town, tmp_path):
+    # A reader before web pages were read kept each as "not a PDF" to wait a week, without what it read (reads), or a
+    # reader that read less than this one with it: asked again the next run, and saved.
+    status, store, _ = run(town, tmp_path, HtmlAgendas())
+    viewers = sorted(m["agenda_url"] for m in store.values() if m["body"] == "Board of Education" and m.get("agendas"))
+    assert viewers
+    for m in store.values():
+        if m["body"] == "Board of Education":
+            m.pop("agendas", None)
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    status_file = tmp_path / "meetings" / "granicus_status.json"
+    old = {v: {"tried": "2026-12-13", "error": "not a PDF", **({"reads": ["pdf"]} if i % 2 else {})}
+           for i, v in enumerate(viewers)}
+    status_file.write_text(json.dumps({**json.loads(status_file.read_text()), "failed_documents": old}))
+    status, store, client = run(town, tmp_path, HtmlAgendas(), now=NOW.replace(day=14))
+    assert all(v in client.urls for v in viewers) and not status["failed_documents"] and status["documents_held"] == 0
+    assert all(m.get("agendas") for m in store.values() if m.get("agenda_url") in viewers)
+
+
+def test_a_page_that_is_still_not_a_pdf_waits_a_week(town, tmp_path):
+    # Kept with the address it led to and what this reader reads, it isn't asked again until a week on, and the run
+    # lists it as held.
+    status, _, _ = run(town, tmp_path, FakeGranicus(pdf=b"<html>Agenda</html>"))
+    failed = status["failed_documents"]
+    # Failed this run, not held back.
+    assert status["documents_held"] == 0
+    assert failed and all(f["error"] == "not a PDF" and f["target"] and f["reads"] == list(fetch_granicus_meetings.READS)
+                          for f in failed.values())
+    status, _, client = run(town, tmp_path, FakeGranicus(pdf=b"<html>Agenda</html>"), now=NOW.replace(day=14))
+    assert not any(v in client.urls for v in failed) and status["documents_held"] == len(failed)
+
+
 def test_a_web_page_that_is_not_the_document(town, tmp_path):
     # A page with no text in Granicus's store, and an HTML answer anywhere else, aren't documents: kept as links.
     status, store, _ = run(town, tmp_path / "empty", HtmlAgendas(page=b"<html><head><title>Agenda</title><style>p {}</style></head><body> </body></html>"))
