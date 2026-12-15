@@ -908,6 +908,25 @@ def shares(said: set[str], own: set[str]) -> bool:
     return any(len(w) >= 3 for w in said & own) or overlaps(said, own)
 
 
+def taken_off(meeting: dict) -> bool:
+    """Whether the town took the meeting off its own listing ("listed": False, listings.combine()) before its day,
+    as its history dates it: a School Committee listed for 18:45 and for 19:00, the first taken down days before.
+    Not one taken off on its day or after, or with no date for it: some readers drop a meeting as it leaves a feed,
+    while it's held, and calendars drop meetings once they're past."""
+    if meeting.get("listed", True):
+        return False
+    off = [h["at"] for h in meeting.get("history", []) if h.get("field") == "listed" and h.get("new") is False]
+    return bool(off) and max(off)[:10] < meeting["date"]
+
+
+def told_apart(recording: dict, same: list[dict], alone: bool) -> dict | None:
+    """Of a board's meetings one day, the recording's (match()): the main one of their sitting, if alone; else the
+    one of the kind its title gives; else the one its title names; else the one at the time its title gives; else
+    the one whose title says all its title says."""
+    return (alone and sitting(same) or by_kind(recording, same) or by_title(recording, same, alone)
+            or at_time(recording, same) or by_subject(recording, same))
+
+
 def match(recording: dict, meetings: dict, moved: dict | None = None, alone: bool = False) -> tuple[str | None, str]:
     """The id of the recording's meeting, or None, and why: the meeting whose listing the platform names
     ("listing", a CivicClerk event's record), else the board's one meeting that day that wasn't cancelled.
@@ -915,7 +934,8 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
     is its source's only one of the board that day (its parts counted as one), so it isn't one of a recording
     each; else the one of the kind its title gives, special or regular (by_kind()); else the one its title
     names (by_title()); else the one starting at the time its title gives (at_time()); else the one whose title says
-    all its title says (by_subject())."""
+    all its title says (by_subject()); else, if alone, of those the town didn't take off its listing before their
+    day (taken_off()), where it took some off, the one, or the one these tell apart."""
     listing = recording.get("listing")
     if listing:
         found = meetings.get((moved or {}).get(listing, listing))
@@ -928,10 +948,15 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
             and m.get("status") != "cancelled"]
     if len(same) == 1:
         return same[0]["id"], "matched"
-    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its
-    # kind; else the one its title names.
-    main = (alone and sitting(same) or by_kind(recording, same) or by_title(recording, same, alone)
-            or at_time(recording, same) or by_subject(recording, same)) if len(same) > 1 else None
+    main = told_apart(recording, same, alone) if len(same) > 1 else None
+    if not main and alone and len(same) > 1:
+        # The source's one recording of the board that day isn't of a meeting the town took off its own listing
+        # before its day, where another is still listed (taken_off()). Only once nothing else tells them apart: a
+        # title naming it ("Special", "5:00 PM") still says which it is. Not where the source has several: one
+        # may be another's (a "School Building Committee" video read as the School Committee's).
+        still = [m for m in same if not taken_off(m)]
+        if still and len(still) < len(same):
+            main = still[0] if len(still) == 1 else told_apart(recording, still, alone)
     if main:
         return main["id"], "matched"
     return None, "no meeting listed" if not same else f"{len(same)} meetings that day"

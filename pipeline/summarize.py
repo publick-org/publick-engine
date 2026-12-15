@@ -308,8 +308,10 @@ Return:
         "remake_since": "2026-11-24",
         "folder": "minutes",
         # Long scanned minutes take the model most of 16,000 tokens before it writes (Beverly's City
-        # Council, 2026-03-16, 26 decisions): what isn't used isn't paid for.
-        "max_tokens": 32000,
+        # Council, 2026-03-16, 26 decisions): what isn't used isn't paid for. 64,000, as agendas have: minutes
+        # of long meetings, at a high effort, ran past 32,000 and were cut off. The summary is streamed
+        # (summarize_pdf()), as a request for that many must be.
+        "max_tokens": 64000,
         "system": "You summarize the minutes of public meetings of a city government for residents. Minutes are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES + """
 - Report decisions only as the minutes record them. Include the vote count or roll call result when the minutes give one. If the minutes do not say how a matter ended, do not list it as a decision.
@@ -375,8 +377,10 @@ Return:
         "folder": "transcripts",
         # The document is text (the transcript), not a PDF.
         "text": True,
-        # A four-hour meeting's transcript is about 60,000 tokens; its summary, a fraction of what's left.
-        "max_tokens": 32000,
+        # A four-hour meeting's transcript is about 60,000 tokens; its summary, a fraction of what's left. 64,000,
+        # as agendas have: the model's thinking at a high effort and the decisions of a long meeting ran past
+        # 32,000 (Somerville's City Council of 2026-12-10, 5 hours 27 minutes, a 65-item agenda).
+        "max_tokens": 64000,
         "system": "You summarize public meetings of a city government for residents, from a machine transcript of the meeting's recording. The transcript doesn't say who is speaking, and it mishears some words, names most of all.\n\n"
                   + SUMMARY_RULES + """
 - Report decisions only where the transcript records how they ended: a vote announced, or the chair saying a motion carried or failed. Give the vote count when it is announced or a roll call is read. Never say how a named member voted.
@@ -464,6 +468,18 @@ TOO_LONG = "summary-too-long.json"
 # run with more room, while one that overshoots is paid for anyway.
 ESTIMATE = {"input_fixed": 1500, "input_per_page": 3000,
             "output": {"agenda": (2500, 0), "minutes": (2000, 1200), "recording": (3000, 300)}}
+# The most output a summary's estimate counts: what long minutes and recordings were asked with before their
+# max_tokens was raised to 64,000 (2026-12-15) for the few that run past it. Only what's written is paid for, so
+# their estimates stay as they were, and a long document doesn't wait for a run with room for 64,000 tokens.
+ESTIMATE_OUTPUT_MAX = 32000
+
+
+def output_estimate(kind: str, pages: int) -> int:
+    """The output tokens a document of this kind and pages is estimated to write (ESTIMATE)."""
+    fixed, per_page = ESTIMATE["output"][kind]
+    return min(fixed + per_page * pages, KINDS[kind]["max_tokens"], ESTIMATE_OUTPUT_MAX)
+
+
 # A PDF sent as its pages' text (text_and_images()): the prompt, and a token for this many characters of the text, with
 # its pages sent as images at ESTIMATE's page. From the eval sets' documents sent so (December 2026): a fixed 3,300
 # tokens or so (an agenda's prompt more), and 3.0 characters a token in minutes, 2.4 in agendas. Erring high, as
@@ -514,11 +530,23 @@ def record_too_long(data_dir: Path, sha256: str, pages: int) -> None:
 
 # Documents whose request stopped early (cut off at max_tokens, or refused), or whose result couldn't
 # be saved (its PDF couldn't be read), by hash, in the town's data/: for each thing asked of the model
-# ("summary" or "transcript"), the model and prompt version asked and how many tries stopped early.
-# Each try is paid for though nothing is saved, so after MAX_TRIES the document is left out of what's
-# waiting, and its page links the original, until the model or the prompt changes.
+# ("summary" or "transcript"), the model and prompt version asked and how many tries stopped early, and
+# for a summary the max_tokens it was asked with. Each try is paid for though nothing is saved, so after
+# MAX_TRIES the document is left out of what's waiting, and its page links the original, until the model,
+# the prompt, or a summary's max_tokens changes: a summary cut off at its kind's max_tokens is tried again
+# once that's raised.
 STOPPED_EARLY = "summary-stopped-early.json"
 MAX_TRIES = 2
+# What a summary's entry from before its max_tokens was kept (2026-12-15) was asked with: each kind's max_tokens
+# then. Minutes' and recordings' given up on at 32,000 are tried again at 64,000; agendas', asked with 64,000 then
+# as now, aren't.
+MAX_TOKENS_UNKEPT = {"agenda": 64000, "minutes": 32000, "recording": 32000}
+
+
+def summary_limits(kind: str, max_tokens: int | None = None) -> dict:
+    """A summary's max_tokens for the stopped-early helpers: the kind's now (or the one its request was sent with),
+    and what an entry without one was asked with (MAX_TOKENS_UNKEPT)."""
+    return {"max_tokens": max_tokens or KINDS[kind]["max_tokens"], "unkept": MAX_TOKENS_UNKEPT.get(kind)}
 
 
 def stopped_early(data_dir: Path) -> dict:
@@ -528,31 +556,38 @@ def stopped_early(data_dir: Path) -> dict:
 
 
 def stopped_early_tries(data_dir: Path, sha256: str, what: str, model: str, version: int,
-                        found: dict | None = None) -> int:
-    """How many requests for this document stopped early, with this model and prompt version. found:
+                        found: dict | None = None, max_tokens: int | None = None, unkept: int | None = None) -> int:
+    """How many requests for this document stopped early, with this model and prompt version, and max_tokens
+    where given (a summary's, summary_limits()): an entry without one taken as asked with unkept. found:
     stopped_early(), read once for many documents."""
     entry = (stopped_early(data_dir) if found is None else found).get(sha256, {}).get(what)
     if not entry or entry["model"] != model or entry["version"] != version:
         return 0
+    if max_tokens is not None and (entry["max_tokens"] if "max_tokens" in entry else unkept) != max_tokens:
+        return 0
     return entry["tries"]
 
 
-def gave_up(data_dir: Path, sha256: str, what: str, model: str, version: int, found: dict | None = None) -> bool:
-    return stopped_early_tries(data_dir, sha256, what, model, version, found) >= MAX_TRIES
+def gave_up(data_dir: Path, sha256: str, what: str, model: str, version: int, found: dict | None = None,
+            max_tokens: int | None = None, unkept: int | None = None) -> bool:
+    return stopped_early_tries(data_dir, sha256, what, model, version, found, max_tokens, unkept) >= MAX_TRIES
 
 
 def summary_gave_up(data_dir: Path, doc: dict, kind: str, model: str, found: dict | None = None) -> bool:
-    """Whether the document's summary, with this model and the kind's current prompt, was given up on. found:
-    stopped_early(), read once for many documents."""
-    return gave_up(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"], found)
+    """Whether the document's summary, with this model and the kind's current prompt and max_tokens, was given
+    up on. found: stopped_early(), read once for many documents."""
+    return gave_up(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"], found, **summary_limits(kind))
 
 
-def record_stopped_early(data_dir: Path, sha256: str, what: str, model: str, version: int) -> int:
-    """Count a request that stopped early; returns how many have, with this model and prompt version."""
+def record_stopped_early(data_dir: Path, sha256: str, what: str, model: str, version: int,
+                         max_tokens: int | None = None, unkept: int | None = None) -> int:
+    """Count a request that stopped early; returns how many have, with this model and prompt version, and
+    max_tokens where given (a summary's, summary_limits()), which is kept with them."""
     path = data_dir / STOPPED_EARLY
     found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    tries = stopped_early_tries(data_dir, sha256, what, model, version) + 1
-    found.setdefault(sha256, {})[what] = {"model": model, "version": version, "tries": tries}
+    tries = stopped_early_tries(data_dir, sha256, what, model, version, max_tokens=max_tokens, unkept=unkept) + 1
+    found.setdefault(sha256, {})[what] = {"model": model, "version": version, "tries": tries,
+                                          **({"max_tokens": max_tokens} if max_tokens is not None else {})}
     write_atomic(path, json.dumps(found, indent=2, sort_keys=True) + "\n")
     return tries
 
@@ -1194,10 +1229,9 @@ def send_combine(client, model: str, kind: str, results: list[tuple[int, int, di
 def combine_estimate(kind: str, parts: int, pages: int, settings: dict) -> float:
     """What making a document's summary from its parts' is likely to cost: its prompt, each part's summary as input
     (at most what a part's summary may write), and the output a summary of the whole document's pages may write."""
-    fixed, per_page = ESTIMATE["output"][kind]
-    each = min(fixed + per_page * MAX_PAGES, KINDS[kind]["max_tokens"])
+    each = output_estimate(kind, MAX_PAGES)
     return cost({"input_tokens": ESTIMATE["input_fixed"] + parts * each,
-                 "output_tokens": min(fixed + per_page * pages, KINDS[kind]["max_tokens"])}, settings)
+                 "output_tokens": output_estimate(kind, pages)}, settings)
 
 
 # What's kept of a document summarized in parts, by hash, in the town's data/ (one file each): its pages, each part's
@@ -1414,8 +1448,7 @@ def estimated_cost(kind: str, pages: int, settings: dict, content: bytes | None 
     """What summarizing a document of this kind and length is likely to cost (ESTIMATE), at most what
     its max_tokens allow. Given its content, or its sizes as sent_sizes() gives them, a PDF sent as its pages' text is
     estimated from what's sent (TEXT_ESTIMATE): its text, and its pages sent as images."""
-    fixed, per_page = ESTIMATE["output"][kind]
-    output = min(fixed + per_page * pages, KINDS[kind]["max_tokens"])
+    output = output_estimate(kind, pages)
     if sizes is None:
         sizes = (sent_sizes(content) if content is not None and kind in TEXT_ESTIMATE["chars_per_token"]
                  and not KINDS[kind].get("text") else None)
@@ -1659,7 +1692,8 @@ def unsaved(data_dir: Path, kind: str, doc: dict, model: str, error: Exception) 
     """The error for a summary paid for that couldn't be saved (its PDF couldn't be read for its text,
     roll calls, or check), counted as a try (STOPPED_EARLY), so a document that fails this way every
     time isn't paid for every run."""
-    tries = record_stopped_early(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"])
+    tries = record_stopped_early(data_dir, doc["sha256"], "summary", model, KINDS[kind]["version"],
+                                 **summary_limits(kind))
     return f"{kind} {doc['id']}: the summary couldn't be saved ({error})" + not_tried_again(tries)
 
 
@@ -1716,6 +1750,8 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
         # A recording's meeting with its agendas, which its summary is checked against (check_recording()).
         # Each with the prompt version it was sent with, which its summary is saved as (save_summary()).
         "documents": [{"custom_id": f"doc-{i}", "kind": kind, "version": KINDS[kind]["version"],
+                       # And its max_tokens, which a summary it cut off is counted under (record_stopped_early()).
+                       "max_tokens": KINDS[kind]["max_tokens"],
                        "older": doc["sha256"] in older,
                        # How its request sent it, for the cost log when it's collected, whatever the code then.
                        **({"sent": sent_as(kind, pdf)} if not KINDS[kind].get("text") else {}),
@@ -1824,7 +1860,10 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         except StoppedEarly as e:
             out["failed"] += 1
             # Counted as a try once, when it's first logged.
-            tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version)
+            # With the max_tokens it was sent with: a batch file from before it was kept, the kind's then.
+            sent_with = entry["max_tokens"] if "max_tokens" in entry else MAX_TOKENS_UNKEPT.get(kind)
+            tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version,
+                                          **summary_limits(kind, sent_with))
                      if failed(cost(e.usage, prices), e.usage) else 0)
             # Given up on only under the current prompt (summary_gave_up()): an older one's is made again anyway.
             out["errors"].append(f"{kind} {doc['id']}: {e}" + (not_tried_again(tries) if version == KINDS[kind]["version"] else ""))
@@ -2232,7 +2271,8 @@ class SummaryRun:
 
         def a_try(why: str) -> None:
             self.failed += 1
-            tries = record_stopped_early(self.data_dir, sha, "summary", settings["model"], KINDS[kind]["version"])
+            tries = record_stopped_early(self.data_dir, sha, "summary", settings["model"], KINDS[kind]["version"],
+                                         **summary_limits(kind))
             self.errors.append(f"{kind} {doc['id']}: {why}" + not_tried_again(tries))
 
         def read(response) -> tuple[dict | None, float, dict, str]:
@@ -2331,7 +2371,8 @@ class SummaryRun:
             result, usage = summary_result(response)
         except StoppedEarly as e:
             paid_for_nothing()
-            tries = record_stopped_early(self.data_dir, doc["sha256"], "summary", settings["model"], KINDS[kind]["version"])
+            tries = record_stopped_early(self.data_dir, doc["sha256"], "summary", settings["model"], KINDS[kind]["version"],
+                                         **summary_limits(kind))
             self.errors.append(f"{kind} {doc['id']}: {e}" + not_tried_again(tries))
             return True
         except Exception as e:  # a response that can't be read: made again by a later run

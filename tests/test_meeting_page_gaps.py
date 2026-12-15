@@ -47,7 +47,7 @@ def built(tmp_path_factory, data_dir, config):
     shutil.copy(data / "meetings" / "agendas" / model["agendas"][-1]["file"], data / "meetings" / "agendas" / "9001.pdf")
     (data / summarize.STOPPED_EARLY).write_text(json.dumps({GAVE_UP: {"summary": {
         "model": town["summaries"]["model"], "version": summarize.KINDS["agenda"]["version"],
-        "tries": summarize.MAX_TRIES}}}))
+        "max_tokens": summarize.KINDS["agenda"]["max_tokens"], "tries": summarize.MAX_TRIES}}}))
 
     calendar = copy.deepcopy(model)
     calendar.update({"id": "9002", "date": "2026-12-10", "body": "Ad-Hoc Search Committee", "history": [],

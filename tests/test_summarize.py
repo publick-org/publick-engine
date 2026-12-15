@@ -1034,6 +1034,48 @@ def test_a_document_in_parts_goes_on_from_the_parts_it_has(tmp_path):
     assert summarize.ledger_differences(tmp_path, summarize.summary_settings(config)) == []
 
 
+@pytest.mark.parametrize("kind", ["agenda", "minutes", "recording"])
+def test_a_summary_given_up_on_is_tried_again_once_its_kinds_max_tokens_is_raised(tmp_path, monkeypatch, kind):
+    """A summary cut off MAX_TRIES times isn't asked again with the same model, prompt, and max_tokens; raising
+    its kind's max_tokens asks it again."""
+    model, doc = "claude-test", {"sha256": "a" * 64}
+    version = summarize.KINDS[kind]["version"]
+    for _ in range(summarize.MAX_TRIES):
+        summarize.record_stopped_early(tmp_path, doc["sha256"], "summary", model, version,
+                                       **summarize.summary_limits(kind))
+    assert summarize.summary_gave_up(tmp_path, doc, kind, model)
+    monkeypatch.setitem(summarize.KINDS[kind], "max_tokens", summarize.KINDS[kind]["max_tokens"] * 2)
+    assert not summarize.summary_gave_up(tmp_path, doc, kind, model)
+    # Counted afresh under the new max_tokens.
+    assert summarize.record_stopped_early(tmp_path, doc["sha256"], "summary", model, version,
+                                          **summarize.summary_limits(kind)) == 1
+
+
+def test_an_entry_from_before_max_tokens_was_kept_is_taken_as_asked_with_its_kinds_then(tmp_path):
+    """Minutes and recordings given up on at 32,000 are tried again at 64,000; an agenda, asked with 64,000 then as
+    now, stays given up on. A transcription's tries don't depend on any summary's max_tokens."""
+    model, doc = "claude-test", {"sha256": "a" * 64}
+
+    def given_up_before(kind):
+        (tmp_path_ := tmp_path).joinpath(summarize.STOPPED_EARLY).write_text(json.dumps({doc["sha256"]: {
+            "summary": {"model": model, "version": summarize.KINDS[kind]["version"], "tries": summarize.MAX_TRIES},
+            "transcript": {"model": model, "version": summarize.TRANSCRIBE["version"], "tries": summarize.MAX_TRIES}}}))
+        return summarize.summary_gave_up(tmp_path_, doc, kind, model)
+    assert [given_up_before(k) for k in ("agenda", "minutes", "recording")] == [True, False, False]
+    assert summarize.gave_up(tmp_path, doc["sha256"], "transcript", model, summarize.TRANSCRIBE["version"])
+
+
+def test_long_recordings_and_minutes_have_room_for_their_summaries():
+    """Somerville's City Council of 2026-12-10 (5 hours 27 minutes) ran past 32,000 tokens: recordings and minutes
+    have the room agendas have."""
+    assert summarize.KINDS["recording"]["max_tokens"] == summarize.KINDS["minutes"]["max_tokens"] == 64000
+    assert summarize.KINDS["agenda"]["max_tokens"] == 64000
+    # Only what's written is paid for: a long document's estimate stays at what it was, so it doesn't wait for a run
+    # with room for 64,000 tokens.
+    assert summarize.output_estimate("minutes", 400) == summarize.output_estimate("recording", 400) == 32000
+    assert summarize.output_estimate("minutes", 10) == 2000 + 1200 * 10
+
+
 def test_a_failure_of_the_moment_in_parts_isnt_a_try(tmp_path):
     config = load_config("gloucester")
     sha = minutes_town(tmp_path, blank_pdf(450))
