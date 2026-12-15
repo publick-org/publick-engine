@@ -114,7 +114,7 @@ def status_of(source: dict, town: dict, today: date, before: str | None) -> str:
     if town.get("switch") == "off" or source.get("switch") == "off":
         return "switched_off"
     if (source.get("holdings") or {}).get("total") and (
-            town.get("site_town") or (source.get("verified") or {}).get("passed") or before == "held"):
+            town.get("site_town") or (source.get("verified") or {}).get("passed") is True or before == "held"):
         return "held"
     observations = source.get("observations") or []
     latest = next((o for o in observations if o.get("result") != "error"), None)
@@ -245,6 +245,8 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
             "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
             "archive_since": site.get("since"),
+            # Once a town has had a site of its own, it's never taken for an archive-only town.
+            "had_site": bool(site.get("site_town") or old.get("site_town") or old.get("had_site")),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
             "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
     for sid, new in observed.items():

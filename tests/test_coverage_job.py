@@ -391,3 +391,68 @@ def test_the_network_archive(tmp_path):
         '[storage]\npublic_url = "https://files.example"\n[document_archive]\nsince = "2025-01-01"\n')
     assert job.network_archive(tmp_path) == ("https://files.example", "2025-01-01")
     assert job.network_archive(tmp_path / "none") == (None, None)
+
+
+def test_archive_only_towns_need_the_networks_public_url(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    opening_state(client, "held")
+    with pytest.raises(coverage_state.InputError, match="public_url"):
+        job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+                job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, None)
+
+
+def test_held_archive_only_towns_unread_past_a_share_stop_the_night(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    opening_state(client, "held")
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    state["towns"]["2526150"] = {**state["towns"]["2557880"], "name": "Gloucester"}
+    client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
+    with pytest.raises(coverage_state.InputError, match="2 of 2 held archive-only"):
+        job.run("MA", ROWS, {}, lambda url: (None, "HTTP 403"), job.Store(client, "coverage"),
+                job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+
+
+def test_an_opening_only_towns_404_is_counted_not_named(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    opening_state(client)
+    problems = []
+    summary = job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+                      job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0,
+                      "https://files.example")
+    assert summary["archive_only_unread"] == 1 and problems == []
+
+
+@pytest.mark.parametrize("result", [{"passed": "no"}, {"passed": 1}, {"checked": 5}])
+def test_a_verification_without_a_true_or_false_is_left_out(tmp_path, result):
+    client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": json.dumps({SID: result}).encode()})
+    opening_state(client)
+    problems = []
+    job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0, "https://files.example")
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert state["towns"]["2557880"]["sources"][SID]["status"] == "opening"
+    assert any("verify/ma/2557880.json left out" in p for p in problems)
+
+
+def test_a_verification_takes_its_files_time_and_version(tmp_path):
+    def verify(version):
+        return json.dumps({"format": "publick-archive-verify", "version": version, "at": "2026-12-19T04:00:00Z",
+                           "sources": {SID: {"passed": False, "checked": 5}}}).encode()
+    client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": verify(1)})
+    opening_state(client)
+    job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert state["towns"]["2557880"]["sources"][SID]["verified"]["at"] == "2026-12-19T04:00:00Z"
+    client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": verify(2)})
+    opening_state(client)
+    problems = []
+    job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0, "https://files.example")
+    assert any("version 2" in p for p in problems)
+
+
+def test_a_town_that_had_a_site_isnt_taken_for_archive_only(tmp_path):
+    previous = {"towns": {"2557880": {"site_town": None, "had_site": True,
+                                      "sources": {SID: {"status": "held"}}}}}
+    assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {}) == {}

@@ -64,8 +64,8 @@ SWITCHES, OBSERVATIONS, VERIFY, STATE, EVENTS = "switches.json", "observations",
 VERIFY_WORKERS = 16
 # A verification file: {"format": VERIFY_FORMAT, "version", "geoid", "state", "at", "sources": {source id: result}};
 # a bare {source id: result} is read too.
-VERIFY_FORMAT = "publick-archive-verify"
-# An archive-only town's archive, under the network's [storage] public_url (#426 2.10's prefix).
+VERIFY_FORMAT, VERIFY_VERSION = "publick-archive-verify", 1
+# An archive-only town's archive, under the network's [storage] public_url.
 ARCHIVE_ONLY_PREFIX = "archive-only"
 PUBLIC_PREFIX = "coverage"
 PUBLIC_CACHE = "public, max-age=3600"
@@ -180,16 +180,17 @@ def network_archive(network: Path) -> tuple[str | None, str | None]:
 
 def archive_only_places(previous: dict | None, state: str, places: dict[str, dict], public_url: str | None,
                         since: str | None, off: dict) -> dict[str, dict]:
-    """{geoid: {site_town: None, site: None, archive, since}} for the previous state's towns with no site of their
-    own and a source opening or held, not switched off."""
+    """{geoid: {site_town: None, site: None, archive, since, held}} for the previous state's towns that have never
+    had a site of their own, with a source opening or held, not switched off (held: whether one is held)."""
     if not public_url:
         return {}
     out = {}
     for geoid, town in ((previous or {}).get("towns") or {}).items():
-        if geoid in places or geoid in off or town.get("site_town"):
+        if geoid in places or geoid in off or town.get("site_town") or town.get("had_site"):
             continue
-        if any(s.get("status") in ("opening", "held") for s in (town.get("sources") or {}).values()):
-            out[geoid] = {"site_town": None, "site": None, "since": since,
+        statuses = {s.get("status") for s in (town.get("sources") or {}).values()}
+        if statuses & {"opening", "held"}:
+            out[geoid] = {"site_town": None, "site": None, "since": since, "held": "held" in statuses,
                           "archive": f"{public_url.rstrip('/')}/{ARCHIVE_ONLY_PREFIX}/{state.lower()}/{geoid}/archive/"}
     return out
 
@@ -210,11 +211,17 @@ def read_verifications(coverage: Store, st: str, previous: dict | None, observed
             body = json.loads(coverage.get(key) or b"{}")
         except ValueError as e:
             return key, None, f"isn't JSON: {e}"
+        except Exception as e:  # the bucket's own errors (throttling, a 5xx): this town waits a night
+            return key, None, f"can't be read: {type(e).__name__}: {e}"
+        at = None
         if isinstance(body, dict) and body.get("format") == VERIFY_FORMAT:
-            body = body.get("sources")
-        if not isinstance(body, dict) or not all(isinstance(v, dict) for v in body.values()):
-            return key, None, "isn't {source id: result}"
-        return key, body, None
+            if body.get("version") != VERIFY_VERSION:
+                return key, None, f"is version {body.get('version')}, not {VERIFY_VERSION}"
+            at, body = body.get("at"), body.get("sources")
+        if not isinstance(body, dict) or not all(isinstance(v, dict) and isinstance(v.get("passed"), bool)
+                                                 for v in body.values()):
+            return key, None, "isn't {source id: result}, each with passed true or false"
+        return key, {sid: {**v, "at": v.get("at") or at} if at or v.get("at") else v for sid, v in body.items()}, None
     with ThreadPoolExecutor(VERIFY_WORKERS) as pool:
         found = list(pool.map(read, keys))
     out = {}
@@ -350,14 +357,25 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
     if len(failed) > max(1, (len(holdings) + len(failed)) * HOLDINGS_FAILURE_SHARE):
         raise coverage_state.InputError(f"{len(failed)} of {len(holdings) + len(failed)} towns' holdings can't be read")
     archive_only = archive_only_places(previous, state, places, public_url, since, off)
-    more, more_failed = fetch_holdings(archive_only, get, problems)
+    if not public_url and archive_only_places(previous, state, places, "https://x", since, off):
+        raise coverage_state.InputError("archive-only towns, but no [storage] public_url in the network's defaults")
+    quiet: list[str] = []
+    more, more_failed = fetch_holdings(archive_only, get, quiet)
+    # An opening-only town has no holdings until its first archive night: its failure is counted, not named.
+    problems += [p for p in quiet if archive_only[p.split(":", 1)[0]]["held"]]
+    held_only = [g for g, p in archive_only.items() if p["held"]]
+    held_failed = more_failed & set(held_only)
+    if len(held_failed) > max(1, len(held_only) * HOLDINGS_FAILURE_SHARE):
+        raise coverage_state.InputError(
+            f"{len(held_failed)} of {len(held_only)} held archive-only towns' holdings can't be read")
     holdings, failed = {**holdings, **more}, failed | more_failed
     listed = coverage.keys(f"{OBSERVATIONS}/{st}/")
     read = set((previous or {}).get("observations_read") or [])
     observations = read_observations(coverage, [k for k in listed if k not in read], problems)
     verifications = read_verifications(coverage, st, previous, {str(o.get("geoid")) for o in observations}, problems)
     new, events = coverage_state.merge(previous, state, rows, observations, holdings, verifications, switches,
-                                       {**archive_only, **places}, today, since, problems)
+                                       {**{g: {k: v for k, v in p.items() if k != "held"} for g, p in
+                                           archive_only.items()}, **places}, today, since, problems)
     new["observations_read"] = listed
     rejected = coverage_state.write_outputs(out, new, events, holdings, today)
     problems += [f"{g} left out of the public file: {e}" for g, e in rejected]
@@ -370,13 +388,16 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         _put_all(documents, details)
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.csv", public / f"{st}.csv")])
         _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.json", public / f"{st}.json")])
-        # A town's file stays where its holdings weren't read tonight (they stand a few nights).
-        keep = {k for k, _ in details} | {f"{PUBLIC_PREFIX}/{st}/{g}.json" for g in failed}
+        # A held town's file stays where its holdings weren't read tonight (they stand a few nights).
+        held = {g for g, t in new["towns"].items()
+                if any(s.get("status") == "held" for s in (t.get("sources") or {}).values())}
+        keep = {k for k, _ in details} | {f"{PUBLIC_PREFIX}/{st}/{g}.json" for g in failed & held}
         documents.delete([k for k in documents.keys(f"{PUBLIC_PREFIX}/{st}/") if k not in keep])
         coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
             "observations": len(observations), "holdings": len(holdings), "holdings_failed": len(failed),
-            "archive_only": len(archive_only), "verifications": len(verifications),
+            "archive_only": len(archive_only), "archive_only_unread": len(more_failed),
+            "verifications": len(verifications),
             "public_left_out": len(left_out),
             "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}
 
