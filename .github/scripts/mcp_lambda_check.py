@@ -38,6 +38,10 @@ def main(package: str) -> None:
         # A town's search file needs FTS5, with the tokenizer it's built with, in the runtime's own SQLite.
         from pipeline import document_search
         assert document_search.FTS5, "this Python's SQLite has no FTS5 with " + document_search.TOKENIZER
+        # The state search functions, from the same package: a request is checked before any file is read.
+        from pipeline import state_search_lambda
+        answer = state_search_lambda.search({"state": "Massachusetts", "query": "budget"})
+        assert answer.get("reason") == "request", answer
         import sqlite3
         print(f"The package answers, with {len(tools)} tools: {', '.join(tools)}; SQLite {sqlite3.sqlite_version} "
               "has FTS5")
