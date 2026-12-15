@@ -30,7 +30,10 @@ Amended Agenda.pdf"), and its minutes come later, in the packet of the meeting
 that approves them ("03a 9-21-26 Minutes.pdf"), so each set of minutes is
 attached by the date in its own name. A folder named "CANCELED MEETING 3/23/26"
 cancels that day's meeting; one named "... NOTICE" holds a notice, not a
-meeting, and is left out. The time comes from the agenda ("Call meeting to
+meeting, and is left out. A year's folder named before `since`'s year is read
+as a board's folders are (below): the newest, for its meetings from `since`
+on, and older ones only while the newer held one. So is a committee's
+school-year folder in the committees' folders. The time comes from the agenda ("Call meeting to
 order on or about 5:30 pm") when its text says so.
 
 Others keep a folder per board, holding its agendas and minutes together (South
@@ -192,26 +195,29 @@ def folder_url(folder_id: str, resource_key: str | None = None) -> str:
 def meeting_folders(client, settings: dict, since: str) -> dict:
     """What a folder-a-meeting layout holds from `since` on: each meeting's date and whether it was
     cancelled, its agendas, and every set of minutes by the date in its name. A copy of the same
-    minutes in a later meeting's packet is the same document: the latest copy is kept."""
+    minutes in a later meeting's packet is the same document: the latest copy is kept. A year's folder named
+    before since's year is read as a board's folders are (read_older): only its meetings from since on are
+    taken, and its folders before since or without a date aren't reported."""
     root = list_folder(client.get(folder_url(settings["meetings_folder"], settings.get("resource_key"))).text)
     meetings, agendas, minutes, left_out, unreadable = {}, [], {}, [], []
-    for year in root:
-        # A school year ("2026-2027 School Committee") by the year it ends, or a calendar year ("2026").
-        ends = dates.folder_year(year["name"])
-        if not year["folder"] or ends is None or ends < int(since[:4]):
-            continue
+
+    def read_year(year: dict, old: bool = False) -> list[str]:
+        """The days of the year's meetings from since on, each read into the lists above."""
+        days = []
         for folder in list_folder(client.get(folder_url(year["id"])).text):
             if not folder["folder"]:
                 continue
             day = find_date(MEETING_NUMBER.sub("", folder["name"]))
             if day is None:
-                unreadable.append(folder["name"])
+                if not old:
+                    unreadable.append(folder["name"])
                 continue
             if day < since:
                 continue
             if NOTICE.search(folder["name"]):
                 left_out.append(folder["name"])
                 continue
+            days.append(day)
             cancelled = bool(CANCELLED.search(folder["name"]))
             meetings[day] = meetings.get(day, False) or cancelled
             if cancelled:
@@ -228,6 +234,19 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
                         minutes[(when, PACKET_NUMBER.sub("", file["name"]).lower())] = (when, file)
                 elif AGENDA.search(file["name"]) and not NOT_THE_AGENDA.search(file["name"]):
                     agendas.append((day, file))
+        return days
+
+    older = {}
+    for year in root:
+        # A school year ("2026-2027 School Committee") by the year it ends, or a calendar year ("2026").
+        ends = dates.folder_year(year["name"])
+        if not year["folder"] or ends is None:
+            continue
+        if ends < int(since[:4]):
+            older.setdefault(f"{ends}-12-31", []).append(year)
+        else:
+            read_year(year)
+    read_older(older, lambda year: read_year(year, old=True))
     info = lambda day, name: {"date": day, "revised": bool(re.search(r"\b(?:revised|amended)\b", name, re.I)),
                               "special": bool(re.search(r"\bspecial\b", name, re.I)), "variant": "", "left_out": False}
     return {
@@ -240,16 +259,24 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
 
 
 def committee_files(client, folder_id: str, since: str) -> list[dict]:
-    """Files in a committee's folder, and in its school-year folders from the
-    year that includes `since` on."""
-    files = []
+    """Files in a committee's folder, and in its school-year folders from the year that includes `since` on.
+    Of the school years before, the newest are read as a board's folders are (read_older), and only their files
+    dated from since on are given."""
+    files, older = [], {}
     for entry in list_folder(client.get(FOLDER_URL.format(folder=folder_id)).text):
         if not entry["folder"]:
             files.append(entry)
             continue
         year = SCHOOL_YEAR.search(entry["name"])
-        if year and int(year.group(2)) >= int(since[:4]):
+        if not year:
+            continue
+        if int(year.group(2)) >= int(since[:4]):
             files += [e for e in list_folder(client.get(FOLDER_URL.format(folder=entry["id"])).text) if not e["folder"]]
+        else:
+            older.setdefault(f"{year.group(2)}-12-31", []).append(entry)
+    files += read_older(older, lambda entry: [
+        e for e in list_folder(client.get(FOLDER_URL.format(folder=entry["id"])).text)
+        if not e["folder"] and (info := parse_name(e["name"], [])) and info["date"] >= since])
     return files
 
 
@@ -257,6 +284,26 @@ def file_day(name: str) -> str | None:
     """A board's file's date, the first in its name; underscores for spaces
     ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces."""
     return find_date(name.replace("_", " "))
+
+
+def read_older(older: dict[str, list[dict]], read) -> list:
+    """What the folders named before since hold from since on, by read(folder): older maps the last day each
+    folder's name can cover to its folders. The newest are read (every folder of that date), and the next older
+    ones only while those before held something, at most OLDER_READ dates of them, so a layout's requests don't
+    grow as old years accumulate, whichever layout it is. An old folder that can't be listed (unshared, or
+    removed) holds nothing: it doesn't stop the run."""
+    def held_by(folder: dict) -> list:
+        try:
+            return read(folder)
+        except FetchError:
+            return []
+    found = []
+    for last in sorted(older, reverse=True)[:OLDER_READ]:
+        held = [item for folder in older[last] for item in held_by(folder)]
+        found += held
+        if not held:
+            break
+    return found
 
 
 def regular_day(rule: str | None, year: int, month: int) -> str | None:
@@ -316,11 +363,7 @@ def board_files(client, folder_id: str, since: str, depth: int = 0,
         else:
             more, too_deep = board_files(client, entry["id"], since, depth + 1, old, meets)
             files, deep = files + more, deep + too_deep
-    for last in sorted(older, reverse=True)[:OLDER_READ]:
-        found = [f for entry in older[last] for f in board_files(client, entry["id"], since, depth + 1, True, meets)[0]]
-        files += found
-        if not found:
-            break
+    files += read_older(older, lambda entry: board_files(client, entry["id"], since, depth + 1, True, meets)[0])
     return files, deep
 
 
