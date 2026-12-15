@@ -72,7 +72,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pipeline import data_format, identity, meeting_sources, meeting_store, update
-from pipeline.http import LISTING_ENV, gate_slug
+from pipeline.http import LISTING_ENV, FetchError, gate_slug
 from pipeline.meeting_store import load_store, meetings_dir
 
 FORMAT, VERSION = "publick-archive-listing", 1
@@ -84,7 +84,7 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
             "max_rechecks_per_run", "max_index_checks_per_run", "max_collections_per_run")
-NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
+NOT_CAPS = ("max_per_run", "backfill_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000
 # The tables meeting readers read: the city's listings, the Archive Center's minutes, and each meeting source's own
@@ -124,6 +124,8 @@ KEPT_DAYS = 30
 UNREADABLE = "unreadable"
 # A step isn't started with less time left than this: it would only be stopped, and charged a timeout.
 MIN_STEP_SECONDS = 600
+# The longest a listing step runs holding a vendor's turn at the gate.
+TURN_STEP_SECONDS = MIN_STEP_SECONDS
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
 RELIST_DAYS = 7
 # A reader's listing version, by its step's name and the config table it's read for: raised when a change to the
@@ -313,13 +315,15 @@ STATE_PORTALS = frozenset(s.source for s in meeting_sources.SOURCES if s.state_p
 
 
 def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool],
-                  archived: Callable[[dict], bool] = lambda w: False) -> set[str]:
+                  archived: Callable[[dict], bool] = lambda w: False, town: str = "") -> set[str]:
     """The keys of the wanted links (pipeline/document_archive.py's, the town's and the listing's) that are a state
     portal's copy of a document the town's own listings give: the portal and the town's own platform are separate
     sources, but where both have a meeting's agenda or minutes, the town's is the one archived, and the portal's
     fills only what the town's lack.
 
-    The town's documents of a board (compared as pipeline/identity.py compares boards), day and kind are those of its
+    The town's documents of a board (compared as pipeline/identity.py compares boards, the town's name in front aside:
+    Bristol's "Bristol Town Council" is the portal's "Town Council"; a regional body naming the town later isn't the
+    town's own board of that name), day and kind are those of its
     meetings from other sources, not cancelled, held in its data or wanted and counted (counts(): archived, or still
     to be downloaded, not linked only or given up). The portal's links of the same board, day and kind, not yet
     archived (archived()), are paired with them one for one: first those with the same start time; then, where one
@@ -330,7 +334,7 @@ def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool
     portal: dict[tuple, list[dict]] = {}
     for item in wanted:
         if (item.get("meeting") or {}).get("source") in STATE_PORTALS and not archived(item):
-            portal.setdefault(day_board_kind(item["meeting"], item["kind"]), []).append(item)
+            portal.setdefault(day_board_kind(item["meeting"], item["kind"], town), []).append(item)
     if not portal:
         return set()
     own: dict[tuple, list[str | None]] = {}
@@ -339,7 +343,7 @@ def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool
             continue
         for kind, field, _ in KINDS:
             if meeting.get(field):
-                own.setdefault(day_board_kind(meeting, kind), []).append(meeting.get("start_time"))
+                own.setdefault(day_board_kind(meeting, kind, town), []).append(meeting.get("start_time"))
     fields = {k: f for k, f, _ in KINDS}
     for item in wanted:
         meeting = item.get("meeting") or {}
@@ -348,7 +352,7 @@ def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool
         record = store.get(meeting.get("id")) or {}
         if record.get(fields.get(item["kind"], "")):
             continue  # its held document is counted above
-        own.setdefault(day_board_kind(meeting, item["kind"]), []).append(
+        own.setdefault(day_board_kind(meeting, item["kind"], town), []).append(
             item.get("start_time") or meeting.get("start_time") or record.get("start_time"))
     copies = set()
     for key, items in portal.items():
@@ -368,8 +372,8 @@ def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool
     return copies
 
 
-def day_board_kind(meeting: dict, kind: str) -> tuple[str, str, str]:
-    return meeting.get("date") or "", identity.board_key(meeting.get("body") or ""), kind
+def day_board_kind(meeting: dict, kind: str, town: str = "") -> tuple[str, str, str]:
+    return meeting.get("date") or "", identity.board_key(meeting.get("body") or "", town), kind
 
 
 def still_wanted(found: list[dict], store: dict, since: str, today: str) -> list[dict]:
@@ -458,10 +462,28 @@ def refresh(listing: dict | None, config: dict) -> dict | None:
     return {**listing, "steps": steps, "complete": complete}
 
 
+def turns(gate, names: list[str]) -> list[str] | None:
+    """Each named vendor's (or host's) turn at the gate, taken for a listing step: the names held, [] without a
+    gate, or None if one had no turn free (or its gate failed), with those taken before it let go. A name the gate
+    doesn't limit (VendorGate.limits()) takes none."""
+    if gate is None:
+        return []
+    taken = []
+    for name in filter(gate.limits, names):
+        try:
+            gate.enter(name)
+        except FetchError:
+            for held in [*taken, name]:
+                gate.release(held)
+            return None
+        taken.append(name)
+    return taken
+
+
 def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, store: dict, since: str,
                    now: datetime, earlier: dict | None = None, timeout: float | None = None,
                    skip_vendors: tuple[str, ...] = (), held: dict | None = None,
-                   run_step=update.run_step, kept: dict | str | None = None, keep=None) -> dict:
+                   run_step=update.run_step, kept: dict | str | None = None, keep=None, gate=None) -> dict:
     """Run the town's meeting readers that are due (step_due) on a scratch copy with their windows opened back to
     since, and give the listing, the earlier pass's (earlier) carried on: {"format", "version", "town",
     "listed_from", "listed_at", "complete", "steps", "links"}. Its steps are carried from a pass from the same since;
@@ -470,7 +492,10 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
     nothing. A step's links are kept from the pass that
     ran it; a reader whose vendor is held back (skip_vendors) waits, and the hosts in held (pipeline/
     browser_checks.py) aren't asked. timeout is the whole pass's, in seconds, shared among the steps as they go: a
-    step out of time is asked to stop STOP_GRACE seconds before its share is up, to save what it read."""
+    step out of time is asked to stop STOP_GRACE seconds before its share is up, to save what it read. gate (the
+    archive's vendor gate, pipeline/http.py's VendorGate): a step runs holding its vendor's turn (or, for a reader
+    named by its hosts, each host's), taken before it and let go after it (turns()); one with no turn free isn't run
+    tonight."""
     today = now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
     carried = (bool(earlier) and isinstance(earlier.get("steps"), dict) and isinstance(earlier.get("links"), list))
@@ -502,21 +527,36 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                     else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
                 continue
             if (needed := NEEDS.get(source.name)) and not (steps.get(needed) or {}).get("ok"):
-                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, "error": f"not run: {needed} failed"}
+                why = "wasn't run" if (steps.get(needed) or {}).get("not_run") else "failed"
+                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, "error": f"not run: {needed} {why}"}
                 continue
             earlier_step = steps.get(source.name) or {}
             counted = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
-            left = None if timeout is None else timeout - (datetime.now().timestamp() - started)  # noqa: DTZ005 (a duration)
-            if left is not None and left < MIN_STEP_SECONDS:
+            # The step's turns first: a wait for one is the pass's time too.
+            if (taken := turns(gate, [vendor] if vendor else sorted(step_hosts(source, config)))) is None:
                 steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
-                                      "error": "not run: the pass's time was up"}
+                                      "error": f"not run: no turn free at {vendor or 'its hosts'} tonight"}
                 continue
-            folder_now = meetings_dir(scratch / "data")
-            before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
-            listed_before = {w["key"] for w in listed_links(load_store(scratch / "data"))}
-            # Asked to stop STOP_GRACE before its share is up, to save what it read within it.
-            result = run_step(source, town, None if left is None else max(left - STOP_GRACE, 1.0), env,
-                              held or None, grace=STOP_GRACE)
+            try:
+                left = None if timeout is None else timeout - (datetime.now().timestamp() - started)  # noqa: DTZ005 (a duration)
+                if left is not None and left < MIN_STEP_SECONDS:
+                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
+                                          "error": "not run: the pass's time was up"}
+                    continue
+                # A step holding a vendor's turn runs at most TURN_STEP_SECONDS, so another run waiting for it (a
+                # town's daily step) isn't held up for long; a step stopped for that goes on the next night, and the
+                # stop doesn't count towards MAX_TIMEOUTS.
+                capped = bool(taken) and (left is None or left > TURN_STEP_SECONDS)
+                left = TURN_STEP_SECONDS if capped else left
+                folder_now = meetings_dir(scratch / "data")
+                before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
+                listed_before = {w["key"] for w in listed_links(load_store(scratch / "data"))}
+                # Asked to stop STOP_GRACE before its share is up, to save what it read within it.
+                result = run_step(source, town, None if left is None else max(left - STOP_GRACE, 1.0), env,
+                                  held or None, grace=STOP_GRACE)
+            finally:
+                for name in taken:
+                    gate.release(name)
             ran = True
             error = result.get("error") if not result.get("ok") else None
             warnings = status_errors(folder_now, before)
@@ -524,7 +564,7 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
             listed = load_store(scratch / "data")
             new = len({w["key"] for w in listed_links(listed)} - listed_before)
             # A night stopped for time that listed nothing new counts towards MAX_TIMEOUTS; one that did starts over.
-            timeouts = (0 if new else earlier_step.get("timeouts", 0) + 1) if timed_out else 0
+            timeouts = (0 if new else earlier_step.get("timeouts", 0) + (not capped)) if timed_out else 0
             if timed_out:
                 error = f"{error}; went on from what it had read" + (f", listing {new} documents more" if new else
                                                                     ", listing nothing more")

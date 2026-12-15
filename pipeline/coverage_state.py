@@ -114,7 +114,7 @@ def status_of(source: dict, town: dict, today: date, before: str | None) -> str:
     if town.get("switch") == "off" or source.get("switch") == "off":
         return "switched_off"
     if (source.get("holdings") or {}).get("total") and (
-            town.get("site_town") or (source.get("verified") or {}).get("passed") or before == "held"):
+            town.get("site_town") or (source.get("verified") or {}).get("passed") is True or before == "held"):
         return "held"
     observations = source.get("observations") or []
     latest = next((o for o in observations if o.get("result") != "error"), None)
@@ -188,6 +188,35 @@ def stopped_since(source: dict, today: date) -> str | None:
     return grew.isoformat() if (today - grew).days > usual else None
 
 
+def _instant(value) -> datetime | None:
+    """An observation's at as an aware time (a time with no zone taken as UTC), or None."""
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _url(value) -> str | None:
+    value = value.strip() if isinstance(value, str) else ""
+    return value if value.startswith(("https://", "http://")) and len(value) > len("https://") else None
+
+
+def _website(old: dict, observed: dict[str, list[dict]], today: date) -> tuple[str | None, str | None]:
+    """The town's website and when it was named: the latest town-scope observation's (by its at, no later than
+    today) that's later than the one kept."""
+    latest = datetime.combine(today + timedelta(days=1), datetime.min.time(), timezone.utc)
+    best = (_url(old.get("website")), _instant(old.get("website_at")))
+    for sid, new in observed.items():
+        if not sid.startswith("town/"):
+            continue
+        for o in new:
+            url, at = _url(o.get("website")), _instant(o.get("at"))
+            if url and at and at < latest and (best[1] is None or at > best[1]):
+                best = (url, at)
+    return best[0], best[1].isoformat() if best[0] and best[1] else None
+
+
 def _source_id_ok(sid: str) -> bool:
     parts = sid.split("/", 2)
     return len(parts) == 3 and parts[0] in ac.SCOPES and parts[1] in ac.KINDS and bool(parts[2])
@@ -245,8 +274,13 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
             "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
             "archive_since": site.get("since"),
+            # Once a town has had a site of its own, it's never taken for an archive-only town.
+            "had_site": bool(site.get("site_town") or old.get("site_town") or old.get("had_site")),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
             "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
+    # The town's own homepage, as the latest town check that started from one names it (private: where an
+    # archive-only town's config is found from); website_at keeps when, so a file read late doesn't replace it.
+    town["website"], town["website_at"] = _website(old, observed, today)
     for sid, new in observed.items():
         scope, kind, place = sid.split("/", 2)
         source = town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
@@ -264,9 +298,9 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
         scope, kind, place = sid.split("/", 2)
         town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
     since = site.get("since") or since
-    # A town with a site (or that had one) whose file wasn't read tonight: each source's holdings age as an unlisted
+    # A town with a site or an archive (or that had a site) whose file wasn't read tonight: each source's holdings age as an unlisted
     # source's do, so what it held stands ABSENT_NIGHTS nights, not for good.
-    read = holdings is not None or bool(town["site_town"] or old.get("site_town"))
+    read = holdings is not None or bool(town["site_town"] or town["archive"] or old.get("site_town"))
     events, proposed = [], []
     if town["switch"] == "off" and old.get("switch") != "off" and not town["sources"]:
         events.append({"geoid": geoid, "name": town["name"], "source": None, "event": "switched_off"})

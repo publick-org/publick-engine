@@ -17,7 +17,7 @@ from test_wordfile import MINUTES
 from pipeline import document_archive as archive
 from pipeline import documents, pdftext, wordfile
 from pipeline.config import load_config
-from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError, NetworkBlock, Refused
+from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError, NetworkBlock, RateLimited, Refused
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 PREFIX = "gloucester"
@@ -113,10 +113,11 @@ def store_of(*meetings) -> dict:
     return {m["id"]: m for m in meetings}
 
 
-def run(config, files, store, tmp_path, max_documents=200, deadline=None, now=NOW):
+def run(config, files, store, tmp_path, max_documents=200, deadline=None, now=NOW, backfilling=False):
     storage = documents.open_documents(config, tmp_path)
     client = Client(files)
-    summary = archive.run(config, client, store, archive.ArchiveStore(storage), now, max_documents, deadline)
+    summary = archive.run(config, client, store, archive.ArchiveStore(storage), now, max_documents, deadline,
+                          backfilling=backfilling)
     return summary, client
 
 
@@ -360,6 +361,116 @@ def test_stops_at_max_documents_newest_first(tmp_path, bucket):
     assert client.asked == ["https://city.example/a3", "https://city.example/a2"]
 
 
+# A deadline far off but finite, so a backfilling run's download cut-off is a real time.
+FAR = 1e12
+
+
+def five_agendas():
+    files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 6)}
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 6)))
+    return files, store
+
+
+def test_a_backfilling_town_takes_what_its_hours_fit(tmp_path, bucket):
+    # More due (5) than max_documents (2), with hours: as many as the deadline fits, all 5 here.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, deadline=FAR, backfilling=True)
+    assert len(client.asked) == 5 and summary["archived"] == 5 and summary["waiting"] == 0
+    assert summary["backfill"] is True and summary["max_documents"] == 5
+
+
+def test_backfill_per_run_bounds_a_backfilling_run(tmp_path, bucket):
+    files, store = five_agendas()
+    summary, client = run(town(backfill_per_run=3), files, store, tmp_path, max_documents=2, deadline=FAR,
+                          backfilling=True)
+    assert client.asked == ["https://city.example/a5", "https://city.example/a4", "https://city.example/a3"]
+    assert summary["archived"] == 3 and summary["waiting"] == 2 and summary["max_documents"] == 3
+
+
+def test_backfill_per_run_below_max_documents_keeps_max_documents(tmp_path, bucket):
+    files, store = five_agendas()
+    summary, client = run(town(backfill_per_run=1), files, store, tmp_path, max_documents=2, deadline=FAR,
+                          backfilling=True)
+    assert len(client.asked) == 2 and summary["backfill"] is True and summary["max_documents"] == 2
+
+
+def test_backfill_leaves_the_held_texts_a_share_of_the_time():
+    # Backfilling: the downloads stop HELD_SHARE of the time left before the deadline.
+    assert archive.backfill({}, 5, 2, 1000.0, now=600.0) == (5, True, 900.0)
+    assert archive.backfill({"backfill_per_run": 3}, 5, 2, 1000.0, now=600.0) == (3, True, 900.0)
+    # A deadline already past: no time left, none kept.
+    assert archive.backfill({}, 5, 2, 1000.0, now=1200.0) == (5, True, 1000.0)
+    # Not backfilling (caught up, a limit given, no hours): the limit and the deadline as they are.
+    assert archive.backfill({}, 2, 2, 1000.0, now=600.0) == (2, False, 1000.0)
+    assert archive.backfill({}, 5, 2, 1000.0, backfilling=False, now=600.0) == (2, False, 1000.0)
+    assert archive.backfill({}, 5, 2, None) == (2, False, None)
+    # An unbounded deadline stays unbounded, rather than a time no clock passes.
+    assert archive.backfill({}, 5, 2, float("inf"), now=600.0) == (5, True, float("inf"))
+
+
+def test_a_bare_429_costs_its_link_a_try(tmp_path, bucket):
+    # One file that answers 429 past the client's retries: the link's error, given up after MAX_TRIES, not the host's.
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    summary, _ = run(town(), {"https://city.example/a1": FetchError("HTTP 429", 429)}, store, tmp_path)
+    assert summary["failed"] == 1 and summary["refused"] == 0
+
+
+def test_a_skipped_vendors_links_dont_make_a_town_backfill(tmp_path, bucket, monkeypatch):
+    files, store = five_agendas()
+    monkeypatch.setattr(archive, "vendor_of", lambda meeting, url: "skipped" if url[-1] in "345" else "city")
+    client = Client(files)
+    summary = archive.run(town(), client, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW,
+                          2, FAR, ("skipped",), backfilling=True)
+    # 2 due that could be asked for: not more than max_documents.
+    assert summary["backfill"] is False and summary["skipped"] == 3
+
+
+def test_main_backfills_unless_a_limit_is_given(tmp_path, bucket, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store_of()))
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    seen = []
+    real_run = archive.run
+    monkeypatch.setattr(archive, "run", lambda *a, **k: (seen.append(k["backfilling"]), real_run(*a, **k))[1])
+    base = ["document_archive", "--town", "gloucester", "--data", str(tmp_path), "--hours", "1"]
+    monkeypatch.setattr("sys.argv", base)
+    assert archive.main() == 0
+    monkeypatch.setattr("sys.argv", [*base, "--max-documents", "5"])
+    assert archive.main() == 0
+    assert seen == [True, False]
+
+
+def test_no_backfill_without_hours(tmp_path, bucket):
+    # A run by hand, without --hours: max_documents.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, backfilling=True)
+    assert len(client.asked) == 2 and summary["backfill"] is False and summary["max_documents"] == 2
+
+
+def test_no_backfill_with_a_given_limit(tmp_path, bucket):
+    # --max-documents given: main() passes backfilling=False (test_main_backfills_unless_a_limit_is_given), and
+    # the limit is kept.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, deadline=FAR)
+    assert len(client.asked) == 2 and summary["backfill"] is False
+
+
+def test_a_caught_up_town_keeps_max_documents(tmp_path, bucket):
+    # No more due than max_documents: not backfilling.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=5, deadline=FAR, backfilling=True)
+    assert len(client.asked) == 5 and summary["backfill"] is False and summary["max_documents"] == 5
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, "100", True])
+def test_backfill_per_run_must_be_a_whole_number(value):
+    with pytest.raises(ValueError, match="backfill_per_run"):
+        archive.backfill_per_run({"backfill_per_run": value})
+    assert archive.backfill_per_run({}) == 0
+
+
 def test_stops_at_a_deadline_already_past(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path, deadline=0.0)
@@ -440,7 +551,8 @@ def test_a_host_that_refuses_the_reader_isnt_asked_again_in_the_run(tmp_path, bu
     assert client.asked == ["https://blocked.example/a3"]
 
 
-@pytest.mark.parametrize("refusal", [Refused("lane refused", 403), FetchError("no turn", None, VENDOR_BUSY_KIND)])
+@pytest.mark.parametrize("refusal", [Refused("lane refused", 403), FetchError("no turn", None, VENDOR_BUSY_KIND),
+                                     RateLimited("asked for no requests", 429)])
 def test_a_refused_lane_or_a_busy_vendor_costs_no_try(tmp_path, bucket, refusal):
     store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://busy.example/a{i}") for i in range(1, 4)))
     summary, client = run(town(), {f"https://busy.example/a{i}": refusal for i in range(1, 4)}, store, tmp_path)
@@ -1825,3 +1937,192 @@ def test_a_kept_listing_store_the_bucket_cant_read_is_kept_as_it_is(tmp_path, bu
     monkeypatch.setattr(store.storage.client, "get_object", fails)
     assert store.read_listing_kept(datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York"))) == \
         archive.archive_listing.UNREADABLE
+
+
+class Gate:
+    """A stand-in for the archive's vendor gate: each enter and release, in order. busy: per vendor, how many times
+    it has no turn free (True: always); only: the vendors it limits (None: all)."""
+
+    def __init__(self, busy=None, only=None):
+        self.busy, self.calls, self.only = dict(busy or {}), [], only
+
+    def limits(self, vendor):
+        return self.only is None or vendor in self.only
+
+    def enter(self, vendor):
+        self.calls.append(("enter", vendor))
+        left = self.busy.get(vendor, 0)
+        if left is True or left:
+            if left is not True:
+                self.busy[vendor] = left - 1
+            raise FetchError(f"{vendor}: no turn free", None, VENDOR_BUSY_KIND)
+
+    def release(self, vendor):
+        self.calls.append(("release", vendor))
+
+
+def vendors_by_letter(monkeypatch):
+    # The link's last letter names its vendor: a, b.
+    monkeypatch.setattr(archive, "vendor_of", lambda meeting, url: url[-1])
+
+
+def items(*urls):
+    return [{"meeting": {}, "url": u} for u in urls]
+
+
+def test_links_are_read_a_vendor_at_a_time_holding_its_turn(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    gate, counts = Gate(), {"refused": 0}
+    got = [w["url"] for w in archive.in_turns(gate, items("1a", "2b", "3a", "4b"), counts)]
+    # The vendors in the order of their newest link, each one's links in order.
+    assert got == ["1a", "3a", "2b", "4b"]
+    assert gate.calls == [("enter", "a"), ("release", "a"), ("enter", "b"), ("release", "b")]
+    # Without a gate: as they are.
+    assert [w["url"] for w in archive.in_turns(None, items("1a", "2b", "3a"), counts)] == ["1a", "2b", "3a"]
+
+
+def test_a_busy_vendor_is_asked_again_after_the_others_then_waits(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    paused = []
+    gate, counts = Gate(busy={"a": 1}), {"refused": 0}
+    got = archive.in_turns(gate, items("1a", "2b"), counts, sleep=paused.append)
+    assert [w["url"] for w in got] == ["2b", "1a"] and counts["refused"] == 0
+    # Busy BUSY_TRIES times: its links are refused, and counted as never given.
+    gate, counts = Gate(busy={"a": True}), {"refused": 0}
+    got = archive.in_turns(gate, items("1a", "2b", "3a"), counts, sleep=paused.append)
+    assert [w["url"] for w in got] == ["2b"]
+    assert counts["refused"] == 2 and counts["vendor_busy"] == 2
+    assert [c for c in gate.calls if c == ("enter", "a")] == [("enter", "a")] * archive.BUSY_TRIES
+
+
+def test_a_vendors_turn_is_held_a_slice_at_a_time(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    monkeypatch.setattr(archive, "TURN_LINKS", 1)
+    paused, gate = [], Gate()
+    got = archive.in_turns(gate, items("1a", "2a", "3b", "4a"), {"refused": 0}, sleep=paused.append)
+    # A slice of each vendor in turn, round and round: one vendor's backlog doesn't hold another's links back.
+    assert [w["url"] for w in got] == ["1a", "3b", "2a", "4a"]
+    assert gate.calls == [("enter", "a"), ("release", "a"), ("enter", "b"), ("release", "b"),
+                          ("enter", "a"), ("release", "a"), ("enter", "a"), ("release", "a")]
+    # Before taking a vendor's turn again, a pause long enough for a run waiting at the gate to take it: TURN_PAUSE
+    # from when it was let go (b's slice here took no time).
+    assert len(paused) == 2 and all(archive.TURN_PAUSE - 1 < p <= archive.TURN_PAUSE for p in paused)
+
+
+def test_no_turn_is_asked_for_after_the_downloads_end(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    gate, counts = Gate(), {"refused": 0}
+    assert list(archive.in_turns(gate, items("1a", "2b"), counts, until=-1.0)) == []
+    assert gate.calls == [] and counts["waiting"] == 2
+
+
+def test_a_run_counts_a_busy_vendors_links_refused_not_waiting(tmp_path, bucket, monkeypatch):
+    vendors_by_letter(monkeypatch)
+    monkeypatch.setattr(archive, "TURN_PAUSE", 0)
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/{i}{v}")
+                       for i, v in ((3, "a"), (2, "b"), (1, "b"))))
+    files = {f"https://city.example/{i}{v}": AGENDA for i, v in ((3, "a"), (2, "b"), (1, "b"))}
+    summary = archive.run(town(), Client(files), store,
+                          archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 3,
+                          gate=Gate(busy={"a": True}))
+    # a stays busy: its link is refused, not left waiting; b's two are read.
+    assert summary["refused"] == 1 and summary["archived"] + summary["already_archived"] == 2
+    assert summary["waiting"] == 0
+
+
+def test_a_skipped_vendor_takes_no_turn(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    gate = Gate()
+    assert [w["url"] for w in archive.in_turns(gate, items("1a", "2b"), {"refused": 0}, ("a",))] == ["1a", "2b"]
+    assert ("enter", "a") not in gate.calls
+
+
+def test_a_turn_is_let_go_when_the_run_stops_partway(tmp_path, bucket):
+    files, store = five_agendas()
+    gate = Gate()
+    summary = archive.run(town(), Client(files), store,
+                          archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 2, gate=gate)
+    # The cap stops the loop partway through the vendor's links: its turn is let go then, not at the process's end.
+    assert summary["archived"] == 2 and gate.calls[-1][0] == "release"
+    assert [k for k, _ in gate.calls].count("enter") == [k for k, _ in gate.calls].count("release")
+
+
+def test_a_run_downloads_with_the_gate_and_counts_a_busy_vendors_links_refused(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "TURN_PAUSE", 0)
+    files, store = five_agendas()
+    summary = archive.run(town(), Client(files), store,
+                          archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 200,
+                          gate=Gate(busy={archive.vendor_of({}, "https://city.example/a1"): True}))
+    assert summary["refused"] == 5 and summary["archived"] == 0
+
+
+def test_the_archive_gate_comes_from_the_environment(monkeypatch):
+    monkeypatch.delenv("PUBLICK_DRY_RUN", raising=False)
+    monkeypatch.setenv(archive.VENDOR_GATE_ENV, "python3 gate.py gate")
+    gate = archive.archive_gate()
+    assert gate.command == ["python3", "gate.py", "gate"] and gate.limits("anyone")
+    gate = archive.archive_gate(("opengov",))
+    assert gate.limits("opengov") and not gate.limits("civicplus")
+    monkeypatch.setenv("PUBLICK_DRY_RUN", "1")
+    assert archive.archive_gate() is None
+    monkeypatch.delenv(archive.VENDOR_GATE_ENV)
+    monkeypatch.delenv("PUBLICK_DRY_RUN")
+    assert archive.archive_gate() is None
+
+
+def test_a_vendor_the_gate_doesnt_limit_takes_no_turn_and_no_pause(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    monkeypatch.setattr(archive, "TURN_LINKS", 1)
+    paused, gate = [], Gate(only={"a"})
+    got = archive.in_turns(gate, items("1b", "2b", "3a", "4b"), {"refused": 0}, sleep=paused.append)
+    # b isn't limited: read a slice at a time in its place in the line, with no turn asked and no pause.
+    assert [w["url"] for w in got] == ["1b", "3a", "2b", "4b"]
+    assert gate.calls == [("enter", "a"), ("release", "a")] and paused == []
+
+
+def test_links_gone_take_no_turn_and_dont_fill_a_slice(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    monkeypatch.setattr(archive, "TURN_LINKS", 1)
+    gone = {"1a", "2a", "3a"}
+    paused, gate = [], Gate()
+    got = archive.in_turns(gate, items("1a", "2a", "3a"), {"refused": 0}, sleep=paused.append,
+                           gone=lambda item: item["url"] in gone)
+    # A host that refused the run: its links are passed over with no turn and no pause.
+    assert [w["url"] for w in got] == ["1a", "2a", "3a"] and gate.calls == [] and paused == []
+    gone, gate = {"2a", "3a"}, Gate()
+    got = archive.in_turns(gate, items("1a", "2a", "3a", "4a"), {"refused": 0}, sleep=paused.append,
+                           gone=lambda item: item["url"] in gone)
+    # Within a held slice, a link gone doesn't count towards it.
+    assert [w["url"] for w in got] == ["1a", "2a", "3a", "4a"]
+    assert gate.calls == [("enter", "a"), ("release", "a"), ("enter", "a"), ("release", "a")]
+
+
+def test_a_turn_is_let_go_when_the_run_breaks_on_an_error(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    gate = Gate()
+    try:
+        for _ in archive.in_turns(gate, items("1a", "2a"), {"refused": 0}):
+            raise RuntimeError("a bug in the loop")
+    except RuntimeError:
+        pass
+    assert gate.calls == [("enter", "a"), ("release", "a")]
+
+
+def test_a_vendors_pause_isnt_skipped_for_a_slice_of_another_that_took_no_time(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    monkeypatch.setattr(archive, "TURN_LINKS", 1)
+    paused, gate = [], Gate(only={"a"})
+    gone = {"2b", "4b"}
+    got = archive.in_turns(gate, items("1a", "2b", "3a", "4b"), {"refused": 0}, sleep=paused.append,
+                           gone=lambda item: item["url"] in gone)
+    # b's slice between a's two turns asked nothing: a still waits TURN_PAUSE after it let go before asking again.
+    assert [w["url"] for w in got] == ["1a", "2b", "3a", "4b"]
+    assert len(paused) == 1 and archive.TURN_PAUSE - 1 < paused[0] <= archive.TURN_PAUSE
+
+
+def test_a_busy_vendors_links_gone_are_passed_over_not_counted_waiting(monkeypatch):
+    vendors_by_letter(monkeypatch)
+    counts = {"refused": 0}
+    got = archive.in_turns(Gate(busy={"a": True}), items("1a", "2a"), counts, sleep=lambda s: None,
+                           gone=lambda item: item["url"] == "2a")
+    assert [w["url"] for w in got] == ["2a"] and counts["refused"] == 1 and counts["vendor_busy"] == 1
