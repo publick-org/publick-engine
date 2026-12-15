@@ -318,11 +318,21 @@ def check_drive(drive: dict, where: str) -> None:
                 for f in boards.values())):
             raise SystemExit(f"{where}: body_folders names each board's folder, by its id or a list of ids "
                              "(\"Finance Committee\" = \"<folder id>\").")
+        # Read only to date a file named by its month alone (fetch_drive_meetings.month_day), so checked here.
+        from pipeline.fetch_drive_meetings import MEETS
+        meets = drive.get("meets", {})
+        if not (isinstance(meets, dict) and all(
+                board in boards and isinstance(rule, str) and MEETS.fullmatch(rule.strip())
+                for board, rule in meets.items())):
+            raise SystemExit(f"{where}: meets gives a board of body_folders its regular day of the month "
+                             "(\"Finance Committee\" = \"second Tuesday\"; first to fourth, or last).")
     else:
         missing = [k for k in ("agendas_folder", "minutes_folder", "bodies") if not drive.get(k)]
         if missing:
             raise SystemExit(f"{where} needs meetings_folder (with body), body_folders, or agendas_folder, "
                              f"minutes_folder and bodies; it has no {', '.join(missing)}.")
+    if drive.get("meets") is not None and (drive.get("meetings_folder") or boards is None):
+        raise SystemExit(f"{where}: meets is read only with body_folders.")
     if not drive.get("page_url") and not _first_board_folder(drive):
         raise SystemExit(f"{where} needs page_url, the page that links the folders, linked as who posts the "
                          "meetings; only a table with meetings_folder, or with body_folders, its first board naming "

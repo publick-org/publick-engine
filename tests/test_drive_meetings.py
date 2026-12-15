@@ -11,6 +11,7 @@ from pipeline import fetch_drive_meetings, meeting_sources
 from pipeline.config import load_config
 from pipeline.fetch_drive_meetings import find_date, list_folder, parse_name, start_time
 from pipeline.files import save_json
+from pipeline.http import FetchError
 
 NOW = datetime(2026, 9, 27, 7, 0, tzinfo=ZoneInfo("America/New_York"))
 SHORT = load_config("gloucester")["drive_meetings"]["abbreviations"]
@@ -141,9 +142,12 @@ def test_versions_variants_and_calendar_meetings(tmp_path):
         settings["minutes_folder"]: [("scm", "School Committee Minutes", True)],
         "sca": [("rev", "SC Agenda REVISED 10_14_26.pdf"), ("orig", "SC Agenda 10_14_26.pdf"),
                 ("ws", "SC Governance Workshop Agenda 10_14_26.pdf"), ("old", "SC Agenda 6_10_26.pdf"),
-                ("y", "2026-2027 School Year", True), ("y0", "2024-2025 School Year", True)],
+                ("y", "2026-2027 School Year", True), ("y0", "2024-2025 School Year", True),
+                ("y1", "2023-2024 School Year", True)],
         "y": [("in-year", "Special SC Agenda 10_20_26.pdf")],
-        "y0": [("too-old", "SC Agenda 10_9_24.pdf")],
+        # The newest school year before since's is read for files from since on; it holds none, so no older one is.
+        "y0": [("too-old", "SC Agenda 10_9_24.pdf"), ("odd", "SC Agenda 6_17_2.pdf")],
+        "y1": [("older", "SC Agenda 10_9_26.pdf")],
         "pa": [("food", "Personnel Agenda (Food Service Workers) 10_5_26.pdf"),
                ("bus", "Personnel Agenda (Transportation Workers) 10_5_26.pdf")],
         "xa": [("other", "Search Agenda 10_1_26.pdf")],
@@ -162,8 +166,10 @@ def test_versions_variants_and_calendar_meetings(tmp_path):
     special = next(m for m in store.values() if m["date"] == "2026-10-20")
     assert special["special"] and special["title"] == "School Committee"
     assert status["left_out"] == ["ES SC Minutes 10_14_26.pdf"]
-    # Files before `since`, in older school-year folders, and in folders not listed in the config are skipped.
-    assert not any(u.endswith(("=old", "=too-old", "=other", "=y0")) for u in drive.urls)
+    # Files before `since`, in older school-year folders, and in folders not listed in the config are skipped, and an
+    # older year's folder isn't reported.
+    assert not any(u.endswith(("=old", "=too-old", "=other", "=y1")) for u in drive.urls)
+    assert any(u.endswith("=y0") for u in drive.urls) and "SC Agenda 6_17_2.pdf" not in status["unreadable_names"]
     assert status["documents_added"] == 6
 
 
@@ -597,3 +603,160 @@ def test_the_towns_drive_tables_still_load():
     for table in (LEWISTON, {"source_name": "Example", "since": "2026-01-01", "body_folders": {"Board": ["a", "b"]}}):
         config["drive_meetings"] = table
         meeting_sources.check(config)
+
+
+@pytest.mark.parametrize("rule, month, day", [
+    ("second Tuesday", (2026, 8), "2026-08-11"),
+    ("Second tuesday", (2026, 9), "2026-09-08"),
+    ("first Monday", (2026, 6), "2026-06-01"),
+    ("fourth Thursday", (2026, 10), "2026-10-22"),
+    ("last Thursday", (2026, 10), "2026-10-29"),
+    ("last Monday", (2026, 2), "2026-02-23"),
+    ("every Tuesday", (2026, 8), None),
+    ("fifth Tuesday", (2026, 8), None),
+    (None, (2026, 8), None),
+])
+def test_a_boards_regular_day_of_the_month(rule, month, day):
+    assert fetch_drive_meetings.regular_day(rule, *month) == day
+
+
+def test_a_file_named_by_its_month_alone_is_dated_by_its_boards_regular_day(tmp_path):
+    """South Portland's Policy Committee, as listed 2026-12-15: "SB Policy Committee MINUTES August 2026.pdf". With
+    meets, each is dated by its board's regular day that month, listed as so dated, and an agenda and minutes of
+    one month join one meeting, as does one of a month whose dated files name another day (a meeting moved off its
+    regular day); a month before since is left out, in a folder named before since too. Without
+    meets, or for another board, it stays unreadable."""
+    drive = MadeUpDrive({
+        "policy": [("y25", "2025", True), ("pa", "SB Policy Committee AGENDA August 2026.pdf"),
+                   ("pm", "SB Policy Committee MINUTES August 2026.pdf"), ("pj", "_SB Policy Committee AGENDA june 2026.pdf"),
+                   ("pd", "Policy Committee Agenda 12-8-2026.pdf"), ("pold", "SB Policy Committee MINUTES May 2026.pdf"),
+                   ("po", "Policy Committee Agenda 10-5-2026.pdf"), ("pom", "SB Policy Committee MINUTES October 2026.pdf")],
+        "y25": [("pf", "SB Policy Committee MINUTES February 2026.pdf"), ("pn", "SB Policy Committee MINUTES November 2025.pdf")],
+        "finance": [("fa", "Finance Committee AGENDA August 2026.pdf")],
+        "workshop": [("pw", "SB Policy Committee Workshop AGENDA September 2026.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {
+        "source_name": "Example School Department", "posted_on": "the committees' Google Drive folders",
+        "since": "2026-06-01", "body_folders": {"Policy Committee": ["policy", "workshop"], "Finance Committee": "finance"},
+        "meets": {"Policy Committee": "second Tuesday"}}
+    meeting_sources.check(config)
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = sorted((m["body"], m["date"], kind, d["original_filename"]) for m in store.values()
+                  for kind in ("agendas", "minutes") for d in m.get(kind, []))
+    assert docs == [
+        ("Policy Committee", "2026-06-09", "agendas", "_SB Policy Committee AGENDA june 2026.pdf"),
+        ("Policy Committee", "2026-08-11", "agendas", "SB Policy Committee AGENDA August 2026.pdf"),
+        ("Policy Committee", "2026-08-11", "minutes", "SB Policy Committee MINUTES August 2026.pdf"),
+        ("Policy Committee", "2026-10-05", "agendas", "Policy Committee Agenda 10-5-2026.pdf"),
+        ("Policy Committee", "2026-10-05", "minutes", "SB Policy Committee MINUTES October 2026.pdf"),
+        ("Policy Committee", "2026-12-08", "agendas", "Policy Committee Agenda 12-8-2026.pdf")]
+    assert len({m["id"] for m in store.values() if m["date"] == "2026-08-11"}) == 1
+    assert status["dated_by_schedule"] == ["SB Policy Committee AGENDA August 2026.pdf",
+                                           "SB Policy Committee MINUTES August 2026.pdf",
+                                           "SB Policy Committee MINUTES October 2026.pdf",
+                                           "_SB Policy Committee AGENDA june 2026.pdf"]
+    # A workshop's month alone doesn't date it.
+    assert status["unreadable_names"] == ["Finance Committee AGENDA August 2026.pdf",
+                                          "SB Policy Committee Workshop AGENDA September 2026.pdf"]
+    # A second run lists none as newly dated.
+    again = fetch_drive_meetings.run(config, MadeUpDrive(drive.folders), tmp_path,
+                                     now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    assert again["documents_added"] == 0 and again["dated_by_schedule"] == []
+
+    del config["drive_meetings"]["meets"]
+    status = fetch_drive_meetings.run(config, MadeUpDrive(drive.folders), tmp_path / "plain",
+                                      now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    assert status["dated_by_schedule"] == []
+    assert "SB Policy Committee MINUTES August 2026.pdf" in status["unreadable_names"]
+
+
+@pytest.mark.parametrize("table, message", [
+    ({"body_folders": {"Board": "a"}, "meets": {"Board": "every Tuesday"}}, "meets gives a board"),
+    ({"body_folders": {"Board": "a"}, "meets": {"Other": "second Tuesday"}}, "meets gives a board"),
+    ({"body_folders": {"Board": "a"}, "meets": "second Tuesday"}, "meets gives a board"),
+    ({"meetings_folder": "root", "body": "Board", "meets": {"Board": "second Tuesday"}}, "meets is read only"),
+])
+def test_meets_is_checked_as_the_config_is_loaded(table, message):
+    config = load_config("gloucester")
+    config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", **table}
+    with pytest.raises(SystemExit, match=message):
+        meeting_sources.check(config)
+
+
+def test_a_committee_folders_earlier_school_year_holding_a_new_file(tmp_path):
+    """A committee's folder whose school-year folder named before since's holds a file from since on (filed in
+    last year's folder): it's read, by its own date, and older years only while the newer held one."""
+    config = load_config("gloucester")
+    settings = config["drive_meetings"]
+    del settings["schedule_url"]
+    drive = MadeUpDrive({
+        settings["agendas_folder"]: [("sca", "School Committee Agendas", True)],
+        "sca": [("y0", "2025-2026 School Year", True), ("y1", "2024-2025 School Year", True),
+                ("y2", "2023-2024 School Year", True), ("y3", "2022-2023 School Year", True)],
+        "y0": [("a", "SC Agenda 9_9_26.pdf"), ("b", "SC Agenda 6_10_26.pdf")],
+        "y1": [("c", "SC Agenda 9_23_26.pdf")],
+        "y2": [("d", "SC Agenda 10_7_26.pdf")],
+        "y3": [("e", "SC Agenda 10_21_26.pdf")],
+    })
+    # since is 2026-06-28: "2025-2026" is read as before; "2024-2025" is the newest year before it.
+    fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    names = sorted(d["original_filename"] for m in store.values() for d in m.get("agendas", []))
+    assert names == ["SC Agenda 10_7_26.pdf", "SC Agenda 9_23_26.pdf", "SC Agenda 9_9_26.pdf"]
+    opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
+    assert "y3" not in opened
+
+
+def test_a_meetings_folder_year_named_before_since_holding_new_meetings(tmp_path):
+    """A folder-a-meeting layout whose meetings from since on are in a year's folder named before since's year:
+    they're read, only those from since on, and its folders before since or without a date aren't reported; older
+    years only while the newer held one, at most OLDER_READ of them."""
+    config = load_config("gloucester")
+    config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", "meetings_folder": "root",
+                                "body": "Conservation Commission"}
+    drive = MadeUpDrive({
+        "root": [("y25", "2025", True), ("y24", "2024", True), ("y23", "2023", True)],
+        "y25": [("m1", "01 January 7, 2026", True), ("m0", "40 December 10, 2025", True), ("x", "Misc", True)],
+        "m1": [("a1", "Agenda January 7, 2026.pdf")],
+        "m0": [("a0", "Agenda December 10, 2025.pdf")],
+        "y24": [("m2", "03 January 21, 2026", True)],
+        "m2": [("a2", "Agenda January 21, 2026.pdf")],
+        "y23": [("m3", "04 February 4, 2026", True)],
+    })
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    assert sorted(m["date"] for m in store.values()) == ["2026-01-07", "2026-01-21"]
+    assert sorted(d["original_filename"] for m in store.values() for d in m.get("agendas", [])) == [
+        "Agenda January 21, 2026.pdf", "Agenda January 7, 2026.pdf"]
+    opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
+    assert "y23" not in opened and "m0" not in opened
+    assert status["unreadable_names"] == [] and status["left_out"] == []
+
+
+def test_an_older_meetings_year_is_read_only_while_the_newer_held_a_meeting(tmp_path):
+    """"2025" holds no meeting from since on, so "2024" isn't opened, though it holds one; an old year's folder
+    that can't be listed holds nothing and doesn't stop the run."""
+    config = load_config("gloucester")
+    config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", "meetings_folder": "root",
+                                "body": "Conservation Commission"}
+    drive = MadeUpDrive({
+        "root": [("y26", "2026", True), ("y25", "2025", True), ("y24", "2024", True)],
+        "y26": [("m1", "01 January 7, 2026", True)],
+        "y25": [("m0", "40 December 10, 2025", True)],
+        "y24": [("m2", "03 January 21, 2026", True)],
+    })
+    fetch_drive_meetings.run(config, drive, tmp_path, now=NOW_OCTOBER)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    assert [m["date"] for m in store.values()] == ["2026-01-07"]
+    opened = [url.rsplit("=", 1)[1] for url in drive.urls if "embeddedfolderview" in url]
+    assert "y25" in opened and "y24" not in opened
+
+    class Unshared(MadeUpDrive):
+        def get(self, url):
+            if url.endswith("=y25"):
+                raise FetchError("y25: HTTP 404")
+            return super().get(url)
+    status = fetch_drive_meetings.run(config, Unshared(drive.folders), tmp_path / "unshared", now=NOW_OCTOBER)
+    assert status["errors"] == [] and status["documents_added"] == 0
