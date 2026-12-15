@@ -32,6 +32,9 @@ only where the vendor's page names the town in its state ("Stamford, CT"), since
 across states. A town whose name more than one of the state's municipalities has is guessed at nowhere: its tenant
 could be the other's. BoardDocs isn't guessed: its sites are named for districts, not towns. These requests are
 paced and stopped as every other (below), and only a refused homepage's town makes them.
+A Granicus or CivicWeb site found so is readable, its documents not counted: which of its views or boards hold
+the town's agendas and minutes is a person's to set in its table. A run that stops during the guesses keeps the
+homepage's refusal, and a guess that fails says nothing.
 
 Each source the check saw gets one observation (the format pipeline/coverage_state.py merge() reads): {geoid,
 source, at, check, result: readable | refused | error, code, host, website, platform, vendor, reader,
@@ -649,7 +652,7 @@ def check_town(town: dict, client: Client, today: date) -> dict:
             out["result"] = "refused" if refusal_code(e) else "homepage error"
             out["error"] = str(e)[:300]
             if out["result"] == "refused":
-                vendor_portals(town, client, out, today)
+                guess_portals(town, client, out, today)
             return out
         page = home.text
         out["home_page"] = page[:300_000]
@@ -703,6 +706,8 @@ def check_town(town: dict, client: Client, today: date) -> dict:
 # ---- Past a refused homepage: the town's meetings on a vendor's host ----------------------------------------------
 
 GRANICUS_NAMES = ("{name}", "cityof{name}", "townof{name}")
+# Capitalized words that may come before a town's name without being part of another's ("Town of Andover").
+LEAD_WORDS = {"of", "the", "town", "city", "welcome", "to", "in"}
 
 
 def tenant_names(town: dict) -> tuple[str, str]:
@@ -719,7 +724,13 @@ def names_town(page: str, town: dict) -> bool:
     st = town["state"].upper()
     state = nt.STATES[st].name if st in nt.STATES else st
     name = r"[\s-]+".join(re.escape(w) for w in re.split(r"[\s-]+", town["name"].strip()))
-    return bool(re.search(rf"(?i:\b{name}\b)[\s,]+(?:{st}\b|(?i:{re.escape(state)})\b)", text))
+    for found in re.finditer(rf"(?i:\b{name}\b)[\s,]+(?:{st}\b|(?i:{re.escape(state)})\b)", text):
+        before = re.search(r"([\w.'-]+)[\s-]*$", text[:found.start()])
+        word = before.group(1) if before else ""
+        # "North Andover, MA" isn't Andover: a capitalized word before the name is part of another's.
+        if not word[:1].isupper() or word.lower() in LEAD_WORDS:
+            return True
+    return False
 
 
 def _iqm2(client, town: dict, today: date) -> dict | None:
@@ -753,35 +764,78 @@ def _civicweb(client, town: dict, today: date) -> dict | None:
     return {"url": url} if names_town(response.text, town) else None
 
 
+def _civicclerk(client, town: dict, today: date) -> dict | None:
+    api = f"https://{tenant_names(town)[1]}.api.civicclerk.com/v1"
+    events = nt.read_civicclerk(client, api, today)
+    return {"api_url": api, "portal_url": api.replace(".api.", ".portal.").removesuffix("/v1"),
+            "events": events} if events else None
+
+
+def _legistar(client, town: dict, today: date) -> dict | None:
+    name = tenant_names(town)[1]
+    events = nt.read_legistar(client, legistar.api_url(name), today)
+    return {"client": name, "events": events} if events else None
+
+
+def _primegov(client, town: dict, today: date) -> dict | None:
+    name = tenant_names(town)[1]
+    meetings = nt.read_primegov(client, name, today)
+    return {"client": name, "meetings": meetings} if meetings else None
+
+
+# The guesses, in order: the helper's own readers at its tenant name, then the vendors read by hand.
+GUESSES = (("civicclerk", _civicclerk), ("legistar", _legistar), ("primegov", _primegov), ("iqm2", _iqm2),
+           ("granicus", _granicus), ("civicweb", _civicweb))
+
+
 def vendor_portals(town: dict, client: Client, out: dict, today: date) -> None:
     """A town whose homepage refused: its readers found on vendors' hosts, as check_town() gives a read homepage's
-    (readers, reader_urls, reader_docs). A town whose name the state has more than once is guessed at nowhere."""
-    if town.get("name_repeats"):
-        out["portals"] = f"not guessed: more than one of the state's municipalities is named {town['name']}"
+    (readers, reader_urls, reader_docs). A town not known to have a name of its own in the state (select()'s
+    name_repeats) is guessed at nowhere. A guess that fails is left out, and noted."""
+    if town.get("name_repeats") is not False:
+        out["portals"] = f"not guessed: {town['name']} may name more than one of the state's municipalities"
         return
     site: dict = {}
-    name = tenant_names(town)[1]
-    # The helper's own readers, at its guessed tenant: each answers nothing for a tenant there isn't.
-    if events := nt.read_civicclerk(client, f"https://{name}.api.civicclerk.com/v1", today, pages=2):
-        site["civicclerk"] = {"api_url": f"https://{name}.api.civicclerk.com/v1",
-                              "portal_url": f"https://{name}.portal.civicclerk.com", "events": events}
-    if events := nt.read_legistar(client, legistar.api_url(name), today, pages=1):
-        site["legistar"] = {"client": name, "events": events}
-    if meetings := nt.read_primegov(client, name, today):
-        site["primegov"] = {"client": name, "meetings": meetings}
-    for key, find in (("iqm2", _iqm2), ("granicus", _granicus), ("civicweb", _civicweb)):
+    failed, not_asked = [], len(client.partial)
+    for key, find in GUESSES:
         try:
             found = find(client, town, today)
         except Skipped:
             raise
-        except (FetchError, nt.BrowserCheck, ValueError):
+        except (FetchError, nt.BrowserCheck):
+            found = None  # no such tenant, or a refusal the client has noted
+        except Exception as e:  # an answer the reader can't read: this guess says nothing
+            failed.append(f"{key}: {type(e).__name__}")
             found = None
+        if client.skipped:
+            raise Skipped(client.skipped, None, "skipped")
         if found:
             site[key] = found
     out["readers"] = [k for k in READERS if site.get(k)]
     out["reader_urls"] = {k: reader_url(k, site) for k in out["readers"]}
     out["reader_docs"] = {k: summarize_docs(v, today) for k, v in reader_docs(site).items()}
-    out["portals"] = ", ".join(READERS[k].platform for k in out["readers"]) or "none found"
+    note = ", ".join(READERS[k].platform for k in out["readers"]) or "none found"
+    if len(client.partial) > not_asked:
+        note += f"; {len(client.partial) - not_asked} requests not asked (their vendor was stopped earlier)"
+    if failed:
+        note += f"; failed: {', '.join(failed)}"
+    out["portals"] = note
+
+
+def guess_portals(town: dict, client: Client, out: dict, today: date) -> None:
+    """vendor_portals(), for check_town(): whatever the guesses do, the homepage's refusal stands. A run that stops
+    during them leaves the town refused, its portals not looked for."""
+    try:
+        vendor_portals(town, client, out, today)
+    except Skipped as e:
+        for key in ("readers", "reader_urls", "reader_docs"):
+            out.pop(key, None)
+        out["portals"] = f"cut short: {str(e)[:200]}"
+        client.skipped = None  # the refusal was seen before the run stopped: it's kept
+    except Exception as e:  # a bug here mustn't lose the refusal
+        for key in ("readers", "reader_urls", "reader_docs"):
+            out.pop(key, None)
+        out["portals"] = f"failed: {type(e).__name__}: {str(e)[:200]}"
 
 
 def mattered(host: str, site_host: str | None, page: str | None) -> bool:
@@ -1035,7 +1089,7 @@ def select(rows: list[dict], websites: dict[str, str], previous: dict | None, sw
         chosen = [r for r in rows if not _held(towns.get(r["geoid"]) or {}) and r["geoid"] not in sites]
     else:
         raise ValueError(how)
-    names = collections.Counter(r["name"].strip().lower() for r in rows)
+    names = collections.Counter(tenant_names(r)[0] for r in rows)
     out, switched_off, no_site = [], [], []
     for r in chosen:
         if r["geoid"] in off:
@@ -1046,7 +1100,7 @@ def select(rows: list[dict], websites: dict[str, str], previous: dict | None, sw
             no_site.append(r["geoid"])
             continue
         out.append({"geoid": r["geoid"], "name": r["name"], "state": r["state"], "website": site,
-                    "population": _population(r), "name_repeats": names[r["name"].strip().lower()] > 1})
+                    "population": _population(r), "name_repeats": names[tenant_names(r)[0]] > 1})
     for what, found in (("switched off", switched_off), ("with no website", no_site)):
         if found:
             problems.append(f"{len(found)} towns {what}, not checked: {', '.join(found[:10])}"

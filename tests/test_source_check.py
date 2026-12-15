@@ -602,6 +602,9 @@ def test_block_words_on_a_page_that_isnt_a_refusal_arent_one(tmp_path, monkeypat
 
 # ---- Past a refused homepage: the town's meetings on a vendor's host ---------------------------------------------
 
+PTOWN = {**TOWN, "name_repeats": False}
+
+
 def refused_home(answers: dict) -> dict:
     block = (FIXTURES / "akamai_access_denied.html").read_bytes()
     return {SITE + "/": (403, block, {}), **answers}
@@ -613,7 +616,7 @@ def test_a_refused_towns_civicclerk_tenant_is_found_and_read(tmp_path, monkeypat
                          "publishedFiles": [{"type": "Agenda", "fileId": 11}, {"type": "Minutes", "fileId": 12}]}]}
     url = sc.nt.civicclerk.events_url(api, TODAY - timedelta(days=365))
     c, _ = client(tmp_path, refused_home({url: (200, json.dumps(events).encode(), {})}), monkeypatch)
-    out = sc.check_town(TOWN, c, TODAY)
+    out = sc.check_town(PTOWN, c, TODAY)
     assert out["result"] == "refused" and out["readers"] == ["civicclerk"]
     found = by_source(sc.observations(out, None, AT))
     assert found["town/minutes/www.example.gov"]["result"] == "refused"
@@ -629,7 +632,7 @@ def test_a_granicus_site_is_taken_only_where_it_names_the_town_in_its_state(tmp_
     c, _ = client(tmp_path, refused_home({"https://example.granicus.com/": page("Example, CT"),
                                           "https://cityofexample.granicus.com/": page("City of Example, MA")}),
                   monkeypatch)
-    out = sc.check_town(TOWN, c, TODAY)
+    out = sc.check_town(PTOWN, c, TODAY)
     assert out["readers"] == ["granicus"]
     assert out["reader_urls"]["granicus"] == "https://cityofexample.granicus.com/"
     found = [o for o in sc.observations(out, None, AT) if o["result"] == "readable"]
@@ -644,7 +647,7 @@ def test_an_iqm2_portals_dated_documents_are_counted(tmp_path, monkeypatch):
            "<a href='FileOpen.aspx?Type=14&ID=1'>Agenda</a><a href='FileOpen.aspx?Type=15&ID=2'>Minutes</a></div>")
     url = sc.iqm2.calendar_url(host, TODAY - timedelta(days=365), TODAY + timedelta(days=60))
     c, _ = client(tmp_path, refused_home({url: (200, f"<form>{row}</form>".encode(), {})}), monkeypatch)
-    out = sc.check_town(TOWN, c, TODAY)
+    out = sc.check_town(PTOWN, c, TODAY)
     assert out["readers"] == ["iqm2"]
     assert out["reader_docs"]["iqm2"]["agendas"] == 1 == out["reader_docs"]["iqm2"]["minutes"]
     sources = {o["source"] for o in sc.observations(out, None, AT) if o["result"] == "readable"}
@@ -661,7 +664,7 @@ def test_no_vendor_is_guessed_for_a_town_whose_name_the_state_repeats(tmp_path, 
 
 def test_a_refused_town_with_no_portal_is_only_refused(tmp_path, monkeypatch):
     c, adapter = client(tmp_path, refused_home({}), monkeypatch)
-    out = sc.check_town(TOWN, c, TODAY)
+    out = sc.check_town(PTOWN, c, TODAY)
     assert out["portals"] == "none found"
     assert [o["result"] for o in sc.observations(out, None, AT)] == ["refused"]
     asked = {sc._host(u) for u in adapter.asked} - {"www.example.gov"}
@@ -674,14 +677,15 @@ def test_a_homepage_that_answers_makes_no_guesses_of_these(tmp_path, monkeypatch
     called = []
     monkeypatch.setattr(sc, "vendor_portals", lambda *a: called.append(a))
     c, _ = client(tmp_path, {SITE + "/": (200, b"<html>Welcome</html>", {})}, monkeypatch)
-    assert sc.check_town(TOWN, c, TODAY)["result"] == "read"
+    assert sc.check_town(PTOWN, c, TODAY)["result"] == "read"
     assert not called
 
 
 @pytest.mark.parametrize("page, named", [
     ("Stamford, CT", True), ("Hartford CT 06103", True), ("Town of Example, Connecticut", True),
     ("City of Example, MA", False), ("Example County, CT", False), ("example, ct", False),
-    ("<b>East</b>\n<i>Example</i>, Connecticut", True)])
+    ("<b>East</b>\n<i>Example</i>, Connecticut", True), ("Welcome to North Example, CT", False),
+    ("The Example, CT site", True)])
 def test_a_vendors_page_names_the_town_in_its_state(page, named):
     town = {"name": "East Example" if "East" in page else "Example", "state": "CT"}
     if page.startswith(("Stamford", "Hartford")):
@@ -696,3 +700,48 @@ def test_a_name_two_of_a_states_municipalities_have_is_marked():
     towns = sc.select(rows, {"1": "a.gov", "2": "b.gov", "3": "c.gov"}, None, {}, "geoids", ["1", "2", "3"], {},
                       TODAY, [])
     assert {t["geoid"]: t["name_repeats"] for t in towns} == {"1": True, "2": True, "3": False}
+
+
+def test_a_town_not_known_to_have_its_own_name_is_guessed_at_nowhere(tmp_path, monkeypatch):
+    c, adapter = client(tmp_path, refused_home({}), monkeypatch)
+    out = sc.check_town(TOWN, c, TODAY)
+    assert "not guessed" in out["portals"] and {sc._host(u) for u in adapter.asked} == {"www.example.gov"}
+
+
+def test_names_that_differ_only_in_punctuation_are_one_tenant():
+    rows = [{"geoid": "1", "name": "St. Example", "state": "VT"}, {"geoid": "2", "name": "St Example", "state": "VT"}]
+    towns = sc.select(rows, {"1": "a.gov", "2": "b.gov"}, None, {}, "geoids", ["1", "2"], {}, TODAY, [])
+    assert all(t["name_repeats"] for t in towns)
+
+
+def test_a_browser_check_on_a_guess_keeps_the_homepages_refusal(tmp_path, monkeypatch):
+    page = (FIXTURES / "laserfiche_browser_check.html").read_bytes()
+    api = "https://examplema.api.civicclerk.com/v1"
+    url = sc.nt.civicclerk.events_url(api, TODAY - timedelta(days=365))
+    c, _ = client(tmp_path, refused_home({url: (403, page, {"cf-mitigated": "challenge"})}), monkeypatch)
+    out = sc.check_town(PTOWN, c, TODAY)
+    assert out["result"] == "refused" and out["portals"].startswith("none found")
+    found = sc.observations(out, None, AT)
+    assert [(o["source"], o["result"]) for o in found] == [("town/minutes/www.example.gov", "refused")]
+
+
+def test_an_answer_a_reader_cant_read_is_a_failed_guess_not_a_lost_town(tmp_path, monkeypatch):
+    api = "https://examplema.api.civicclerk.com/v1"
+    url = sc.nt.civicclerk.events_url(api, TODAY - timedelta(days=365))
+    c, _ = client(tmp_path, refused_home({url: (200, b"[]", {})}), monkeypatch)
+    out = sc.check_town(PTOWN, c, TODAY)
+    assert out["result"] == "refused" and "failed: civicclerk" in out["portals"]
+    assert [o["result"] for o in sc.observations(out, None, AT)] == ["refused"]
+
+
+def test_a_run_stopping_during_the_guesses_keeps_the_refusal(tmp_path, monkeypatch):
+    c, _ = client(tmp_path, refused_home({}), monkeypatch)
+    original = sc._iqm2
+
+    def stop_then(client, town, today):
+        client.pace.stop("the hours ended")
+        return original(client, town, today)
+    monkeypatch.setattr(sc, "GUESSES", (("iqm2", stop_then),))
+    out = sc.check_town(PTOWN, c, TODAY)
+    assert out["result"] == "refused" and out["portals"].startswith("cut short")
+    assert [o["result"] for o in sc.observations(out, None, AT)] == ["refused"]
