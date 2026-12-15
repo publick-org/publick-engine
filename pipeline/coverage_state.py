@@ -249,6 +249,10 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             "had_site": bool(site.get("site_town") or old.get("site_town") or old.get("had_site")),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
             "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
+    # The town's own homepage, as the latest check that started from one names it (private: where an archive-only
+    # town's config is found from).
+    named = [o for new in observed.values() for o in new if isinstance(o.get("website"), str) and o["website"]]
+    town["website"] = max(named, key=lambda o: str(o.get("at")))["website"] if named else old.get("website")
     for sid, new in observed.items():
         scope, kind, place = sid.split("/", 2)
         source = town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
