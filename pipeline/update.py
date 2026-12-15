@@ -244,15 +244,55 @@ def signal_each(pids: list[int], sig: int) -> None:
             pass
 
 
-def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | None, bool]:
+def hold_children(pid: int) -> list[int]:
+    """A pidfd for each process under pid, each stopped (SIGSTOP) through it; [] where pidfds aren't had (not
+    Linux)."""
+    held = []
+    for child in descendants(pid):
+        try:
+            fd = os.pidfd_open(child)
+        except (AttributeError, OSError):
+            continue
+        held.append(fd)
+        pidfd_signal(fd, signal.SIGSTOP)
+    return held
+
+
+def pidfd_signal(fd: int, sig: int) -> None:
+    try:
+        signal.pidfd_send_signal(fd, sig)
+    except (AttributeError, OSError):
+        pass
+
+
+def run_alone(cmd: list[str], env: dict, timeout: float | None, grace: float = 0.0) -> tuple[int | None, bool]:
     """Run a step's command: (its exit status, whether it was stopped at `timeout`). A step stopped is stopped with
     every process it started, so no child of it (a vendor gate's acquire still waiting for a turn, pipeline/http.py
     VendorGate) goes on to take a turn for a step that's gone. It stays in the run's process group, so a worker that
-    stops the run stops it too."""
+    stops the run stops it too. With a grace, the step is first asked to stop (SIGTERM) and given that many seconds
+    to save what it has (a listing pass's step, pipeline/archive_listing.py step_main) before it's killed."""
     process = subprocess.Popen(cmd, env=env)
     try:
         return process.wait(timeout=timeout), False
     except subprocess.TimeoutExpired:
+        ended = False
+        if grace > 0:
+            # Its children held where they are (none takes a turn while it saves), by pidfd, so none is signalled
+            # under an id freed and given to another process while the step unwinds; and the step asked to stop.
+            held = hold_children(process.pid)
+            process.terminate()
+            try:
+                process.wait(timeout=grace)
+                ended = True
+            except subprocess.TimeoutExpired:
+                pass
+            for fd in held:
+                pidfd_signal(fd, signal.SIGKILL)
+                os.close(fd)
+        if ended:
+            # Gone, and its id may be another's by now. A child it started after its children were held and left
+            # running isn't found: a step given a grace (a listing step, a dry run) starts none of its own.
+            return None, True
         # Stopped first, the step and then each process found under it, until none new is found, so none can start
         # another before all are killed.
         stopped = [process.pid]
@@ -274,11 +314,12 @@ def run_alone(cmd: list[str], env: dict, timeout: float | None) -> tuple[int | N
 
 
 def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | None = None,
-             held: dict | None = None) -> dict:
+             held: dict | None = None, grace: float = 0.0) -> dict:
     """Run one step. A browser check or network block it met (pipeline/http.py notes each) is its error, whether
     or not the reader stopped at it: the site is asked to let the project in, never worked around. The hosts in
     held (browser_checks.hold()) aren't asked: a request to one is noted as held, and is the step's error too. In a
-    dry run, dry_run is what the step's environment adds (dry_run_env())."""
+    dry run, dry_run is what the step's environment adds (dry_run_env()). grace is run_alone()'s: the seconds a step
+    out of time is given to save what it has, after timeout."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as folder:
         noted = Path(folder) / "browser-checks"
@@ -291,7 +332,7 @@ def run_step(source: Source, town: str, timeout: float | None, dry_run: dict | N
                ANSWERED_ENV: str(answered_file), FAILED_SOURCES_ENV: str(sources_file),
                **({BROWSER_CHECK_HOLD_ENV: json.dumps(held)} if held else {})}
         timed_out = False
-        code, timed_out = run_alone(command(source, town), env, timeout)
+        code, timed_out = run_alone(command(source, town), env, timeout, grace)
         error = (f"stopped after {timeout:g} seconds" if timed_out
                  else None if code == 0 else f"exited with status {code}")
         lines = set(noted.read_text(encoding="utf-8").splitlines()) - {""} if noted.exists() else set()

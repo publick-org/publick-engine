@@ -20,7 +20,10 @@ What's kept, under the town's [storage] prefix:
   OCR_PAGES pages and OCR_SECONDS a document (ocr_pages records the pages read and the PDF's pages, when not all;
   a reading cut short is kept as it is);
 - archive/listing.json: the listing pass's findings (pipeline/archive_listing.py): the links the town's own
-  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link;
+  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link; and
+  archive/listing-meetings.json.gz, the pass's scratch store, which its next pass goes on from;
+- archive/holdings.json: what the manifests hold, a source and a board at a time (pipeline/archive_holdings.py),
+  written at the end of each run;
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
   town's address for the file, its sha256, and its PDF and text above, with when its PDF was read and the readings
   of it that failed (read_at, read_failures; read_record()); and the addresses that couldn't be read,
@@ -121,7 +124,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (agendacenter, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
                       meeting_sources, oldfiles, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
@@ -132,8 +135,10 @@ from pipeline.meeting_store import load_store, meetings_dir, sha256
 TABLE = "document_archive"
 FOLDER = "archive"
 MANIFESTS = f"{FOLDER}/manifests"
-# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json.
+# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json, and the scratch copy's store it
+# goes on from, at archive/listing-meetings.json.gz.
 LISTING = "listing.json"
+LISTING_KEPT = "listing-meetings.json.gz"
 FORMAT, VERSION = "publick-archive", 1
 MAX_PER_RUN = 200
 # Held documents read from their PDFs a run, at most: their summaries' records give the rest's text, at no cost.
@@ -260,6 +265,36 @@ class ArchiveStore:
     def write_listing(self, listing: dict) -> None:
         body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
+
+    def read_listing_kept(self, now: datetime) -> dict | str | None:
+        """The store the listing pass's last scratch copy left (archive_listing.kept_meetings()), or None: none yet,
+        a dry run's, or a stale or broken one. archive_listing.UNREADABLE where the bucket couldn't be read: the pass
+        reads from the start tonight, and keeps the store as it is (never a town stopped by it)."""
+        if isinstance(self.storage, DryRunDocuments):
+            return None
+        try:
+            body = self.storage.client.get_object(Bucket=self.storage.bucket,
+                                                  Key=self.storage.key(FOLDER, LISTING_KEPT))["Body"].read()
+        except Exception as e:
+            if "NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e):
+                return None
+            print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
+                  "read from the start tonight, and the store is kept as it was.", flush=True)
+            return archive_listing.UNREADABLE
+        return archive_listing.kept_meetings(body, now)
+
+    def write_listing_kept(self, meetings: dict, town: str, now: datetime) -> None:
+        """Keep the listing pass's scratch store for the next pass; one that can't be saved is a warning (the next
+        pass reads from the start), never the night's error."""
+        try:
+            self.storage.put(FOLDER, LISTING_KEPT, archive_listing.kept_file(meetings, town, now),
+                             cache_control=MANIFEST_CACHE)
+        except FetchError as e:
+            print(f"::warning::{town}: the listing pass's store couldn't be kept: {e}", flush=True)
+
+    def write_holdings(self, holdings: dict) -> None:
+        body = utf8(json.dumps(holdings, indent=1, sort_keys=True, ensure_ascii=False))
+        self.storage.put(FOLDER, archive_holdings.FILE, body, cache_control=MANIFEST_CACHE)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
         body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
@@ -777,6 +812,16 @@ def vendor_of(meeting: dict, url: str) -> str:
     return gate_slug(reader_vendor(meeting.get("source")) or (urlsplit(url).hostname or "").lower())
 
 
+def source_field(meeting: dict, kind: str, url: str | None, config: dict) -> dict:
+    """A manifest record's source (pipeline/archive_holdings.py), from the meeting it's listed for: {"source": id},
+    or {} for a transcript."""
+    try:
+        found = archive_holdings.source_id(meeting, kind, url, config, vendor_of)
+    except Exception:  # a meeting's fields that can't be read: the record is counted by its meeting, as before
+        return {}
+    return {"source": found} if found else {}
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
         records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
@@ -924,7 +969,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             record = {"kind": held["kind"], "meeting": meeting["id"], "date": meeting["date"],
                       "board": meeting.get("body"), "title": meeting.get("title"),
                       "source_url": doc.get("source_url") or meeting.get(f"{held['kind']}_url"), "sha256": sha,
-                      "held": f"{held['field']}/{doc['file']}", "archived_at": stamp}
+                      "held": f"{held['field']}/{doc['file']}", "archived_at": stamp,
+                      **source_field(meeting, held["kind"], doc.get("source_url") or meeting.get(f"{held['kind']}_url"),
+                                     config)}
             if sha in withheld:
                 # Withheld by hand: listed, with no text, and none read.
                 record.update(text=None, text_from=None, withheld=True)
@@ -1043,7 +1090,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             manifest = manifests.setdefault(year, new_manifest(town, year))
             record = {"kind": item["kind"], "meeting": meeting["id"], "date": meeting["date"],
                       "board": meeting.get("body"), "title": meeting.get("title"), "source_url": item["url"],
-                      "archived_at": stamp}
+                      "archived_at": stamp, **source_field(meeting, item["kind"], item["url"], config)}
             downloads += 1
             try:
                 if linkpage.is_page_document(item["url"], config.get("page_meetings", {})):
@@ -1268,6 +1315,19 @@ def summary_record(data_dir: Path, sha: str) -> dict | None:
         return None
 
 
+def write_holdings(archive: ArchiveStore, config: dict, store: dict, now: datetime) -> dict:
+    """What the archive holds, a source at a time (pipeline/archive_holdings.py), from the manifests as the run left
+    them, saved at archive/holdings.json: {sources, documents}, or {error} where it couldn't be built or saved. It's
+    a count of the manifests, so its failure is a warning, as the search file's is."""
+    try:
+        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        holdings = archive_holdings.summarize(manifests, store, config, vendor_of, is_held_key, now.date().isoformat())
+        archive.write_holdings(holdings)
+    except Exception as e:
+        return {"error": f"The holdings file could not be built or saved: {type(e).__name__}: {e}"}
+    return {"sources": len(holdings["sources"]), "documents": sum(s["total"] for s in holdings["sources"].values())}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--town", default=DEFAULT_TOWN)
@@ -1309,17 +1369,18 @@ def main() -> int:
         store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
         if archive_listing.due(listing, since, now, config):
-            # The town's listings read back to since (pipeline/archive_listing.py), within the job's hours: the
-            # hosts the daily run holds back aren't asked, and a vendor held back tonight waits.
-            # A first pass (archive_listing.pass_share) may take the night's hours; a later one at most a share, the
-            # rest being tonight's downloads'. Without --hours, a pass has no limit (a run by hand).
-            share = archive_listing.pass_share(listing, since)
-            timeout = max(deadline - clock(), 0.0) * share if deadline is not None else None
+            # The town's listings read back to since (pipeline/archive_listing.py), within a share of the job's hours
+            # (a first pass too: a step out of time keeps what it read, and goes on the next night), the rest being
+            # tonight's downloads' and held documents' texts. The hosts the daily run holds back aren't asked, and a
+            # vendor held back tonight waits. Without --hours, a pass has no limit (a run by hand).
+            timeout = max(deadline - clock(), 0.0) * archive_listing.SHARE if deadline is not None else None
             held = browser_checks.hold(rhythms.load_checks(args.data), now, config["slug"])
             print(f"::group::Listing {config['slug']}'s documents from {since} (pipeline/archive_listing.py)",
                   flush=True)
-            listing = archive_listing.list_documents(args.town, CONFIG_DIR, args.data, config, store, since, now,
-                                                     listing, timeout, skip_vendors, held)
+            listing = archive_listing.list_documents(
+                args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
+                kept=archive.read_listing_kept(now),
+                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now))
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():
                 if not step["ok"]:
@@ -1352,6 +1413,14 @@ def main() -> int:
         summary["errors"] += summary["search"].pop("errors")
     except Exception as e:  # the search file is the archive's index, not the archive: its failure is a warning
         summary["errors"].append(f"The search file could not be built or saved: {type(e).__name__}: {e}")
+    # The meetings a document can be listed for: the data's records, the site's (held documents carry their ids), and
+    # the listing pass's (meetings read back past the readers' windows, which the data needn't have).
+    known = {**store, **site, **{link["meeting"]["id"]: link["meeting"] for link in (listing or {}).get("links", [])
+                                 if isinstance(link, dict) and isinstance(link.get("meeting"), dict)
+                                 and link["meeting"].get("id")}}
+    summary["holdings"] = write_holdings(archive, config, known, now)
+    if error := summary["holdings"].pop("error", None):
+        summary["errors"].append(error)
     print(json.dumps(summary, indent=2))
     for error in summary["errors"]:
         print(f"::warning::{error}")

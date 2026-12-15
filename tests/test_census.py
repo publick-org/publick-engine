@@ -27,6 +27,11 @@ class FakeHTTP:
         raise FetchError(f"{url}: HTTP {self.status}", self.status)
 
 
+def test_a_one_figure_fips_code_is_named_without_its_zero():
+    assert census.file_url(2025, "09").endswith("/2020-2025/cities/totals/sub-est2025_9.csv")
+    assert census.file_url(2025, "33") == census.URL.format(year=2025, fips="33")
+
+
 def test_each_states_file_is_named_by_its_fips_code():
     assert [s.STATE.fips for s in (me, nh, ri, vt)] == ["23", "33", "44", "50"]
     assert census.URL.format(year=2025, fips="33").endswith("/2020-2025/cities/totals/sub-est2025_33.csv")
