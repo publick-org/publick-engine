@@ -38,6 +38,8 @@ SORTS = document_search.SORTS
 K1, B = 1.2, 0.75
 # Of the delta's matches, this many times the page are scored again for best match.
 DELTA_CANDIDATES = 3
+# Phrases whose count of base rows is kept for best match, per base; past this, the counts are forgotten.
+MAX_COUNTS = 2000
 FIELDS = ("key", "meeting", "kind", "date", "board", "title", "record", "copy", "text_from", "source", "ocr_pages",
           "converted_from")
 
@@ -77,6 +79,7 @@ def _uri(path: Path) -> str:
 
 def open_files(folder: Path, pointer: dict) -> sqlite3.Connection:
     """One connection to the pointer's base, with its delta attached as d (an empty one if it names none)."""
+    db = None
     try:
         db = sqlite3.connect(_uri(folder / pointer["base"]), uri=True, check_same_thread=False)
         meta = dict(db.execute("SELECT key, value FROM meta"))
@@ -101,16 +104,22 @@ def open_files(folder: Path, pointer: dict) -> sqlite3.Connection:
                 CREATE TABLE d.gone (town TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (town, key)) WITHOUT ROWID;
             """)
         return db
-    except sqlite3.Error as e:
+    except (sqlite3.Error, StateFileError) as e:
+        if db is not None:
+            db.close()
+        if isinstance(e, StateFileError):
+            raise
         raise StateFileError(f"{pointer.get('base')}: {e}") from None
 
 
 class StateFiles:
-    """Each state's open connection, reopened when its pointer names other files."""
+    """Each state's open connection, reopened when its pointer names other files, or after an error; and its base's
+    statistics for best match, kept while the base is the same."""
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
-        self._open: dict[str, tuple[tuple, sqlite3.Connection, dict]] = {}
+        self._open: dict[str, tuple[tuple, sqlite3.Connection]] = {}
+        self._stats: dict[str, tuple[str, dict]] = {}
         self._lock = threading.Lock()
 
     def get(self, state: str) -> tuple[sqlite3.Connection, dict]:
@@ -119,36 +128,50 @@ class StateFiles:
         names = (pointer["base"], pointer.get("delta"))
         with self._lock:
             held = self._open.get(st)
-            if held and held[0] == names:
-                return held[1], held[2]
-            if held:
-                held[1].close()
-            db = open_files(self.folder, pointer)
-            stats = {}
-            self._open[st] = (names, db, stats)
-            return db, stats
+            if not held or held[0] != names:
+                self.drop(st)
+                self._open[st] = (names, open_files(self.folder, pointer))
+            if self._stats.get(st, (None,))[0] != pointer["base"]:
+                self._stats[st] = (pointer["base"], {})
+            return self._open[st][1], self._stats[st][1]
+
+    def drop(self, state: str) -> None:
+        """Close and forget a state's connection (one that failed, or whose files changed)."""
+        held = self._open.pop(state.lower(), None)
+        if held:
+            held[1].close()
 
 
-def _varint(blob: bytes, at: int = 0) -> int:
-    """SQLite's varint, as FTS5 writes a row's size."""
-    value = 0
-    for i in range(9):
-        byte = blob[at + i]
-        if i == 8:
-            return (value << 8) | byte
-        value = (value << 7) | (byte & 0x7F)
-        if not byte & 0x80:
-            return value
-    return value
+def _varints(blob: bytes) -> list[int]:
+    out, at = [], 0
+    while at < len(blob):
+        value, n = 0, 0
+        while True:
+            byte = blob[at + n]
+            n += 1
+            if n == 9:
+                value = (value << 8) | byte
+                break
+            value = (value << 7) | (byte & 0x7F)
+            if not byte & 0x80:
+                break
+        out.append(value)
+        at += n
+    return out
 
 
 def base_sizes(db: sqlite3.Connection, stats: dict) -> tuple[int, float]:
-    """The base's rows and their average length in tokens, from its docsize table (read once per connection)."""
+    """The base's rows and their average length in tokens: FTS5's own averages record (what bm25() reads), kept
+    while the base is the same."""
     if "rows" not in stats:
-        rows = total = 0
-        for (size,) in db.execute("SELECT sz FROM main.fulltext_docsize"):
-            rows += 1
-            total += _varint(size)
+        row = db.execute("SELECT block FROM main.fulltext_data WHERE id = 1").fetchone()
+        values = _varints(row[0]) if row and row[0] else []
+        if len(values) >= 2:
+            rows, total = values[0], values[1]
+        else:
+            # No averages record yet (an index whose writes aren't flushed): from the rows' sizes.
+            sizes = [_varints(sz)[0] for (sz,) in db.execute("SELECT sz FROM main.fulltext_docsize")]
+            rows, total = len(sizes), sum(sizes)
         stats["rows"], stats["avg"] = rows, (total / rows if rows else 1.0)
     return stats["rows"], stats["avg"]
 
@@ -158,24 +181,31 @@ def phrases(query: str) -> list[str]:
     return [p for p in query.split(" AND ") if p]
 
 
-def rescore(db: sqlite3.Connection, query: str, texts: dict[int, str], stats: dict) -> dict[int, float]:
+def rescore(db: sqlite3.Connection, query: str, texts: dict[int, str], stats: dict,
+            deadline: float | None = None) -> dict[int, float]:
     """bm25() for each text (by delta rowid), as the base would score it: the base's rows, average length and rows
-    matching each phrase; the text's own length and hits of each phrase, as FTS5 tokenizes and matches them. Lower
-    is better, as bm25() gives it."""
+    matching each phrase; the text's own length and hits of each phrase, as FTS5 tokenizes and matches them (a
+    phrase's overlapping hits, "town town" in "town town town", count once). Lower is better, as bm25() gives it.
+    Past the deadline, none: the delta's rows then rank after the base's."""
     if not texts:
         return {}
     rows, avg = base_sizes(db, stats)
+    counts = stats.setdefault("n", {})
+    if len(counts) > MAX_COUNTS:
+        counts.clear()
     page = sqlite3.connect(":memory:")
+    if deadline is not None:
+        page.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_STEPS)
     try:
         page.execute(f"CREATE VIRTUAL TABLE p USING fts5(text, tokenize='{TOKENIZER}')")
         page.executemany("INSERT INTO p (rowid, text) VALUES (?, ?)", texts.items())
-        length = {r: _varint(s) for r, s in page.execute("SELECT id, sz FROM p_docsize")}
+        length = {r: _varints(s)[0] for r, s in page.execute("SELECT id, sz FROM p_docsize")}
         score = dict.fromkeys(texts, 0.0)
         for phrase in phrases(query):
-            n = stats.setdefault("n", {}).get(phrase)
+            n = counts.get(phrase)
             if n is None:
-                n = db.execute("SELECT count(*) FROM main.fulltext WHERE fulltext MATCH ?", (phrase,)).fetchone()[0]
-                stats["n"][phrase] = n
+                n = counts[phrase] = db.execute("SELECT count(*) FROM main.fulltext WHERE fulltext MATCH ?",
+                                                (phrase,)).fetchone()[0]
             idf = math.log((rows - n + 0.5) / (n + 0.5)) if rows else 0.0
             idf = idf if idf > 0 else 1e-6
             for rowid, marked in page.execute("SELECT rowid, highlight(p, 0, char(1), char(2)) FROM p WHERE p MATCH ?",
@@ -184,6 +214,10 @@ def rescore(db: sqlite3.Connection, query: str, texts: dict[int, str], stats: di
                 dl = length.get(rowid, 0)
                 score[rowid] -= idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * dl / avg))
         return score
+    except sqlite3.OperationalError:
+        if deadline is not None and time.monotonic() > deadline:
+            return {}
+        raise
     finally:
         page.close()
 
@@ -255,7 +289,7 @@ def _search(db, stats, query, towns, kind, start, end, board_words, sort, limit,
     if sort == "best match" and halves["d."]:
         texts = dict(db.execute(f"SELECT id, text FROM d.texts WHERE id IN ({','.join('?' * len(halves['d.']))})",
                                 [t for _, t, _ in halves["d."]]))
-        scores = rescore(db, query, texts, stats)
+        scores = rescore(db, query, texts, stats, deadline)
         halves["d."] = [(e, t, scores.get(t, 0.0)) for e, t, _ in halves["d."]]
     merged = [(prefix, row) for prefix, page in halves.items() for row in page]
     if sort == "best match":
