@@ -466,6 +466,29 @@ def test_a_documents_known_address_is_answered_without_asking_or_waiting(monkeyp
         assert answer.content.startswith(b"%PDF") and answer.url == url
 
 
+def test_a_civicweb_or_diligent_document_is_answered_without_asking(monkeypatch):
+    monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
+    for url in ("https://hartford.civicweb.net/document/136597/?printPdf=true",
+                "https://hartford.civicweb.net/document/136596",
+                "https://hartfordschools.community.highbond.com/document/9403/?printPdf=true"):
+        assert http.DOCUMENT_ADDRESS.search(url)
+    for url in ("https://hartford.civicweb.net/Services/MeetingsService.svc/meetings/17086/meetingDocuments",
+                "https://hartford.civicweb.net/Portal/MeetingInformation.aspx?Id=17086",
+                "https://www.example.gov/document/12/notes.html"):
+        assert not http.DOCUMENT_ADDRESS.search(url)
+
+
+def test_a_civicweb_document_is_asked_for_outside_a_listing(monkeypatch):
+    """The daily run downloads a portal's documents as before: the stub is a listing pass's only."""
+    monkeypatch.delenv(http.LISTING_ENV, raising=False)
+    client = http.PoliteClient("test", delay=0)
+    asked = []
+    monkeypatch.setattr(client, "_send_checked", lambda url, *a, **k: asked.append(url) or "answer")
+    monkeypatch.setattr(client, "_crawl_delay", lambda *a: None)
+    assert client.get("https://hartford.civicweb.net/document/136597/?printPdf=true") == "answer"
+    assert asked == ["https://hartford.civicweb.net/document/136597/?printPdf=true"]
+
+
 def test_a_listing_page_is_asked_as_usual(monkeypatch):
     monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
     for url in ("https://www.town.example/Archive.aspx?AMID=40", "https://www.town.example/AgendaCenter/Search/?a=1",
