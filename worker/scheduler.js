@@ -103,6 +103,16 @@ export async function startRun(env) {
   }), `starting ${env.WORKFLOW}`);
 }
 
+// Starts the network workflow's home check: publick.org's homepage rebuilt only if a town launched since its last
+// build. Started only by the AWS scheduler (edge/scheduler-jobs.mjs). Its inputs are fixed here, never `daily`: a
+// home check started as a daily run would run every due town.
+export async function startHomeCheck(env) {
+  await ok(await github(env, `/repos/${env.REPOSITORY}/actions/workflows/${env.WORKFLOW}/dispatches`, {
+    method: "POST",
+    body: JSON.stringify({ ref: env.BRANCH || "main", inputs: { home_check: "true" } }),
+  }), `starting ${env.WORKFLOW}'s home check`);
+}
+
 // Starts a workflow with no inputs: the engine's release, or the network's engine pull request.
 export async function startWorkflow(env, repository, workflow) {
   await ok(await github(env, `/repos/${repository}/actions/workflows/${workflow}/dispatches`, {

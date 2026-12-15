@@ -1,7 +1,7 @@
 // The AWS side of scheduler-jobs.mjs: the scheduler's Lambda function, made from this file and the AWS SDK clients
 // it uses (bundled with it by build.mjs). Its handler is scheduler-lambda.handler. It takes two kinds of event:
-// a schedule's {job, at} (EventBridge Scheduler, one schedule a job), and the uptime queue's messages (SQS records;
-// the event source mapping gives one at a time).
+// a schedule's {job, at} (EventBridge Scheduler, one schedule a job; "home" every 20 minutes), and the uptime
+// queue's messages (SQS records; the event source mapping gives one at a time).
 //
 // Environment: what scheduler-jobs.mjs reads (SCHEDULER_MODE, REPOSITORY, WORKFLOW, BRANCH, ENGINE_REPOSITORY,
 // RELEASE_WORKFLOW, ENGINE_WORKFLOW, RECORDINGS_WORKFLOW, ARCHIVE_WORKFLOW, ALERT_ASSIGNEE, optionally SITEMAP_URL,
