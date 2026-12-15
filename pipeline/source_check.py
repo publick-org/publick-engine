@@ -25,6 +25,14 @@ agent, robots.txt's Crawl-delay kept, a browser check never worked around), then
 check_minutes(); where no reader matched, the homepage's links to its agendas or minutes, and a page of them (and
 at most one under it) read for dated agenda and minutes links. In a state with a portal, the portal too.
 
+A town whose homepage refused: its meetings looked for where they may live on a vendor's host, which can be found
+without the homepage (vendor_portals()): the helper's guessed tenant, <name><st>, on CivicClerk, Legistar, PrimeGov
+and IQM2; and <name>, cityof<name> and townof<name> on Granicus, and <name> on CivicWeb (Diligent Community), taken
+only where the vendor's page names the town in its state ("Stamford, CT"), since a name without its state is shared
+across states. A town whose name more than one of the state's municipalities has is guessed at nowhere: its tenant
+could be the other's. BoardDocs isn't guessed: its sites are named for districts, not towns. These requests are
+paced and stopped as every other (below), and only a refused homepage's town makes them.
+
 Each source the check saw gets one observation (the format pipeline/coverage_state.py merge() reads): {geoid,
 source, at, check, result: readable | refused | error, code, host, website, platform, vendor, reader,
 reader_exists, listing_url, docs_found, newest, cause}. A source is named as the archive names it
@@ -80,6 +88,7 @@ import collections
 import csv
 import gzip
 import hashlib
+import html
 import itertools
 import json
 import math
@@ -98,7 +107,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pipeline import archive_coverage as ac
-from pipeline import dates, http, linkpage, opengov
+from pipeline import dates, http, iqm2, legistar, linkpage, opengov
 from pipeline import new_town as nt
 from pipeline.http import FetchError, HostLimiter, gate_slug
 
@@ -211,6 +220,10 @@ READERS = {
     "civiclive": Reader("civiclive", "CivicLive", "civiclive"),
     "revize": Reader("revize", "Revize", "revize", by_hand=True),
     "revize_calendar": Reader("revize_calendar", "Revize", "revize_calendar", by_hand=True),
+    # Found only past a refused homepage (vendor_portals()): each read from a table written by hand.
+    "granicus": Reader("granicus", "Granicus", "granicus", by_hand=True),
+    "iqm2": Reader("iqm2", "IQM2", "iqm2", by_hand=True),
+    "civicweb": Reader("civicweb", "Diligent Community", "civicweb", by_hand=True),
 }
 # What else the helper's step 1 keeps in NewTown.site. A key in neither list is a reader this module doesn't know:
 # the check is partial.
@@ -549,6 +562,8 @@ def reader_docs(site: dict) -> dict[str, list[dict]]:
             if f"{kind}_url" in files:
                 found["primegov"].append({"kind": kind, "date": str(m.get("dateTime") or "")[:10],
                                           "url": files[f"{kind}_url"]})
+    if docs := (site.get("iqm2") or {}).get("docs"):
+        found["iqm2"] += docs
     return {k: [d for d in v if d["date"]] for k, v in found.items()}
 
 
@@ -633,6 +648,8 @@ def check_town(town: dict, client: Client, today: date) -> dict:
         except Exception as e:
             out["result"] = "refused" if refusal_code(e) else "homepage error"
             out["error"] = str(e)[:300]
+            if out["result"] == "refused":
+                vendor_portals(town, client, out, today)
             return out
         page = home.text
         out["home_page"] = page[:300_000]
@@ -681,6 +698,90 @@ def check_town(town: dict, client: Client, today: date) -> dict:
         if client.skipped and out.get("result") != "skipped":
             out["result"], out["error"] = "skipped", client.skipped
     return out
+
+
+# ---- Past a refused homepage: the town's meetings on a vendor's host ----------------------------------------------
+
+GRANICUS_NAMES = ("{name}", "cityof{name}", "townof{name}")
+
+
+def tenant_names(town: dict) -> tuple[str, str]:
+    """The names a vendor's tenant may have for a town: its name's letters ('easthartford'), and those with its
+    state's ('easthartfordct', the helper's guess)."""
+    name = re.sub(r"[^a-z]", "", town["name"].lower())
+    return name, name + town["state"].lower()
+
+
+def names_town(page: str, town: dict) -> bool:
+    """Whether a vendor's page names the town in its state: "Stamford, CT", "Hartford CT 06103", "Town of Andover,
+    Connecticut". A tenant named without its state may be another state's town of the name."""
+    text = " ".join(re.sub(r"<[^>]+>", " ", html.unescape(page or "")).split())
+    st = town["state"].upper()
+    state = nt.STATES[st].name if st in nt.STATES else st
+    name = r"[\s-]+".join(re.escape(w) for w in re.split(r"[\s-]+", town["name"].strip()))
+    return bool(re.search(rf"(?i:\b{name}\b)[\s,]+(?:{st}\b|(?i:{re.escape(state)})\b)", text))
+
+
+def _iqm2(client, town: dict, today: date) -> dict | None:
+    host = f"{tenant_names(town)[1]}.iqm2.com"
+    url = iqm2.calendar_url(host, today - timedelta(days=365), today + timedelta(days=60))
+    rows = iqm2.parse_calendar(client.get(url).text, host)
+    if not rows:
+        return None  # no such portal answers with its error page
+    docs = [{"kind": kind, "date": r["date"], "url": r[f"{kind}_url"]}
+            for r in rows for kind in ("agenda", "minutes") if r.get(f"{kind}_url")]
+    return {"url": f"https://{host}/Citizens/", "meetings": len(rows), "docs": docs}
+
+
+def _granicus(client, town: dict, today: date) -> dict | None:
+    for name in GRANICUS_NAMES:
+        url = f"https://{name.format(name=tenant_names(town)[0])}.granicus.com/"
+        try:
+            response = client.get(url)
+        except Skipped:
+            raise
+        except (FetchError, nt.BrowserCheck):
+            continue  # no such site answers Not Found
+        if "/core/error/" not in urlsplit(response.url).path.lower() and names_town(response.text, town):
+            return {"url": url}
+    return None
+
+
+def _civicweb(client, town: dict, today: date) -> dict | None:
+    url = f"https://{tenant_names(town)[0]}.civicweb.net/Portal/"
+    response = client.get(url)  # no such portal's host has no address
+    return {"url": url} if names_town(response.text, town) else None
+
+
+def vendor_portals(town: dict, client: Client, out: dict, today: date) -> None:
+    """A town whose homepage refused: its readers found on vendors' hosts, as check_town() gives a read homepage's
+    (readers, reader_urls, reader_docs). A town whose name the state has more than once is guessed at nowhere."""
+    if town.get("name_repeats"):
+        out["portals"] = f"not guessed: more than one of the state's municipalities is named {town['name']}"
+        return
+    site: dict = {}
+    name = tenant_names(town)[1]
+    # The helper's own readers, at its guessed tenant: each answers nothing for a tenant there isn't.
+    if events := nt.read_civicclerk(client, f"https://{name}.api.civicclerk.com/v1", today, pages=2):
+        site["civicclerk"] = {"api_url": f"https://{name}.api.civicclerk.com/v1",
+                              "portal_url": f"https://{name}.portal.civicclerk.com", "events": events}
+    if events := nt.read_legistar(client, legistar.api_url(name), today, pages=1):
+        site["legistar"] = {"client": name, "events": events}
+    if meetings := nt.read_primegov(client, name, today):
+        site["primegov"] = {"client": name, "meetings": meetings}
+    for key, find in (("iqm2", _iqm2), ("granicus", _granicus), ("civicweb", _civicweb)):
+        try:
+            found = find(client, town, today)
+        except Skipped:
+            raise
+        except (FetchError, nt.BrowserCheck, ValueError):
+            found = None
+        if found:
+            site[key] = found
+    out["readers"] = [k for k in READERS if site.get(k)]
+    out["reader_urls"] = {k: reader_url(k, site) for k in out["readers"]}
+    out["reader_docs"] = {k: summarize_docs(v, today) for k, v in reader_docs(site).items()}
+    out["portals"] = ", ".join(READERS[k].platform for k in out["readers"]) or "none found"
 
 
 def mattered(host: str, site_host: str | None, page: str | None) -> bool:
@@ -765,6 +866,32 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
     def refusal_on(host: str) -> dict | None:
         return next((r for r in refusals if r.get("host") == host), None)
 
+    def readers() -> None:
+        for key in check.get("readers") or []:
+            reader = READERS[key]
+            url = (check.get("reader_urls") or {}).get(key) or check.get("home_url")
+            docs = (check.get("reader_docs") or {}).get(key)
+            kinds = reader.kinds or (tuple(k for k in ac.KINDS if (docs or {}).get(f"all_{k}")) if docs else None) \
+                or ac.KINDS
+            for kind in kinds:
+                place = reader_place(key, reader, url, docs, kind)
+                host = ((docs or {}).get(f"hosts_{kind}") or [_host(url)])[0]
+                sid = f"town/{kind}/{place}"
+                fields = {"platform": reader.platform, "reader": "by hand" if reader.by_hand else reader.name,
+                          "reader_exists": True, "listing_url": url, "vendor": vendor_group(host)}
+                if docs and docs.get(f"all_{kind}"):
+                    # It listed documents: readable, whatever else on the host refused.
+                    add(sid, result="readable", host=host, docs_found=docs.get(kind),
+                        newest=docs.get(f"newest_{kind}"), cause=_cause(old.get(sid), reader, engine), **fields)
+                elif r := refusal_on(host) or refusal_on(_host(url)):
+                    add(sid, result="refused", code=r["code"], host=r["host"], **fields)
+                elif partial:
+                    continue  # found, but listing nothing in a check cut short: it says nothing
+                else:
+                    add(sid, result="readable", host=host, docs_found=(docs or {}).get(kind),
+                        newest=(docs or {}).get(f"newest_{kind}"), cause=_cause(old.get(sid), reader, engine),
+                        **fields)
+
     # The state's sources on the site's host: named for it, or last observed there.
     on_site = [sid for sid, s in old.items()
                if sid.startswith(("town/", "school/")) and (sid.split("/", 2)[2] == site_place
@@ -780,32 +907,11 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                 add(sid, result="refused", code=refused["code"], host=host, vendor=vendor_group(host))
             else:
                 add(sid, result="error", code="site_unreachable", host=site_host)
+        readers()  # found on vendors' hosts past a refused homepage (vendor_portals())
         _portal(check, add)
         return list(out.values())
 
-    for key in check.get("readers") or []:
-        reader = READERS[key]
-        url = (check.get("reader_urls") or {}).get(key) or check.get("home_url")
-        docs = (check.get("reader_docs") or {}).get(key)
-        kinds = reader.kinds or (tuple(k for k in ac.KINDS if (docs or {}).get(f"all_{k}")) if docs else None) \
-            or ac.KINDS
-        for kind in kinds:
-            place = reader_place(key, reader, url, docs, kind)
-            host = ((docs or {}).get(f"hosts_{kind}") or [_host(url)])[0]
-            sid = f"town/{kind}/{place}"
-            fields = {"platform": reader.platform, "reader": "by hand" if reader.by_hand else reader.name,
-                      "reader_exists": True, "listing_url": url, "vendor": vendor_group(host)}
-            if docs and docs.get(f"all_{kind}"):
-                # It listed documents: readable, whatever else on the host refused.
-                add(sid, result="readable", host=host, docs_found=docs.get(kind), newest=docs.get(f"newest_{kind}"),
-                    cause=_cause(old.get(sid), reader, engine), **fields)
-            elif r := refusal_on(host) or refusal_on(_host(url)):
-                add(sid, result="refused", code=r["code"], host=r["host"], **fields)
-            elif partial:
-                continue  # found, but listing nothing in a check cut short: it says nothing
-            else:
-                add(sid, result="readable", host=host, docs_found=(docs or {}).get(kind),
-                    newest=(docs or {}).get(f"newest_{kind}"), cause=_cause(old.get(sid), reader, engine), **fields)
+    readers()
     if not check.get("readers"):
         listing_url = check.get("listing_url")
         platform = next(iter(check.get("marks") or []), None)
@@ -929,6 +1035,7 @@ def select(rows: list[dict], websites: dict[str, str], previous: dict | None, sw
         chosen = [r for r in rows if not _held(towns.get(r["geoid"]) or {}) and r["geoid"] not in sites]
     else:
         raise ValueError(how)
+    names = collections.Counter(r["name"].strip().lower() for r in rows)
     out, switched_off, no_site = [], [], []
     for r in chosen:
         if r["geoid"] in off:
@@ -939,7 +1046,7 @@ def select(rows: list[dict], websites: dict[str, str], previous: dict | None, sw
             no_site.append(r["geoid"])
             continue
         out.append({"geoid": r["geoid"], "name": r["name"], "state": r["state"], "website": site,
-                    "population": _population(r)})
+                    "population": _population(r), "name_repeats": names[r["name"].strip().lower()] > 1})
     for what, found in (("switched off", switched_off), ("with no website", no_site)):
         if found:
             problems.append(f"{len(found)} towns {what}, not checked: {', '.join(found[:10])}"
@@ -976,7 +1083,8 @@ def run(towns: list[dict], previous: dict | None, pace: Pace, write, ends: datet
     PART_SECONDS, and the rest at the end). Its counts."""
     old = (previous or {}).get("towns") or {}
     lock = threading.Lock()
-    counts = {"towns": 0, "checked": 0, "skipped": 0, "partial": 0, "failed": 0, "observations": 0, "results": {}}
+    counts = {"towns": 0, "checked": 0, "skipped": 0, "partial": 0, "failed": 0, "observations": 0, "results": {},
+              "refused_with_portal": 0}
     today = today or now().date()
     part: list[str] = []
     since_part = [time.monotonic(), 0]
@@ -1000,13 +1108,15 @@ def run(towns: list[dict], previous: dict | None, pace: Pace, write, ends: datet
             result = check.get("result")
             counts["skipped" if result == "skipped" else "failed" if result == "error" else "checked"] += 1
             counts["partial"] += bool(check.get("partial"))
+            counts["refused_with_portal"] += result == "refused" and bool(check.get("readers"))
             for o in found:
                 part.append(json.dumps(o, sort_keys=True))
                 counts["observations"] += 1
                 counts["results"][o["result"]] = counts["results"].get(o["result"], 0) + 1
                 log(json.dumps({"geoid": o["geoid"], "name": town["name"], "source": o["source"],
                                 "result": o["result"], "code": o.get("code"), "host": o.get("host"),
-                                "docs": o.get("docs_found"), "partial": check.get("partial")}))
+                                "docs": o.get("docs_found"), "partial": check.get("partial"),
+                                **({"portals": check["portals"]} if check.get("portals") else {})}))
             if not found:
                 log(json.dumps({"geoid": town["geoid"], "name": town["name"], "result": result,
                                 "why": check.get("error") or check.get("partial")}))
