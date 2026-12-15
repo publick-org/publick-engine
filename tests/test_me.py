@@ -99,8 +99,11 @@ class FakeParcels:
     """The parcel table's statistics for Lewiston, as it answered on 2026-10-04: every parcel, or its
     single-family homes. scale stands in for values from another year than the MVR's."""
 
-    def __init__(self, scale=1.0, homes=6510):
+    def __init__(self, scale=1.0, homes=6510, land=12359, buildings=12359, building_sum=None, counted=True):
         self.scale, self.homes, self.urls = scale, homes, []
+        # How many parcels have a land value and a building value (the rest are empty, NULL); building_sum in place
+        # of the buildings' sum (0: every one 0); counted=False: an answer without the counts.
+        self.land, self.buildings, self.building_sum, self.counted = land, buildings, building_sum, counted
 
     def get(self, url):
         self.urls.append(url)
@@ -110,7 +113,15 @@ class FakeParcels:
             stats = {"count": self.homes, "sum": 704122200 * self.scale if self.homes else None,
                      "avg": 108160.09216589862 * self.scale if self.homes else None}
         else:
-            stats = {"count": 12359, "sum": 2298250095 * self.scale, "avg": 185957.60943442027 * self.scale}
+            # Every parcel: Lewiston's 2,298,250,095, as land and buildings (split for the test), each summed over
+            # the parcels that have it.
+            asked = {s["outStatisticFieldName"] for s in json.loads(parse_qs(urlparse(url).query)["outStatistics"][0])}
+            assert asked == {"count", "land", "buildings", "land_values", "building_values"}
+            buildings = 1598250095 * self.scale * self.buildings / 12359 if self.building_sum is None else self.building_sum
+            stats = {"count": 12359, "land": 700000000 * self.scale * self.land / 12359 if self.land else None,
+                     "buildings": buildings if self.buildings else None}
+            if self.counted:
+                stats |= {"land_values": self.land, "building_values": self.buildings}
         return FakeJSONResponse({"features": [{"attributes": stats}]})
 
 
@@ -330,6 +341,70 @@ def test_tax_bill_is_kept_when_parcel_values_are_another_years(me_figures, tmp_p
     assert "average_bill" not in result and result["kept"] == [2024]
     assert json.loads((tmp_path / "finance" / "tax_bill.json").read_text())["years"] == before
     assert "may be from another year" in capsys.readouterr().out
+
+
+def test_tax_bill_names_the_values_a_town_left_empty(me_figures, tmp_path, capsys):
+    # Some towns send their land values but no building values.
+    with pytest.raises(FetchError, match=r"no assessed values for GEOCODE 01050 in the parcel table: all 12,359 "
+                                         r"parcels have no building value \(BLDG_VAL is empty\)$"):
+        fetch_finance.run(lewiston(), FakeParcels(buildings=0), tmp_path, now=NOW)
+    with pytest.raises(FetchError, match="all 12,359 parcels have no land value .*; all 12,359 parcels have no "
+                                         "building value"):
+        fetch_finance.run(lewiston(), FakeParcels(land=0, buildings=0), tmp_path, now=NOW)
+    with pytest.raises(FetchError, match=r"all 12,359 parcels have a building value of 0 \(BLDG_VAL\)"):
+        fetch_finance.run(lewiston(), FakeParcels(building_sum=0), tmp_path, now=NOW)
+    # An answer without the counts isn't taken to say the fields are empty.
+    with pytest.raises(FetchError, match=r"parcel table: its land or building values add up to 0$"):
+        fetch_finance.run(lewiston(), FakeParcels(building_sum=0, counted=False), tmp_path, now=NOW)
+    # Enough of them empty to put the sum short of the check: the warning and error say so.
+    with pytest.raises(FetchError, match=r"don't match its 2024 MVR valuation \(6,000 of 12,359 parcels have no "
+                                         r"building value \(BLDG_VAL is empty\)\); no tax bill yet"):
+        fetch_finance.run(lewiston(), FakeParcels(buildings=6359), tmp_path, now=NOW)
+    assert "may be from another year, or 6,000 of 12,359 parcels have no building value" in capsys.readouterr().out
+    # A few empty ones, within the check, still make a tax bill: their land still counts.
+    result = fetch_finance.run(lewiston(), FakeParcels(buildings=12340), tmp_path, now=NOW)
+    assert result["average_bill"] == 3436 and result["value_ratio"] == 1.099
+    assert "parcels have no" not in capsys.readouterr().out
+
+
+def test_empty_values_cant_explain_a_sum_too_high(me_figures, tmp_path, capsys):
+    with pytest.raises(FetchError, match=r"valuation; no tax bill yet"):
+        fetch_finance.run(lewiston(), FakeParcels(scale=1.6, buildings=12000), tmp_path, now=NOW)
+    out = capsys.readouterr().out
+    assert "may be from another year." in out and "have no building value" not in out
+
+
+def test_a_saved_tax_bill_is_kept_when_the_values_are_gone(me_figures, tmp_path, capsys):
+    fetch_finance.run(lewiston(), FakeParcels(), tmp_path, now=NOW)
+    before = json.loads((tmp_path / "finance" / "tax_bill.json").read_text())["years"]
+    result = fetch_finance.run(lewiston(), FakeParcels(buildings=0), tmp_path, now=NOW)
+    assert "average_bill" not in result and result["kept"] == [2024]
+    assert json.loads((tmp_path / "finance" / "tax_bill.json").read_text())["years"] == before
+    assert ("can't make a tax bill: all 12,359 parcels have no building value (BLDG_VAL is empty). Kept the saved "
+            "tax bill." in capsys.readouterr().out)
+
+
+def test_a_few_empty_values_arent_given_for_a_sum_far_short(me_figures, tmp_path, capsys):
+    # 0.6 of the MVR's valuation: 359 parcels with no building value couldn't make up the gap.
+    with pytest.raises(FetchError, match=r"valuation; no tax bill yet"):
+        fetch_finance.run(lewiston(), FakeParcels(scale=0.6, buildings=12000), tmp_path, now=NOW)
+    assert "may be from another year." in capsys.readouterr().out
+
+
+def test_missing_values_wording():
+    values = {"count": 1, "land": 5, "buildings": None, "land_values": 1, "building_values": 0}
+    assert me_tax_bill.missing_values(values) == "its only parcel has no building value (BLDG_VAL is empty)"
+    values = {"count": 3999, "land": 5, "buildings": 7, "land_values": 3979, "building_values": 3998}
+    assert me_tax_bill.missing_values(values) == ("20 of 3,999 parcels have no land value (LAND_VAL is empty); "
+                                                  "1 of 3,999 parcels has no building value (BLDG_VAL is empty)")
+    assert me_tax_bill.missing_values({**values, "land_values": None, "building_values": None}) == ""
+    assert me_tax_bill.missing_values(values, at_least=0.01) == ""
+    # Some empty, the rest 0.
+    values = {"count": 100, "land": 5, "buildings": 0, "land_values": 100, "building_values": 60}
+    assert me_tax_bill.missing_values(values) == ("40 of 100 parcels have no building value (BLDG_VAL is empty); "
+                                                  "the other 60 have a building value of 0 (BLDG_VAL)")
+    assert me_tax_bill.missing_values({**values, "building_values": 100}) == ("all 100 parcels have a building "
+                                                                              "value of 0 (BLDG_VAL)")
 
 
 def test_tax_bill_needs_the_towns_own_codes(me_figures, tmp_path):
