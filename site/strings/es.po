@@ -10840,8 +10840,12 @@ msgid "When the copy was saved, who posted the document, and the copy's SHA-256 
 msgstr "Cuándo se guardó la copia, quién publicó el documento y el hash SHA-256 de la copia."
 
 #: site/pages/data/index.html
-msgid "When the newest record in the file was seen: a meeting listed or changed, a document saved, or a summary written."
-msgstr "Cuándo se vio el registro más reciente del archivo: una reunión publicada o cambiada, un documento guardado o un resumen escrito."
+msgid ""
+"When the newest record in the file was seen: a meeting listed or changed, a document saved, or a "
+"summary written."
+msgstr ""
+"Cuándo se vio el registro más reciente del archivo: una reunión publicada o cambiada, un "
+"documento guardado o un resumen escrito."
 
 #: site/templates/meeting.html
 msgid "Where"
