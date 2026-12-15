@@ -19,6 +19,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from pipeline import data_format, identity, pdftext
+from pipeline.http import listing
 
 # Fields whose changes are recorded in a meeting's history.
 TRACKED_FIELDS = ("title", "date", "start_time", "location_name", "address", "status", "listed")
@@ -31,14 +32,32 @@ def meetings_dir(data_dir: Path) -> Path:
     return data_dir / "meetings"
 
 
+# The stores this process has loaded, by data folder, kept only in a listing pass's step (pipeline/http.py
+# listing()): a step stopped for time saves what its reader has read so far (open_stores(), pipeline/
+# archive_listing.py step_main), so the next night's pass goes on from there.
+_OPEN: dict[str, tuple[Path, dict]] = {}
+
+
 def load_store(data_dir: Path) -> dict:
+    store = _read(data_dir)
+    if listing():
+        _OPEN[str(data_dir)] = (data_dir, store)
+    return store
+
+
+def _read(data_dir: Path) -> dict:
     return data_format.load("meetings", meetings_dir(data_dir) / "meetings.json", {})
+
+
+def open_stores() -> list[tuple[Path, dict]]:
+    """The stores loaded in this listing step, each the last loaded from its folder: what its reader holds."""
+    return list(_OPEN.values())
 
 
 def save_store(data_dir: Path, store: dict, config: dict) -> None:
     """Save the meetings, and the meeting each new listing is (pipeline/identity.py): every step that
     records meetings saves them this way, so a listing is placed once, the day it's first recorded."""
-    previous = load_store(data_dir) if identity.load(data_dir) is None else None
+    previous = _read(data_dir) if identity.load(data_dir) is None else None
     data_format.save("meetings", meetings_dir(data_dir) / "meetings.json", store)
     identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous,
                     config.get("meetings", {}).get("joins", []))

@@ -20,7 +20,8 @@ What's kept, under the town's [storage] prefix:
   OCR_PAGES pages and OCR_SECONDS a document (ocr_pages records the pages read and the PDF's pages, when not all;
   a reading cut short is kept as it is);
 - archive/listing.json: the listing pass's findings (pipeline/archive_listing.py): the links the town's own
-  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link;
+  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link; and
+  archive/listing-meetings.json.gz, the pass's scratch store, which its next pass goes on from;
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
   town's address for the file, its sha256, and its PDF and text above, with when its PDF was read and the readings
   of it that failed (read_at, read_failures; read_record()); and the addresses that couldn't be read,
@@ -132,8 +133,10 @@ from pipeline.meeting_store import load_store, meetings_dir, sha256
 TABLE = "document_archive"
 FOLDER = "archive"
 MANIFESTS = f"{FOLDER}/manifests"
-# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json.
+# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json, and the scratch copy's store it
+# goes on from, at archive/listing-meetings.json.gz.
 LISTING = "listing.json"
+LISTING_KEPT = "listing-meetings.json.gz"
 FORMAT, VERSION = "publick-archive", 1
 MAX_PER_RUN = 200
 # Held documents read from their PDFs a run, at most: their summaries' records give the rest's text, at no cost.
@@ -260,6 +263,30 @@ class ArchiveStore:
     def write_listing(self, listing: dict) -> None:
         body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
+
+    def read_listing_kept(self) -> dict | None:
+        """The store the listing pass's last scratch copy left (archive_listing.kept_meetings()), or None: none yet,
+        a dry run's, or one that can't be read (the pass then reads from the start: never a town stopped by it)."""
+        if isinstance(self.storage, DryRunDocuments):
+            return None
+        try:
+            body = self.storage.client.get_object(Bucket=self.storage.bucket,
+                                                  Key=self.storage.key(FOLDER, LISTING_KEPT))["Body"].read()
+        except Exception as e:
+            if not ("NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e)):
+                print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
+                      "read from the start tonight.", flush=True)
+            return None
+        return archive_listing.kept_meetings(body)
+
+    def write_listing_kept(self, meetings: dict, town: str, now: datetime) -> None:
+        """Keep the listing pass's scratch store for the next pass; one that can't be saved is a warning (the next
+        pass reads from the start), never the night's error."""
+        try:
+            self.storage.put(FOLDER, LISTING_KEPT, archive_listing.kept_file(meetings, town, now),
+                             cache_control=MANIFEST_CACHE)
+        except FetchError as e:
+            print(f"::warning::{town}: the listing pass's store couldn't be kept: {e}", flush=True)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
         body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
@@ -1309,17 +1336,18 @@ def main() -> int:
         store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
         if archive_listing.due(listing, since, now, config):
-            # The town's listings read back to since (pipeline/archive_listing.py), within the job's hours: the
-            # hosts the daily run holds back aren't asked, and a vendor held back tonight waits.
-            # A first pass (archive_listing.pass_share) may take the night's hours; a later one at most a share, the
-            # rest being tonight's downloads'. Without --hours, a pass has no limit (a run by hand).
-            share = archive_listing.pass_share(listing, since)
-            timeout = max(deadline - clock(), 0.0) * share if deadline is not None else None
+            # The town's listings read back to since (pipeline/archive_listing.py), within a share of the job's hours
+            # (a first pass too: a step out of time keeps what it read, and goes on the next night), the rest being
+            # tonight's downloads' and held documents' texts. The hosts the daily run holds back aren't asked, and a
+            # vendor held back tonight waits. Without --hours, a pass has no limit (a run by hand).
+            timeout = max(deadline - clock(), 0.0) * archive_listing.SHARE if deadline is not None else None
             held = browser_checks.hold(rhythms.load_checks(args.data), now, config["slug"])
             print(f"::group::Listing {config['slug']}'s documents from {since} (pipeline/archive_listing.py)",
                   flush=True)
-            listing = archive_listing.list_documents(args.town, CONFIG_DIR, args.data, config, store, since, now,
-                                                     listing, timeout, skip_vendors, held)
+            listing = archive_listing.list_documents(
+                args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
+                kept=archive.read_listing_kept(),
+                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now))
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():
                 if not step["ok"]:

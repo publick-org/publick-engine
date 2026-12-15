@@ -1572,8 +1572,9 @@ def test_another_hosts_page_is_read_as_before(tmp_path, bucket):
     assert "not a PDF" in bucket.manifest("2026")["failed"]["1|agenda|https://city.example/a1"]["error"]
 
 
-@pytest.mark.parametrize("listed_from, share", [("2026-01-01", 1.0), ("2025-01-01", archive.archive_listing.SHARE)])
-def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, bucket, monkeypatch, listed_from, share):
+@pytest.mark.parametrize("listed_from", ["2026-01-01", "2025-01-01"])
+def test_a_pass_takes_a_share_of_the_nights_hours_a_first_one_too(tmp_path, bucket, monkeypatch, listed_from):
+    share = archive.archive_listing.SHARE
     config = town(since="2025-01-01")
     monkeypatch.setattr(archive, "load_config", lambda name: config)
     monkeypatch.setattr(archive, "clock", lambda: 1000.0)
@@ -1582,7 +1583,7 @@ def test_a_pass_from_a_since_moved_earlier_takes_the_nights_hours(tmp_path, buck
     monkeypatch.setattr(archive.archive_listing, "due", lambda *a: True)
     given = {}
 
-    def list_documents(town_, config_dir, data, config_, store, since, now, listing, timeout, *rest):
+    def list_documents(town_, config_dir, data, config_, store, since, now, listing, timeout, *rest, **kwargs):
         given["timeout"] = timeout
         return {**earlier, "listed_from": since, "complete": True, "steps": {}, "links": []}
     monkeypatch.setattr(archive.archive_listing, "list_documents", list_documents)
@@ -1803,3 +1804,12 @@ def test_a_packet_that_times_out_doesnt_stop_the_hosts_other_links(tmp_path, buc
     summary, client = run_packets(files, store, tmp_path)
     assert client.asked == [COVER_URL, PACKET_URL, other]
     assert summary["failed"] == 1 and summary["archived"] == 1 and summary["unreachable"] == 0
+
+
+def test_the_listing_passs_store_is_kept_in_the_archive_and_read_back(tmp_path, bucket):
+    config = town(since="2025-01-01")
+    store = archive.ArchiveStore(documents.open_documents(config, tmp_path))
+    assert store.read_listing_kept() is None
+    meetings = {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")}
+    store.write_listing_kept(meetings, "gloucester", datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York")))
+    assert store.read_listing_kept() == meetings
