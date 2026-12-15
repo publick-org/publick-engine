@@ -446,3 +446,133 @@ def test_a_meeting_known_from_its_agenda_has_a_page(config, tmp_path, monkeypatc
     build_site.build("gloucester", out, data_dir=data, now=BUILT_AT)
     page = (out / "meetings" / meeting["slug"] / "index.html").read_text()
     assert "known from its" in page and f'Archive.aspx?ADID={meeting["agendas"][-1]["id"]}' in page
+
+
+# ---- Collections read in full ----------------------------------------------
+
+COLLECTION_PAGE = (FIXTURES / "civicplus_archive_collection.html").read_text()
+
+
+def test_the_main_page_lists_a_collections_newest_items_and_its_own_page_them_all():
+    collections = civicplus.parse_archive_index(ARCHIVE_PAGE, BASE)
+    assert {len(c["items"]) for c in collections} == {civicplus.index_items(collections)} == {15}
+    assert civicplus.collection_url(BASE, "36") == f"{BASE}/Archive.aspx?AMID=36"
+
+
+def test_parse_archive_collection():
+    items = civicplus.parse_archive_collection(COLLECTION_PAGE, BASE)
+    assert items[0] == {"id": "20356", "title": "November 24, 2026", "date": "2026-11-24",
+                        "url": f"{BASE}/Archive.aspx?ADID=20356"}
+    assert len(items) == len({i["id"] for i in items}) == 53
+    assert all(i["date"] for i in items)
+    # The special meeting the main page's 15 leave out (posted before the earliest it lists), and 2025's minutes.
+    assert any(i["id"] == "19843" and i["date"] == "2026-06-16" for i in items)
+    assert sum(i["date"].startswith("2025") for i in items) > 20
+    # A link to an item elsewhere on the page (a sidebar's) isn't the collection's.
+    sidebar = '<div class="sidebar"><a href="Archive.aspx?ADID=99999"><span>May 1, 2025</span></a></div>'
+    assert len(civicplus.parse_archive_collection(sidebar + COLLECTION_PAGE, BASE)) == 53
+
+
+def test_a_collection_is_truncated_when_its_list_is_full_and_reaches_back_no_further_than_since():
+    council = next(c for c in civicplus.parse_archive_index(ARCHIVE_PAGE, BASE) if c["id"] == "36")
+    # Its earliest posted item listed is March 24, 2026's minutes.
+    assert civicplus.collection_truncated(council, "2025-01-01", 15)
+    assert civicplus.collection_truncated(council, "2026-03-24", 15)
+    assert not civicplus.collection_truncated(council, "2026-06-28", 15)
+    # Fewer items than the page lists of any collection: the collection has no more.
+    assert not civicplus.collection_truncated({**council, "items": council["items"][:14]}, "2025-01-01", 15)
+    assert not civicplus.collection_truncated({**council, "items": []}, "2025-01-01", 0)
+    # An earliest item with no date.
+    earliest = min(council["items"], key=lambda i: int(i["id"]))
+    undated = [{**i, "date": None} if i is earliest else i for i in council["items"]]
+    assert civicplus.collection_truncated({**council, "items": undated}, "2026-06-28", 15)
+
+
+class CollectionClient(FakeCityClient):
+    """The Archive Center with City Council Minutes' own page; another collection's page isn't found."""
+
+    def get(self, url):
+        if "Archive.aspx?AMID=36" in url:
+            self.urls.append(url)
+            return FakeResponse(COLLECTION_PAGE.encode())
+        if "Archive.aspx?AMID=" in url:
+            self.urls.append(url)
+            raise FetchError(f"{url}: 404")
+        return super().get(url)
+
+
+def test_a_daily_run_reads_no_collection_in_full(config, tmp_path):
+    config["archive"]["minutes_since"] = "2025-01-01"
+    client = CollectionClient()
+    summary = fetch_minutes.run(config, client, tmp_path, now=FETCHED_AT)
+    assert not [u for u in client.urls if "AMID=" in u]
+    assert "collections_read" not in summary
+    council = [m for m in load(tmp_path).values() if m["body"] == "City Council"]
+    assert min(m["date"] for m in council) == "2026-03-24"
+
+
+def test_collections_the_main_page_cuts_short_are_read_in_full(config, tmp_path):
+    """With the window opened back to 2025, as the archive's listing pass opens it, the City Council's minutes from
+    2025 on are found on its collection's own page; the four collections whose lists reach no further back than
+    since are each asked for once, and one that isn't found keeps the main page's items."""
+    config["archive"].update(minutes_since="2025-01-01", max_collections_per_run=100)
+    client = CollectionClient()
+    summary = fetch_minutes.run(config, client, tmp_path, now=FETCHED_AT)
+    asked = sorted(u.rsplit("=", 1)[1] for u in client.urls if "AMID=" in u)
+    # Budget and Finance (38), City Council (36), Conservation (48) and Planning Board (58) minutes; not the
+    # Affordable Housing Trust's (60), whose list reaches 2024, nor the Planning Board's agendas (57).
+    assert asked == ["36", "38", "48", "58"]
+    assert summary["collections_read"] == 1 and summary["collections_failed"] == 3
+    assert summary["collections_not_read"] == 0
+    assert sum("404" in e for e in summary["errors"]) == 3
+    council = {m["date"] for m in load(tmp_path).values() if m["body"] == "City Council"}
+    assert sum(d.startswith("2025") for d in council) > 20
+    assert "2026-06-16" in council
+    assert min(council) >= "2025-01-01"
+    # The Budget and Finance minutes the main page lists are still saved.
+    assert any(m["body"] == "City Council Budget & Finance Committee" and m["date"] >= "2025-02-05"
+               for m in load(tmp_path).values())
+
+
+def test_a_browser_check_on_a_collection_page_stops_the_run(config, tmp_path):
+    from pipeline.http import BrowserCheck
+
+    class Client(FakeCityClient):
+        def get(self, url):
+            if "AMID=" in url:
+                raise BrowserCheck(f"{url}: a browser check")
+            return super().get(url)
+
+    config["archive"].update(minutes_since="2025-01-01", max_collections_per_run=1)
+    with pytest.raises(BrowserCheck):
+        fetch_minutes.run(config, Client(), tmp_path, now=FETCHED_AT)
+
+
+def test_the_archive_listing_pass_reads_every_collection_in_full(config):
+    from pipeline import archive_listing
+    opened = archive_listing.open_window(config, "2025-01-01")
+    assert opened["archive"]["minutes_since"] == "2025-01-01"
+    assert opened["archive"]["max_collections_per_run"] == archive_listing.CAP
+
+
+def test_a_collection_page_that_cant_be_read_fails_the_run(config, tmp_path, monkeypatch):
+    """So the archive's listing pass tries its minutes step again later rather than counting it done; the minutes
+    it could read are saved all the same."""
+    config["archive"].update(minutes_since="2025-01-01", max_collections_per_run=100)
+    monkeypatch.setattr(fetch_minutes, "vendor_client", lambda *a, **k: CollectionClient())
+    assert run_main(monkeypatch, config, tmp_path) == 1
+    assert any(m["body"] == "City Council" and m["date"] < "2026-01-01" for m in load(tmp_path).values())
+
+
+def test_a_collection_page_in_a_layout_it_doesnt_read_is_a_failure(config, tmp_path):
+    class Client(CollectionClient):
+        def get(self, url):
+            if "AMID=" in url:
+                self.urls.append(url)
+                return FakeResponse(b"<html><body>A new layout</body></html>")
+            return super().get(url)
+
+    config["archive"].update(minutes_since="2025-01-01", max_collections_per_run=100)
+    summary = fetch_minutes.run(config, Client(), tmp_path, now=FETCHED_AT)
+    assert summary["collections_read"] == 0 and summary["collections_failed"] == 4
+    assert all("layout" in e for e in summary["errors"] if "AMID=" in e)
