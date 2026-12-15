@@ -111,13 +111,16 @@ once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` o
 until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
 first. A search there matches every word as the start of a word (porter-stemmed: "rental" finds "rentals")
 and each "quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
-`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». An answer
+`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». A snippet is
+cut from the text in Python, where the most of the words are found together; a text where a word is found only
+by its stem is snippeted by FTS5 in an index of that page's texts alone. A search that runs past 15 seconds
+(`SEARCH_SECONDS`) is stopped, and the town is searched as below without its file. An answer
 from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
 documents the town's export has saved since then. At most 5,000 matches are counted.
 
-A town with no search file yet, a file in another format, one that can't be fetched, or a Python whose SQLite
-lacks FTS5 is searched as before, one text at a time from the archive (below), with `full_text.searched`
-false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
+A town with no search file yet, a file in another format, one that can't be fetched, a search of its file that
+ran past its time, or a Python whose SQLite lacks FTS5 is searched as before, one text at a time from the
+archive (below), with `full_text.searched` false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
 
 ## The document archive
 
