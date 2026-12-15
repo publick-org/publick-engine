@@ -325,6 +325,8 @@ def with_published(record: dict, published: dict | None) -> dict:
     # The fetching run's seconds stay its own; the publishing run's are its own record's.
     record["published_seconds"] = published.get("seconds")
     record["published_engine"] = published.get("engine")
+    if published.get("checked"):
+        record["checked"] = published["checked"]
     # The publish that first put the town up.
     if published.get("launched_at") and not record.get("launched_at"):
         record["launched_at"] = published["launched_at"]
@@ -1063,11 +1065,25 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["agenda_times"] = built.get("agenda_times")
         build_report.unlink()
     if steps[-1]["ok"]:
-        # The browser checks take most of a town's time, so they run on every core the memory allows (pytest-xdist).
-        steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", check_workers(env),
-                                         str(ENGINE_DIR / "site_checks")],
-                          {**keyed(env), "PUBLICK_SITE_DIR": str(site),
-                           **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
+        # The build these checks passed on last (its files' digest, the engine, and whether every page was checked),
+        # kept in the run record: the same files checked by the same engine pass the same checks, so they aren't run
+        # again (checked_before()).
+        this = {"digest": site_digest(site), "engine": result["engine"], "pages": "sample" if sample_checks else "all"}
+        last = checked_before(folder_record(town_dir / "data"), this)
+        if last:
+            steps.append({"name": "Check site", "ok": True, "error": None, "seconds": 0.0,
+                          "skipped": f"the same build passed them on {last['at']}"})
+            result["checked"] = last
+            print(f"{name}: Check site skipped: the same build, on the same engine, passed them on {last['at']}.")
+        else:
+            # The browser checks take most of a town's time, so they run on every core the memory allows
+            # (pytest-xdist).
+            steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n",
+                                             check_workers(env), str(ENGINE_DIR / "site_checks")],
+                              {**keyed(env), "PUBLICK_SITE_DIR": str(site),
+                               **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
+            if steps[-1]["ok"]:
+                result["checked"] = {**this, "at": now()}
     checked = any(s["name"] == "Check site" and s["ok"] for s in steps)
     # A town not yet launched is published only once its data passes the launch check (launch_held()); until then it
     # has no site. A network's own lists of towns can leave it out by launched().
@@ -1158,6 +1174,29 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 PUBLISH_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
 
 
+def checked_before(record: dict, this: dict) -> dict | None:
+    """The record's last passed checks (its "checked") if they were of this build: the same files' digest, on the
+    same engine, and of every page if every page is to be checked now (a sample passed doesn't stand for them all).
+    None otherwise, or for a build whose digest couldn't be taken."""
+    last = record.get("checked") if isinstance(record.get("checked"), dict) else None
+    if not last or not this.get("digest") or not this.get("engine"):
+        return None
+    if last.get("digest") != this["digest"] or last.get("engine") != this["engine"]:
+        return None
+    if this["pages"] == "all" and last.get("pages") != "all":
+        return None
+    return last
+
+
+def site_digest(site: Path) -> str | None:
+    """The built site's digest, as pipeline/deploy.py publish() names its build; None if it can't be read."""
+    from pipeline import deploy
+    try:
+        return deploy.site_digest(site)
+    except OSError:
+        return None
+
+
 def republished(data: Path, result: dict, collect: bool = False) -> None:
     """Record a run that published the town without fetching: its build, checks, and publish, and the fetching run's
     record it followed. A push or a rebuild records them in published.json, which readers see in that record's
@@ -1170,6 +1209,8 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
                  "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
         published["corrections"] = result["corrections"]
+    if "checked" in result:
+        published["checked"] = result["checked"]
     if collect:
         data_format.save("run", data / RUN_RECORD, with_published(record, published))
     else:
