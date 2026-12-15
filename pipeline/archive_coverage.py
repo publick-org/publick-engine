@@ -132,6 +132,7 @@ PUBLIC_TOWN = {
     "status": PUBLIC_STATUSES,
     "site": Opt(str),
     "archive": Opt(str),
+    "slug": Opt(str),                # a held town with no site's name in the meetings server (pipeline/archive_only.py)
     "sources": List(PUBLIC_SOURCE),
 }
 PUBLIC_SCHEMA = {
@@ -354,7 +355,9 @@ def _public_town(geoid: str, town: dict, today: date) -> dict:
         record = _pick(PUBLIC_TOWN, {
             "geoid": geoid, "geo_type": town.get("geo_type") or "cousub", "name": town.get("name"),
             "kind": town.get("kind") or "", "population": town.get("population") or 0, "status": status,
-            "site": town.get("site"), "archive": town.get("archive") if held else None, "sources": sources})
+            "site": town.get("site"), "archive": town.get("archive") if held else None,
+            "slug": town.get("slug") if held and town.get("archive") and not town.get("site") else None,
+            "sources": sources})
     except (AttributeError, TypeError, ValueError, KeyError) as e:
         raise PublicSchemaError(f"$.towns[{geoid}]: {type(e).__name__}: {e}") from e
     validate(PUBLIC_TOWN, record, f"$.towns[{geoid}]")

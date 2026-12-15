@@ -274,6 +274,8 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             "population": int(row.get("population") or 0), "population_vintage": row.get("population_vintage"),
             "site_town": site.get("site_town"), "site": site.get("site"), "archive": site.get("archive"),
             "archive_since": site.get("since"),
+            # A town with no site: its name in the meetings server (pipeline/archive_only.py name_towns()), kept.
+            "slug": None if site.get("site_town") else old.get("slug"),
             # Once a town has had a site of its own, it's never taken for an archive-only town.
             "had_site": bool(site.get("site_town") or old.get("site_town") or old.get("had_site")),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),

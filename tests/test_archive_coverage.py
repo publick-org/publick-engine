@@ -425,3 +425,18 @@ def test_a_block_held_for_another_change_is_still_public():
     src = source("blocked", observations=[refused(1), refused(9)],
                  pending={"hold_id": "ma-2026-12-20", "transition": "opened"})
     assert ac.public_status(src, TODAY) == "blocked"
+
+
+def test_a_slug_is_public_only_for_a_held_town_with_an_archive_and_no_site():
+    archive = "https://documents.example/archive-only/ma/2507000/archive/"
+
+    def slug_of(status, **extra):
+        doc = ac.public_view(state({"2507000": town({"town/minutes/civicclerk": source(status, holdings=holdings(10))},
+                                                     slug="example-ma", **extra)}), TODAY)
+        return doc["towns"][0]["slug"]
+
+    assert slug_of("held", archive=archive) == "example-ma"
+    # An opening town's name never shows, nor one with a site, nor one with no archive.
+    assert slug_of("opening", archive=archive) is None
+    assert slug_of("held", archive=archive, site="https://example-ma.publick.org") is None
+    assert slug_of("held") is None

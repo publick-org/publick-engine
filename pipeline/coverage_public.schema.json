@@ -81,6 +81,7 @@
           "status",
           "site",
           "archive",
+          "slug",
           "sources"
         ],
         "properties": {
@@ -122,6 +123,16 @@
             ]
           },
           "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slug": {
             "anyOf": [
               {
                 "type": "string"
