@@ -650,19 +650,16 @@
  },
  "nashua-nh 07672028416c": {
   "document": "07672028416c60cb2815251f551298a4de379d770dd49474679706a077a869e6",
-  "hidden": [
-   "decisions 2",
-   "decisions 3"
-  ],
+  "hidden": [],
   "kind": "minutes",
   "meeting": "Budget Review Committee, 2026-08-24",
   "problems": [
    "decisions 1: away 1,000,000",
    "decisions 1: away 2,000,000",
-   "decisions 2: outcome recommended, but the decision or the minutes don't say so",
-   "decisions 3: outcome recommended, but the decision or the minutes don't say so"
+   "decisions 2: unsaid recommended, but the decision or the minutes don't say so",
+   "decisions 3: unsaid recommended, but the decision or the minutes don't say so"
   ],
-  "result": "failed",
+  "result": "ok",
   "shown": {
    "decisions": {},
    "headline": "Recommended final passage of budget transfers for road funding, hydrant fees, and salary negotiations",

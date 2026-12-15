@@ -64,7 +64,14 @@ withdrawn, or other) and a quote: the minutes' own words for it
   listed ("unanchored"), not held back: of the network's 2,044 approved
   decisions with a quote, 28 are, and all were right, their minutes saying it
   in words the check doesn't read ("Vote unless doubted, no doubt"), or in a
-  roll call's table.
+  roll call's table. An outcome with words of its own (referred, continued,
+  tabled, recommended, withdrawn: SAYS) whose words aren't in both the
+  decision and its quote is listed too ("unsaid"), and the decision is shown
+  without its outcome: such a quote most often ends before the result ("Motion
+  by Jamie, seconded by Lauren, to move the proclamation forward"), or the
+  result is in words SAYS doesn't read. Where the quote says the motion
+  failed, or its count is against, the decision is still held back
+  ("outcome").
 - The headline, and each sentence of the summary, agree with the decisions
   they're about ("outcome", on the headline or the summary): one that says
   yes (approved, adopted, passed) where that decision was denied, or its
@@ -169,7 +176,11 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued; a veto overridden
 # ("approved notwithstanding the disapproval of the Mayor") not as a no. 15: a decision whose own words say the motion
 # to do what its outcome says didn't carry ("Motion to deny the sign failed 0-3", denied: against_itself()).
-VERSION = 15
+# 16: an outcome whose words aren't in the decision or its quote ("unsaid") is noted, and the decision shown without its
+# outcome, not held back; more of the words for referred (sent, forwarded, advanced or submitted to a body), continued
+# ("moved to next month", "remain on the agenda"), tabled and continued ("kept the ordinance in committee") and withdrawn
+# ("removed", "pulled", "rescinded").
+VERSION = 16
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -193,7 +204,7 @@ ITEM_SECTION_VERSION = 1
 COMMENT_VERSION = 1
 
 # What's noted, not failed (see check() and shown()).
-NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action", "section", "comment")
+NOTED = ("tally", "away", "unanchored", "unsaid", "spelling", "off_agenda", "unlisted", "action", "section", "comment")
 
 FIELDS = {"agenda": ("headline", "summary", "items"), "minutes": ("headline", "summary", "decisions"),
           "recording": ("headline", "summary", "decisions", "discussion")}
@@ -964,20 +975,33 @@ def against_itself(text: str, outcome: str) -> str | None:
 
 
 # What the decision and the quote each say, for an outcome that has words of its own.
+# A committee keeping an item, with words between: Somerville's "Kept the pay-to-play ordinance amendment in committee",
+# Biddeford's "moved that the matter remain in committee", "keep the paper in Committee".
+IN_COMMITTEE = r"\b(?:kept|keep(?:s|ing)?|remains?|remained|stays?|stayed|leave|left)\s+(?:\S+\s+){0,8}?in\s+committee\b"
+# A body an item is sent on to, after "to": the full board, a named one ("to Council as a whole", "to TLSS", "to City
+# Council", "to the Board of Finance", "to Planning and Legal", "to the manager").
+BODY = (r"(?:the\s+|a\s+)?(?:full\s+|joint\s+)?(?:(?-i:[A-Z])|(?:city\s+|town\s+)?(?:council|committee|subcommittee|board|"
+        r"commission|legal|counsel|solicitor|manager|administrator|administration|department|mayor|staff|town|city|"
+        r"public\s+hearing)\b)")
 SAYS = {
     # "Held in the Finance and Property Committee", Somerville's "Kept in committee": a committee keeping an
     # item is tabling it, or continuing it to a later meeting.
-    "tabled": re.compile(r"\b(?:tabl(?:e|ed|ing)|postpon\w*|h[eo]ld)\b|on\s+the\s+table|\bkept\s+in\s+committee\b", re.I),
+    "tabled": re.compile(r"\b(?:tabl(?:e|ed|ing)|postpon\w*|h[eo]ld)\b|on\s+the\s+table|" + IN_COMMITTEE, re.I),
     # "Held until the next meeting, under the rules": Salem's council, an appointment carried to its next meeting.
     # Gloucester's "(cont. to October 7, 2026)", Lowell's "put over to next meeting", Methuen's policies on
     # "Hold for review", Waltham's hearings "recessed ... to date certain", "delayed ... until the October
-    # meeting", "we will come back to this next time", "bring the Policy back with amendments".
-    "continued": re.compile(r"\b(?:continu\w*|postpon\w*|reschedul\w*|defer\w*|delay\w*|revisit\w*)|\bkept\s+in\s+committee\b|"
+    # meeting", "we will come back to this next time", "bring the Policy back with amendments". "This hearing was
+    # moved to next month", "Motion to move Application #2577 to the October 26, 2026, regular meeting", "Leave on
+    # agenda for another month", "This item will remain on the agenda for October", "added to the next agenda".
+    "continued": re.compile(r"\b(?:continu\w*|postpon\w*|reschedul\w*|defer\w*|delay\w*|revisit\w*)|" + IN_COMMITTEE + "|"
                             r"\bcont\.?\s+(?:to|until)\b|\b(?:put|carr(?:y|ied))\s+over\b|\bon\s+hold\b|"
                             r"\b(?:hold|held)\s+(?:it\s+)?(?:for|until|pending|over)\b|\brecess\w*\b[^.;]{0,80}?\b(?:until|to)\b|"
                             r"\bnext\s+time\b|\bbr(?:ing|ought)\s+(?:\S+\s+){0,4}?back\b|"
                             r"\b(?:at|to|until)\s+(?:the|a|its)\s+(?:next|following|later|future)\s+(?:\S+\s+){0,2}?meeting|"
-                            r"\bh[eo]ld\b[^.;]{0,150}?\b(?:until|till|to)\s+(?:the\s+|its\s+)?(?:next|following)\s+(?:\w+\s+)?meeting", re.I),
+                            r"\bh[eo]ld\b[^.;]{0,150}?\b(?:until|till|to)\s+(?:the\s+|its\s+)?(?:next|following)\s+(?:\w+\s+)?meeting|"
+                            rf"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){{0,8}}?to\s+(?:(?:the|a|its)\s+)?(?:next|following|later|future|{MONTH}\s+\d)|"
+                            r"\b(?:remain\w*|stays?|stayed|keep(?:s|ing)?|kept|leave|left)\s+(?:\S+\s+){0,6}?on\s+(?:the\s+)?agenda\b|"
+                            r"\b(?:next|future|later)\s+agenda\b", re.I),
     # A committee's item sent on to the body it reports to: "will move forward to the full board for consent"
     # (Wallingford's Board of Education committees), "forwarded to the full council"; Somerville's council
     # "Placed on file and sent for discussion" to a committee.
@@ -986,10 +1010,24 @@ SAYS = {
                            # Nashua's ordinances "assigned to the PERSONNEL/ADMINISTRATIVE AFFAIRS COMMITTEE", "to send the
                            # Cafeteria Reports (4.2) to the full Board", "To return 30 Cross Street to the City Council".
                            r"\bassign\w*\s+to\b|\b(?:sen[dt]|return\w*)\s+(?:\S+\s+){1,6}?to\s+the\b|"
-                           r"\bforward(?:ed|s|ing)?\s+(?:\w+\s+){0,3}?(?:to\s+the\s+full\b|for\s+(?:consent|approval|action)\b)", re.I),
+                           r"\bforward(?:ed|s|ing)?\s+(?:\w+\s+){0,3}?(?:to\s+the\s+full\b|for\s+(?:consent|approval|action)\b)|"
+                           # Sent on to a body by name: "send this to TLSS", "advance this to City Council", "forward a
+                           # request for a bid waiver to the Board of Finance", "submit the ordinance ... to the City
+                           # Council", "move the union contract forward to the town", "move that topic along to the full
+                           # board".
+                           r"\b(?:sen[dt]|sending|forward\w*|advanc\w*|submit\w*|resubmit\w*|transmit\w*|return\w*)\s+"
+                           r"(?:\S+\s+){0,10}?to\s+" + BODY + "|"
+                           r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?(?:forward|along|on)\s+(?:\S+\s+){0,3}?(?:to|for)\s+" + BODY + "|"
+                           r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?to\s+the\s+full\b", re.I),
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
-    "withdrawn": re.compile(r"\bwithdr\w*", re.I),
+    # "Policy JIH was removed", "Policy BBBA is being pulled", "Item pulled", "rescinded his motion".
+    "withdrawn": re.compile(r"\bwithdr\w*|\bremov(?:e|ed|es|ing|al)\b|\bpull(?:ed|s|ing)?\b|\brescind\w*", re.I),
 }
+
+
+def in_its_words(outcome: str, text: str, quote: str) -> bool:
+    """Whether a decision and its quote each say its outcome in the outcome's own words (SAYS)."""
+    return bool(SAYS[outcome].search(text) and SAYS[outcome].search(quote))
 # Worcester's council: an item a councilor holds is marked "Held Under Privilege – Rosen" (or "Held Under Privilege as
 # Amended – King", "Held Under Privilege - Petty (See Item #8a CC)") on a line of its own, and taken up at the next
 # regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
@@ -1380,9 +1418,11 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
             problems.append({"kind": "outcome", "what": "approved, but the decision or the minutes say no"})
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
-        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
+        # Words the outcome has of its own, missing from the decision or its quote: noted ("unsaid"), and the decision
+        # shown without its outcome (shown()), where nothing above says the motion went the other way.
+        if outcome in SAYS and not in_its_words(outcome, text, quote) and not (
                 outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
-            problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
+            problems.append({"kind": "unsaid", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)
         # The quote may say no as a decision does, or move to: "To formally reject the received bid".
@@ -2172,7 +2212,8 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
       (the whole summary, in another language, where its sentences can't be matched);
       "not_shown" counts the entries left out, for the page to say so;
     - what's only noted (NOTED: a number or name far from its decision's quote, a decision whose
-      result the minutes don't give near its quote) is shown, as it is in a summary that passed,
+      result the minutes don't give near its quote, one whose outcome's own words aren't in it or its
+      quote, shown without its outcome) is shown, as it is in a summary that passed,
       even where another entry of the summary failed: a decision is held back for its own
       problems, never for another decision's;
     - wherever it was checked, a vote count the document doesn't give (near its decision's quote,
@@ -2230,7 +2271,7 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     # each one; none for a decision whose outcome the check questioned.
     evidence = record.get("decision_evidence") or []
     if evidence and len(evidence) == len(record.get("decisions") or []) == len(out.get("decisions") or []):
-        doubted = {p.get("entry") for p in fc["problems"] if p["field"] == "decisions" and p["kind"] == "outcome"}
+        doubted = {p.get("entry") for p in fc["problems"] if p["field"] == "decisions" and p["kind"] in ("outcome", "unsaid")}
         out["decision_outcomes"] = [None if j + 1 in doubted else (e or {}).get("outcome")
                                     for j, e in enumerate(evidence) if j + 1 not in gone]
     # And each one's title, whether it's main, and its topic (summarize.split_decisions), beside the decisions
