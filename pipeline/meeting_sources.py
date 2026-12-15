@@ -80,6 +80,9 @@ class MeetingSource:
     # False for a city's own website, which posts every board's; the pages then link it as the city's
     # website, at the page its checker module's page_url(table) gives.
     school: bool = True
+    # Whether it's a state's portal, listing every public body's meetings in the state (Rhode Island's Open Meetings
+    # portal): neither the city's own listing nor a school board's.
+    state_portal: bool = False
     # Where it lists a meeting when the town's table is the city's own (school = false in the table): a source a
     # school district or a city can post on (a page of links, a Drive folder) is then named as the city's, not as
     # a school board's. None for a source only a school district's table can be.
@@ -149,7 +152,7 @@ SOURCES = (
                   "pipeline.fetch_boardbook_meetings", "pipeline.boardbook",
                   platform="BoardBook"),
     MeetingSource("opengov", N_("state's Open Meetings portal"), "Fetch Open Meetings portal meetings",
-                  "pipeline.fetch_opengov_meetings", "pipeline.opengov"),
+                  "pipeline.fetch_opengov_meetings", "pipeline.opengov", state_portal=True),
     MeetingSource("meetingdocs", N_("city's events calendar"), "Fetch the city's meeting documents",
                   "pipeline.fetch_meetingdocs_meetings", "pipeline.meetingdocs"),
     MeetingSource("proudcity", N_("city's website"), "Fetch the city website's meetings",
