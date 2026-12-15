@@ -1988,14 +1988,14 @@ def test_a_recording_isnt_held_to_a_minutes_outcome_shown_without_it():
 
 def test_a_recording_quote_may_slip_by_a_word_or_two():
     heard = ("All right. Hearing no clear consensus, I think it makes sense for us to table this. The Board, via voice "
-             "vote, voted 8-0 to table the noise ordinance amendment. Okay, so the motion was um do you support moving "
+             "vote, voted 8-0 to table the noise ordinance amendment. Councilor Sica made the motion. Okay, so the motion was um do you support moving "
              "the item to the next agenda, with the changes the solicitor asked for, and with the report the "
              "department of public works will give the board on the cost of the work? Yes. Okay, so the motion passes. "
              "Motion carried 8-1.")
     recording, pdf = factcheck.Located(heard, factcheck.SLIPS), factcheck.Located(heard)
     # A word repeated, or heard another way.
     for quote in ("The Board, via voice voice, voted 8-0 to table the noise ordinance amendment.",
-                  "The Board, via voice vote, voted 8-0 to table the noise ordnance amendment."):
+                  "Councillor Sica made the motion."):
         assert recording.find(quote) and not pdf.find(quote), quote
     # A first word the transcript doesn't have.
     quote = "Um, hearing no clear consensus, I think it makes sense for us to table this."
@@ -2143,3 +2143,24 @@ def test_a_warrant_article_or_an_items_title_isnt_another_outcome():
                                     "Order: Inspection of failed septic systems on Lake Road.") is None
     assert factcheck.says_otherwise("tabled", "Tabled the plan.", "Councilor Lee would not support it yet") is None
     assert factcheck.says_otherwise("continued", "Continued the permit.", "Special Permit: Granted, 5-0") == "Granted"
+
+
+def test_a_word_heard_another_way_is_a_name():
+    heard = ("the zoning board then voted to set a maximum of three units per lot. The hearing was continued to "
+             "Thursday, the board said, at seven. It was continued to the July meeting of the planning board. Then the "
+             "mayor vetoed the ordinance on parking in the downtown. The board voted to table the noise ordinance amendment.")
+    located = factcheck.Located(heard, factcheck.SLIPS)
+    for quote in ("the zoning board then voted to set a minimum of three units per lot",
+                  "the hearing was continued to Tuesday the board said",
+                  "continued to the June meeting of the planning board",
+                  "then the mayor voted the ordinance on parking in the downtown",
+                  "The board voted to table the noise ordnance amendment."):
+        assert not located.find(quote), quote
+
+
+def test_a_quote_that_says_the_item_was_denied_or_confirmed_holds_back_an_unsaid_outcome():
+    for outcome, quote in (("tabled", "The board denied the variance for 12 Elm Street, 3-2."),
+                           ("tabled", "The council rejected the request for a curb cut on Main Street."),
+                           ("continued", "The Council confirmed the appointment of Jane Doe to the Library Board."),
+                           ("withdrawn", "The council enacted the fence ordinance as amended.")):
+        assert factcheck.says_otherwise(outcome, "Put the item aside.", quote), quote

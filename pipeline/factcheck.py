@@ -877,10 +877,10 @@ IN_ORDER, REST = 12, 600
 # A recording's transcript is a machine's hearing of the meeting, and its summary's quotes slip from it by a word
 # ("Um, hearing no clear consensus" where the transcript has no "um"; "via voice voice" for "via voice vote"): a
 # recording's quote is found with up to SLIPS of its words slipped, one in each SLIP_WORDS of its words. A slip is only
-# a word the transcript leaves out that says nothing (FILLERS, or the word before it said again), or a whole word it
-# hears another way that is spelled nearly the same (near_spelling(): its first letter, and at most SLIP_EDITS letters
-# apart, "Sica" for "Seca"). Never a word that holds a figure or that the check reads for an outcome or a vote
-# (slip_guarded()), in the quote or in the transcript.
+# a word the transcript leaves out that says nothing (FILLERS, or the word before it said again), or a name it hears
+# another way, spelled nearly the same (near_spelling(): a capitalized word of the transcript, its first letter, and at
+# most SLIP_EDITS letters apart, "Councillor" for "Councilor", "Sica" for "Seca"). Never a word that holds a figure, a
+# date, or that the check reads for an outcome or a vote (slip_guarded()), in the quote or in the transcript.
 SLIPS, SLIP_WORDS, SLIP_EDITS = 2, 6, 2
 FILLERS = frozenset("um uh er ah oh so and well now then but alright right yeah just like".split())
 # And how many places a recording's quote's next part (after "...") is tried at, in order, where its first words are heard.
@@ -890,10 +890,12 @@ SLIP_GUARDED = re.compile(r"\d|^(?:not?|n't|never|nays?|yeas?|yes|ayes?|opposed?
                           r"eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
                           r"million|billion|none|all|without|objection|kept|keep\w*|remain\w*|sen[dt]\w*|forward\w*|"
                           r"advanc\w*|submit\w*|return\w*|remov\w*|pull\w*|rescind\w*|recommend\w*|next|agenda|"
-                          r"den\w*|defeat\w*|reject\w*|unanim\w*)$", re.I)
-# Work a recording's quote may take to be found from each place it may start (Located.match() calls): past it, it isn't
-# found there.
-MATCH_CALLS = 300
+                          r"den\w*|defeat\w*|reject\w*|unanim\w*|veto\w*|"
+                          r"jan\w*|feb\w*|mar\w*|apr\w*|may|june?|july?|aug\w*|sept?\w*|oct\w*|nov\w*|dec\w*|"
+                          r"mon\w*|tue\w*|wed\w*|thu\w*|fri\w*|sat\w*|sun\w*|today|tonight|tomorrow|yesterday)$", re.I)
+# Work a recording's quote may take to be found from each place it may start, and in all (Located.match() calls): past
+# it, it isn't found there, or at all.
+MATCH_CALLS, ALL_CALLS = 300, 3000
 # What a "..." part of a recording's quote, tried past the first place its words are heard, isn't taken past: a
 # motion's result and then another motion, or an item's heading (Located.ended()).
 CARRIED = re.compile(r"\b(?:motion|it|that|order|item|vote)\s+(?:has\s+|is\s+)?(?:pass(?:es|ed)|carri(?:es|ed)|adopted|approved)\b",
@@ -1074,13 +1076,14 @@ def in_its_words(outcome: str, text: str, quote: str) -> bool:
 AKIN = {"tabled": {"continued"}, "continued": {"tabled", "referred"}, "referred": {"recommended", "continued"},
         "recommended": {"referred"}}
 # The item denied, in a quote: "that the permit be denied", "voted to deny".
-DENIED = re.compile(r"\b(?:be|was|were|is|been)\s+(?:\w+\s+)?denied\b|\bvot(?:e|ed|es)\s+(?:unanimously\s+)?to\s+deny\b|"
-                    r"\bvoted\s+not\s+to\b", re.I)
+DENIED = re.compile(r"\b(?:be|was|were|is|been)\s+(?:\w+\s+)?(?:denied|rejected|defeated)\b|"
+                    r"\bvot(?:e|ed|es)\s+(?:unanimously\s+)?to\s+(?:deny|reject)\b|\bvoted\s+not\s+to\b|"
+                    r"\b(?:denied|rejected|defeated|disapproved)\s+(?:the|a|an|this|that|his|her|its|their)\b", re.I)
 # A yes that is the item's, not only the motion's: an item tabled, continued or withdrawn wasn't also approved. Not
 # "passed" or "carried" (a motion to hold carries), nor "ok"; but an item's own mark, "JLB: Hold Harmless agreement
 # PASSED", "RESULT: PASSED".
 ITEM_YES = re.compile(r"\b(?:approv(?:e|ed|es|ing)|adopt(?:s|ed|ing)?|accept(?:s|ed|ing)?|authoriz(?:e|ed|es|ing)|"
-                      r"ratif(?:y|ied|ies)|endors(?:e|ed|es))\b|"
+                      r"ratif(?:y|ied|ies)|endors(?:e|ed|es)|confirm(?:s|ed|ing)?|enact(?:s|ed|ing)?|ordain(?:s|ed|ing)?)\b|"
                       # Not a name: "seconded by Councilor Grant".
                       r"(?-i:\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?|(?:Grant|Award)(?:ed|ing)|GRANT(?:S|ED|ING)?|"
                       r"AWARD(?:S|ED|ING)?)\b)|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
@@ -1250,8 +1253,8 @@ def slip_guarded(word: str) -> bool:
 
 
 def near_spelling(a: str, b: str) -> bool:
-    """Whether a word of a quote and the transcript's word in its place are one word heard another way (SLIPS): the
-    same first letter, at least four letters each, at most SLIP_EDITS letters apart (added, left out or changed), and
+    """Whether a word of a quote and the transcript's word in its place (a name: capitalized, Located.match()) are one
+    word heard another way (SLIPS): the same first letter, at least four letters each, at most SLIP_EDITS letters apart (added, left out or changed), and
     neither a word that can't slip. Not "increase" for "decrease", nor "upheld" for "overturned"."""
     if a == b or a[0] != b[0] or min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > SLIP_EDITS:
         return False
@@ -1271,7 +1274,7 @@ class Located:
         self.doc = doc
         # How many of a quote's words may slip (SLIPS): none in a PDF's text.
         self.slips = slips
-        self.calls = 0
+        self.calls = self.all_calls = 0
         kept = [(c.lower(), i) for i, c in enumerate(doc) if c.isalnum()]
         self.text = "".join(c for c, _ in kept)
         self.at = [i for _, i in kept]
@@ -1301,6 +1304,7 @@ class Located:
         parts = [p for p in parts if p]
         if not parts or not self.text:
             return []
+        self.all_calls = 0
         found = self.starting(parts, 0)
         # A recording's quote whose first word the transcript doesn't have, one that says nothing (FILLERS: "Um,
         # hearing no clear consensus" for "All right. Hearing no clear consensus"), or hears another way
@@ -1322,7 +1326,7 @@ class Located:
             begin = start
             if before and before not in FILLERS:
                 heard = self.word_before(start)
-                begin = heard[1] if heard and near_spelling(before, heard[0]) else None
+                begin = heard[1] if heard and self.doc[self.at[heard[1]]].isupper() and near_spelling(before, heard[0]) else None
             end = self.match(parts, start, slipped, slips) if begin is not None else None
             if end is not None:
                 found.append((self.at[begin], self.at[end - 1] + 1))
@@ -1334,8 +1338,8 @@ class Located:
         many of its words have slipped already, of the slips it may have (SLIPS); skipped: how much of the
         document's own text it has skipped (GAPS)."""
         if self.slips:
-            self.calls += 1
-            if self.calls > MATCH_CALLS:
+            self.calls, self.all_calls = self.calls + 1, self.all_calls + 1
+            if self.calls > MATCH_CALLS or self.all_calls > ALL_CALLS:
                 return None
         pos, part = start, parts[0]
         i = 0
@@ -1366,8 +1370,12 @@ class Located:
                         and self.word_starts(pos):
                     slipped, i = slipped + 1, i + 1
                     continue
+                # Or the word before said again where the transcript has another ("The Board, via voice voice,
+                # voted 8-0" for "via voice vote, voted 8-0").
                 heard = self.word(pos)
-                if heard and near_spelling(part[i], heard) and self.text.startswith(part[i + 1], pos + len(heard)):
+                if heard and self.text.startswith(part[i + 1], pos + len(heard)) and (
+                        (self.doc[self.at[pos]].isupper() and near_spelling(part[i], heard))
+                        or (part[i] == part[i - 1] and not slip_guarded(heard))):
                     slipped, pos, i = slipped + 1, pos + len(heard), i + 1
                     continue
             return None
