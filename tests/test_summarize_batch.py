@@ -179,7 +179,29 @@ def test_a_summary_cut_off_in_the_batch_is_paid_for_and_counted_as_a_try(tmp_pat
     assert ledger["failed_cost"] == round(16 * REQUEST / 2 + 16 * REQUEST, 4)
     tries = json.loads((tmp_path / summarize.STOPPED_EARLY).read_text())
     assert all(t["summary"]["tries"] == 2 for t in tries.values())
+    # With the max_tokens it was asked with, so a summary cut off is tried again once that's raised.
+    assert all(t["summary"]["max_tokens"] == summarize.KINDS["minutes"]["max_tokens"] for t in tries.values())
     assert result["summarized"] == 0
+
+
+def test_a_summary_cut_off_in_a_batch_sent_before_max_tokens_was_kept_counts_under_its_kinds_then(tmp_path):
+    """A batch file from before max_tokens was kept, its minutes sent at 32,000 and collected once minutes have
+    64,000: their cut-off counts under 32,000, so it isn't one of the tries at 64,000; the one sent alone after it is."""
+    config = with_minutes(tmp_path)
+    client = FakeAnthropic(stop_reason="max_tokens")
+    first(config, client, tmp_path)
+    path = tmp_path / summarize.BATCH_FILE
+    pending = json.loads(path.read_text())
+    assert all(d["max_tokens"] == summarize.KINDS[d["kind"]]["max_tokens"] for d in pending["documents"])
+    for d in pending["documents"]:
+        del d["max_tokens"]
+    path.write_text(json.dumps(pending))
+    collect(config, client, tmp_path)
+    kinds = {d["doc"]["sha256"]: d["kind"] for d in pending["documents"]}
+    tries = {kinds[sha]: t["summary"] for sha, t in json.loads((tmp_path / summarize.STOPPED_EARLY).read_text()).items()}
+    assert tries["minutes"]["tries"] == 1 and tries["minutes"]["max_tokens"] == 64000
+    # An agenda was asked with 64,000 then as now: its cut-off in the batch is one of its tries.
+    assert tries["agenda"]["tries"] == 2 and tries["agenda"]["max_tokens"] == 64000
 
 
 def test_new_summaries_are_translated_in_the_next_batch_and_reviewed_in_the_one_after(tmp_path):

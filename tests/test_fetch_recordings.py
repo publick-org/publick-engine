@@ -271,6 +271,48 @@ def test_a_title_is_matched_only_among_the_meetings_of_the_kind_it_gives():
     assert recordings.match(recording, meetings, alone=True) == (None, "3 meetings that day")
 
 
+def removed_meetings(off_at="2026-12-04T09:05:00-05:00"):
+    # A School Committee listed for 18:45 and for 19:00, the first taken off the town's calendar at off_at.
+    taken = meeting("ical-5974", "School Committee", "2026-12-07", title="School Committee Meeting",
+                    start_time="18:45", listed=False)
+    if off_at:
+        taken["history"] = [{"at": off_at, "field": "listed", "old": True, "new": False}]
+    return {m["id"]: m for m in [
+        meeting("ical-938", "School Committee", "2026-12-07", title="School Committee Meeting", start_time="19:00"),
+        taken]}
+
+
+def test_a_meeting_taken_off_the_towns_listing_before_its_day_isnt_the_one_where_another_is_listed():
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, removed_meetings(), alone=True) == ("ical-938", "matched")
+    # Not where the source has another recording of the board that day: it may be the other's.
+    assert recordings.match(recording, removed_meetings()) == (None, "2 meetings that day")
+
+
+@pytest.mark.parametrize("off_at", [
+    "2026-12-07T19:30:00-05:00",   # on its day: a reader dropping it as it leaves a feed
+    "2026-12-09T09:05:00-05:00",   # after it
+    None,                          # no date for it
+])
+def test_a_meeting_taken_off_on_its_day_or_after_is_still_one_it_may_be(off_at):
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, removed_meetings(off_at), alone=True) == (None, "2 meetings that day")
+
+
+def test_a_title_naming_the_meeting_taken_off_is_its_own():
+    """The listing breaks a tie only once nothing else does: a title giving the kind, or the time, of the meeting
+    taken off is that meeting's."""
+    meetings = removed_meetings()
+    meetings["ical-5974"].update(title="School Committee Special Meeting", special=True)
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "Special School Committee Meeting 12/7/26"}
+    assert recordings.match(recording, meetings, alone=True) == ("ical-5974", "matched")
+    # Every meeting that day taken off (a calendar that drops meetings once they're past): none is left out.
+    meetings = removed_meetings()
+    meetings["ical-938"].update(listed=False, history=meetings["ical-5974"]["history"])
+    recording["title"] = "School Committee Meeting - December 7, 2026"
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+
+
 def test_a_short_name_of_the_board_is_read_only_as_a_word():
     meetings = kind_meetings()
     for m in meetings.values():
