@@ -264,9 +264,9 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
         scope, kind, place = sid.split("/", 2)
         town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
     since = site.get("since") or since
-    # A town with a site (or that had one) whose file wasn't read tonight: each source's holdings age as an unlisted
+    # A town with a site or an archive (or that had a site) whose file wasn't read tonight: each source's holdings age as an unlisted
     # source's do, so what it held stands ABSENT_NIGHTS nights, not for good.
-    read = holdings is not None or bool(town["site_town"] or old.get("site_town"))
+    read = holdings is not None or bool(town["site_town"] or town["archive"] or old.get("site_town"))
     events, proposed = [], []
     if town["switch"] == "off" and old.get("switch") != "off" and not town["sources"]:
         events.append({"geoid": geoid, "name": town["name"], "source": None, "event": "switched_off"})

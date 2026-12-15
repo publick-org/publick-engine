@@ -325,3 +325,67 @@ def test_a_delete_that_fails_says_so():
             return {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Code": "AccessDenied"}]}
     with pytest.raises(OSError, match="AccessDenied"):
         job.Store(Refusing(), "documents").delete(["coverage/ma/1.json"])
+
+
+def opening_state(client, status="opening"):
+    """A previous state (yesterday) in which Rockport, with no site, has an archive-only source opening."""
+    state = {"format": coverage_state.FORMAT, "version": coverage_state.ac.VERSION, "state": "ma",
+             "generated_at": "2026-12-19", "towns": {
+                 "2526150": {"name": "Gloucester", "site_town": "gloucester-ma", "sources": {}},
+                 "2557880": {"name": "Rockport", "site_town": None, "sources": {SID: {
+                     "scope": "town", "kind": "minutes", "place": "civicclerk", "status": status,
+                     "reader_exists": True}}}}}
+    client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
+
+
+def test_an_archive_only_source_held_once_verified(tmp_path):
+    client = bucket(**{"switches.json": b"{}",
+                       "verify/ma/2557880.json": json.dumps({SID: {"passed": True, "checked": 5}}).encode(),
+                       "verify/ma/2526150.json": b"{bad"})       # no source opening there: not read
+    opening_state(client)
+    asked = []
+    places = {"2526150": {"site_town": "gloucester-ma", "site": "https://g.org",
+                          "archive": "https://files.example/g/archive/"}}
+
+    def get(url):
+        asked.append(url)
+        return holdings(), None
+    problems = []
+    summary = job.run("MA", ROWS, places, get, job.Store(client, "coverage"), job.Store(client, "documents"),
+                      tmp_path / "out", TODAY, "2025-01-01", problems, 0, "https://files.example")
+    assert "https://files.example/archive-only/ma/2557880/archive/holdings.json" in asked
+    assert summary["archive_only"] == 1 and summary["verifications"] == 1 and problems == []
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    rockport = state["towns"]["2557880"]
+    assert rockport["sources"][SID]["status"] == "held"
+    assert rockport["archive"] == "https://files.example/archive-only/ma/2557880/archive/"
+
+
+def test_an_archive_only_source_not_verified_stays_opening(tmp_path):
+    client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": b"[1]"})
+    opening_state(client)
+    problems = []
+    summary = job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+                      job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", problems, 0,
+                      "https://files.example")
+    assert summary["verifications"] == 0 and summary["holdings_failed"] == 1      # not past the share: one town
+    assert any("verify/ma/2557880.json left out" in p for p in problems)
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert state["towns"]["2557880"]["sources"][SID]["status"] == "opening"
+
+
+def test_a_switched_off_archive_only_town_isnt_read(tmp_path):
+    client = bucket(**{"switches.json": json.dumps({"off": {"2557880": "asked"}}).encode()})
+    opening_state(client, "held")
+    asked = []
+    job.run("MA", ROWS, {}, lambda url: asked.append(url) or (None, "HTTP 404"), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+    assert asked == []
+
+
+def test_the_network_archive(tmp_path):
+    (tmp_path / "defaults").mkdir()
+    (tmp_path / "defaults" / "network.toml").write_text(
+        '[storage]\npublic_url = "https://files.example"\n[document_archive]\nsince = "2025-01-01"\n')
+    assert job.network_archive(tmp_path) == ("https://files.example", "2025-01-01")
+    assert job.network_archive(tmp_path / "none") == (None, None)
