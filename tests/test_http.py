@@ -4,7 +4,7 @@ import json
 import os
 import socket
 import subprocess
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -326,7 +326,7 @@ def test_an_api_that_reads_its_errors_is_never_taken_for_a_refusal(monkeypatch, 
     noted = tmp_path / "checks"
     monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
     monkeypatch.setenv(http.BROWSER_CHECK_HOLD_ENV, json.dumps(
-        {"api.example": {"since": "2026-12-01", "until": "2026-12-15"}}))
+        {"api.example": {"since": "2026-12-01", "until": (date.today() + timedelta(days=30)).isoformat()}}))
     c = PoliteClient("test", delay=0)
     c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: SimpleNamespace(
         status_code=503, headers={}, text="Just a moment... the model is busy"))
