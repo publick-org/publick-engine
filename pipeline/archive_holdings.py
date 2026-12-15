@@ -68,11 +68,24 @@ def _own_source(record: dict) -> str | None:
     return found
 
 
+def record_source(record: dict, meetings: dict, config: dict,
+                  place_of: Callable[[dict, str], str]) -> tuple[str, dict]:
+    """The source a manifest record of an agenda or minutes is counted under, and its meeting: the one its meeting
+    gives now, else the one written on the record, else the town's."""
+    kind = record.get("kind")
+    meeting = meetings.get(record.get("meeting"))
+    if meeting:
+        return source_id(meeting, kind, record.get("source_url"), config, place_of), meeting
+    meeting = {"id": record.get("meeting")}
+    return _own_source(record) or source_id(meeting, kind, record.get("source_url"), config, place_of), meeting
+
+
 def summarize(manifests: dict, meetings: dict, config: dict, place_of: Callable[[dict, str], str],
-              held_key: Callable[[str], bool], today: str, town: str | None = None) -> dict:
+              held_key: Callable[[str], bool], today: str, town: str | None = None,
+              only: set[str] | None = None) -> dict:
     """The holdings file of a town's manifests ({year: manifest}), its meetings by id (the data's, the site's and the
     listing pass's), its config, place_of(meeting, url), held_key(key) (whether an entry is a held document's), and
-    the run's day."""
+    the run's day. only, given: the sources counted, the rest left out of the sources and the boards alike."""
     entries = [(key, record) for year in sorted(manifests)
                for key, record in sorted((manifests[year].get("documents") or {}).items())]
     # The files the held entries list: a link that gave one of them is that entry's document, not one of its own.
@@ -86,12 +99,9 @@ def summarize(manifests: dict, meetings: dict, config: dict, place_of: Callable[
         sha = record.get("sha256")
         if not held_key(key) and record.get("held") and sha in held_shas:
             continue
-        meeting = meetings.get(record.get("meeting"))
-        if meeting:
-            sid = source_id(meeting, kind, record.get("source_url"), config, place_of)
-        else:
-            meeting = {"id": record.get("meeting")}
-            sid = _own_source(record) or source_id(meeting, kind, record.get("source_url"), config, place_of)
+        sid, meeting = record_source(record, meetings, config, place_of)
+        if only is not None and sid not in only:
+            continue
         scope = sid.split("/", 1)[0]
         name = record.get("board") or meeting.get("body") or ""
         if not sha or (scope, name, sha) not in seen_boards:
