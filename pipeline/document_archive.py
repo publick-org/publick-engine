@@ -11,6 +11,7 @@ two at once each write the year's manifest, and the later one's wins (what the o
   [document_archive]
   since = "2026-01-01"   # the first meeting date kept
   max_per_run = 200      # documents downloaded a run (default 200)
+  backfill_per_run = 0   # while backfilling, documents downloaded a run: 0, as many as the run's hours fit
   max_texts_per_run = 500  # held documents read from their PDFs a run (default 500)
 
 What's kept, under the town's [storage] prefix:
@@ -41,14 +42,15 @@ worked around), when it's left linked and not asked for ("linked_only"). A file 
 holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One already in
 the manifests (another meeting's, or a link under a new address) is listed for its meeting and not uploaded again. A
 town whose listings link nothing its data doesn't hold, with no manifest yet, gets an empty one for its newest past
-meeting's year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run; no
+meeting's year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run (a
+town backfilling, with more due than that, takes up to backfill_per_run, or as many as its hours fit; backfill()); no
 download starts after --hours, and the document being read then takes its download's retries and at most OCR_SECONDS
 of OCR more. What's left is the next run's. The summary's "kept" counts the documents the archive lists in all;
 "data_from" gives the first meeting in the town's data, "listed_from" how far back its listings were read, and
 "listed" the links that gave still wanted; "more_now" says a run now would have more to do; "done" that nothing is
 left but links given up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is
 tried again on a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a
-browser check, a network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that
+browser check, a network block, a refused lane, a vendor with no turn free, a Retry-After past the client's cap) isn't asked again in the run, and that
 costs no try: such a town isn't done until the host lets the reader in. A host that times out or can't be reached
 costs the link asked a try, and isn't asked again in the run.
 
@@ -109,6 +111,7 @@ import argparse
 import functools
 import importlib
 import json
+import math
 import os
 import html
 import re
@@ -128,7 +131,7 @@ from pipeline import (agendacenter, archive_holdings, archive_listing, browser_c
                       meeting_sources, oldfiles, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
-from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
+from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, RateLimited, Refused, dry_run, gate_slug,
                            vendor_client)
 from pipeline.meeting_store import load_store, meetings_dir, sha256
 
@@ -822,20 +825,53 @@ def source_field(meeting: dict, kind: str, url: str | None, config: dict) -> dic
     return {"source": found} if found else {}
 
 
+# A backfilling run's share of its time left, when its downloads would start, that its held documents' texts keep:
+# its downloads stop that much before the deadline (backfill()), so the site's own documents are still read.
+HELD_SHARE = 0.25
+
+
+def backfill(settings: dict, due: int, max_documents: int, deadline: float | None,
+             backfilling: bool = True, now=None) -> tuple[int, bool, float | None]:
+    """The downloads a town's run may make, whether it's backfilling (with backfilling False, never), and when its
+    downloads stop: the deadline, or for a backfilling run HELD_SHARE of the time left before it, for its held
+    documents' texts (now: the clock, when the downloads start). A town is backfilling while
+    more documents are due than a run's max_documents: a first pass back to since, or a listing that read further back.
+    Then its run takes up to backfill_per_run ([document_archive], when set), else as many as its hours (the
+    deadline) fit, so a large town's backfill takes the nights its hours need rather than its documents over
+    max_per_run. A run with no deadline (by hand, without --hours) keeps max_documents. Once fewer are due, the
+    town is caught up and its runs keep max_documents."""
+    if not backfilling or deadline is None or due <= max_documents:
+        return max_documents, False, deadline
+    ceiling = backfill_per_run(settings)
+    now = clock() if now is None else now
+    until = deadline if math.isinf(deadline) else deadline - max(deadline - now, 0.0) * HELD_SHARE
+    return (max(ceiling, max_documents) if ceiling else due), True, until
+
+
+def backfill_per_run(settings: dict) -> int:
+    """[document_archive] backfill_per_run: a whole number of documents, 0 (the default) for as many as the run's
+    hours fit. Anything else is a ValueError, raised before the night's work starts."""
+    ceiling = settings.get("backfill_per_run", 0)
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or ceiling < 0:
+        raise ValueError(f"[{TABLE}] backfill_per_run is a whole number of documents (0 for the run's hours), "
+                         f"not {ceiling!r}.")
+    return ceiling
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
         records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
-        withheld: set[str] | None = None, taken_down: dict | None = None) -> dict:
+        withheld: set[str] | None = None, taken_down: dict | None = None, backfilling: bool = False) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
     from since on beyond that, newest first, within the run's limits; then list the held documents with their text
     (records: a held document's summary record by sha256, or None; max_texts: held documents read from their files;
     recordings: the town's recordings, whose transcripts are listed too; site: the held documents' meetings as the
-    site shows them, site_meetings(); without it, the store's records as they are);
+    site shows them, site_meetings(); without it, the store's records as they are; backfilling: whether a town
+    with more due than max_documents takes its backfill allowance, backfill());
     give the run's summary."""
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
-    stamp = now.isoformat(timespec="seconds")
-    town = config["slug"]
+    stamp, town = now.isoformat(timespec="seconds"), config["slug"]
     withheld = withheld_shas(config) if withheld is None else withheld
     if taken_down is not None:
         # take_down() has read the manifests and applied the list this night: its manifests are as saved.
@@ -870,6 +906,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     # A link that failed and isn't due again (retry_due) waits for a later run.
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
     due_keys = {w["key"] for w in todo}
+    # Due: what a download could be asked for tonight, not a skipped vendor's links.
+    max_documents, backfilling, downloads_until = backfill(
+        settings, sum(not (skip_vendors and vendor_of(w["meeting"], w["url"]) in skip_vendors) for w in todo),
+        max_documents, deadline, backfilling)
     # Given up: failed MAX_TRIES times. Links left unsupported or unavailable are counted apart, at the end.
     stopped = [w for w in remaining if w["key"] not in due_keys and (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES]
     given_up = sum(1 for w in stopped if not failed_entry(w).get("reason"))
@@ -1071,7 +1111,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
 
     try:
         for i, item in enumerate(todo):
-            if downloads >= max_documents or (deadline is not None and clock() > deadline):
+            if downloads >= max_documents or (downloads_until is not None and clock() > downloads_until):
                 counts["waiting"] = len(todo) - i
                 break
             if unsaved >= SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
@@ -1115,8 +1155,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                             counts["packets"] += 1
                         record["cover_checked"] = True
             except FetchError as e:
-                if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
-                    # The host refused the reader: not asked again this run, and the link isn't charged a try.
+                if isinstance(e, (BrowserCheck, Refused, RateLimited)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
+                    # The host refused the reader, or asked it to stay away (a Retry-After past the client's cap):
+                    # not asked again this run, and the link isn't charged a try. (A bare 429 past the client's
+                    # retries is the link's: it costs a try, as any other error does.)
                     refused_hosts.add(host)
                     counts["refused"] += 1
                     errors.append(f"{item['url']}: {e}")
@@ -1205,6 +1247,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
+            # Whether the town was backfilling (backfill()), and the downloads this run allowed.
+            "backfill": backfilling, "max_documents": max_documents,
             "unsupported": reasons.count(UNSUPPORTED), "unavailable": reasons.count(UNAVAILABLE),
             "held_reasons": dict(sorted(held_reasons.items())),
             # The documents the archive lists in all, this run's and earlier runs'.
@@ -1360,6 +1404,7 @@ def main() -> int:
         archive = ArchiveStore(storage, config["site"]["user_agent"])
         try:
             withheld = withheld_shas(config)
+            backfill_per_run(config[TABLE])
         except ValueError as e:
             print(f"::error::{config['slug']}: {e}")
             return 1
@@ -1402,7 +1447,7 @@ def main() -> int:
             site = site_meetings(store, town_recordings(args.data))
         summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
                       records=functools.partial(summary_record, args.data), site=site, withheld=withheld,
-                      taken_down=took_down)
+                      taken_down=took_down, backfilling=args.max_documents is None)
         summary["taken_down"] = {k: took_down[k] for k in ("withheld", "restored", "unlisted", "errors")}
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
