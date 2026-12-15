@@ -16,16 +16,19 @@ Monday, January 5, 2026 at 7:00 p.m.
 1. Call to order"""
 
 
-# Some of the state's municipalities' names, as pipeline/municipalities.py gives them.
-NH = {av.normalize(n) for n in ("Greenfield", "Lyndeborough", "Hampton", "Hampton Falls", "Lebanon", "Salem",
-                                "Windsor", "Boothbay", "Boothbay Harbor", "Windsor Locks", "Essex", "Essex Junction",
-                                "St. Johnsbury", "Mount Desert", "Fort Fairfield", "Manchester-by-the-Sea",
-                                "Isle La Motte", "Barnstable Town", "Rutland", "Montpelier", "Danvers")}
+# Some municipalities, as pipeline/municipalities.py gives them (state, name).
+ROWS = [("NH", n) for n in ("Greenfield", "Lyndeborough", "Hampton", "Hampton Falls", "Lebanon", "Salem", "Windsor",
+                            "Boothbay", "Boothbay Harbor", "Windsor Locks", "Essex", "Essex Junction", "St. Johnsbury",
+                            "Mount Desert", "Fort Fairfield", "Manchester-by-the-Sea", "Isle La Motte",
+                            "Barnstable Town", "Rutland", "Montpelier", "Danvers", "Hyde Park", "Hyde")]
+ROWS += [("MA", "Greenfield"), ("MA", "Peabody"), ("CT", "West Hartford"), ("VT", "Manchester"), ("VT", "Rutland"),
+         ("VT", "Rutland"), ("IL", "Highland Park"), ("IL", "Highland")]
+NH = av.known_names([{"state": st, "name": n} for st, n in ROWS])
 
 
 def check(text, **kw):
     args = {"name": "Greenfield", "kind": "town", "state": "NH", "document_kind": "minutes",
-            "meeting_date": "2026-03-03", "others": NH}
+            "meeting_date": "2026-03-03", "known": NH}
     return av.check(text, **{**args, **kw})
 
 
@@ -83,7 +86,7 @@ def test_a_name_that_only_starts_like_the_towns_is_anothers(first_line, name):
     ("Greenfield Town Hall", "Greenfield"), ("Town of Barnstable", "Barnstable Town"),
     ("T O W N   O F", "Greenfield"),
     # What follows the name isn't part of it, unless it's a longer municipality's.
-    ("Greenfield on Wednesday", "Greenfield"), ("Town of Greenfield MA -", "Greenfield"),
+    ("Greenfield on Wednesday", "Greenfield"), ("Town of Greenfield NH -", "Greenfield"),
     ("Greenfield \u2022 268B Mammoth Road \u2022 Greenfield", "Greenfield"), ("GREENFIELD RECEIVED FOR RECORD", "Greenfield"),
     # Words that aren't a municipality's name are passed over.
     ("Regular City Council Meeting", "Greenfield"), ("Town of Wakefield", "Greenfield"), ("HISTORICAL COMMISSION", "Greenfield"),
@@ -92,10 +95,13 @@ def test_the_towns_own_name_written_another_way(first_line, name):
     assert heading(first_line, name=name) == []
 
 
-def test_only_the_first_municipality_of_the_heading_decides():
-    # A regional board's heading naming the town first.
+def test_a_heading_naming_the_town_anywhere_is_its():
+    # A joint board's heading names its other towns too.
     assert heading("Town of Greenfield and Town of Lyndeborough") == []
-    assert heading("Town of Lyndeborough\nAbutter: Town of Greenfield")[0].startswith("names another town")
+    assert heading("Town of Lyndeborough & Town of Greenfield") == []
+    assert heading("City of Lebanon, Greenfield") == []
+    # A heading naming only another, at a line's start, is the other's.
+    assert heading("Lebanon, NH 03766")[0].startswith("names another town: Lebanon")
     # Mentions in an item, or further on, aren't the heading's.
     assert check("Planning Board\nAGENDA\nMarch 3, 2026\nPublic hearing on appeal by the City of Lebanon",
                  document_kind="agenda") == []
@@ -105,8 +111,11 @@ def test_only_the_first_municipality_of_the_heading_decides():
 
 def test_the_town_named_with_another_state():
     assert heading("Greenfield, Massachusetts") == ["names the town with another state: MA"]
-    for written in ("Greenfield, MA", "Greenfield, Mass.", "Greenfield, M.A.", "Greenfield, MA 01301"):
+    for written in ("Greenfield, MA", "Greenfield, Mass.", "Greenfield, M.A.", "Greenfield, MA 01301", "Greenfield MA",
+                    "TOWN OF GREENFIELD\nMASSACHUSETTS"):
         assert heading(written) == ["names the town with another state: MA"], written
+    # A state's code is read only in capitals: "Greenfield me" isn't Maine.
+    assert heading("Greenfield in the Monadnock region") == []
     assert heading("Greenfield, New Hampshire") == []
     assert heading("Greenfield, N.H. 03047") == []
     # An applicant's address, or a county, isn't the heading's town.
@@ -118,13 +127,15 @@ def test_the_town_named_with_another_state():
 def test_a_namesake_needs_its_kind():
     def rutland(text, kind):
         return av.check(text, name="Rutland", kind=kind, state="VT", document_kind="agenda", meeting_date="2026-01-05",
-                        namesake=True, others=NH)
+                        namesake=True, known=NH)
     assert rutland(AGENDA, "city") == []
-    assert rutland(AGENDA, "town")[0].startswith("doesn't name the town")
+    assert rutland(AGENDA, "town")[0].startswith("its heading doesn't say which rutland")
     assert rutland(AGENDA.replace("City of Rutland, Vermont", "Rutland Town Select Board"), "town") == []
     assert rutland(AGENDA.replace("City of Rutland, Vermont", "Town of Rutland"), "town") == []
     # The city's agenda mentioning the town in an item is still the city's.
-    assert rutland(AGENDA + "\n5. Agreement with the Town of Rutland on sewer", "town")[0].startswith("doesn't name")
+    assert rutland(AGENDA + "\n5. Agreement with the Town of Rutland on sewer", "town")[0].startswith("its heading")
+    # Not knowing which is an ordinary failure, not another town's.
+    assert not av.is_identity(rutland(AGENDA, "town")[0])
     # Without a namesake, the name alone is enough.
     assert av.check(AGENDA, name="Rutland", kind="town", state="VT", document_kind="agenda",
                     meeting_date="2026-01-05") == []
@@ -142,7 +153,7 @@ def doc(i, text=MINUTES, date="2026-03-03", kind="minutes"):
     return {"id": f"d{i}", "text": text, "kind": kind, "date": date}
 
 
-KW = {"name": "Greenfield", "kind": "town", "state": "NH", "others": NH}
+KW = {"name": "Greenfield", "kind": "town", "state": "NH", "known": NH}
 
 
 def test_verify_passes_four_of_five():
@@ -156,9 +167,11 @@ def test_verify_passes_four_of_five():
     assert av.verify([doc(0, date="2025-01-01"), doc(1, date="2025-01-01")], **KW)["passed"] is False
 
 
-def test_verify_fails_at_once_on_another_towns():
+def test_verify_fails_on_two_of_another_towns():
     other = doc(0, text=MINUTES.replace("GREENFIELD", "LYNDEBOROUGH"))
-    assert av.verify([other] + [doc(i) for i in range(1, av.VERIFY_COUNT)], **KW)["passed"] is False
+    # One (a letterhead, a joint board's notice) is let pass among the first; two fail the source.
+    assert av.verify([other] + [doc(i) for i in range(1, av.VERIFY_COUNT)], **KW)["passed"] is True
+    assert av.verify([other, dict(other, id="d1")], **KW)["passed"] is False
 
 
 def test_verify_passes_over_unread_scans_and_transcripts():
@@ -173,7 +186,7 @@ def test_namesakes_from_the_municipalities():
     assert av.namesakes(rows) == {("VT", "rutland"), ("VT", "saint albans")}
 
 
-def test_without_the_states_names_only_the_towns_own_name_and_state_are_read():
+def test_without_the_known_names_only_the_towns_own_name_and_state_are_read():
     assert av.check(MINUTES.replace("GREENFIELD", "LYNDEBOROUGH"), name="Greenfield", kind="town", state="NH",
                     document_kind="minutes", meeting_date="2026-03-03") == []
     assert av.check(MINUTES.replace("TOWN OF GREENFIELD", "Greenfield, MA"), name="Greenfield", kind="town",
@@ -181,10 +194,22 @@ def test_without_the_states_names_only_the_towns_own_name_and_state_are_read():
         "names the town with another state: MA"]
 
 
-def test_names_in_state():
-    rows = [{"state": "NH", "name": "Hampton Falls"}, {"state": "MA", "name": "Salem"}]
-    assert av.names_in_state(rows, "nh") == {"hampton falls"}
+def test_known_names():
+    rows = [{"state": "NH", "name": "Salem"}, {"state": "MA", "name": "Salem"}, {"state": "NH", "name": "St. Albans"}]
+    assert av.known_names(rows) == {"salem": {"NH", "MA"}, "saint albans": {"NH"}}
 
 
 def test_the_town_named_with_another_state_after_town_of():
     assert heading("Town of Essex, CT", name="Essex") == ["names the town with another state: CT"]
+    assert heading("Town of Essex CT", name="Essex") == ["names the town with another state: CT"]
+
+
+def test_another_states_town_is_another_town():
+    assert heading("TOWN OF WEST HARTFORD")[0] == "names another town: WEST HARTFORD (CT)"
+    assert heading("Town of Manchester, Vermont", name="Manchester-by-the-Sea")[0].startswith("names another town")
+
+
+def test_a_name_is_matched_whole_not_cut_at_a_board_word():
+    assert heading("Town of Hyde Park", name="Hyde Park") == []
+    assert heading("Town of Hyde Park", name="Hyde")[0] == "names another town: Hyde Park"
+    assert heading("City of Highland Park", name="Highland Park", state="IL") == []
