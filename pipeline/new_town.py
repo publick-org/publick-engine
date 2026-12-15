@@ -1806,6 +1806,8 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         c.table("meetings.agenda_center", base_url=base)
         c.comment("The first run lists meetings from here, and minutes are collected from here on.")
         c.set(since=since.isoformat())
+        c.set("The agendas of past meetings with no minutes, back 90 days, are saved too, so the meetings held "
+              "before the first run have theirs (docs/meetings.md).", past_agendas=True)
         boards = [civicplus.parse_title(t)["body"] for cal in site.get("calendars", []) if cal["chosen"] for t in cal["titles"]]
         others = posted_under(site["agenda_center"], boards, town.name)
         if others:
