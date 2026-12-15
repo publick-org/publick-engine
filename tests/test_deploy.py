@@ -1108,3 +1108,28 @@ def test_compare_leaves_out_the_sites_it_s_told_to(tmp_path, monkeypatch, capsys
     monkeypatch.setattr("sys.argv", ["deploy", "compare"])
     assert deploy.main() == 1
     assert "has no live build of 1 sites: preview-a.publick.org" in capsys.readouterr().out
+
+
+def test_publishing_the_live_build_s_files_writes_nothing(bucket, tmp_path):
+    site = make_site(tmp_path, {"about/index.html": "About", "static/site.css": "body{}"})
+    first = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)
+    assert not first["unchanged"]
+    objects, puts = dict(bucket.objects), list(bucket.puts)
+    again = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=5))
+    assert again["unchanged"] and again["build"] == first["build"] and again["uploaded"] == 0
+    # No file, no manifest, no current.json: the bucket is as it was.
+    assert bucket.puts == puts and bucket.objects == objects
+    assert deploy.site_digest(site) == deploy.build_digest(first["build"])
+    # A file changed, or redirects the live build doesn't have: published.
+    (site / "about/index.html").write_text("About, updated")
+    assert not deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=6))["unchanged"]
+
+
+def test_the_same_files_under_another_layout_or_with_new_redirects_are_published(bucket, tmp_path):
+    site = make_site(tmp_path, {"about/index.html": "About"})
+    first = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW)
+    moved = deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=1), layout="site")
+    assert not moved["unchanged"] and moved["build"] != first["build"]
+    (site / deploy.REDIRECTS).write_text(json.dumps({"/old/": "/about/"}))
+    assert not deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=2),
+                              layout="site")["unchanged"]

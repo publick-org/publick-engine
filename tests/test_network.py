@@ -2629,3 +2629,28 @@ def test_the_plan_command_takes_since_and_prints_the_build_inputs(tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["network", "build-inputs"])
     assert network.main() == 0
     assert capsys.readouterr().out.split() == network.build_inputs()
+
+
+def test_a_build_the_live_site_has_skips_the_mirror_and_the_live_check(tmp_path, steps, monkeypatch):
+    calls, _ = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    fake = network.step
+
+    def publish_unchanged(name, cmd, env, cwd, timeout):
+        if name == "Publish site":
+            Path(cmd[cmd.index("--result") + 1]).write_text(json.dumps({"build": "x-abc", "unchanged": True}))
+        return fake(name, cmd, env, cwd, timeout)
+
+    monkeypatch.setattr(network, "step", publish_unchanged)
+    root = make_root(tmp_path)
+    result = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert [c["name"] for c in calls][-1] == "Publish site"
+    assert result["ok"] and result["deployed"] and result["unchanged"] and "mirror" not in result
+    assert not (root / "towns" / "gloucester-ma" / ".publish-result.json").exists()
+    # A publish that wrote a new build: the mirror and visitors' check follow, as before.
+    calls.clear()
+    monkeypatch.setattr(network, "step", fake)
+    result = network.run_town(make_root(tmp_path / "new"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert [c["name"] for c in calls][-3:] == ["Publish site to the mirror", "Prune site on the mirror",
+                                               "Check live site"]
+    assert "unchanged" not in result

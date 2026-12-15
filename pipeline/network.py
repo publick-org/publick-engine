@@ -1077,9 +1077,23 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["held_back"] = f"not launched: {held}"
         print(f"::notice::{name}: not published: {result['held_back']}.")
     if deploy and checked and not held:
+        publish_result = town_dir / ".publish-result.json"
+        publish_result.unlink(missing_ok=True)
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
-                                           "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
-        if steps[-1]["ok"]:
+                                           "--site", str(site), "--result", str(publish_result)],
+                          keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
+        try:
+            published_as = json.loads(publish_result.read_text(encoding="utf-8")) if steps[-1]["ok"] else None
+        except (OSError, ValueError):
+            # An engine's deploy that writes no result: published as before, then checked.
+            published_as = None
+        publish_result.unlink(missing_ok=True)
+        if published_as and published_as.get("unchanged"):
+            # The live build has these files already (pipeline/deploy.py publish()): nothing was written, so there's
+            # nothing new for the second bucket or for visitors' check.
+            result["unchanged"] = True
+            print(f"{name}: the live build {published_as.get('build')} has the same files; nothing was published.")
+        elif steps[-1]["ok"]:
             # The same build in the second bucket, if there is one, before visitors' check, so the two differ as
             # briefly as can be.
             mirror = mirror_steps(env, town, site, town_dir, python)
