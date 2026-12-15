@@ -563,7 +563,7 @@ def stopped_early_tries(data_dir: Path, sha256: str, what: str, model: str, vers
     entry = (stopped_early(data_dir) if found is None else found).get(sha256, {}).get(what)
     if not entry or entry["model"] != model or entry["version"] != version:
         return 0
-    if max_tokens is not None and entry.get("max_tokens", unkept) != max_tokens:
+    if max_tokens is not None and (entry["max_tokens"] if "max_tokens" in entry else unkept) != max_tokens:
         return 0
     return entry["tries"]
 
@@ -1861,7 +1861,7 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
             out["failed"] += 1
             # Counted as a try once, when it's first logged.
             # With the max_tokens it was sent with: a batch file from before it was kept, the kind's then.
-            sent_with = entry.get("max_tokens", MAX_TOKENS_UNKEPT.get(kind))
+            sent_with = entry["max_tokens"] if "max_tokens" in entry else MAX_TOKENS_UNKEPT.get(kind)
             tries = (record_stopped_early(data_dir, doc["sha256"], "summary", model, version,
                                           **summary_limits(kind, sent_with))
                      if failed(cost(e.usage, prices), e.usage) else 0)
