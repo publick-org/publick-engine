@@ -408,7 +408,7 @@ def test_a_switched_off_archive_only_town_isnt_read(tmp_path):
     opening_state(client, "held")
     asked = []
     job.run("MA", ROWS, {}, lambda url: asked.append(url) or (None, "HTTP 404"), job.Store(client, "coverage"),
-            job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", [], 0, "https://files.example")
     assert asked == []
 
 
@@ -436,7 +436,7 @@ def test_held_archive_only_towns_unread_past_a_share_stop_the_night(tmp_path):
     client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
     with pytest.raises(coverage_state.InputError, match="2 of 2 held archive-only"):
         job.run("MA", ROWS, {}, lambda url: (None, "HTTP 403"), job.Store(client, "coverage"),
-                job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+                job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", [], 0, "https://files.example")
 
 
 def test_an_opening_only_towns_404_is_counted_not_named(tmp_path):
@@ -444,7 +444,7 @@ def test_an_opening_only_towns_404_is_counted_not_named(tmp_path):
     opening_state(client)
     problems = []
     summary = job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
-                      job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0,
+                      job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", problems, 0,
                       "https://files.example")
     assert summary["archive_only_unread"] == 1 and problems == []
 
@@ -455,7 +455,7 @@ def test_a_verification_without_a_true_or_false_is_left_out(tmp_path, result):
     opening_state(client)
     problems = []
     job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
-            job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0, "https://files.example")
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", problems, 0, "https://files.example")
     state = json.loads(client.objects[("coverage", "state/ma.json")])
     assert state["towns"]["2557880"]["sources"][SID]["status"] == "opening"
     assert any("verify/ma/2557880.json left out" in p for p in problems)
@@ -468,14 +468,14 @@ def test_a_verification_takes_its_files_time_and_version(tmp_path):
     client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": verify(1)})
     opening_state(client)
     job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
-            job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", [], 0, "https://files.example")
     state = json.loads(client.objects[("coverage", "state/ma.json")])
     assert state["towns"]["2557880"]["sources"][SID]["verified"]["at"] == "2026-12-19T04:00:00Z"
     client = bucket(**{"switches.json": b"{}", "verify/ma/2557880.json": verify(2)})
     opening_state(client)
     problems = []
     job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
-            job.Store(client, "documents"), tmp_path / "out", TODAY, None, problems, 0, "https://files.example")
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", problems, 0, "https://files.example")
     assert any("version 2" in p for p in problems)
 
 
@@ -502,8 +502,10 @@ def test_a_kept_slug_a_site_takes_since_is_given_again():
                                       "2526150": {"site_town": "gloucester-ma", "sources": {}}}}
     archive_only.name_towns(state, ROWS, {"gloucester-ma"})
     assert state["towns"]["2557880"]["slug"] == "rockport-ma"
-    archive_only.name_towns(state, ROWS, {"gloucester-ma", "rockport-ma"})
+    problems = []
+    archive_only.name_towns(state, ROWS, {"gloucester-ma", "rockport-ma"}, problems)
     assert state["towns"]["2557880"]["slug"] == "rockport-2557880-ma"
+    assert problems == ["2557880: its slug rockport-ma is a site's or another town's now: rockport-2557880-ma"]
     assert "slug" not in state["towns"]["2526150"]
 
 
@@ -511,3 +513,12 @@ def test_a_town_whose_only_opening_source_is_switched_off_isnt_archive_only():
     previous = {"towns": {"2557880": {"sources": {SID: {"status": "opening"}}}}}
     assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {f"2557880:{SID}": "x"}) == {}
     assert job.archive_only_places(previous, "MA", {}, "https://files.example", None, {})
+
+
+def test_archive_only_towns_need_the_networks_since(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    opening_state(client)
+    with pytest.raises(coverage_state.InputError, match="since"):
+        job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
+                job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
+    assert ("coverage", "state/ma.json") in client.objects   # yesterday's, not overwritten

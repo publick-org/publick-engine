@@ -382,10 +382,12 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
                                            archive_only.items()}, **places}, today, since, problems)
     new["observations_read"] = listed
     # Each archive-only town's name in the meetings server, kept in the state as first given (archive_only.py).
-    archive_only_mod.name_towns(new, rows, {p["site_town"] for p in places.values() if p.get("site_town")})
+    archive_only_mod.name_towns(new, rows, {p["site_town"] for p in places.values() if p.get("site_town")}, problems)
     rejected = coverage_state.write_outputs(out, new, events, holdings, today)
     # The towns with no site of their own that the archive runs (pipeline/archive_only.py), for the archive's sends.
-    towns_list = archive_only_mod.towns(new, rows, since or archive_only_mod.DEFAULT_SINCE, today)
+    towns_list = archive_only_mod.towns(new, rows, since or "", today)
+    if not since and towns_list["towns"]:
+        raise coverage_state.InputError("archive-only towns, but no [document_archive] since in the network's defaults")
     (out / ARCHIVE_TOWNS).mkdir(parents=True, exist_ok=True)
     (out / ARCHIVE_TOWNS / f"{st}.json").write_text(json.dumps(towns_list, indent=1, sort_keys=True))
     problems += [f"{g} left out of the public file: {e}" for g, e in rejected]

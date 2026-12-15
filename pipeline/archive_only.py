@@ -51,8 +51,6 @@ from urllib.parse import urlsplit
 
 FORMAT, VERSION = "publick-archive-towns", 1
 PREFIX = "archive-only"
-# The archive's first meeting date where neither the town nor the caller gives one: the network's default.
-DEFAULT_SINCE = "2025-01-01"
 # The statuses (pipeline/archive_coverage.py) of a source the archive runs for: opening (its first documents are
 # being checked) and held.
 ARCHIVED = ("opening", "held")
@@ -120,10 +118,11 @@ def archive_only(town: dict) -> bool:
     return any(s.get("status") in ARCHIVED and not _switched_off(s) for s in (town.get("sources") or {}).values())
 
 
-def name_towns(state: dict, municipalities: list[dict], sites: set[str]) -> None:
+def name_towns(state: dict, municipalities: list[dict], sites: set[str],
+               problems: list[str] | None = None) -> None:
     """Each archive-only town of a coverage state given its slug, where it has none, in the state itself, so it's
     kept as first given from the night it's first listed; a slug a site has since taken, or another town has, is
-    given again, with the town's geoid. sites: the network's sites' slugs."""
+    given again, with the town's geoid, and named in problems. sites: the network's sites' slugs."""
     towns = state.get("towns") or {}
     st = str(state.get("state") or "").lower()
     rows = [r for r in municipalities if r["state"].lower() == st]
@@ -140,6 +139,8 @@ def name_towns(state: dict, municipalities: list[dict], sites: set[str]) -> None
                 continue
             if slug in sites or slug in used or slug in kept.values():
                 slug = f"{slug[:-3]}-{geoid}{slug[-3:]}" if geoid not in slug else slug
+            if kept.get(geoid) and problems is not None:
+                problems.append(f"{geoid}: its slug {kept[geoid]} is a site's or another town's now: {slug}")
         town["slug"] = slug
         used.add(slug)
 
