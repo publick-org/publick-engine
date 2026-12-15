@@ -287,9 +287,11 @@ def details(ids: list[str], key: str, get, started: bool = False) -> dict[str, d
             ready = (not live and status.get("privacyStatus", "public") == "public"
                      and status.get("uploadStatus", "processed") == "processed")
             out[item["id"]] = {"seconds": seconds((item.get("contentDetails") or {}).get("duration")) if ready else None}
-            start = (item.get("liveStreamingDetails") or {}).get("actualStartTime")
-            if started and start:
-                out[item["id"]]["started"] = start
+            stream = item.get("liveStreamingDetails") or {}
+            if started and stream.get("actualStartTime"):
+                out[item["id"]]["started"] = stream["actualStartTime"]
+                if stream.get("actualEndTime"):
+                    out[item["id"]]["ended"] = stream["actualEndTime"]
     return out
 
 
@@ -448,24 +450,34 @@ LEAD_MARGIN = 10 * 60
 LEAD_MIN = 5 * 60
 
 
-def lead(recording: dict, starts: datetime | None, get, key: str | None) -> int:
+# A listed start outside these hours is likely an AM/PM slip (build_site.LIKELY_TIMES): nothing is skipped for it.
+LIKELY_STARTS = ("06:00", "23:00")
+# The most a stream's recording may differ in length from its start to its end for its start to be trusted: one
+# trimmed in YouTube Studio, or a stream that broke and started again, keeps the broadcast's start, and the meeting
+# would be later in the recording than the clock says.
+STREAM_SLACK = 120
+
+
+def lead(recording: dict, starts: datetime | None, get, key: str | None) -> int | None:
     """Seconds into the recording that the meeting's listed start comes, less LEAD_MARGIN: 0 where the recording
-    isn't a stream's (it has no start time), the listing has no start time, the recording already starts where the
-    meeting does (video_start), or that's under LEAD_MIN or past the recording's last part. The stream's start comes
-    from the Data API (one request), where the recording doesn't have it (started)."""
+    isn't a whole stream's (no start and end, or a length that isn't end less start), the listing has no likely
+    start time, the recording already starts where the meeting does (video_start), or that's under LEAD_MIN or past
+    the recording's last part. The stream's start and end come from the Data API (one request). None when that
+    request fails: not known yet, and asked again on a later try."""
     if starts is None or recording.get("video_start") or not recording.get("seconds"):
         return 0
-    started = recording.get("started")
-    if not started and key:
-        try:
-            started = details([recording["video_id"]], key, get, started=True).get(recording["video_id"], {}).get("started")
-        except FetchError:
-            return 0
-    try:
-        began = datetime.fromisoformat(started) if started else None
-    except ValueError:
+    if not LIKELY_STARTS[0] <= starts.strftime("%H:%M") <= LIKELY_STARTS[1]:
         return 0
-    if began is None:
+    if not key:
+        return None
+    try:
+        info = details([recording["video_id"]], key, get, started=True).get(recording["video_id"], {})
+        began, ended = (datetime.fromisoformat(info[k]) if info.get(k) else None for k in ("started", "ended"))
+    except (FetchError, ValueError):
+        return None
+    if began is None or ended is None:
+        return 0
+    if abs((ended - began).total_seconds() - int(recording["seconds"])) > STREAM_SLACK:
         return 0
     seconds = int((starts - began).total_seconds()) - LEAD_MARGIN
     return seconds if LEAD_MIN <= seconds < int(recording["seconds"]) - gemini.CLIP_SECONDS else 0
@@ -487,9 +499,18 @@ def transcript(client, source: dict, recording: dict, storage=None, post=None,
     key = gemini.api_key()
     if not key or not recording.get("seconds"):
         return None
-    if "lead_skipped" not in recording:
-        if starts is not None:
-            recording["lead_skipped"] = lead(recording, starts, client.get if client is not None else None, api_key())
+    # Worked out once for the listed start it was worked out from (lead_for): a recording matched again to a meeting
+    # that starts at another time has it worked out again.
+    listed = starts.isoformat() if starts is not None else None
+    if listed and recording.get("lead_for") != listed:
+        skipped = lead(recording, starts, client.get if client is not None else None, api_key())
+        recording.pop("lead_skipped", None)
+        recording.pop("lead_for", None)
+        if skipped is not None:
+            recording["lead_skipped"], recording["lead_for"] = skipped, listed
+    elif not listed:
+        recording.pop("lead_skipped", None)
+        recording.pop("lead_for", None)
     model = source.get("model", gemini.MODEL)
     parts = f"{recording['id']}.parts.json"
     done = None

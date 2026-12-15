@@ -588,7 +588,7 @@ def test_a_youtube_transcript_goes_on_from_the_parts_already_answered(monkeypatc
     assert youtube.transcript(None, METHUEN_SCHOOLS, video, storage, post=post) is None
     kept = json.loads((tmp_path / "meetings" / "transcripts" / "youtube-abc.parts.json").read_text())
     # The parts, without token counts: the documents bucket is public.
-    assert kept == {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "parts": {"0": ["[0:00:05] Good evening."]}}
+    assert kept == {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "start": 0, "parts": {"0": ["[0:00:05] Good evening."]}}
     # The next run asks only for the parts still missing.
     post = FakeHTTP((200, interaction("[0:20:10] Motion to adjourn.")), (200, interaction("[0:40:00] So voted.")))
     text, made = youtube.transcript(None, METHUEN_SCHOOLS, video, storage, post=post)
@@ -844,7 +844,7 @@ def test_a_transcript_gemini_wrote_again_differently_isnt_kept():
     # The piece with the most words asked for again; then the parts kept are dropped, for the next try.
     assert post.calls[1][1]["json"]["input"][0]["processing"]["start_offset"] == "0s"
     assert post.calls[1][1]["json"]["input"][0]["processing"]["end_offset"] == "300s"
-    assert kept[-1] == {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "parts": {}}
+    assert kept[-1] == {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "start": 0, "parts": {}}
 
 
 def test_a_transcript_gemini_writes_again_alike_is_kept():
@@ -946,35 +946,53 @@ def test_a_part_kept_from_before_the_agenda_is_kept():
     assert len(post.calls) == 1
 
 
+def stream_api(start="2026-12-14T23:08:18Z", end="2026-12-15T00:38:11Z", video="d_k-q2QTVVY"):
+    live = {"actualStartTime": start, **({"actualEndTime": end} if end else {})}
+    return FakeHTTP(*[(200, {"items": [{"id": video, "contentDetails": {"duration": "PT1H30M7S"},
+                                        "liveStreamingDetails": live}]})] * 3)
+
+
 def test_a_stream_is_asked_for_from_shortly_before_the_meeting_s_listed_start():
     from datetime import datetime
     from zoneinfo import ZoneInfo
     seven = datetime(2026, 12, 14, 19, 0, tzinfo=ZoneInfo("America/New_York"))
-    # Brockton's City Council of 2026-12-14: its stream started at 6:08 PM for a 7:00 PM meeting.
-    stream = {"video_id": "d_k-q2QTVVY", "seconds": 5407, "started": "2026-12-14T23:08:18Z"}
-    assert youtube.lead(stream, seven, None, None) == (51 * 60 + 42) - youtube.LEAD_MARGIN
-    # No start time listed, a recording that isn't a stream's, one already starting at the meeting, a short lead,
-    # or a lead past the last part: from the start.
-    assert youtube.lead(stream, None, None, None) == 0
-    assert youtube.lead({**stream, "started": None}, seven, None, None) == 0
-    assert youtube.lead({**stream, "video_start": 300}, seven, None, None) == 0
-    assert youtube.lead({**stream, "started": "2026-12-14T23:50:00Z"}, seven, None, None) == 0
-    assert youtube.lead({**stream, "seconds": 3600}, seven, None, None) == 0
-    # The stream's start from the Data API where the recording doesn't have it.
-    get = FakeHTTP((200, {"items": [{"id": "d_k-q2QTVVY", "contentDetails": {"duration": "PT1H30M7S"},
-                                     "liveStreamingDetails": {"actualStartTime": "2026-12-14T23:08:18Z"}}]}))
-    assert youtube.lead({**stream, "started": None}, seven, get, "yt-key") == (51 * 60 + 42) - youtube.LEAD_MARGIN
+    # Brockton's City Council of 2026-12-14: its stream started at 6:08 PM for a 7:00 PM meeting, 1:29:53 long.
+    stream = {"video_id": "d_k-q2QTVVY", "seconds": 5393}
+    skipped = (51 * 60 + 42) - youtube.LEAD_MARGIN
+    assert youtube.lead(stream, seven, stream_api(), "yt-key") == skipped
+    # No start time listed, an unlikely one, one already starting at the meeting, a short lead, or a lead past the
+    # last part: from the start.
+    assert youtube.lead(stream, None, stream_api(), "yt-key") == 0
+    assert youtube.lead(stream, seven.replace(hour=3), stream_api(), "yt-key") == 0
+    assert youtube.lead({**stream, "video_start": 300}, seven, stream_api(), "yt-key") == 0
+    assert youtube.lead(stream, seven, stream_api(start="2026-12-14T23:50:00Z", end="2026-12-15T01:19:53Z"), "k") == 0
+    assert youtube.lead({**stream, "seconds": 3000}, seven, stream_api(end="2026-12-14T23:58:18Z"), "k") == 0
+    # Not a stream's, or a stream's recording that isn't its whole broadcast (trimmed, or broken and started again).
+    assert youtube.lead(stream, seven, stream_api(end=None), "yt-key") == 0
+    assert youtube.lead(stream, seven, stream_api(end="2026-12-15T01:30:00Z"), "yt-key") == 0
+    # The Data API failing, or no key: not known yet (None).
+    assert youtube.lead(stream, seven, FakeHTTP((500, {"error": "x"})), "yt-key") is None
+    assert youtube.lead(stream, seven, stream_api(), None) is None
 
 
 def test_the_lead_is_skipped_and_kept_for_later_tries(monkeypatch):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "yt-key")
     seven = datetime(2026, 12, 14, 19, 0, tzinfo=ZoneInfo("America/New_York"))
-    recording = {"id": "youtube-d_k-q2QTVVY", "video_id": "d_k-q2QTVVY", "seconds": 5407, "title": "City Council",
-                 "date": "2026-12-14", "started": "2026-12-14T23:08:18Z"}
+    recording = {"id": "youtube-d_k-q2QTVVY", "video_id": "d_k-q2QTVVY", "seconds": 5393, "title": "City Council",
+                 "date": "2026-12-14"}
+    client = SimpleNamespace(get=stream_api(), post=None)
     post = FakeHTTP(*[(200, interaction(f"[{h}:{m:02d}:05] Words.")) for h, m in ((0, 41), (1, 1), (1, 21))])
-    youtube.transcript(None, METHUEN_SCHOOLS, recording, post=post, starts=seven)
+    youtube.transcript(client, METHUEN_SCHOOLS, recording, post=post, starts=seven)
     skipped = (51 * 60 + 42) - youtube.LEAD_MARGIN
-    assert recording["lead_skipped"] == skipped
+    assert recording["lead_skipped"] == skipped and recording["lead_for"] == seven.isoformat()
     assert post.calls[0][1]["json"]["input"][0]["processing"]["start_offset"] == f"{skipped}s"
+
+
+def test_parts_kept_from_another_start_are_asked_for_again():
+    done = {"model": gemini.MODEL, "clip": gemini.CLIP_SECONDS, "parts": {"0": ["[0:00:05] Before."]}}
+    post = FakeHTTP((200, interaction("[0:41:00] The meeting.")))
+    text, _ = gemini.transcribe(post, "abc", 3000, "x", "2026-12-14", "k", done=done, start=2400)
+    assert text == "[0:41:00] The meeting.\n" and len(post.calls) == 1

@@ -382,8 +382,10 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
     their times still the video's. gate and paid: ask()'s, for each request. vocabulary: the agenda's terms, for
     the prompt (VOCABULARY), or empty. Once every part is answered, the transcript is checked against a piece of it
     asked for again (consistent()): one that fails raises Inconsistent, its kept parts dropped (keep() given none)."""
-    if not done or done.get("model") != model or done.get("clip") != clip:
-        done = {"model": model, "clip": clip, "parts": {}}
+    # Parts kept from a try that started elsewhere in the video (a start from before the pre-meeting minutes were
+    # skipped) aren't this try's: kept, they'd be merged with its own.
+    if not done or done.get("model") != model or done.get("clip") != clip or done.get("start", 0) != start:
+        done = {"model": model, "clip": clip, "start": start, "parts": {}}
     done.pop("usage", None)
     usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
     for at, end in parts(start, seconds, clip):
@@ -400,7 +402,7 @@ def transcribe(post, video_id: str, seconds: int, title: str, date: str, key: st
         raise TranscribeError("Gemini declined every part of the recording")
     agree = consistent(post, video_id, lines, start, seconds, title, date, key, model, sleep, usage, clip, gate, paid)
     if agree is not None and agree < CHECK_AGREE:
-        keep({"model": model, "clip": clip, "parts": {}})
+        keep({"model": model, "clip": clip, "start": start, "parts": {}})
         raise Inconsistent(f"asked again for a piece of the video, Gemini wrote little of its transcript there "
                            f"({agree:.0%} of its runs of three words): the transcript isn't kept")
     return "".join(line + "\n" for line in lines), usage
