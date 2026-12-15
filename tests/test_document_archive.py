@@ -442,6 +442,20 @@ def test_main_backfills_unless_a_limit_is_given(tmp_path, bucket, monkeypatch):
     assert seen == [True, False]
 
 
+def test_main_writes_its_summary_where_asked(tmp_path, bucket, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store_of()))
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    out = tmp_path / "summary.json"
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path),
+                                     "--hours", "1", "--summary", str(out)])
+    assert archive.main() == 0
+    written = json.loads(out.read_text())
+    assert written["more_now"] is False and "errors" in written
+
+
 def test_no_backfill_without_hours(tmp_path, bucket):
     # A run by hand, without --hours: max_documents.
     files, store = five_agendas()
