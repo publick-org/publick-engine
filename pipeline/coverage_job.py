@@ -53,7 +53,7 @@ from pathlib import Path
 import requests
 
 from pipeline import archive_only as archive_only_mod
-from pipeline import archive_verify, coverage_state
+from pipeline import archive_verify, coverage_state, state_search_job
 from pipeline.config import read_config
 from pipeline.municipalities import KINDS
 
@@ -407,13 +407,17 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         keep = {k for k, _ in details} | {f"{PUBLIC_PREFIX}/{st}/{g}.json" for g in failed & held}
         documents.delete([k for k in documents.keys(f"{PUBLIC_PREFIX}/{st}/") if k not in keep])
         coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
+    # The state's towns with an archive, for its search files (pipeline/state_search_job.py), which main() builds
+    # after the night is saved.
+    search_towns = state_search_job.towns_of(places, towns_list, public_url, off)
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
             "observations": len(observations), "holdings": len(holdings), "holdings_failed": len(failed),
             "archive_only": len(archive_only), "archive_only_unread": len(more_failed),
             "archive_towns": len(towns_list["towns"]),
             "verifications": len(verifications),
             "public_left_out": len(left_out),
-            "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}
+            "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS},
+            "search_towns": search_towns}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -428,6 +432,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--today")
     p.add_argument("--allow-drop", type=int, default=0, metavar="N",
                    help="go ahead though up to N of last night's towns aren't municipalities any more")
+    p.add_argument("--state-search", action="store_true",
+                   help="after the night, build and stage the state's search files in the coverage bucket "
+                        "(pipeline/state_search_job.py)")
     a = p.parse_args(argv)
     if not a.dry_run and not a.documents_bucket:
         p.error("--documents-bucket, or --dry-run")
@@ -453,6 +460,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {problem}", file=sys.stderr)
         print(f"error: {e}", file=sys.stderr)
         return 1
+    search_towns = summary.pop("search_towns", None)
+    if a.state_search and not a.dry_run and search_towns is not None:
+        # After the night is saved, so a failure here never stops the coverage files; it's named, and the state's
+        # search keeps its files of the night before.
+        try:
+            summary["state_search"] = state_search_job.night(
+                a.state, search_towns, state_search_job.Staging(coverage, a.state), out / "state-search",
+                state_search_job.now_utc(), problems)
+        except Exception as e:  # noqa: BLE001 - reported, and the job's own outputs are already saved
+            problems.append(f"state search: {type(e).__name__}: {e}")
+            summary["state_search"] = {"error": type(e).__name__}
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     # One line: the night's counts, with the towns left out (configs not placed, holdings not read, records not in

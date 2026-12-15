@@ -158,6 +158,8 @@ def test_a_night(tmp_path):
     assert summary["towns"] == 2 and summary["sources"] == 2 and summary["observations"] == 1
     assert summary["events"]["opened"] == 1 and problems == []
     assert summary["holdings_failed"] == 0 and summary["public_left_out"] == 0
+    # The state's towns with an archive, for its search files.
+    assert summary["search_towns"] == {"gloucester-ma": "https://files.example/g/archive/"}
     state = json.loads(client.objects[("coverage", "state/ma.json")])
     assert state["observations_read"] == ["observations/ma/2026-12-20/recheck-1.jsonl.gz"]
     assert state["towns"]["2557880"]["sources"]["town/agendas/agendas.example.org"]["status"] == "blocked_unconfirmed"
