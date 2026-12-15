@@ -17,7 +17,7 @@ from test_wordfile import MINUTES
 from pipeline import document_archive as archive
 from pipeline import documents, pdftext, wordfile
 from pipeline.config import load_config
-from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError, NetworkBlock, Refused
+from pipeline.http import VENDOR_BUSY_KIND, BrowserCheck, FetchError, NetworkBlock, RateLimited, Refused
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 PREFIX = "gloucester"
@@ -113,10 +113,11 @@ def store_of(*meetings) -> dict:
     return {m["id"]: m for m in meetings}
 
 
-def run(config, files, store, tmp_path, max_documents=200, deadline=None, now=NOW):
+def run(config, files, store, tmp_path, max_documents=200, deadline=None, now=NOW, backfilling=False):
     storage = documents.open_documents(config, tmp_path)
     client = Client(files)
-    summary = archive.run(config, client, store, archive.ArchiveStore(storage), now, max_documents, deadline)
+    summary = archive.run(config, client, store, archive.ArchiveStore(storage), now, max_documents, deadline,
+                          backfilling=backfilling)
     return summary, client
 
 
@@ -360,6 +361,116 @@ def test_stops_at_max_documents_newest_first(tmp_path, bucket):
     assert client.asked == ["https://city.example/a3", "https://city.example/a2"]
 
 
+# A deadline far off but finite, so a backfilling run's download cut-off is a real time.
+FAR = 1e12
+
+
+def five_agendas():
+    files = {f"https://city.example/a{i}": text_pdf(f"Agenda number {i} of the City Council.") for i in range(1, 6)}
+    store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://city.example/a{i}") for i in range(1, 6)))
+    return files, store
+
+
+def test_a_backfilling_town_takes_what_its_hours_fit(tmp_path, bucket):
+    # More due (5) than max_documents (2), with hours: as many as the deadline fits, all 5 here.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, deadline=FAR, backfilling=True)
+    assert len(client.asked) == 5 and summary["archived"] == 5 and summary["waiting"] == 0
+    assert summary["backfill"] is True and summary["max_documents"] == 5
+
+
+def test_backfill_per_run_bounds_a_backfilling_run(tmp_path, bucket):
+    files, store = five_agendas()
+    summary, client = run(town(backfill_per_run=3), files, store, tmp_path, max_documents=2, deadline=FAR,
+                          backfilling=True)
+    assert client.asked == ["https://city.example/a5", "https://city.example/a4", "https://city.example/a3"]
+    assert summary["archived"] == 3 and summary["waiting"] == 2 and summary["max_documents"] == 3
+
+
+def test_backfill_per_run_below_max_documents_keeps_max_documents(tmp_path, bucket):
+    files, store = five_agendas()
+    summary, client = run(town(backfill_per_run=1), files, store, tmp_path, max_documents=2, deadline=FAR,
+                          backfilling=True)
+    assert len(client.asked) == 2 and summary["backfill"] is True and summary["max_documents"] == 2
+
+
+def test_backfill_leaves_the_held_texts_a_share_of_the_time():
+    # Backfilling: the downloads stop HELD_SHARE of the time left before the deadline.
+    assert archive.backfill({}, 5, 2, 1000.0, now=600.0) == (5, True, 900.0)
+    assert archive.backfill({"backfill_per_run": 3}, 5, 2, 1000.0, now=600.0) == (3, True, 900.0)
+    # A deadline already past: no time left, none kept.
+    assert archive.backfill({}, 5, 2, 1000.0, now=1200.0) == (5, True, 1000.0)
+    # Not backfilling (caught up, a limit given, no hours): the limit and the deadline as they are.
+    assert archive.backfill({}, 2, 2, 1000.0, now=600.0) == (2, False, 1000.0)
+    assert archive.backfill({}, 5, 2, 1000.0, backfilling=False, now=600.0) == (2, False, 1000.0)
+    assert archive.backfill({}, 5, 2, None) == (2, False, None)
+    # An unbounded deadline stays unbounded, rather than a time no clock passes.
+    assert archive.backfill({}, 5, 2, float("inf"), now=600.0) == (5, True, float("inf"))
+
+
+def test_a_bare_429_costs_its_link_a_try(tmp_path, bucket):
+    # One file that answers 429 past the client's retries: the link's error, given up after MAX_TRIES, not the host's.
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    summary, _ = run(town(), {"https://city.example/a1": FetchError("HTTP 429", 429)}, store, tmp_path)
+    assert summary["failed"] == 1 and summary["refused"] == 0
+
+
+def test_a_skipped_vendors_links_dont_make_a_town_backfill(tmp_path, bucket, monkeypatch):
+    files, store = five_agendas()
+    monkeypatch.setattr(archive, "vendor_of", lambda meeting, url: "skipped" if url[-1] in "345" else "city")
+    client = Client(files)
+    summary = archive.run(town(), client, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW,
+                          2, FAR, ("skipped",), backfilling=True)
+    # 2 due that could be asked for: not more than max_documents.
+    assert summary["backfill"] is False and summary["skipped"] == 3
+
+
+def test_main_backfills_unless_a_limit_is_given(tmp_path, bucket, monkeypatch):
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store_of()))
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    seen = []
+    real_run = archive.run
+    monkeypatch.setattr(archive, "run", lambda *a, **k: (seen.append(k["backfilling"]), real_run(*a, **k))[1])
+    base = ["document_archive", "--town", "gloucester", "--data", str(tmp_path), "--hours", "1"]
+    monkeypatch.setattr("sys.argv", base)
+    assert archive.main() == 0
+    monkeypatch.setattr("sys.argv", [*base, "--max-documents", "5"])
+    assert archive.main() == 0
+    assert seen == [True, False]
+
+
+def test_no_backfill_without_hours(tmp_path, bucket):
+    # A run by hand, without --hours: max_documents.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, backfilling=True)
+    assert len(client.asked) == 2 and summary["backfill"] is False and summary["max_documents"] == 2
+
+
+def test_no_backfill_with_a_given_limit(tmp_path, bucket):
+    # --max-documents given: main() passes backfilling=False (test_main_backfills_unless_a_limit_is_given), and
+    # the limit is kept.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=2, deadline=FAR)
+    assert len(client.asked) == 2 and summary["backfill"] is False
+
+
+def test_a_caught_up_town_keeps_max_documents(tmp_path, bucket):
+    # No more due than max_documents: not backfilling.
+    files, store = five_agendas()
+    summary, client = run(town(), files, store, tmp_path, max_documents=5, deadline=FAR, backfilling=True)
+    assert len(client.asked) == 5 and summary["backfill"] is False and summary["max_documents"] == 5
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, "100", True])
+def test_backfill_per_run_must_be_a_whole_number(value):
+    with pytest.raises(ValueError, match="backfill_per_run"):
+        archive.backfill_per_run({"backfill_per_run": value})
+    assert archive.backfill_per_run({}) == 0
+
+
 def test_stops_at_a_deadline_already_past(tmp_path, bucket):
     store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
     summary, client = run(town(), {"https://city.example/a1": AGENDA}, store, tmp_path, deadline=0.0)
@@ -440,7 +551,8 @@ def test_a_host_that_refuses_the_reader_isnt_asked_again_in_the_run(tmp_path, bu
     assert client.asked == ["https://blocked.example/a3"]
 
 
-@pytest.mark.parametrize("refusal", [Refused("lane refused", 403), FetchError("no turn", None, VENDOR_BUSY_KIND)])
+@pytest.mark.parametrize("refusal", [Refused("lane refused", 403), FetchError("no turn", None, VENDOR_BUSY_KIND),
+                                     RateLimited("asked for no requests", 429)])
 def test_a_refused_lane_or_a_busy_vendor_costs_no_try(tmp_path, bucket, refusal):
     store = store_of(*(meeting(str(i), f"2026-0{i}-01", agenda_url=f"https://busy.example/a{i}") for i in range(1, 4)))
     summary, client = run(town(), {f"https://busy.example/a{i}": refusal for i in range(1, 4)}, store, tmp_path)
