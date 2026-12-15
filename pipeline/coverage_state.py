@@ -188,6 +188,35 @@ def stopped_since(source: dict, today: date) -> str | None:
     return grew.isoformat() if (today - grew).days > usual else None
 
 
+def _instant(value) -> datetime | None:
+    """An observation's at as an aware time (a time with no zone taken as UTC), or None."""
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _url(value) -> str | None:
+    value = value.strip() if isinstance(value, str) else ""
+    return value if value.startswith(("https://", "http://")) and len(value) > len("https://") else None
+
+
+def _website(old: dict, observed: dict[str, list[dict]], today: date) -> tuple[str | None, str | None]:
+    """The town's website and when it was named: the latest town-scope observation's (by its at, no later than
+    today) that's later than the one kept."""
+    latest = datetime.combine(today + timedelta(days=1), datetime.min.time(), timezone.utc)
+    best = (_url(old.get("website")), _instant(old.get("website_at")))
+    for sid, new in observed.items():
+        if not sid.startswith("town/"):
+            continue
+        for o in new:
+            url, at = _url(o.get("website")), _instant(o.get("at"))
+            if url and at and at < latest and (best[1] is None or at > best[1]):
+                best = (url, at)
+    return best[0], best[1].isoformat() if best[0] and best[1] else None
+
+
 def _source_id_ok(sid: str) -> bool:
     parts = sid.split("/", 2)
     return len(parts) == 3 and parts[0] in ac.SCOPES and parts[1] in ac.KINDS and bool(parts[2])
@@ -249,6 +278,9 @@ def _town(row: dict, old: dict, site: dict, observed: dict[str, list[dict]], hol
             "had_site": bool(site.get("site_town") or old.get("site_town") or old.get("had_site")),
             "switch": "off" if geoid in off else None, "switch_ref": off.get(geoid),
             "sources": {sid: json.loads(json.dumps(s)) for sid, s in (old.get("sources") or {}).items()}}
+    # The town's own homepage, as the latest town check that started from one names it (private: where an
+    # archive-only town's config is found from); website_at keeps when, so a file read late doesn't replace it.
+    town["website"], town["website_at"] = _website(old, observed, today)
     for sid, new in observed.items():
         scope, kind, place = sid.split("/", 2)
         source = town["sources"].setdefault(sid, {"scope": scope, "kind": kind, "place": place})
