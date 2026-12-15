@@ -1,0 +1,240 @@
+"""A state's coverage state brought up to the night (pipeline/coverage_state.py)."""
+
+from datetime import date, timedelta
+
+from pipeline import archive_coverage as ac
+from pipeline import coverage_state as cs
+
+TODAY = date(2026, 12, 20)
+SID = "town/minutes/civicclerk"
+ROWS = [{"state": "MA", "name": "Example", "kind": "town", "geoid": "2507000", "geo_type": "cousub",
+         "population": "1000", "population_vintage": "2025"},
+        {"state": "MA", "name": "Other", "kind": "city", "geoid": "2508000", "geo_type": "cousub",
+         "population": "3000", "population_vintage": "2025"}]
+
+
+def day(n):
+    return (TODAY - timedelta(days=n)).isoformat()
+
+
+def obs(result, n=0, geoid="2507000", source=SID, **extra):
+    return {"geoid": geoid, "source": source, "at": f"{day(n)}T03:00:00-05:00", "check": "recheck", "result": result,
+            "scope": "town", "kind": "minutes", "place": "civicclerk", "platform": "CivicClerk", "vendor": "civicclerk",
+            **extra}
+
+
+def held(total=10, scanned=0):
+    return {"sources": {SID: {"first_document": "2025-01-07", "last_document": day(3), "by_kind": {"agenda": 0,
+                                                                                                    "minutes": total},
+                              "scanned": scanned, "total": total}}}
+
+
+def merge(previous=None, observations=(), holdings=None, verifications=None, switches=None, sites=None, today=TODAY,
+          rows=ROWS):
+    return cs.merge(previous, "MA", rows, list(observations), holdings or {}, verifications or {}, switches or {},
+                    sites or {}, today, since="2025-01-01")
+
+
+def source(state, geoid="2507000", sid=SID):
+    return state["towns"][geoid]["sources"][sid]
+
+
+def test_every_municipality_is_a_town():
+    state, events = merge()
+    assert state["format"] == ac.INTERNAL_FORMAT and state["state"] == "ma"
+    assert set(state["towns"]) == {"2507000", "2508000"}
+    assert state["towns"]["2508000"] == {"geo_type": "cousub", "name": "Other", "kind": "city", "population": 3000,
+                                         "population_vintage": "2025", "site_town": None, "site": None,
+                                         "archive": None, "switch": None, "switch_ref": None, "sources": {}}
+    assert events == []
+
+
+def test_a_refusal_is_unconfirmed_then_blocked_a_week_on():
+    state, events = merge(observations=[obs("refused", code="browser_check", host="x.civicclerk.com")])
+    s = source(state)
+    assert (s["status"], s["public_status"], s["reason"], s["platform"]) == (
+        "blocked_unconfirmed", "not_in_archive", "browser_check", "CivicClerk")
+    assert s["recheck"]["cadence"] == "weekly" and events == []
+    later = TODAY + timedelta(days=8)
+    state, events = merge(state, [obs("refused", n=-8, code="browser_check", host="x.civicclerk.com")], today=later)
+    s = source(state)
+    assert (s["status"], s["public_status"], s["blocked_since"]) == ("blocked", "blocked", day(0))
+    assert [e["event"] for e in events] == ["blocked"] and events[0]["vendor"] == "civicclerk"
+    state, events = merge(state, [obs("readable", n=-9)], today=later + timedelta(days=1))
+    assert source(state)["status"] == "opening" or source(state)["status"] == "no_reader"
+    assert [e["event"] for e in events] == ["unblocked"]
+
+
+def test_nothing_found_is_not_found_then_not_online():
+    state, _ = merge(observations=[obs("none", listing_read=True)])
+    assert source(state)["status"] == "not_found" and source(state)["recheck"]["cadence"] == "second"
+    state, _ = merge(state, [obs("none", n=-8, listing_read=True)], today=TODAY + timedelta(days=8))
+    assert source(state)["status"] == "not_online" and source(state)["recheck"]["cadence"] == "quarterly"
+
+
+def test_a_source_opens_once_its_documents_check_out():
+    first = [obs("readable", reader_exists=True, reader="civicclerk")]
+    state, events = merge(observations=first, holdings={"2507000": held()})
+    assert source(state)["status"] == "opening" and events == []
+    state, events = merge(state, holdings={"2507000": held()},
+                          verifications={"2507000": {SID: {"passed": True, "checked": 5, "failed": []}}})
+    s = source(state)
+    assert (s["status"], s["public_status"], s["opened_at"]) == ("held", "held", TODAY.isoformat())
+    assert [e["event"] for e in events] == ["opened"]
+
+
+def test_a_full_towns_holdings_are_held_without_a_check():
+    state, events = merge(holdings={"2507000": held()},
+                          sites={"2507000": {"site_town": "example-ma", "site": "https://example.publick.org"}})
+    assert source(state)["status"] == "held"
+    assert state["towns"]["2507000"]["site_town"] == "example-ma"
+    assert [e["event"] for e in events] == ["opened"]
+
+
+def test_last_grew_is_the_night_the_total_rose():
+    sites = {"2507000": {"site_town": "example-ma"}}
+    state, _ = merge(holdings={"2507000": held(10)}, sites=sites)
+    assert source(state)["holdings"]["last_grew"] == TODAY.isoformat()
+    later = TODAY + timedelta(days=1)
+    state, _ = merge(state, holdings={"2507000": held(10)}, sites=sites, today=later)
+    assert source(state)["holdings"]["last_grew"] == TODAY.isoformat()
+    state, _ = merge(state, holdings={"2507000": held(11)}, sites=sites, today=later + timedelta(days=1))
+    assert source(state)["holdings"]["last_grew"] == (later + timedelta(days=1)).isoformat()
+
+
+def test_stopped_growing():
+    sites = {"2507000": {"site_town": "example-ma"}}
+    state, _ = merge(holdings={"2507000": held(5)}, sites=sites)
+    much_later = TODAY + timedelta(days=cs.STOPPED_DAYS + 1)
+    state, events = merge(state, holdings={"2507000": held(5)}, sites=sites, today=much_later)
+    assert source(state)["stopped_growing_since"] == TODAY.isoformat()
+    assert "stopped_growing" in [e["event"] for e in events]
+    state, events = merge(state, holdings={"2507000": held(5)}, sites=sites, today=much_later + timedelta(days=1))
+    assert "stopped_growing" not in [e["event"] for e in events]
+
+
+def test_a_switch_turns_a_town_or_a_source_off():
+    sites = {"2507000": {"site_town": "example-ma"}}
+    state, _ = merge(holdings={"2507000": held()}, sites=sites)
+    state, events = merge(state, holdings={"2507000": held()}, sites=sites, switches={"off": {"2507000": "why"}})
+    assert source(state)["status"] == "switched_off" and state["towns"]["2507000"]["switch_ref"] == "why"
+    assert [e["event"] for e in events] == ["switched_off"]
+    state, events = merge(state, holdings={"2507000": held()}, sites=sites,
+                          switches={"off": {f"2507000:{SID}": "drafts"}})
+    assert source(state)["status"] == "switched_off" and events == []
+    state, events = merge(state, holdings={"2507000": held()}, sites=sites)
+    assert source(state)["status"] == "held" and [e["event"] for e in events] == ["opened"]
+
+
+def many_towns(n):
+    return [{"state": "MA", "name": f"T{i}", "kind": "town", "geoid": f"25{i:05d}", "geo_type": "cousub",
+             "population": "10"} for i in range(n)]
+
+
+def test_an_unusual_night_is_held_until_released():
+    rows = many_towns(30)
+    sites = {r["geoid"]: {"site_town": r["name"]} for r in rows}
+    holdings = {r["geoid"]: held() for r in rows}
+    state, events = merge(holdings=holdings, sites=sites, rows=rows)
+    hold_id = f"ma-{TODAY.isoformat()}"
+    assert [e["event"] for e in events] == ["held"] * 30 and {e["hold_id"] for e in events} == {hold_id}
+    s = source(state, "2500000")
+    assert s["pending"] == {"hold_id": hold_id, "transition": "opened"} and s["status"] != "held"
+    assert s["public_status"] == "not_in_archive"
+    # The next night it still waits, under its own hold, with nothing new to say.
+    later = TODAY + timedelta(days=1)
+    state, events = merge(state, holdings=holdings, sites=sites, rows=rows, today=later)
+    assert events == [] and source(state, "2500000")["pending"]["hold_id"] == hold_id
+    # Released: applied, not held again.
+    state, events = merge(state, holdings=holdings, sites=sites, rows=rows, today=later,
+                          switches={"release": [hold_id]})
+    assert [e["event"] for e in events] == ["opened"] * 30
+    assert source(state, "2500000")["status"] == "held" and "pending" not in source(state, "2500000")
+
+
+def test_a_readers_launch_isnt_held():
+    rows = many_towns(30)
+    observations = [obs("readable", geoid=r["geoid"], reader_exists=True, reader="civicclerk", cause="reader in v2")
+                    for r in rows]
+    state, _ = merge(observations=observations, holdings={r["geoid"]: held() for r in rows}, rows=rows)
+    state, events = merge(state, holdings={r["geoid"]: held() for r in rows}, rows=rows,
+                          observations=[dict(o, at=f"{TODAY.isoformat()}T04:00:00-05:00") for o in observations],
+                          verifications={r["geoid"]: {SID: {"passed": True}} for r in rows})
+    assert [e["event"] for e in events] == ["opened"] * 30
+
+
+def test_the_unusual_limit_grows_with_the_state():
+    assert cs.unusual_limit(10) == cs.UNUSUAL_MIN
+    assert cs.unusual_limit(4000) == 200
+
+
+def test_observations_one_a_day_a_check_kept_for_the_window():
+    s = {}
+    cs.add_observations(s, [obs("refused", n=1), obs("readable", n=1, at=f"{day(1)}T05:00:00-05:00"),
+                            obs("readable", n=ac.OBSERVATION_DAYS + 1), dict(obs("readable", n=1), check="archive")],
+                        TODAY)
+    assert [(o["at"][:10], o["check"], o["result"]) for o in s["observations"]] == [
+        (day(1), "recheck", "readable"), (day(1), "archive", "readable")]
+    assert all("source" not in o for o in s["observations"])
+
+
+def test_rechecks_are_spread_and_stable():
+    days = {cs.recheck(f"town/minutes/s{i}", "held", [], TODAY)["next_at"] for i in range(200)}
+    assert len(days) > 10
+    assert cs.recheck("town/minutes/x", "held", [], TODAY) == cs.recheck("town/minutes/x", "held", [], TODAY)
+    assert cs.spread("town/minutes/x", 30) == cs.spread("town/minutes/x", 30)
+
+
+def test_a_gap_is_flagged_once():
+    sites = {"2507000": {"site_town": "example-ma"}}
+    h = held()
+    h["sources"][SID]["first_document"] = "2026-06-02"
+    state, _ = merge(holdings={"2507000": h}, sites=sites)
+    s = source(state)
+    s["listed_from"] = "2025-01-06"
+    state, events = merge(state, holdings={"2507000": h}, sites=sites, today=TODAY + timedelta(days=1))
+    assert source(state)["gap"]["days"] > ac.GAP_DAYS and [e["event"] for e in events] == ["gap_flagged"]
+    state, events = merge(state, holdings={"2507000": h}, sites=sites, today=TODAY + timedelta(days=2))
+    assert events == []
+
+
+def test_the_public_view_of_a_merged_state_validates():
+    state, _ = merge(observations=[obs("refused", code="browser_check", host="h"),
+                                   obs("none", geoid="2508000", source="town/agendas/x", listing_read=True)],
+                     holdings={"2507000": held()})
+    doc = ac.public_view(state, TODAY)
+    assert doc["counts"]["municipalities"] == 2
+
+
+def test_the_command_writes_the_nights_files(tmp_path):
+    import csv
+    import json
+    muni = tmp_path / "ma.csv"
+    with muni.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(ROWS[0]))
+        w.writeheader()
+        w.writerows(ROWS)
+    observations = tmp_path / "obs.jsonl"
+    observations.write_text(json.dumps(obs("refused", code="browser_check", host="h")) + "\n")
+    h = held()
+    h["boards"] = [{"name": "City Council", "scope": "town", "agendas": 1, "minutes": 2, "first": "2025-01-07",
+                    "last": "2026-12-01"}]
+    (tmp_path / "holdings.json").write_text(json.dumps({"2508000": h}))
+    (tmp_path / "sites.json").write_text(json.dumps({"2508000": {"site_town": "other-ma", "site": "https://o.org"}}))
+    out = tmp_path / "out"
+    assert cs.main(["ma", "--municipalities", str(muni), "--out", str(out), "--observations", str(observations),
+                    "--holdings", str(tmp_path / "holdings.json"), "--sites", str(tmp_path / "sites.json"),
+                    "--today", TODAY.isoformat()]) == 0
+    state = json.loads((out / "state" / "ma.json").read_text())
+    assert state["towns"]["2507000"]["sources"][SID]["status"] == "blocked_unconfirmed"
+    public = json.loads((out / "coverage" / "ma.json").read_text())
+    ac.validate_public(public)
+    assert {t["geoid"]: t["status"] for t in public["towns"]} == {"2507000": "not_in_archive", "2508000": "held"}
+    assert (out / "coverage" / "ma.csv").read_text().startswith("state,geoid")
+    assert json.loads((out / "coverage" / "ma" / "2508000.json").read_text())["boards"][0]["minutes"] == 2
+    events = [json.loads(line) for line in (out / "events" / "ma" / f"{TODAY.isoformat()}.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events] == ["opened"]
+    # The next night reads the last.
+    assert cs.main(["ma", "--municipalities", str(muni), "--out", str(out), "--previous", str(out / "state" / "ma.json"),
+                    "--holdings", str(tmp_path / "holdings.json"), "--sites", str(tmp_path / "sites.json"),
+                    "--today", (TODAY + timedelta(days=1)).isoformat()]) == 0
