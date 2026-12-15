@@ -215,3 +215,50 @@ def test_load_copies_checks_and_publishes(tmp_path, monkeypatch):
     # Another bucket's, or another key's, event is passed over.
     other = {"Records": [{"s3": {"bucket": {"name": "x"}, "object": {"key": "statesearch/ma/staged.json"}}}]}
     assert sl.load(other) == {"loaded": []}
+
+
+def test_a_name_that_comes_back_is_never_deleted(tmp_path):
+    base = "ma-base-" + "1" * 64 + ".sqlite"
+    d1, d2 = "ma-delta-" + "2" * 64 + ".sqlite", "ma-delta-" + "3" * 64 + ".sqlite"
+    for n in (base, d1, d2):
+        (tmp_path / n).write_bytes(b"x")
+    sl.publish(tmp_path, "ma", base, d1, 0.0)
+    sl.publish(tmp_path, "ma", base, d2, 86400.0)
+    pointer = sl.publish(tmp_path, "ma", base, d1, 2 * 86400.0)
+    assert pointer["delta"] == d1 and (tmp_path / d1).exists()
+    assert d1 not in pointer["retired"] and d2 in pointer["retired"]
+
+
+def test_an_unreadable_pointer_lets_nothing_go(tmp_path):
+    old = "ma-base-" + "1" * 64 + ".sqlite"
+    new = "ma-base-" + "2" * 64 + ".sqlite"
+    for n in (old, new):
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "ma.json").write_text("{torn")
+    sl.publish(tmp_path, "ma", new, None, 10 * sl.GRACE_SECONDS + 1e9)
+    assert (tmp_path / old).exists()
+
+
+def test_base_sizes_are_fts5s_own(state):
+    mount, *_ = state
+    db, stats = sq.StateFiles(mount).get("ma")
+    rows, avg = sq.base_sizes(db, stats)
+    sizes = [sq._varints(s)[0] for (s,) in db.execute("SELECT sz FROM main.fulltext_docsize")]
+    assert (rows, avg) == (len(sizes), sum(sizes) / len(sizes))
+
+
+def test_an_empty_town_filter_finds_nothing(state, monkeypatch):
+    mount, *_ = state
+    monkeypatch.setenv("STATE_SEARCH_FOLDER", str(mount))
+    monkeypatch.setattr(sl, "_files", None)
+    assert sl.search({"state": "ma", "query": "budget", "towns": []}) == {"total": 0, "results": []}
+
+
+def test_a_failed_connection_is_opened_again(state, monkeypatch):
+    mount, *_ = state
+    monkeypatch.setenv("STATE_SEARCH_FOLDER", str(mount))
+    monkeypatch.setattr(sl, "_files", None)
+    assert sl.search({"state": "ma", "query": "budget"})["total"] == 3
+    sl._files.get("ma")[0].close()
+    assert sl.search({"state": "ma", "query": "budget"})["reason"] == "unavailable"
+    assert sl.search({"state": "ma", "query": "budget"})["total"] == 3

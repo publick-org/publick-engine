@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote_plus
@@ -55,7 +56,7 @@ def _request(event: dict) -> dict:
     limit = event.get("limit") or 20
     if not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise BadRequest(f"limit: 1 to {MAX_LIMIT}")
-    towns = event.get("towns") or None
+    towns = event.get("towns")
     if towns is not None and (not isinstance(towns, list) or len(towns) > MAX_TOWNS
                               or not all(isinstance(t, str) for t in towns)):
         raise BadRequest(f"towns: up to {MAX_TOWNS} slugs")
@@ -75,6 +76,9 @@ def search(event, context=None) -> dict:
         return {"error": str(e), "reason": "request"}
     if _files is None:
         _files = state_query.StateFiles(state_query.folder())
+    if r["towns"] == []:
+        # A filter that leaves no town: nothing, not the whole state.
+        return {"total": 0, "results": []}
     try:
         db, stats = _files.get(r["state"])
         found, total = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
@@ -82,6 +86,8 @@ def search(event, context=None) -> dict:
     except state_query.SearchTooLong as e:
         return {"error": str(e), "reason": "too long"}
     except (state_query.StateFileError, sqlite3.Error) as e:
+        # Opened again on the next search: a connection that failed (a stale file handle, say) isn't kept.
+        _files.drop(r["state"])
         return {"error": str(e), "reason": "unavailable"}
     return {"total": total, "results": found}
 
@@ -104,7 +110,7 @@ def _copy_in(s3, bucket: str, key: str, folder: Path, name: str) -> bool:
     target = folder / name
     if target.exists():
         return False
-    part = folder / f".{name}.part"
+    part = folder / f".{name}.{uuid.uuid4().hex}.part"
     s3.download_file(bucket, key, str(part))
     with open(part, "rb") as f:
         os.fsync(f.fileno())
@@ -120,12 +126,21 @@ def publish(folder: Path, st: str, base: str, delta: str | None, now: float) -> 
     path = folder / f"{st}.json"
     try:
         old = json.loads(path.read_text())
+        readable = isinstance(old, dict)
+    except FileNotFoundError:
+        old, readable = {}, True
     except (OSError, ValueError):
-        old = {}
-    retired = dict(old.get("retired") or {})
+        # Another load's pointer, or a damaged one: nothing is let go of or deleted on its word.
+        old, readable = {}, False
+    old = old if isinstance(old, dict) else {}
+    ours = lambda name: isinstance(name, str) and (m := NAME.fullmatch(name)) is not None and m["st"] == st  # noqa: E731
+    retired = {n: w for n, w in (old.get("retired") or {}).items() if ours(n) and isinstance(w, (int, float))}
     for name in (old.get("base"), old.get("delta")):
-        if name and name not in (base, delta):
+        if ours(name) and name not in (base, delta):
             retired.setdefault(name, now)
+    # A name tonight's files have again (a digest that came back) is named, not retired.
+    retired.pop(base, None)
+    retired.pop(delta, None)
     for name, when in list(retired.items()):
         if now - when >= GRACE_SECONDS:
             (folder / name).unlink(missing_ok=True)
@@ -133,20 +148,27 @@ def publish(folder: Path, st: str, base: str, delta: str | None, now: float) -> 
     pointer = {"format": state_query.POINTER_FORMAT, "version": state_query.POINTER_VERSION, "state": st.upper(),
                "base": base, "delta": delta, "retired": retired,
                "published_at": datetime.fromtimestamp(now, timezone.utc).replace(microsecond=0).isoformat()}
-    aside = folder / f".{st}.json.part"
+    aside = folder / f".{st}.json.{uuid.uuid4().hex}.part"
     with open(aside, "w") as f:
         json.dump(pointer, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(aside, path)
+    if not readable:
+        return pointer
     # Leftovers: the state's files (or parts) neither named nor let go of, older than the grace (a copy that died).
     keep = {base, delta, *retired}
     for p in folder.iterdir():
-        name = p.name.lstrip(".").removesuffix(".part")
+        part = p.name.endswith(".part")
+        name = re.sub(r"\.[0-9a-f]{32}\.part$", "", p.name.lstrip(".")) if part else p.name
         m = NAME.fullmatch(name)
-        if m and m["st"] == st and (p.name.endswith(".part") or name not in keep) \
-                and now - p.stat().st_mtime >= GRACE_SECONDS:
-            p.unlink(missing_ok=True)
+        if not m or m["st"] != st or (not part and name in keep):
+            continue
+        try:
+            if now - p.stat().st_mtime >= GRACE_SECONDS:
+                p.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
     return pointer
 
 
