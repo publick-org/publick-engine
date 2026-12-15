@@ -7,14 +7,20 @@
   is placed at its municipality by its [housing] census_geo (a county subdivision's code, or a Census place's whose
   code is the subdivision's), else by its name where only one municipality of the state has it; one that can't be
   placed is named and left out. Its site is its [site] domain; its archive, its [storage] public_url and prefix.
-- Each placed town's holdings are read over HTTPS from its archive (holdings.json, pipeline/archive_holdings.py):
-  one that can't be read is left out of the night's holdings, so what it held stands.
-- From the coverage bucket (private): the previous state (state/<st>.json); the switches (switches.json, which must
-  be there: without it every switched-off town would be switched on); the observations written since the last run
-  (observations/<st>/..., read past the key the last run read to, observations_through); and the verifications
-  (verify/<st>/<geoid>.json, each {source id: pipeline/archive_verify.py verify()'s result}).
-- The merge's state and events go back to the coverage bucket; the public file, its CSV and the towns' detail files
-  (pipeline/archive_coverage.py public_view()) to the documents bucket, under coverage/, where they're served.
+- Each placed town's holdings are read over HTTPS from its archive (holdings.json, pipeline/archive_holdings.py),
+  but not a switched-off town's. One that can't be read, or isn't a holdings file's shape, is named and left out of
+  the night's holdings, so what it held stands for a few nights (coverage_state.ABSENT_NIGHTS); more than
+  HOLDINGS_FAILURE_SHARE of them stops the night.
+- From the coverage bucket (private): the previous state (state/<st>.json), refused where it isn't this version's,
+  ran today already, or names towns the municipalities drop (coverage_state.check_previous()); the switches
+  (switches.json, which must be there: without it every switched-off town would be switched on); and the
+  observations not yet read (observations/<st>/..., each key not in the state's observations_read, the keys read
+  that are still there). A file of observations that can't be read is named and passed over; so is a bad line.
+- What's written, in this order, so the state is written last and a night that stops part way runs again from the
+  same previous state: the night's events (events/<st>/<date>.jsonl, coverage bucket); the public files
+  (pipeline/archive_coverage.py public_view()) to the documents bucket under coverage/, where they're served, the
+  towns' detail files first and coverage/<st>.json last, and a detail file no longer written deleted; then the
+  state (state/<st>.json).
 
 The buckets are reached with the job's own credentials (boto3's usual chain). A dry run reads the coverage bucket
 and writes the outputs to OUT, not to either bucket.
@@ -28,6 +34,7 @@ import gzip
 import json
 import sys
 import tempfile
+import threading
 import tomllib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -38,16 +45,21 @@ import requests
 
 from pipeline import archive_verify, coverage_state
 from pipeline.config import read_config
+from pipeline.municipalities import KINDS
 
 HOLDINGS_WORKERS = 8
-HOLDINGS_TIMEOUT = 30
+HOLDINGS_TIMEOUT = (10, 30)
+# More of the towns' holdings files than this share unreadable stops the night: what they held would stand unseen.
+HOLDINGS_FAILURE_SHARE = 0.2
+PUT_WORKERS = 16
 USER_AGENT = "Publick coverage job"
-SWITCHES, OBSERVATIONS, VERIFY, STATE, EVENTS = "switches.json", "observations", "verify", "state", "events"
+SWITCHES, OBSERVATIONS, STATE, EVENTS = "switches.json", "observations", "state", "events"
 PUBLIC_PREFIX = "coverage"
+PUBLIC_CACHE = "public, max-age=3600"
 
 
 class Store:
-    """A bucket's keys: get (None for a key that isn't there), put, and the keys under a prefix, in order."""
+    """A bucket's keys: get (None for a key that isn't there), put, delete, and the keys under a prefix, in order."""
 
     def __init__(self, client, bucket: str):
         self.client, self.bucket = client, bucket
@@ -62,11 +74,15 @@ class Store:
         extra = {"CacheControl": cache_control} if cache_control else {}
         self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType=content_type, **extra)
 
-    def keys(self, prefix: str, after: str | None = None) -> list[str]:
+    def delete(self, keys: list[str]) -> None:
+        for i in range(0, len(keys), 1000):
+            self.client.delete_objects(Bucket=self.bucket,
+                                       Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+
+    def keys(self, prefix: str) -> list[str]:
         found, token = [], None
         while True:
-            args = {"Bucket": self.bucket, "Prefix": prefix, **({"StartAfter": after} if after else {}),
-                    **({"ContinuationToken": token} if token else {})}
+            args = {"Bucket": self.bucket, "Prefix": prefix, **({"ContinuationToken": token} if token else {})}
             page = self.client.list_objects_v2(**args)
             found += [item["Key"] for item in page.get("Contents", [])]
             if not page.get("IsTruncated"):
@@ -74,9 +90,19 @@ class Store:
             token = page.get("NextContinuationToken")
 
 
-def geoid_of(config: dict, rows: list[dict]) -> str | None:
+def _bare(name: str) -> str:
+    """A municipality's name without a kind for its last word ("Barnstable Town" -> "barnstable")."""
+    name = archive_verify.normalize(name)
+    for kind in sorted(KINDS, key=len, reverse=True):
+        if name.endswith(" " + kind):
+            return name[:-len(kind) - 1]
+    return name
+
+
+def geoid_of(config: dict, rows: list[dict], problems: list[str] | None = None) -> str | None:
     """A town's municipality: by its census_geo (06000US + state, county, subdivision; or 16000US + state, place),
-    else by its name, where one municipality of its state has it."""
+    else by its name, where one municipality of its state has it (with or without a kind for its last word). Where
+    a census_geo is given but isn't a municipality's, problems, given, says the name was used."""
     state = str(config.get("town", {}).get("state_abbr", "")).upper()
     by_geoid = {r["geoid"]: r for r in rows if r["state"].upper() == state}
     geo = str((config.get("housing") or {}).get("census_geo") or "")
@@ -88,9 +114,13 @@ def geoid_of(config: dict, rows: list[dict]) -> str | None:
         geoid = None
     if geoid in by_geoid:
         return geoid
-    name = archive_verify.normalize(str(config.get("town", {}).get("name", "")))
-    named = [g for g, r in by_geoid.items() if archive_verify.normalize(r["name"]) in (name, name + " town")]
-    return named[0] if len(named) == 1 else None
+    town = str(config.get("town", {}).get("name", ""))
+    name = _bare(town)
+    named = [g for g, r in by_geoid.items() if _bare(r["name"]) == name]
+    found = named[0] if len(named) == 1 else None
+    if found and geo and problems is not None:
+        problems.append(f"{town}: its census_geo {geo} isn't a municipality's; placed by its name at {found}")
+    return found
 
 
 def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> dict[str, dict]:
@@ -105,7 +135,7 @@ def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> d
         if str(config.get("town", {}).get("state_abbr", "")).upper() != state.upper():
             continue
         slug = path.parent.parent.name
-        geoid = geoid_of(config, rows)
+        geoid = geoid_of(config, rows, problems)
         if not geoid:
             problems.append(f"{slug}: no municipality of {state.upper()} matches its census_geo or name")
             continue
@@ -117,31 +147,111 @@ def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> d
     return out
 
 
-def fetch_holdings(places: dict[str, dict], get: Callable[[str], dict | None]) -> dict[str, dict]:
-    """Each town's holdings file, read from its archive; a town whose file can't be read is left out."""
+def holdings_problem(h) -> str | None:
+    """Why a holdings file can't be used (it isn't one, or a source's counts or dates aren't), or None."""
+    if not isinstance(h, dict) or h.get("format") != "publick-archive-holdings":
+        return "not a holdings file"
+    sources = h.get("sources")
+    if not isinstance(sources, dict):
+        return "its sources aren't an object"
+    for sid, s in sources.items():
+        if not isinstance(s, dict):
+            return f"{sid}: not an object"
+        counts = [s.get("total"), s.get("scanned", 0), *((s.get("by_kind") or {}).values())]
+        if not isinstance(s.get("by_kind") or {}, dict) or \
+                not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+            return f"{sid}: its counts aren't counts"
+        for field in ("first_document", "last_document"):
+            if s.get(field) is not None:
+                try:
+                    date.fromisoformat(str(s[field])[:10])
+                except ValueError:
+                    return f"{sid}: its {field} isn't a date"
+    if not isinstance(h.get("boards", []), list | type(None)):
+        return "its boards aren't a list"
+    return None
+
+
+def fetch_holdings(places: dict[str, dict], get: Callable[[str], tuple[dict | None, str | None]],
+                   problems: list[str]) -> tuple[dict[str, dict], int]:
+    """Each town's holdings file, read from its archive, and how many couldn't be read or used: each of those is
+    left out and named in problems."""
     wanted = {g: s["archive"] + "holdings.json" for g, s in places.items() if s.get("archive")}
     with ThreadPoolExecutor(HOLDINGS_WORKERS) as pool:
         found = dict(zip(wanted, pool.map(get, wanted.values()), strict=True))
-    return {g: h for g, h in found.items() if isinstance(h, dict) and h.get("format") == "publick-archive-holdings"}
+    holdings, failed = {}, 0
+    for geoid, (body, error) in sorted(found.items()):
+        why = error or holdings_problem(body)
+        if why:
+            failed += 1
+            problems.append(f"{geoid}: its holdings ({wanted[geoid]}) left out: {why}")
+        else:
+            holdings[geoid] = body
+    return holdings, failed
 
 
-def http_json(url: str) -> dict | None:
+_local = threading.local()
+
+
+def http_json(url: str) -> tuple[dict | None, str | None]:
+    """A URL's JSON, or None and why not."""
+    session = getattr(_local, "session", None)
+    if session is None:
+        session = _local.session = requests.Session()
+        session.headers["User-Agent"] = USER_AGENT
     try:
-        response = requests.get(url, timeout=HOLDINGS_TIMEOUT, headers={"User-Agent": USER_AGENT})
-    except requests.RequestException:
-        return None
+        response = session.get(url, timeout=HOLDINGS_TIMEOUT)
+    except requests.RequestException as e:
+        return None, type(e).__name__
     if response.status_code != 200:
-        return None
+        return None, f"HTTP {response.status_code}"
     try:
-        return response.json()
+        return response.json(), None
     except ValueError:
-        return None
+        return None, "not JSON"
 
 
-def run(state: str, rows: list[dict], places: dict[str, dict], holdings: dict[str, dict], coverage: Store,
-        documents: Store | None, out: Path, today: date, since: str | None, problems: list[str]) -> dict:
-    """The night's merge, from the coverage bucket's inputs; its outputs saved (to the buckets, or under out when
-    documents is None, a dry run). Its summary: towns, sources, events by kind."""
+def read_observations(coverage: Store, keys: list[str], problems: list[str]) -> list[dict]:
+    """The observations in keys (JSON lines, gzipped where a key ends .gz); a file or line that can't be read is
+    named in problems and passed over."""
+    observations = []
+    for key in keys:
+        try:
+            body = coverage.get(key) or b""
+            text = (gzip.decompress(body) if key.endswith(".gz") else body).decode()
+        except (OSError, EOFError, ValueError) as e:
+            problems.append(f"{key} can't be read: {type(e).__name__}: {e}")
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError as e:
+                problems.append(f"{key}:{n} isn't JSON: {e}")
+                continue
+            if isinstance(o, dict):
+                observations.append(o)
+            else:
+                problems.append(f"{key}:{n} isn't an object")
+    return observations
+
+
+def _put_all(store: Store, files: list[tuple[str, Path]]) -> None:
+    def put(item):
+        key, path = item
+        kind = "text/csv; charset=utf-8" if path.suffix == ".csv" else "application/json"
+        store.put(key, path.read_bytes(), kind, PUBLIC_CACHE)
+    with ThreadPoolExecutor(PUT_WORKERS) as pool:
+        list(pool.map(put, files))
+
+
+def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[str], tuple[dict | None, str | None]],
+        coverage: Store, documents: Store | None, out: Path, today: date, since: str | None, problems: list[str],
+        allow_drop: int = 0) -> dict:
+    """The night's merge, from the towns' holdings (read with get) and the coverage bucket's inputs; its outputs
+    saved (to the buckets, or under out when documents is None, a dry run). Its summary: towns, sources,
+    observations, holdings read and not, events by kind."""
     st = state.lower()
     switches_body = coverage.get(SWITCHES)
     if switches_body is None:
@@ -149,36 +259,35 @@ def run(state: str, rows: list[dict], places: dict[str, dict], holdings: dict[st
     switches = json.loads(switches_body)
     previous_body = coverage.get(f"{STATE}/{st}.json")
     previous = json.loads(previous_body) if previous_body else None
-    through = (previous or {}).get("observations_through")
-    keys = coverage.keys(f"{OBSERVATIONS}/{st}/", after=through)
-    observations = []
-    for key in keys:
-        body = coverage.get(key) or b""
-        if key.endswith(".gz"):
-            body = gzip.decompress(body)
-        observations += [json.loads(line) for line in body.decode().splitlines() if line.strip()]
-    verifications = {}
-    for key in coverage.keys(f"{VERIFY}/{st}/"):
-        geoid = key.rsplit("/", 1)[-1].removesuffix(".json")
-        verifications[geoid] = json.loads(coverage.get(key) or b"{}")
-    new, events = coverage_state.merge(previous, state, rows, observations, holdings, verifications, switches, places,
-                                       today, since, problems)
-    new["observations_through"] = keys[-1] if keys else through
+    coverage_state.check_previous(previous, rows, allow_drop)
+    if previous and previous.get("generated_at") == today.isoformat():
+        raise coverage_state.InputError(f"{STATE}/{st}.json was written today already: a night runs once")
+    off = (switches or {}).get("off") or {}
+    holdings, failed = fetch_holdings({g: p for g, p in places.items() if g not in off}, get, problems)
+    if failed > max(1, (len(holdings) + failed) * HOLDINGS_FAILURE_SHARE):
+        raise coverage_state.InputError(f"{failed} of {len(holdings) + failed} towns' holdings can't be read")
+    listed = coverage.keys(f"{OBSERVATIONS}/{st}/")
+    read = set((previous or {}).get("observations_read") or [])
+    observations = read_observations(coverage, [k for k in listed if k not in read], problems)
+    new, events = coverage_state.merge(previous, state, rows, observations, holdings, {}, switches, places, today,
+                                       since, problems)
+    new["observations_read"] = listed
     rejected = coverage_state.write_outputs(out, new, events, holdings, today)
     problems += [f"{g} left out of the public file: {e}" for g, e in rejected]
     if documents is not None:
-        coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
         coverage.put(f"{EVENTS}/{st}/{today.isoformat()}.jsonl",
                      (out / EVENTS / st / f"{today.isoformat()}.jsonl").read_bytes(), "application/x-ndjson")
         public = out / PUBLIC_PREFIX
-        for path in sorted(public.rglob("*")):
-            if path.is_file():
-                kind = "text/csv" if path.suffix == ".csv" else "application/json"
-                documents.put(f"{PUBLIC_PREFIX}/{path.relative_to(public).as_posix()}", path.read_bytes(), kind,
-                              "public, max-age=3600")
+        details = [(f"{PUBLIC_PREFIX}/{st}/{p.name}", p) for p in sorted((public / st).glob("*.json"))]
+        _put_all(documents, details)
+        _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.csv", public / f"{st}.csv")])
+        _put_all(documents, [(f"{PUBLIC_PREFIX}/{st}.json", public / f"{st}.json")])
+        written = {k for k, _ in details}
+        documents.delete([k for k in documents.keys(f"{PUBLIC_PREFIX}/{st}/") if k not in written])
+        coverage.put(f"{STATE}/{st}.json", (out / STATE / f"{st}.json").read_bytes(), "application/json")
     return {"towns": len(new["towns"]), "sources": sum(len(t["sources"]) for t in new["towns"].values()),
-            "observations": len(observations), "events": {e: sum(1 for x in events if x["event"] == e)
-                                                          for e in coverage_state.EVENTS}}
+            "observations": len(observations), "holdings": len(holdings), "holdings_failed": failed,
+            "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS}}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -191,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", type=Path, metavar="OUT", help="write the outputs here, to neither bucket")
     p.add_argument("--since")
     p.add_argument("--today")
+    p.add_argument("--allow-drop", type=int, default=0, metavar="N",
+                   help="go ahead though up to N of last night's towns aren't municipalities any more")
     a = p.parse_args(argv)
     if not a.dry_run and not a.documents_bucket:
         p.error("--documents-bucket, or --dry-run")
@@ -202,20 +313,21 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
     problems: list[str] = []
     places = sites(a.network, a.state, rows, problems)
-    holdings = fetch_holdings(places, http_json)
     client = boto3.client("s3")
     coverage = Store(client, a.bucket)
     documents = None if a.dry_run else Store(client, a.documents_bucket)
     out = a.dry_run or Path(tempfile.mkdtemp(prefix="coverage-"))
     try:
-        summary = run(a.state, rows, places, holdings, coverage, documents, out, today, a.since, problems)
+        summary = run(a.state, rows, places, http_json, coverage, documents, out, today, a.since, problems,
+                      a.allow_drop)
     except (coverage_state.InputError, ValueError) as e:
+        for problem in problems:
+            print(f"warning: {problem}", file=sys.stderr)
         print(f"error: {e}", file=sys.stderr)
         return 1
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
-    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "holdings": len(holdings),
-                      "problems": len(problems)}))
+    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "problems": len(problems)}))
     return 0
 
 

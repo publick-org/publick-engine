@@ -46,10 +46,13 @@ class FakeS3:
         self.objects[(Bucket, Key)] = Body
         self.put.append((Bucket, Key, ContentType, extra.get("CacheControl")))
 
-    def list_objects_v2(self, Bucket, Prefix, StartAfter=None, ContinuationToken=None):
-        keys = sorted(k for b, k in self.objects if b == Bucket and k.startswith(Prefix)
-                      and (StartAfter is None or k > StartAfter))
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
+        keys = sorted(k for b, k in self.objects if b == Bucket and k.startswith(Prefix))
         return {"Contents": [{"Key": k} for k in keys], "IsTruncated": False}
+
+    def delete_objects(self, Bucket, Delete, **_):
+        for item in Delete["Objects"]:
+            self.objects.pop((Bucket, item["Key"]), None)
 
 
 @pytest.fixture
@@ -99,71 +102,169 @@ def test_a_town_that_cant_be_placed_is_named(network):
 def test_holdings_read_from_each_archive():
     places = {"2526150": {"archive": "https://files.example/g/archive/"},
               "2557880": {"archive": "https://files.example/r/archive/"}, "2599999": {"archive": None}}
-    asked = []
+    asked, problems = [], []
 
     def get(url):
         asked.append(url)
-        return holdings() if "/g/" in url else None
-    assert job.fetch_holdings(places, get) == {"2526150": holdings()}
+        return (holdings(), None) if "/g/" in url else (None, "HTTP 404")
+    assert job.fetch_holdings(places, get, problems) == ({"2526150": holdings()}, 1)
     assert sorted(asked) == ["https://files.example/g/archive/holdings.json", "https://files.example/r/archive/holdings.json"]
+    assert problems == ["2557880: its holdings (https://files.example/r/archive/holdings.json) left out: HTTP 404"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda h: h.update(format="x"),
+    lambda h: h["sources"][SID].update(total="10"),
+    lambda h: h["sources"][SID].update(total=True),
+    lambda h: h["sources"][SID].update(first_document="2026-02-30"),
+    lambda h: h["sources"][SID]["by_kind"].update(agenda=-1),
+    lambda h: h.update(sources=[]),
+    lambda h: h.update(boards={}),
+])
+def test_a_holdings_file_of_another_shape_is_left_out(change):
+    h = holdings()
+    change(h)
+    problems = []
+    assert job.fetch_holdings({"2526150": {"archive": "https://a/"}}, lambda url: (h, None), problems) == ({}, 1)
+    assert len(problems) == 1
 
 
 def bucket(**objects):
     return FakeS3({("coverage", k): v for k, v in objects.items()})
 
 
-def run(client, tmp_path, documents=True, today=TODAY, places=None, held=None):
+def run(client, tmp_path, documents=True, today=TODAY, places=None, held=None, allow_drop=0):
     problems = []
     places = places if places is not None else {"2526150": {"site_town": "gloucester-ma", "site": "https://g.org",
                                                             "archive": "https://files.example/g/archive/"}}
-    summary = job.run("MA", ROWS, places, held if held is not None else {"2526150": holdings()},
-                      job.Store(client, "coverage"), job.Store(client, "documents") if documents else None,
-                      tmp_path / f"out-{today}", today, "2025-01-01", problems)
+    held = held if held is not None else {"2526150": holdings()}
+    by_url = {p["archive"] + "holdings.json": held.get(g) for g, p in places.items() if p.get("archive")}
+
+    def get(url):
+        return (by_url[url], None) if by_url.get(url) else (None, "HTTP 404")
+    summary = job.run("MA", ROWS, places, get, job.Store(client, "coverage"),
+                      job.Store(client, "documents") if documents else None, tmp_path / f"out-{today}", today,
+                      "2025-01-01", problems, allow_drop)
     return summary, problems
 
 
 def test_a_night(tmp_path):
-    obs = json.dumps({"geoid": "2557880", "source": "town/agendas/www.rockportma.gov", "at": "2026-12-20T03:00:00Z",
-                      "check": "recheck", "result": "refused", "code": "browser_check", "host": "www.rockportma.gov"})
+    obs = json.dumps({"geoid": "2557880", "source": "town/agendas/agendas.example.org", "at": "2026-12-20T03:00:00Z",
+                      "check": "recheck", "result": "refused", "code": "browser_check", "host": "agendas.example.org"})
     client = bucket(**{"switches.json": b'{"release": [], "off": {}}',
                        "observations/ma/2026-12-20/recheck-1.jsonl.gz": gzip.compress(obs.encode() + b"\n")})
     summary, problems = run(client, tmp_path)
     assert summary["towns"] == 2 and summary["sources"] == 2 and summary["observations"] == 1
     assert summary["events"]["opened"] == 1 and problems == []
     state = json.loads(client.objects[("coverage", "state/ma.json")])
-    assert state["observations_through"] == "observations/ma/2026-12-20/recheck-1.jsonl.gz"
-    assert state["towns"]["2557880"]["sources"]["town/agendas/www.rockportma.gov"]["status"] == "blocked_unconfirmed"
+    assert state["observations_read"] == ["observations/ma/2026-12-20/recheck-1.jsonl.gz"]
+    assert state["towns"]["2557880"]["sources"]["town/agendas/agendas.example.org"]["status"] == "blocked_unconfirmed"
     assert ("coverage", "events/ma/2026-12-20.jsonl") in client.objects
     public = {k: v for (b, k), v in client.objects.items() if b == "documents"}
     assert set(public) == {"coverage/ma.json", "coverage/ma.csv", "coverage/ma/2526150.json"}
     assert json.loads(public["coverage/ma.json"])["counts"]["held"] == 1
-    assert {(k, t, c) for b, k, t, c in client.put if b == "documents"} == {
-        ("coverage/ma.json", "application/json", "public, max-age=3600"),
-        ("coverage/ma.csv", "text/csv", "public, max-age=3600"),
-        ("coverage/ma/2526150.json", "application/json", "public, max-age=3600")}
+    # The detail files first, the state's public file last; then the private state, last of all.
+    assert [(b, k, t, c) for b, k, t, c in client.put] == [
+        ("coverage", "events/ma/2026-12-20.jsonl", "application/x-ndjson", None),
+        ("documents", "coverage/ma/2526150.json", "application/json", "public, max-age=3600"),
+        ("documents", "coverage/ma.csv", "text/csv; charset=utf-8", "public, max-age=3600"),
+        ("documents", "coverage/ma.json", "application/json", "public, max-age=3600"),
+        ("coverage", "state/ma.json", "application/json", None)]
     # Nothing private reaches the documents bucket.
     assert not any("observations" in v.decode() or "reader" in v.decode() for v in public.values())
 
 
-def test_the_next_night_reads_only_new_observations(tmp_path):
-    client = bucket(**{"switches.json": b"{}", "observations/ma/2026-12-20/a.jsonl": b""})
-    run(client, tmp_path)
-    client.objects[("coverage", "observations/ma/2026-12-21/b.jsonl")] = json.dumps(
-        {"geoid": "2557880", "source": "town/agendas/x", "at": "2026-12-21T03:00:00Z", "check": "recheck",
-         "result": "none", "listing_read": True}).encode()
+def observation(day, source="town/agendas/x"):
+    return json.dumps({"geoid": "2557880", "source": source, "at": f"{day}T03:00:00Z", "check": "recheck",
+                       "result": "none", "listing_read": True}).encode()
+
+
+def test_the_next_night_reads_each_file_once_whatever_its_name(tmp_path):
+    client = bucket(**{"switches.json": b"{}", "observations/ma/2026-12-20/recheck-b.jsonl": observation("2026-12-20")})
+    assert run(client, tmp_path)[0]["observations"] == 1
+    # Written after the night ran: one that sorts before the last read, and a late one for an earlier day.
+    client.objects[("coverage", "observations/ma/2026-12-20/archive-a.jsonl")] = observation("2026-12-20", "town/agendas/y")
+    client.objects[("coverage", "observations/ma/2026-12-19/late.jsonl")] = observation("2026-12-19", "town/agendas/z")
     summary, _ = run(client, tmp_path, today=date(2026, 12, 21))
-    assert summary["observations"] == 1
+    assert summary["observations"] == 2
+    del client.objects[("coverage", "observations/ma/2026-12-19/late.jsonl")]
+    summary, _ = run(client, tmp_path, today=date(2026, 12, 22))
+    assert summary["observations"] == 0
     state = json.loads(client.objects[("coverage", "state/ma.json")])
-    assert state["observations_through"] == "observations/ma/2026-12-21/b.jsonl"
+    assert state["observations_read"] == ["observations/ma/2026-12-20/archive-a.jsonl",
+                                          "observations/ma/2026-12-20/recheck-b.jsonl"]
 
 
-def test_verifications_are_read(tmp_path):
-    obs = json.dumps({"geoid": "2557880", "source": SID, "at": "2026-12-20T03:00:00Z", "check": "archive",
-                      "result": "readable", "reader_exists": True, "reader": "civicclerk"})
-    client = bucket(**{"switches.json": b"{}", "observations/ma/2026-12-20/a.jsonl": obs.encode(),
-                       "verify/ma/2557880.json": json.dumps({SID: {"passed": True, "checked": 5}}).encode()})
-    summary, _ = run(client, tmp_path, places={}, held={"2557880": holdings()})
-    assert summary["events"]["opened"] == 1
+def test_a_bad_file_or_line_is_passed_over(tmp_path):
+    client = bucket(**{"switches.json": b"{}",
+                       "observations/ma/2026-12-20/a.jsonl": b"{trunc\n" + observation("2026-12-20") + b"\n[1]\n",
+                       "observations/ma/2026-12-20/b.jsonl.gz": b"not gzip"})
+    summary, problems = run(client, tmp_path)
+    assert summary["observations"] == 1
+    assert [p.split(" ")[0] for p in problems] == ["observations/ma/2026-12-20/a.jsonl:1",
+                                                   "observations/ma/2026-12-20/a.jsonl:3",
+                                                   "observations/ma/2026-12-20/b.jsonl.gz"]
+
+
+def test_unreadable_holdings_stop_the_night_past_a_share(tmp_path):
+    places = {g: {"site_town": g, "archive": f"https://files.example/{g}/archive/"} for g in ("2526150", "2557880")}
+    client = bucket(**{"switches.json": b"{}"})
+    with pytest.raises(coverage_state.InputError, match="2 of 2 towns' holdings"):
+        run(client, tmp_path, places=places, held={})
+    assert ("coverage", "state/ma.json") not in client.objects
+    summary, problems = run(client, tmp_path, places=places, held={"2526150": holdings()})
+    assert summary["holdings_failed"] == 1 and any("2557880: its holdings" in p for p in problems)
+
+
+def test_a_night_runs_once(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    run(client, tmp_path)
+    with pytest.raises(coverage_state.InputError, match="today already"):
+        run(client, tmp_path)
+
+
+def test_a_night_that_stops_part_way_runs_again_from_the_same_state(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    put = client.put_object
+
+    def failing(Bucket, Key, **kw):
+        if Bucket == "documents":
+            raise OSError("503")
+        put(Bucket=Bucket, Key=Key, **kw)
+    client.put_object = failing
+    with pytest.raises(OSError):
+        run(client, tmp_path)
+    assert ("coverage", "state/ma.json") not in client.objects
+    client.put_object = put
+    summary, _ = run(client, tmp_path)
+    assert summary == run(bucket(**{"switches.json": b"{}"}), tmp_path / "clean")[0]
+    assert ("coverage", "state/ma.json") in client.objects
+
+
+def test_dropped_towns_or_another_version_stop_the_night(tmp_path):
+    client = bucket(**{"switches.json": b"{}"})
+    run(client, tmp_path)
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    state["towns"]["2599999"] = state["towns"]["2557880"]
+    state["towns"]["2599998"] = state["towns"]["2557880"]
+    client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
+    with pytest.raises(coverage_state.InputError, match="2 of last night's towns"):
+        run(client, tmp_path, today=date(2026, 12, 21))
+    run(client, tmp_path, today=date(2026, 12, 21), allow_drop=2)
+    client.objects[("coverage", "state/ma.json")] = json.dumps({"format": "x", "version": 99}).encode()
+    with pytest.raises(coverage_state.InputError, match="isn't"):
+        run(client, tmp_path, today=date(2026, 12, 22))
+
+
+def test_a_switched_off_town_has_no_detail_file_and_old_ones_go(tmp_path):
+    client = bucket(**{"switches.json": json.dumps({"off": {"2526150": "asked"}}).encode()})
+    client.objects[("documents", "coverage/ma/2557880.json")] = b"{}"
+    asked = []
+    places = {"2526150": {"site_town": "gloucester-ma", "archive": "https://files.example/g/archive/"}}
+    job.run("MA", ROWS, places, lambda url: asked.append(url) or (holdings(), None), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, None, [])
+    assert asked == []
+    assert not any(b == "documents" and k.startswith("coverage/ma/") for b, k in client.objects)
 
 
 def test_no_switches_no_night(tmp_path):
