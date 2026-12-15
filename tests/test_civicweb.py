@@ -341,3 +341,44 @@ def test_site_shows_the_citys_meetings(config, data_dir, tmp_path, monkeypatch):
     about_page = (out / "about" / "index.html").read_text()
     assert ("<strong>Meetings, agendas, and minutes:</strong> City of Hartford, from its "
             f'<a href="{BASE}/Portal/"') in about_page and ">CivicWeb meeting portal<" in about_page
+
+
+def test_a_listing_step_stopped_partway_goes_on_from_what_it_read(city, tmp_path, monkeypatch):
+    """The archive's listing pass (pipeline/archive_listing.py): a CivicWeb step stopped for time saves the meetings
+    it had read, and the next night's run, from that store, asks only for the ones it hadn't."""
+    from pipeline import archive_listing, meeting_store
+    from pipeline.http import LISTING_ENV
+    monkeypatch.setenv(LISTING_ENV, "2025-12-01")
+    monkeypatch.setattr(meeting_store, "_OPEN", {})
+    later = NOW.replace(year=2027, month=2, day=15)
+    recent = "2026-12-17"   # recheck_days (60) back from later: a meeting before it read once isn't read again
+
+    def asked(client):
+        return [u for u in client.urls if u.endswith("/meetingDocuments")]
+
+    whole = FakeCivicWeb()
+    fetch_civicweb_meetings.run(city, whole, tmp_path / "whole", now=later)
+
+    class StoppedAfterTwo(FakeCivicWeb):
+        def get(self, url):
+            if url.endswith("/meetingDocuments") and len(asked(self)) == 2:
+                raise archive_listing.Stopped
+            return super().get(url)
+
+    first = StoppedAfterTwo()
+    with pytest.raises(archive_listing.Stopped):
+        fetch_civicweb_meetings.run(city, first, tmp_path / "night", now=later)
+    assert not (tmp_path / "night" / "meetings" / "meetings.json").exists()   # the run itself saves nothing
+    assert archive_listing.save_read() == 0
+    kept = load_store(tmp_path / "night")
+    done = {m["id"] for m in kept.values() if "documents_checked" in m}
+    assert len(done) == 2
+    second = FakeCivicWeb()
+    fetch_civicweb_meetings.run(city, second, tmp_path / "night", now=later)
+    skipped = {f"{BASE}/Services/MeetingsService.svc/meetings/{m.split('-', 1)[1]}/meetingDocuments"
+               for m in done if kept[m]["date"] < recent}
+    assert skipped and set(asked(second)) == set(asked(whole)) - skipped
+    # What the two nights read is what one whole night would have.
+    links = archive_listing.listed_links
+    assert {w["key"] for w in links(load_store(tmp_path / "night"))} == {w["key"] for w in
+                                                                         links(load_store(tmp_path / "whole"))}

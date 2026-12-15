@@ -220,8 +220,8 @@ def test_a_town_without_ward_seats_has_no_file(town):
     ("12 Elm St Rockport", "Elm St", ["2"], ["2"], "number"),
 ])
 def test_finds_the_ward(ranges, text, street, wards, precincts, how):
-    assert fa.find(ranges, text, PLACES) == {"street": street, "wards": wards, "precincts": precincts, "how": how,
-                                             "matches": []}
+    assert fa.find(ranges, text, PLACES) == {"street": street, "wards": wards, "precincts": precincts, "districts": [],
+                                             "how": how, "matches": []}
 
 
 def test_a_file_made_without_precincts_names_none(ranges):
@@ -240,8 +240,8 @@ def test_a_file_made_without_precincts_names_none(ranges):
     ("15 Harriet Road", ["Harriett Rd"]),
 ])
 def test_offers_near_matches(ranges, text, matches):
-    assert fa.find(ranges, text, PLACES) == {"street": None, "wards": [], "precincts": [], "how": "choose",
-                                             "matches": matches}
+    assert fa.find(ranges, text, PLACES) == {"street": None, "wards": [], "precincts": [], "districts": [],
+                                             "how": "choose", "matches": matches}
 
 
 def test_no_such_street(ranges):

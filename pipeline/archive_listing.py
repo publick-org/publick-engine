@@ -21,42 +21,58 @@ since, and gives the archive each document they list that the town's data doesn'
 
 What a pass finds is kept in the archive as archive/listing.json (listed_from, each step's result, the links), so
 each reader is read back once a town: a step stopped for time runs again the next night, one that failed (a host
-that refused it) after RELIST_DAYS, and all again when the archive's since moves earlier than listed_from; the
-links found are kept from pass to pass. A reader whose vendor is held back that night waits, and the hosts the
-daily run holds back (pipeline/browser_checks.py) aren't asked. The archive's nightly runs download from the
-listing within their limits, newest meeting first with the town's own links, as they do those. Nothing here writes
-meetings.json or anything the build, the summaries or the sites read.
+that refused it) after RELIST_DAYS, one whose reader has changed to list more (STEP_VERSIONS) once more, and all
+again when the archive's since moves earlier than listed_from; the links found are kept from pass to pass, whatever
+the since.
 
-A town's first pass from since (no listing yet, or one from another since: pass_share) may take all its hours that
-night; a later one at most SHARE, so the night's downloads have the rest. A step fails when its reader exits with an
-error or meets a refusal (pipeline/update.py run_step); the errors it keeps in its status file (one past meeting's
-page gone, one link that failed) are kept with the step as warnings. A step isn't started with less than
+A step stopped for time keeps what it read. It's asked to stop (SIGTERM) STOP_GRACE seconds before its time is up,
+and saves the scratch copy's store as its reader holds it then (step_main); the pass keeps the scratch copy's
+store, every step's, in the archive as archive/listing-meetings.json.gz (KEPT_FORMAT), and the next pass's scratch
+copy starts from it. A reader goes on from there by its own rules, as a daily run does from the town's store: a
+past meeting whose documents it has read isn't read again. So a portal that needs more than a night's share is
+read back over several nights, and a since moved earlier reads only the meetings before the last one's. The kept
+store is the scratch copy's, never the town's: its documents are the pass's stubs.
+
+A reader whose vendor is held back that night waits, and the hosts the daily run holds back (pipeline/
+browser_checks.py) aren't asked. The archive's nightly runs download from the listing within their limits, newest
+meeting first with the town's own links, as they do those. Nothing here writes meetings.json or anything the build,
+the summaries or the sites read.
+
+A pass takes at most SHARE of the town's hours that night, a first pass too (what it doesn't finish, it goes on
+with the next night), so the night's downloads and held documents' texts have the rest. A step fails when its
+reader exits with an error or meets a refusal (pipeline/update.py run_step); the errors it keeps in its status file
+(one past meeting's page gone, one link that failed) are kept with the step as warnings. A step isn't started with less than
 MIN_STEP_SECONDS left. The minutes step waits for the meetings step it reads against (NEEDS). A reader's blocks (the
 *_blocked of its status file: a portal it holds off asking) go into the scratch copy, and nothing else of its
 status, so it reads from the start. A Laserfiche reader whose documents are linked only (download = false) isn't
 run: the archive wouldn't download what it lists. A reader named by its hosts (the city's listings, with no vendor of
 its own) waits while one of the hosts its config tables give as web addresses is held back (step_hosts).
 
-Its limits: a reader killed for time saves nothing, so a reader that needs more than the pass's share on its own
-isn't read back; after MAX_TIMEOUTS nights it's tried weekly, and its step's error says so. A document's address
-answered with a stub before it's asked (pipeline/http.py DOCUMENT_ADDRESS) is listed even if the link is dead,
-costing the nightly runs its tries.
+Its limits: a reader that doesn't stop within STOP_GRACE, or that saves its store some other way than
+pipeline/meeting_store.py's load_store and save_store, keeps nothing of a night it was stopped; and what a reader
+keeps in its status file (a listing's pages read) isn't kept, so it lists from the start each night and goes on by
+its store. A step stopped for time MAX_TIMEOUTS nights running without listing a document it hadn't (no progress)
+is tried weekly, and its step's error says so. A document's address answered with a stub before it's asked
+(pipeline/http.py DOCUMENT_ADDRESS) is listed even if the link is dead, costing the nightly runs its tries.
 """
 
 from __future__ import annotations
 
 import copy
+import gzip
 import importlib
 import json
 import shutil
+import signal
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pipeline import meeting_sources, update
-from pipeline.http import LISTING_ENV, gate_slug
+from pipeline import data_format, identity, meeting_sources, meeting_store, update
+from pipeline.http import LISTING_ENV, FetchError, gate_slug
 from pipeline.meeting_store import load_store, meetings_dir
 
 FORMAT, VERSION = "publick-archive-listing", 1
@@ -67,8 +83,8 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 # checks every max_ setting the pipeline reads is here or in NOT_CAPS.
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
-            "max_rechecks_per_run", "max_index_checks_per_run")
-NOT_CAPS = ("max_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
+            "max_rechecks_per_run", "max_index_checks_per_run", "max_collections_per_run")
+NOT_CAPS = ("max_per_run", "backfill_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000
 # The tables meeting readers read: the city's listings, the Archive Center's minutes, and each meeting source's own
@@ -80,6 +96,7 @@ WINDOWS = (
     ("pipeline.fetch_meetings", "PAST_LINK_DAYS", "days"),
     ("pipeline.fetch_minutes", "DEFAULT_MAX_AGENDAS_PER_RUN", "pages"),
     ("pipeline.fetch_proudcity_meetings", "LISTING_PAGES", "pages"),
+    ("pipeline.fetch_drupal_meetings", "LISTING_PAGES", "pages"),
     ("pipeline.fetch_wordpress_meetings", "EVENT_PAGES", "pages"),
     ("pipeline.fetch_wordpress_meetings", "DOCUMENT_PAGES", "pages"),
 )
@@ -90,12 +107,33 @@ NEEDS = {"Fetch minutes": "Fetch meetings"}
 # The share of a town's hours the pass may take: the rest is the night's downloads', so a pass that doesn't finish
 # never keeps a town from archiving what it has.
 SHARE = 0.5
-# A step stopped for time this many nights running is tried again after RELIST_DAYS, not nightly.
+# A step stopped for time this many nights running, listing no document it hadn't, is tried again after RELIST_DAYS,
+# not nightly. A night that lists one isn't counted: the step is getting there.
 MAX_TIMEOUTS = 3
+# The seconds a step out of time is given to save what its reader has read (step_main), within its time: saving the
+# scratch store and placing its meetings (pipeline/identity.py) is seconds for a town of a few thousand meetings.
+STOP_GRACE = 120
+# The scratch copy's store as the last pass left it (archive/listing-meetings.json.gz): the next pass starts from it.
+KEPT_FORMAT, KEPT_VERSION = "publick-archive-listing-meetings", 1
+# A kept store older than this isn't started from: its readers read from the start, so a document posted or replaced
+# since for a meeting it had read (late minutes) is found. Long enough for a pass to go on night after night, or
+# from a weekly retry, and for since moved earlier soon after a pass to read only the meetings before the old one.
+KEPT_DAYS = 30
+# What reading the kept store gives when it couldn't be read (a storage error, not a file missing): the pass starts
+# from an empty store and leaves the kept one as it is, rather than writing one night's over several nights'.
+UNREADABLE = "unreadable"
 # A step isn't started with less time left than this: it would only be stopped, and charged a timeout.
 MIN_STEP_SECONDS = 600
+# The longest a listing step runs holding a vendor's turn at the gate.
+TURN_STEP_SECONDS = MIN_STEP_SECONDS
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
 RELIST_DAYS = 7
+# A reader's listing version, by its step's name and the config table it's read for: raised when a change to the
+# reader lists documents an earlier pass couldn't, so the step runs once more in each town whose config has the table,
+# its links added to those kept (step_due). Each step records the version it ran at; a step with none ran at 1.
+# Fetch minutes 2: an Archive Center collection the main page cuts short is read from its own page
+# (pipeline/fetch_minutes.py read_collections).
+STEP_VERSIONS = {("Fetch minutes", "archive"): 2}
 # The kinds of document: the manifest's kind, the meeting's saved documents, and its link (as the archive's).
 KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"))
 # What a listed link keeps of its meeting: what the archive's manifest records.
@@ -253,6 +291,11 @@ def links(listed: dict, store: dict, since: str, today: str) -> list[dict]:
     not cancelled, each kind it has a document of (one a kind, the latest), unless the town's data holds or links
     that meeting's document of the kind, or holds or links the same address for another meeting. Each is {"key",
     "kind", "url", "meeting"}, as pipeline/document_archive.py's wanted()."""
+    return still_wanted(listed_links(listed), store, since, today)
+
+
+def listed_links(listed: dict) -> list[dict]:
+    """Each kind of document each meeting the pass listed has (one a kind, the latest), wanted or not (links())."""
     found = []
     for meeting in listed.values():
         for kind, field, link in KINDS:
@@ -260,8 +303,77 @@ def links(listed: dict, store: dict, since: str, today: str) -> list[dict]:
             url = urls[-1] if urls else meeting.get(link)
             if url:
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url,
-                              "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None}})
-    return still_wanted(found, store, since, today)
+                              "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None},
+                              # Its start, to tell a board's meetings of a day apart (portal_copies()).
+                              **({"start_time": meeting["start_time"]} if meeting.get("start_time") else {})})
+    return found
+
+
+# The sources that are a state's portal (Rhode Island's Open Meetings portal): every public body files its documents
+# there, and many post the same ones on the town's own listings too.
+STATE_PORTALS = frozenset(s.source for s in meeting_sources.SOURCES if s.state_portal)
+
+
+def portal_copies(wanted: list[dict], store: dict, counts: Callable[[dict], bool],
+                  archived: Callable[[dict], bool] = lambda w: False, town: str = "") -> set[str]:
+    """The keys of the wanted links (pipeline/document_archive.py's, the town's and the listing's) that are a state
+    portal's copy of a document the town's own listings give: the portal and the town's own platform are separate
+    sources, but where both have a meeting's agenda or minutes, the town's is the one archived, and the portal's
+    fills only what the town's lack.
+
+    The town's documents of a board (compared as pipeline/identity.py compares boards, the town's name in front aside:
+    Bristol's "Bristol Town Council" is the portal's "Town Council"; a regional body naming the town later isn't the
+    town's own board of that name), day and kind are those of its
+    meetings from other sources, not cancelled, held in its data or wanted and counted (counts(): archived, or still
+    to be downloaded, not linked only or given up). The portal's links of the same board, day and kind, not yet
+    archived (archived()), are paired with them one for one: first those with the same start time; then, where one
+    side gives no time, only where the pairing can't be wrong: one portal link left, and a town document left for
+    it. Where it's ambiguous (a town agenda with no time, and the board's work session and regular meeting on the
+    portal), every portal link is kept: a document twice is better than one lost. Links kept in listing.json are
+    never dropped for this: a copy left out tonight is wanted again if the town's own document is given up."""
+    portal: dict[tuple, list[dict]] = {}
+    for item in wanted:
+        if (item.get("meeting") or {}).get("source") in STATE_PORTALS and not archived(item):
+            portal.setdefault(day_board_kind(item["meeting"], item["kind"], town), []).append(item)
+    if not portal:
+        return set()
+    own: dict[tuple, list[str | None]] = {}
+    for meeting in store.values():
+        if meeting.get("source") in STATE_PORTALS or meeting.get("status") == "cancelled":
+            continue
+        for kind, field, _ in KINDS:
+            if meeting.get(field):
+                own.setdefault(day_board_kind(meeting, kind, town), []).append(meeting.get("start_time"))
+    fields = {k: f for k, f, _ in KINDS}
+    for item in wanted:
+        meeting = item.get("meeting") or {}
+        if meeting.get("source") in STATE_PORTALS or meeting.get("status") == "cancelled" or not counts(item):
+            continue
+        record = store.get(meeting.get("id")) or {}
+        if record.get(fields.get(item["kind"], "")):
+            continue  # its held document is counted above
+        own.setdefault(day_board_kind(meeting, item["kind"], town), []).append(
+            item.get("start_time") or meeting.get("start_time") or record.get("start_time"))
+    copies = set()
+    for key, items in portal.items():
+        starts = list(own.get(key) or [])
+        left = []
+        for item in sorted(items, key=lambda w: w["key"]):
+            start = item.get("start_time") or (store.get(item["meeting"].get("id")) or {}).get("start_time")
+            if start and start in starts:
+                starts.remove(start)
+                copies.add(item["key"])
+            else:
+                left.append((item, start))
+        if len(left) == 1 and starts:
+            item, start = left[0]
+            if not start or any(not s for s in starts):
+                copies.add(item["key"])
+    return copies
+
+
+def day_board_kind(meeting: dict, kind: str, town: str = "") -> tuple[str, str, str]:
+    return meeting.get("date") or "", identity.board_key(meeting.get("body") or "", town), kind
 
 
 def still_wanted(found: list[dict], store: dict, since: str, today: str) -> list[dict]:
@@ -287,13 +399,22 @@ def still_wanted(found: list[dict], store: dict, since: str, today: str) -> list
     return kept
 
 
-def step_due(step: dict | None, now: datetime) -> bool:
-    """Whether a step of the pass is to run: never run, stopped for time (it runs again the next night), or failed
-    RELIST_DAYS or more ago (a host that refused it isn't asked nightly)."""
+def step_version(name: str, config: dict | None) -> int:
+    """The listing version of the step named name in the town's config (STEP_VERSIONS): 1 unless its reader has
+    changed since, for a table the config has."""
+    return max((v for (step, table), v in STEP_VERSIONS.items() if step == name and table in (config or {})), default=1)
+
+
+def step_due(step: dict | None, now: datetime, version: int = 1) -> bool:
+    """Whether a step of the pass is to run: never run, run at an earlier version than its reader's now (version,
+    step_version()), stopped for time (it runs again the next night, going on from what it read, unless MAX_TIMEOUTS
+    nights running listed nothing new), or failed RELIST_DAYS or more ago (a host
+    that refused it isn't asked nightly)."""
     if not step:
         return True
     if step.get("ok"):
-        return False
+        ran = step.get("version", 1)
+        return not isinstance(ran, int) or ran < version
     if step.get("not_run") or (step.get("timed_out") and step.get("timeouts", 1) < MAX_TIMEOUTS):
         return True
     try:
@@ -302,13 +423,16 @@ def step_due(step: dict | None, now: datetime) -> bool:
         return True
 
 
-def pass_share(listing: dict | None, since: str) -> float:
-    """The share of a town's hours tonight's pass may take: all of them for a first pass from since (no listing yet,
-    or one read from another since, as when since moves earlier and every reader reads back further), else SHARE,
-    so the night's downloads have the rest."""
-    if not listing or str(listing.get("listed_from")) != since:
-        return 1.0
-    return SHARE
+def due_steps(steps: dict, names: list[str], now: datetime, config: dict | None) -> set[str]:
+    """The names of the steps to run tonight: each that's due (step_due), less one whose needed step (NEEDS) last
+    failed and isn't due itself (it waits out that step's RELIST_DAYS or its weekly retries rather than bringing it
+    back every night), with the needed step of each that's left."""
+    found = {n for n in names if step_due(steps.get(n), now, step_version(n, config))}
+    for name in list(found):
+        needed = NEEDS.get(name)
+        if needed and needed not in found and steps.get(needed) and not steps[needed].get("ok"):
+            found.discard(name)
+    return found | {NEEDS[n] for n in found if n in NEEDS}
 
 
 def due(listing: dict | None, since: str, now: datetime, config: dict | None = None) -> bool:
@@ -320,7 +444,7 @@ def due(listing: dict | None, since: str, now: datetime, config: dict | None = N
     if not isinstance(steps, dict):
         return True
     names = [s.name for s in sources(config)] if config is not None else list(steps)
-    return any(step_due(steps.get(name), now) for name in names)
+    return bool(due_steps(steps, names, now, config))
 
 
 def refresh(listing: dict | None, config: dict) -> dict | None:
@@ -338,29 +462,58 @@ def refresh(listing: dict | None, config: dict) -> dict | None:
     return {**listing, "steps": steps, "complete": complete}
 
 
+def turns(gate, names: list[str]) -> list[str] | None:
+    """Each named vendor's (or host's) turn at the gate, taken for a listing step: the names held, [] without a
+    gate, or None if one had no turn free (or its gate failed), with those taken before it let go. A name the gate
+    doesn't limit (VendorGate.limits()) takes none."""
+    if gate is None:
+        return []
+    taken = []
+    for name in filter(gate.limits, names):
+        try:
+            gate.enter(name)
+        except FetchError:
+            for held in [*taken, name]:
+                gate.release(held)
+            return None
+        taken.append(name)
+    return taken
+
+
 def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, store: dict, since: str,
                    now: datetime, earlier: dict | None = None, timeout: float | None = None,
                    skip_vendors: tuple[str, ...] = (), held: dict | None = None,
-                   run_step=update.run_step) -> dict:
+                   run_step=update.run_step, kept: dict | str | None = None, keep=None, gate=None) -> dict:
     """Run the town's meeting readers that are due (step_due) on a scratch copy with their windows opened back to
-    since, and give the listing, the earlier pass's (earlier, when from the same since) carried on: {"format",
-    "version", "town", "listed_from", "listed_at", "complete", "steps", "links"}. A step's links are kept from the
-    pass that ran it; a reader whose vendor is held back (skip_vendors) waits, and the hosts in held (pipeline/
-    browser_checks.py) aren't asked. timeout is the whole pass's, in seconds, shared among the steps as they go."""
+    since, and give the listing, the earlier pass's (earlier) carried on: {"format", "version", "town",
+    "listed_from", "listed_at", "complete", "steps", "links"}. Its steps are carried from a pass from the same since;
+    its links from any. The scratch copy's store starts as kept (the store the last pass left, kept_meetings()), and
+    is given to keep, once a step has run, to start the next pass from; kept UNREADABLE starts it empty and keeps
+    nothing. A step's links are kept from the pass that
+    ran it; a reader whose vendor is held back (skip_vendors) waits, and the hosts in held (pipeline/
+    browser_checks.py) aren't asked. timeout is the whole pass's, in seconds, shared among the steps as they go: a
+    step out of time is asked to stop STOP_GRACE seconds before its share is up, to save what it read. gate (the
+    archive's vendor gate, pipeline/http.py's VendorGate): a step runs holding its vendor's turn (or, for a reader
+    named by its hosts, each host's), taken before it and let go after it (turns()); one with no turn free isn't run
+    tonight."""
     today = now.date().isoformat()
     stamp = now.isoformat(timespec="seconds")
-    same = (bool(earlier) and str(earlier.get("listed_from")) == since and isinstance(earlier.get("steps"), dict)
-            and isinstance(earlier.get("links"), list))
+    carried = (bool(earlier) and isinstance(earlier.get("steps"), dict) and isinstance(earlier.get("links"), list))
+    same = carried and str(earlier.get("listed_from")) == since
     steps = dict(earlier["steps"]) if same else {}
-    found = {w["key"]: w for w in earlier["links"] if isinstance(w, dict) and "key" in w} if same else {}
-    started = datetime.now().timestamp()
+    found = {w["key"]: w for w in earlier["links"] if isinstance(w, dict) and "key" in w} if carried else {}
+    started = datetime.now().timestamp()  # noqa: DTZ005 (a duration: no day of any town's)
+    ran = False
+    if kept == UNREADABLE:
+        kept, keep = None, None
     with tempfile.TemporaryDirectory() as folder:
         scratch = scratch_copy(config_dir, data_dir, Path(folder))
+        if kept:
+            data_format.save("meetings", meetings_dir(scratch / "data") / "meetings.json", kept)
         env = {**update.dry_run_env(config_dir.parent, scratch), LISTING_ENV: since}
         readers = sources(config)
-        due_names = {s.name for s in readers if step_due(steps.get(s.name), now)}
         # The minutes linked from the city's listings are read against the meetings those listings give.
-        due_names |= {NEEDS[name] for name in due_names if name in NEEDS}
+        due_names = due_steps(steps, [s.name for s in readers], now, config)
         for source in readers:
             if source.name not in due_names:
                 continue
@@ -374,47 +527,138 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                     else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
                 continue
             if (needed := NEEDS.get(source.name)) and not (steps.get(needed) or {}).get("ok"):
-                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, "error": f"not run: {needed} failed"}
+                why = "wasn't run" if (steps.get(needed) or {}).get("not_run") else "failed"
+                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, "error": f"not run: {needed} {why}"}
                 continue
             earlier_step = steps.get(source.name) or {}
-            carried = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
-            left = None if timeout is None else timeout - (datetime.now().timestamp() - started)
-            if left is not None and left < MIN_STEP_SECONDS:
-                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **carried,
-                                      "error": "not run: the pass's time was up"}
+            counted = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
+            # The step's turns first: a wait for one is the pass's time too.
+            if (taken := turns(gate, [vendor] if vendor else sorted(step_hosts(source, config)))) is None:
+                steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
+                                      "error": f"not run: no turn free at {vendor or 'its hosts'} tonight"}
                 continue
-            folder_now = meetings_dir(scratch / "data")
-            before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
-            result = run_step(source, town, left, env, held or None)
+            try:
+                left = None if timeout is None else timeout - (datetime.now().timestamp() - started)  # noqa: DTZ005 (a duration)
+                if left is not None and left < MIN_STEP_SECONDS:
+                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
+                                          "error": "not run: the pass's time was up"}
+                    continue
+                # A step holding a vendor's turn runs at most TURN_STEP_SECONDS, so another run waiting for it (a
+                # town's daily step) isn't held up for long; a step stopped for that goes on the next night, and the
+                # stop doesn't count towards MAX_TIMEOUTS.
+                capped = bool(taken) and (left is None or left > TURN_STEP_SECONDS)
+                left = TURN_STEP_SECONDS if capped else left
+                folder_now = meetings_dir(scratch / "data")
+                before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
+                listed_before = {w["key"] for w in listed_links(load_store(scratch / "data"))}
+                # Asked to stop STOP_GRACE before its share is up, to save what it read within it.
+                result = run_step(source, town, None if left is None else max(left - STOP_GRACE, 1.0), env,
+                                  held or None, grace=STOP_GRACE)
+            finally:
+                for name in taken:
+                    gate.release(name)
+            ran = True
             error = result.get("error") if not result.get("ok") else None
             warnings = status_errors(folder_now, before)
             timed_out = "stopped after" in str(error or "")
-            timeouts = earlier_step.get("timeouts", 0) + 1 if timed_out else 0
-            if timed_out and timeouts >= MAX_TIMEOUTS:
-                error = f"{error}; {timeouts} nights running, so tried weekly from now"
-            steps[source.name] = {"ok": error is None, "at": stamp, **({"error": error} if error else {}),
-                                  **({"timed_out": True, "timeouts": timeouts} if timed_out else {}),
+            listed = load_store(scratch / "data")
+            new = len({w["key"] for w in listed_links(listed)} - listed_before)
+            # A night stopped for time that listed nothing new counts towards MAX_TIMEOUTS; one that did starts over.
+            timeouts = (0 if new else earlier_step.get("timeouts", 0) + (not capped)) if timed_out else 0
+            if timed_out:
+                error = f"{error}; went on from what it had read" + (f", listing {new} documents more" if new else
+                                                                    ", listing nothing more")
+                if timeouts >= MAX_TIMEOUTS:
+                    error = f"{error}; {timeouts} nights running, so tried weekly from now"
+            version = step_version(source.name, config)
+            steps[source.name] = {"ok": error is None, "at": stamp, **({"version": version} if version > 1 else {}),
+                                  **({"error": error} if error else {}),
+                                  **({"timed_out": True, "timeouts": timeouts, "listed": new} if timed_out else {}),
                                   **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}
-            for item in links(load_store(scratch / "data"), store, since, today):
+            for item in links(listed, store, since, today):
                 found.setdefault(item["key"], item)
-    kept = still_wanted(list(found.values()), store, since, today)
+        if ran and keep is not None:
+            keep(load_store(scratch / "data"))
+    kept_links = still_wanted(list(found.values()), store, since, today)
     names = [s.name for s in sources(config)]
     return {"format": FORMAT, "version": VERSION, "town": config.get("slug", town), "listed_from": since,
             "listed_at": stamp, "complete": all((steps.get(n) or {}).get("ok") for n in names),
-            "steps": {n: steps[n] for n in names if n in steps}, "links": kept}
+            "steps": {n: steps[n] for n in names if n in steps}, "links": kept_links}
+
+
+def kept_file(meetings: dict, town: str, now: datetime) -> bytes:
+    """The scratch copy's store as the archive keeps it (archive/listing-meetings.json.gz): gzipped JSON."""
+    body = {"format": KEPT_FORMAT, "version": KEPT_VERSION, "town": town,
+            "saved_at": now.isoformat(timespec="seconds"), "meetings": meetings}
+    return gzip.compress(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), mtime=0)
+
+
+def kept_meetings(content: bytes | None, now: datetime | None = None) -> dict | None:
+    """The store a kept file holds (kept_file()), or None for none, one saved KEPT_DAYS or more before now, or a file
+    this code can't read: the pass then starts from an empty store, and its readers read from the start."""
+    if not content:
+        return None
+    try:
+        found = json.loads(gzip.decompress(content))
+    except (OSError, EOFError, ValueError) as e:
+        print(f"::warning::The archive's kept listing store can't be read ({e}): the town's listings are read from "
+              "the start.")
+        return None
+    if not (isinstance(found, dict) and found.get("format") == KEPT_FORMAT and found.get("version") == KEPT_VERSION
+            and isinstance(found.get("meetings"), dict)):
+        return None
+    try:
+        if now is not None and now - datetime.fromisoformat(found["saved_at"]) >= timedelta(days=KEPT_DAYS):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return found["meetings"]
+
+
+class Stopped(BaseException):
+    """A listing step asked to stop (SIGTERM): not an Exception, so no reader's handler of its own errors keeps it."""
+
+
+def stop(signum, frame) -> None:
+    raise Stopped
 
 
 def step_main(argv: list[str]) -> int:
-    """A step of the pass: open the WINDOWS constants, then run the reader's own main with its arguments."""
+    """A step of the pass: open the WINDOWS constants, then run the reader's own main with its arguments. Asked to
+    stop (SIGTERM, update.run_alone's grace), it saves each store its reader loaded (pipeline/meeting_store.py
+    open_stores()) as the reader holds it (save_read()), and exits."""
     import os
 
     since = os.environ.get(LISTING_ENV)
     if not since:
         raise SystemExit(f"{LISTING_ENV} isn't set: a listing step runs inside the archive's listing pass.")
     module, *rest = argv
-    open_constants(since, date.today())
+    open_constants(since, date.today())  # noqa: DTZ011 (a window's width, with a month to spare)
     sys.argv = [module, *rest]
-    return importlib.import_module(module).main()
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        return importlib.import_module(module).main()
+    except Stopped:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        return save_read()
+
+
+def save_read() -> int:
+    """Save what a stopped step's reader had read: each store it loaded, written as it holds it. Not placed
+    (pipeline/identity.py), which takes longer the larger a city's store and is the scratch copy's only: each store
+    is placed when its reader next saves it, as every run's is. 0 once saved, 1 if a store couldn't be."""
+    saved = 0
+    try:
+        for folder, held_store in meeting_store.open_stores():
+            data_format.save("meetings", meetings_dir(folder) / "meetings.json", held_store)
+            saved += len(held_store)
+    except Exception as e:  # what it read is lost, as when it's killed: the next night reads it again
+        print(f"::warning::The listing step couldn't save what it had read as it stopped: {type(e).__name__}: {e}",
+              flush=True)
+        return 1
+    print(f"Stopped for time: saved the {saved} meetings read so far, for the next night's pass to go on from.",
+          flush=True)
+    return 0
 
 
 def main() -> int:

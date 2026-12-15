@@ -39,7 +39,7 @@
 <ul>
   {% if config.seeclickfix is defined %}
   <li>{% trans scf="https://seeclickfix.com", license="https://creativecommons.org/licenses/by-nc-sa/3.0/", methodology="/311/methodology/" %}<strong>311 requests:</strong> <a href="{{ scf }}">SeeClickFix</a>, public requests only, under a <a href="{{ license }}">CC BY-NC-SA 3.0</a> license. <a href="{{ methodology }}">How the 311 numbers work</a>.{% endtrans %}</li>
-  {% elif config.socrata_311 is defined %}
+  {% elif source_311 and source_311.portal is defined %}
   <li>{% trans name=source_311.name, url=source_311.url, methodology="/311/methodology/" %}<strong>311 requests:</strong> {{ name }}'s <a href="{{ url }}">open data portal</a>. <a href="{{ methodology }}">How the 311 numbers work</a>.{% endtrans %}</li>
   {% endif %}
   {% if config.meetings is defined and config.meetings.agenda_center is defined and meeting_links.has_calendar %}
@@ -78,15 +78,27 @@
   <li>{% trans calendar=meeting_links.calendar %}<strong>Meetings:</strong> the city's <a href="{{ calendar }}">calendar</a>. Each meeting page links to its agenda and minutes where the city posts them.{% endtrans %}</li>
   {% endif %}
   {% endif %}
-  {% if config.drive_meetings is defined %}
+  {% if config.drive_meetings is defined and not config.drive_meetings.get("page_url") %}
+  {# A table read by board (body_folders) with no page of its own: its first board's folder (MeetingSource.page()). #}
+  {# Translators: %(boards)s lists boards, such as "Finance Committee, Policy Committee". %(source)s is who keeps the folders, such as "Beverly Public Schools". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans boards=config.drive_meetings.body_folders.keys() | join(", "), source=config.drive_meetings.source_name, url=source_page("drive"), since=config.drive_meetings.since | date("month") %}<strong>{{ boards }} agendas and minutes:</strong> {{ source }}, from its public folders on <a href="{{ url }}">Google Drive</a>, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.drive_meetings is defined and config.drive_meetings.get("school") == false %}
+  {# A city's own board's folders (school = false). #}
+  {# Translators: %(board)s is a city board's name, such as "Conservation Commission". %(source)s is the city, such as "City of Boston". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans board=config.drive_meetings.body, source=config.drive_meetings.source_name, url=source_page("drive"), since=config.drive_meetings.since | date("month") %}<strong>{{ board }} agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">city's website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.drive_meetings is defined %}
   {# Translators: %(source)s names where the documents are kept, such as "the School Committee's Google Drive". %(since)s is a month, such as "January 2024". #}
-  <li>{% trans source=config.drive_meetings.source_name, url=config.drive_meetings.page_url, since=config.drive_meetings.since | date("month") %}<strong>School Committee agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">School Committee website</a>, from {{ since }} on.{% endtrans %}</li>
+  <li>{% trans source=config.drive_meetings.source_name, url=source_page("drive"), since=config.drive_meetings.since | date("month") %}<strong>School Committee agendas and minutes:</strong> {{ source }}, from the public folders linked on the <a href="{{ url }}">School Committee website</a>, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
   {% if config.finalsite_meetings is defined %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s names where the meetings are posted, such as "the school district's website". %(since)s is a month, such as "January 2024". #}
   <li>{% trans board=(config.finalsite_meetings.bodies.values() | list)[0], source=config.finalsite_meetings.source_name, url=config.finalsite_meetings.page_url, since=config.finalsite_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from the meetings posted on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
-  {% if config.page_meetings is defined %}
+  {% if config.page_meetings is defined and config.page_meetings.get("school") == false %}
+  {# A city's own boards' pages (school = false): each board, its page's own or the table's. #}
+  {# Translators: %(boards)s lists city boards, such as "Zoning Board of Appeal, Licensing Board". %(source)s is the city, such as "City of Boston". %(since)s is a month, such as "January 2024". #}
+  <li>{% trans boards=meeting_links.city_page_boards | join(", "), source=config.page_meetings.source_name, url=config.page_meetings.page_url, since=config.page_meetings.since | date("month") %}<strong>{{ boards }} minutes:</strong> {{ source }}, from the documents linked on the boards' pages of the <a href="{{ url }}">city's website</a>, from {{ since }} on.{% endtrans %}</li>
+  {% elif config.page_meetings is defined %}
   {# Translators: %(board)s is a board's name, such as "School Committee". %(source)s is the district, such as "Methuen Public Schools". %(since)s is a month, such as "January 2024". #}
   <li>{% trans board=config.page_meetings.body, source=config.page_meetings.source_name, url=config.page_meetings.page_url, since=config.page_meetings.since | date("month") %}<strong>{{ board }} meetings, agendas, and minutes:</strong> {{ source }}, from the documents linked on its <a href="{{ url }}">website</a>, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
@@ -121,6 +133,10 @@
   {% if config.proudcity_meetings is defined %}
   {# Translators: %(since)s is a month, such as "January 2024". #}
   <li>{% trans url=meeting_links.website, since=config.proudcity_meetings.since | date("month") %}<strong>Meetings, agendas, and minutes:</strong> the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
+  {% endif %}
+  {% if config.drupal_meetings is defined %}
+  {# Translators: %(since)s is a month, such as "January 2024". #}
+  <li>{% trans url=meeting_links.website, since=config.drupal_meetings.since | date("month") %}<strong>Meetings and agendas:</strong> the public notices on the city's <a href="{{ url }}">website</a>, where its boards post them, from {{ since }} on.{% endtrans %}</li>
   {% endif %}
   {% if config.civicweb_meetings is defined %}
   {# Translators: %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024". #}
@@ -164,6 +180,8 @@
   {% if config.seeclickfix is defined or wards_url %}
   {# Translators: %(publisher)s is who publishes the ward, precinct or district map, such as "City of Malden"; %(year)s is a year. #}
   {% if has_areas or wards_url %}<li>{% if areas == "precincts" %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>Voting precinct maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% elif areas == "districts" %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>District maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% else %}{% trans url=wards.url, publisher=wards.publisher, year=wards.year %}<strong>Ward maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}{% endif %}</li>{% endif %}
+  {# Translators: %(publisher)s is who publishes the council district map, such as "City of Boston"; %(year)s is the year the districts were drawn. #}
+  {% if districts_url and district_source %}<li>{% trans url=district_source.page or district_source.url, publisher=district_source.publisher, year=district_source.year %}<strong>Council district maps:</strong> <a href="{{ url }}">{{ publisher }}</a>, {{ year }} boundaries.{% endtrans %}</li>{% endif %}
   {# Translators: %(year)s is the year of the Census Bureau's address ranges. #}
   {% if addresses %}<li>{% trans url="https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html", year=addresses.year, page="/officials/" %}<strong>Address lookup:</strong> U.S. Census Bureau <a href="{{ url }}">TIGER/Line address ranges</a>, {{ year }}, each matched by Publick to the boundaries above, for the address box on <a href="{{ page }}">Who represents you</a>.{% endtrans %}</li>{% endif %}
   <li>{% trans osm="https://www.openstreetmap.org/copyright", leaflet="https://leafletjs.com" %}<strong>Street maps:</strong> <a href="{{ osm }}">OpenStreetMap</a>, drawn with <a href="{{ leaflet }}">Leaflet</a>. Map images load from OpenStreetMap's servers.{% endtrans %}</li>
@@ -234,7 +252,7 @@
 <ul>
   {% if config.seeclickfix is defined %}
   <li>{% trans license="https://creativecommons.org/licenses/by-nc-sa/3.0/" %}311 requests keep SeeClickFix's <a href="{{ license }}">CC BY-NC-SA 3.0</a> license, which doesn't allow commercial use.{% endtrans %}</li>
-  {% elif config.socrata_311 is defined and source_311.license %}
+  {% elif source_311 and source_311.portal is defined and source_311.license %}
   <li>{% trans license=source_311.license, url=source_311.license_url %}311 requests keep the city's open data license, the <a href="{{ url }}">{{ license }}</a>.{% endtrans %}</li>
   {% endif %}
   {% if config.meetings is defined %}

@@ -4,7 +4,7 @@ import json
 import os
 import socket
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -325,8 +325,10 @@ def test_an_api_that_reads_its_errors_is_never_taken_for_a_refusal(monkeypatch, 
     read, not a browser check noted or held, and a host held for another step's browser check is still asked."""
     noted = tmp_path / "checks"
     monkeypatch.setenv(http.BROWSER_CHECKS_ENV, str(noted))
+    # A hold that ends a week from now, whenever the test runs.
+    until = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(timespec="seconds")
     monkeypatch.setenv(http.BROWSER_CHECK_HOLD_ENV, json.dumps(
-        {"api.example": {"since": "2026-12-01", "until": "2026-12-15"}}))
+        {"api.example": {"since": "2026-12-01", "until": until}}))
     c = PoliteClient("test", delay=0)
     c.session = SimpleNamespace(post=lambda url, json, timeout, **kw: SimpleNamespace(
         status_code=503, headers={}, text="Just a moment... the model is busy"))
@@ -594,3 +596,18 @@ def test_a_platform_that_cant_be_noted_is_warned_of_once_and_stops_no_fetch(tmp_
     monkeypatch.delenv(http.PLATFORMS_ENV)
     http.note_platform("city.example", page)
     assert capsys.readouterr().out == ""
+
+
+def test_release_lets_go_of_one_turn_and_forgets_a_busy_one(monkeypatch):
+    gate, calls = gated(monkeypatch, {"boardbook": http.VENDOR_BUSY_EXIT})
+    gate.enter("granicus")
+    with pytest.raises(http.FetchError):
+        gate.enter("boardbook")
+    gate.release("granicus")
+    gate.release("boardbook")
+    assert gate.held == set() and gate.busy == {}
+    assert calls[-1] == ["gate", "release", "granicus", gate.holder]
+    # Asked again, rather than refused from memory.
+    with pytest.raises(http.FetchError):
+        gate.enter("boardbook")
+    assert calls[-1][:3] == ["gate", "acquire", "boardbook"]

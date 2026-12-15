@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import itertools
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -173,7 +174,7 @@ def check(config: dict) -> None:
             try:
                 re.compile(pattern)
             except re.error as e:
-                raise SystemExit(f"{where} ({name}): boards {board!r}: {pattern!r} isn't a regular expression ({e}).")
+                raise SystemExit(f"{where} ({name}): boards {board!r}: {pattern!r} isn't a regular expression ({e}).") from e
         platform(name).check(source, where)
 
 
@@ -277,17 +278,10 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     ("Budget & Finance Meeting" for the "Budget & Finance Committee", not "Planning Meeting" for the
     "Planning & Development Committee"); or its first, where it's a kind of body "on" its subject ("Ordinances and
     Legislation" for the "Committee on Ordinances and Legislation")."""
-    every = words(name)
-    own = [w for w in every if w not in FILLER]
-    if bare:
-        if len(own) >= 2 and own[-1] in BARE_KINDS:
-            own = own[:-1]
-        elif len(own) >= 2 and own[0] in BARE_KINDS and every[1:2] == ["on"]:
-            own = own[1:]
-        else:
-            return None
+    wanted = wanted_words(name, town, bare)
+    if wanted is None:
+        return None
     town_stems = {stem(w) for w in town}
-    wanted = {stem(w) for w in own if w not in town}
     have = {stem(w) for w in title}
     if not wanted or not wanted <= have or (have & STEMMED_KINDS) - wanted:
         return None
@@ -300,6 +294,22 @@ def name_score(name: str, title: list[str], town: list[str] = (), exact: bool = 
     if not own_lead(title[:next(i for i, w in enumerate(title) if stem(w) in wanted)], list(town)):
         return None
     return len(wanted)
+
+
+def wanted_words(name: str, town: list[str] = (), bare: bool = False) -> set[str] | None:
+    """The words a title must have to name a board (name_score()): its name's, stemmed, without FILLER and the town's
+    name. bare: without its kind (name_score()), or None where the name doesn't end with a kind of body, or start with
+    one "on" its subject."""
+    every = words(name)
+    own = [w for w in every if w not in FILLER]
+    if bare:
+        if len(own) >= 2 and own[-1] in BARE_KINDS:
+            own = own[:-1]
+        elif len(own) >= 2 and own[0] in BARE_KINDS and every[1:2] == ["on"]:
+            own = own[1:]
+        else:
+            return None
+    return {stem(w) for w in own if w not in town}
 
 
 def short_names(name: str, bodies: list[list[str]]) -> list[str]:
@@ -395,7 +405,9 @@ def board_from_listings(title: str, day: str, meetings: dict, town: str = "") ->
 that board's only where the title joins the two and its listing is the joint meeting, its posted title
 joining the other body's name too (joined()): "South
 Portland City Council and BoE - Inauguration" for the Board of Education's "City Council & School Board
-Inauguration", not for a Board of Education meeting of its own (joint())."""
+Inauguration", not for a Board of Education meeting of its own (joint()). Where none of these finds a board, a
+joint board listed that day whose members the title names, and nothing else (joint_boards()); else a board named
+before the title's colon, its subject after it (subtitled())."""
     title_words, town_words = words(title), words(town)
     bodies = [words(b) for b in {n for m in meetings.values() for n in [m["body"], *m.get("body_names", [])]}]
     # "City Council - Ordinances and Legislation": the council's committee's, even on a day the council meets itself.
@@ -410,8 +422,109 @@ Inauguration", not for a Board of Education meeting of its own (joint())."""
         scored = [s for rest, other in joint(title, bodies)
                   for s in scores(rest, day, meetings, town_words, bodies, naming=other)]
     if not scored:
+        scored = joint_boards(title_words, day, meetings, town_words, bodies)
+    if not scored:
+        scored = subtitled(title, day, meetings, town_words, bodies)
+    if not scored:
         return None
     return best_of(scored)
+
+
+def members(name: str, bodies: list[list[str]]) -> list[list[str]] | None:
+    """The bodies a joint board's name is made of: the town's listed bodies found in it, the longest first, each
+    where none found already is ("City Council" inside "City Council Committee on Government Operations" is that
+    committee's), where they are two or more and the name says "joint" and nothing else but FILLER ("Joint City Council
+    Committee on Arts, ... and City Council Committee on Government Operations", as drupal.joint_name() names a
+    joint hearing). None for any other name."""
+    own = words(name)
+    if "joint" not in own:
+        return None
+    taken, found = [False] * len(own), []
+    for body in sorted(bodies, key=len, reverse=True):
+        n = len(body)
+        if not n or n >= len(own):
+            continue
+        at = next((i for i in range(len(own) - n + 1) if own[i:i + n] == body and not any(taken[i:i + n])), None)
+        if at is not None:
+            taken[at:at + n] = [True] * n
+            found.append((at, body))
+    if len(found) < 2 or any(not t and w not in FILLER for t, w in zip(taken, own, strict=True)):
+        return None
+    return [body for _, body in sorted(found)]
+
+
+def joint_boards(title_words: list[str], day: str, meetings: dict, town_words: list[str],
+                 bodies: list[list[str]]) -> list[tuple[int, str]]:
+    """A joint board listed on day (members()) whose recording's title names each of its members, by its name or
+    its own without the name of another body it starts with (short_names()), with or without its kind (name_score(),
+    bare), and says nothing else (said()): "Public Safety & Criminal Justice, and Government Operations Joint
+    Hearing" for the "Joint City Council Committee on Government Operations and City Council Committee on Public
+    Safety and Criminal Justice". A name without its kind only where the title names no kind of body. Scored by how
+    many words the members' names have. "Joint" can lead ("Joint Hearing: ...")."""
+    town_stems = {stem(w) for w in town_words}
+    have = {stem(w) for w in title_words}
+    scored, made_of = [], {}
+    kinds = have & STEMMED_KINDS
+    for m in meetings.values():
+        if m["date"] != day or m.get("status") == "cancelled":
+            continue
+        if m["body"] not in made_of:
+            made_of[m["body"]] = members(m["body"], bodies)
+        parts = made_of[m["body"]]
+        if not parts:
+            continue
+        options = []
+        for part in parts:
+            names = short_names(" ".join(part), bodies)
+            ways = [(w, False) for n in names if (w := wanted_words(n, town_words))]
+            ways += [(w, True) for n in names if (w := wanted_words(n, town_words, bare=True))
+                     and not w <= {stem(x) for x in LEAD}]
+            options.append([way for way in ways if way[0] <= have])
+        for chosen in itertools.product(*options):
+            wanted = set().union(*(w for w, _ in chosen))
+            if (kinds - wanted) or (kinds and any(bare for _, bare in chosen)):
+                continue
+            if said(title_words, wanted, town_stems) != wanted:
+                continue
+            lead = title_words[:next(i for i, w in enumerate(title_words) if stem(w) in wanted)]
+            if not own_lead([w for w in lead if w != "joint"], town_words):
+                continue
+            scored.append((len(wanted), m["body"]))
+            break
+    return scored
+
+
+# The colon before a title's subject: not one inside a clock time ("at 10:00am").
+SUBTITLE = re.compile(r"(?<!\d):|:(?!\d)")
+
+
+def subtitled(title: str, day: str, meetings: dict, town_words: list[str],
+              bodies: list[list[str]]) -> list[tuple[int, str]]:
+    """A board listed on day named before a title's first colon, its name first (own_lead()), followed there by words
+    that name no kind of body and join no other body to it: "Ways & Means FY27 Budget: BPHC on May 21, 2026" for the
+    "Committee on Ways and Means", "Post-Audit: Government Accountability ..." for the "Committee on Post Audit". What
+    follows the colon is the meeting's subject, and must name no kind of body nor say "joint". The board's listing
+    that day must say something the title says besides the board's name (shares()): "FY27 Budget", in "City Council
+    Committee on Ways and Means Hearing on Dockets #0733-0740, FY27 Budget: Boston Public Health Commission". Scored as
+    scores() scores, the name exact."""
+    colon = SUBTITLE.search(title or "")
+    if not colon:
+        return []
+    head, tail = words(title[:colon.start()]), words(title[colon.end():])
+    # What follows the colon is a subject, not another body ("City Council Meeting: Finance Committee Report").
+    if {stem(w) for w in tail} & STEMMED_KINDS or "joint" in tail:
+        return []
+    scored = []
+    for k in range(1, len(head) + 1):
+        rest = head[k:]
+        if {stem(w) for w in rest} & STEMMED_KINDS or set(head[k - 1:]) & JOINING:
+            continue
+        scored += scores(head[:k], day, meetings, town_words, bodies, exact=True)
+    # The board's listing that day says something the title says besides the board's name: a program titled
+    # "School Spotlight: Holiday Concert" isn't the School Committee's meeting.
+    return [(score, body) for score, body in scored
+            if any(shares(qualifiers(title, [body]), listed_says(m, [body])) for m in meetings.values()
+                   if m["date"] == day and m.get("status") != "cancelled" and same_board(m["body"], body))]
 
 
 def best_of(scored: list[tuple[int, str]]) -> str | None:
@@ -508,6 +621,31 @@ def mentions_town_meeting(title: str, town: str) -> bool:
     matched: not another town's, on a station that carries several."""
     said_ = " ".join(words(title))
     return "town meeting" in said_ and f" {' '.join(words(town))} " in f" {said_} "
+
+
+def near_a_listed_board(title: str, day: str, meetings: dict, town: str = "") -> str | None:
+    """A board listed on day whose name's own words a title has at least two of, and they more than half of what the
+    title says (words not its kind, the town's name, LEAD, FILLER, numbers or single letters), where the title names
+    no board (board_from_listings()): a recording to report as not matched, though it names no kind of body
+    (names_a_body()). Two, as one ("School" of the "School Committee") is in a channel's other programs' titles too;
+    more than half, as "Brockton High School Football vs New Bedford" says more than the "High School Building
+    Committee". "Labor, Workforce & Economic
+    Development" for the "City Council Committee on Labor and Economic Development", a committee titled by a name it
+    no longer has. The board, or None. Not matched by it: a person reads the report."""
+    town_stems = {stem(w) for w in words(town)}
+
+    def own(text):
+        return {stem(w) for w in words(text) if w not in FILLER and w not in LEAD and len(w) > 1
+                and not NUMBER.fullmatch(w)} - STEMMED_KINDS - town_stems
+    have = own(title)
+    for m in meetings.values():
+        if m["date"] != day or m.get("status") == "cancelled":
+            continue
+        for name in [m["body"], *m.get("body_names", [])]:
+            shared = own(name) & have
+            if len(shared) >= 2 and 2 * len(shared) > len(have):
+                return m["body"]
+    return None
 
 
 def names_a_body(title: str) -> bool:
@@ -608,10 +746,127 @@ def by_kind(recording: dict, same: list[dict]) -> dict | None:
     kind = kind_said(recording.get("title") or "", names)
     if not kind:
         return None
-    agree = [m for m in same
-             if bool(m.get("special") or kind_said(m.get("title") or "", names) == "special")
-             == (kind == "special")]
+    agree = of_kind(kind, same, names)
     return agree[0] if len(agree) == 1 else None
+
+
+def of_kind(kind: str, same: list[dict], names: list[str]) -> list[dict]:
+    """Of a board's meetings one day, those of kind ("special" or "regular"): its listing's "special", or its
+    title's kind (kind_said(), with names read as the board's)."""
+    return [m for m in same
+            if bool(m.get("special") or kind_said(m.get("title") or "", names) == "special") == (kind == "special")]
+
+
+# Words a meeting's title or a recording's can have without saying which of a board's meetings that day it is:
+# its date and time, its kind (by_kind()'s to tell apart), and filler. Not "public" or "hearing", which do.
+PLAIN = (LEAD - {"public", "hearing"}) | FILLER | {"meetings"}
+
+
+def qualifiers(title: str, names: list[str]) -> set[str]:
+    """What a title says of its meeting besides the board's name (names' words) and PLAIN's: "caucus" of
+    "City Council Caucus", nothing of "City Council Meeting". Stemmed (stem()), so "Hearings" is "Hearing"."""
+    board = {stem(w) for name in names for w in words(name)}
+    return {stem(w) for w in words(title) if w not in PLAIN and not NUMBER.fullmatch(w)} - board
+
+
+def overlaps(said: set[str], own: set[str]) -> bool:
+    """Whether a title says anything another's says: a word of each the same, or one the start of the other
+    ("Exec" and "Executive", "Caucuses" and "Caucus", which stem() leaves apart)."""
+    return any(a.startswith(b) or b.startswith(a) for a in said for b in own if min(len(a), len(b)) >= 4)
+
+
+def by_title(recording: dict, same: list[dict], alone: bool = False) -> dict | None:
+    """Of a board's meetings one day, of the kind the recording's title gives where it gives one (by_kind()),
+    the one meeting whose title says something of it (qualifiers()), all of which the recording's says. Where
+    none does and the recording is its source's only one of the board that day (alone, as in match()), the one
+    whose title says nothing of it, if the recording's says nothing any other's does (overlaps()). Somerville's
+    City Council of 2026-12-10, a "City Council Caucus" at 18:30 and a "City Council Meeting" at 19:00, both
+    regular: "City Council Caucus 12/10/26" is the caucus's; "Regular City Council Meeting - December 10, 2026",
+    the one video of the council that day, is the meeting's, as the caucus names what it doesn't. None where
+    several meetings are named so (a video of both), or the recording has no title. Not alone, a title naming
+    nothing of either may be either's: two videos titled "City Council 12/10/26" aren't both the meeting's."""
+    title = recording.get("title") or ""
+    if not title.strip():
+        return None
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    kind = kind_said(title, names)
+    said = qualifiers(title, names)
+    own = [(m, qualifiers(m.get("title") or "", names)) for m in (of_kind(kind, same, names) if kind else same)]
+    named = [m for m, q in own if q and q <= said]
+    if named:
+        return named[0] if len(named) == 1 else None
+    if not alone or any(overlaps(said, q) for _, q in own):
+        return None
+    plain = [m for m, q in own if not q]
+    return plain[0] if len(plain) == 1 else None
+
+
+# A clock time in a title: "at 10:00am", "2:00 pm", "6pm", "3 p.m.".
+CLOCK = re.compile(r"(?<![\d:])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s?m\b\.?", re.I)
+# A title giving a span of time ("6-8pm", "6pm to 8pm"), or a time that isn't when the meeting starts ("after
+# 6:30pm"): no start time.
+NOT_START = re.compile(r"\d\s*(?:[ap]\.?\s?m\.?)?\s*(?:-|–|—|to|until)\s*\d|\b(?:after|before|until|till|ends?|ending)\s+\d",
+                       re.I)
+
+
+def clock_times(title: str) -> set[str]:
+    """The clock times a title gives, as HH:MM."""
+    out = set()
+    for hour, minute, half in CLOCK.findall(title or ""):
+        h = int(hour)
+        if not 1 <= h <= 12:
+            continue
+        out.add(f"{h % 12 + (12 if half.lower() == 'p' else 0):02d}:{minute or '00'}")
+    return out
+
+
+def at_time(recording: dict, same: list[dict]) -> dict | None:
+    """Of a board's meetings one day, the one listed as starting at the one clock time the recording's title gives:
+    Boston's Committee on Public Safety and Criminal Justice of 2026-10-26, a hearing at 10:00 and another at 14:00,
+    "Public Safety & Criminal Justice on October 26, 2026 at 2:00pm" the second's. None where the title gives no
+    time, or several, or a span ("6-8pm") or a time it doesn't start ("after 6:30pm"), or no meeting or several of
+    the kind the title gives (by_kind()) start then."""
+    title = recording.get("title") or ""
+    times = clock_times(title)
+    if len(times) != 1 or NOT_START.search(dates.without_dates(title)):
+        return None
+    then = [m for m in of_said_kind(recording, same) if m.get("start_time") in times]
+    return then[0] if len(then) == 1 else None
+
+
+def by_subject(recording: dict, same: list[dict]) -> dict | None:
+    """Of a board's meetings one day, the one meeting whose title (its posted title, where its reader keeps one) says
+    everything the recording's says of it (qualifiers()), word for word: "Ways & Means FY27 Budget: Elections" for
+    the "Committee on Ways and Means Hearing on Dockets #0733-0740, FY27 Budget: Election Department", not its
+    hearing that day on "Age Strong, VETS". None where the recording's title says nothing besides the board's name,
+    or more than one meeting's or none says all it does."""
+    title = recording.get("title") or ""
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    # Not a single letter, as "p.m." gives.
+    said_ = {w for w in qualifiers(title, names) if len(w) > 1}
+    if not said_:
+        return None
+    covering = [m for m in of_said_kind(recording, same) if said_ <= listed_says(m, names)]
+    return covering[0] if len(covering) == 1 else None
+
+
+def of_said_kind(recording: dict, same: list[dict]) -> list[dict]:
+    """Of a board's meetings one day, those of the kind the recording's title gives (kind_said(), of_kind()), or all
+    where it gives none."""
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    kind = kind_said(recording.get("title") or "", names)
+    return of_kind(kind, same, names) if kind else same
+
+
+def listed_says(meeting: dict, names: list[str]) -> set[str]:
+    """What a meeting's listing says of it besides the board's name (qualifiers()): its title's words and its posted
+    title's, where its reader keeps one."""
+    return qualifiers(meeting.get("title") or "", names) | qualifiers(meeting.get("posted_title") or "", names)
+
+
+def shares(said: set[str], own: set[str]) -> bool:
+    """Whether two titles say a word the same (of three letters or more), or one starting the other (overlaps())."""
+    return any(len(w) >= 3 for w in said & own) or overlaps(said, own)
 
 
 def match(recording: dict, meetings: dict, moved: dict | None = None, alone: bool = False) -> tuple[str | None, str]:
@@ -619,7 +874,9 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
     ("listing", a CivicClerk event's record), else the board's one meeting that day that wasn't cancelled.
     Where the board has several that day, the main one of their sitting (sitting()), if alone: the recording
     is its source's only one of the board that day (its parts counted as one), so it isn't one of a recording
-    each; else the one of the kind its title gives, special or regular (by_kind())."""
+    each; else the one of the kind its title gives, special or regular (by_kind()); else the one its title
+    names (by_title()); else the one starting at the time its title gives (at_time()); else the one whose title says
+    all its title says (by_subject())."""
     listing = recording.get("listing")
     if listing:
         found = meetings.get((moved or {}).get(listing, listing))
@@ -632,8 +889,10 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
             and m.get("status") != "cancelled"]
     if len(same) == 1:
         return same[0]["id"], "matched"
-    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its kind.
-    main = (alone and sitting(same) or by_kind(recording, same)) if len(same) > 1 else None
+    # One recording of a sitting is its main meeting's, whatever kind its title gives; else the meeting of its
+    # kind; else the one its title names.
+    main = (alone and sitting(same) or by_kind(recording, same) or by_title(recording, same, alone)
+            or at_time(recording, same) or by_subject(recording, same)) if len(same) > 1 else None
     if main:
         return main["id"], "matched"
     return None, "no meeting listed" if not same else f"{len(same)} meetings that day"

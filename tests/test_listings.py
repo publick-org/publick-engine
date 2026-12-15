@@ -1096,7 +1096,7 @@ def doc(sha, **fields):
     return {"sha256": sha, "fetched_at": "2026-12-01T07:00:00", "id": sha, **fields}
 
 
-def legistar_and_fallback(legistar_agendas=(), fallback_agendas=(doc("city-file"),), fallback_minutes=()):
+def legistar_and_fallback(legistar_agendas=(), fallback_agendas=(doc("city-file"),), fallback_minutes=()):  # noqa: B008 (read, never changed)
     """Somerville's Finance Committee of 2026-12-08: in Legistar, and on the city's events page read as a fallback."""
     return [record("legistar-901", "Finance Committee", "2026-12-08", "18:00", source="legistar",
                    documents_url="https://somervillema.legistar.com/MeetingDetail.aspx?ID=901",

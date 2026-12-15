@@ -104,6 +104,32 @@ def test_only_named_steps_run(fake_steps):
         update.run("gloucester", only=("Fetch nothing",))
 
 
+def test_named_steps_busy_again_run_no_follow_on_steps(fake_steps, monkeypatch):
+    """A put-off run of a step and the summary steps after it: when the step finds its vendor busy again, the
+    summary steps aren't run (nothing new to summarize, and no share of the allowance spent)."""
+    from pipeline.http import VENDOR_BUSY_KIND
+    real = update.run_step
+    ran = []
+
+    def run_step(source, *args, **kwargs):
+        ran.append(source.name)
+        if source.name == "Fetch Open Meetings portal meetings":
+            return {"name": source.name, "ok": False, "required": False, "error": "busy", "seconds": 0,
+                    "error_kind": VENDOR_BUSY_KIND}
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(update, "run_step", run_step)
+    named = ("Fetch Open Meetings portal meetings", "Summarize agendas", "Write digest subject")
+    result = update.run("gloucester", only=named)
+    assert ran == ["Fetch Open Meetings portal meetings"]
+    assert [s.get("skipped") for s in result["steps"][1:]] == ["nothing fetched: its vendor was busy"] * 2
+    # Fetched this time: the summary steps run.
+    ran.clear()
+    monkeypatch.setattr(update, "run_step", lambda source, *a, **k: ran.append(source.name) or real(source, *a, **k))
+    update.run("gloucester", only=named)
+    assert ran == list(named)
+
+
 def test_failing_source_does_not_stop_the_rest(fake_steps):
     fake_steps["Fetch meetings"] = "fail"
     result = update.run("gloucester")
@@ -207,6 +233,7 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch BoardBook meetings": "no [boardbook_meetings] in the config",
                        "Fetch Open Meetings portal meetings": "no [opengov_meetings] in the config",
                        "Fetch the city website's meetings": "no [proudcity_meetings] in the config",
+                       "Fetch the city website's meeting notices": "no [drupal_meetings] in the config",
                        "Fetch the city's WordPress meetings": "no [wordpress_meetings] in the config",
                        "Fetch the city's meeting documents": "no [meetingdocs_meetings] in the config",
                        "Fetch the town's Laserfiche documents": "no [laserfiche_meetings] in the config",
@@ -217,10 +244,12 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
                        "Fetch the city's Granicus meetings": "no [granicus_meetings] in the config",
                        "Fetch the city's IQM2 meetings": "no [iqm2_meetings] in the config",
                        "Fetch the school district's minutes library": "no [sharpschool_meetings] in the config",
+                       "Fetch council roll calls": "no [drupal_votes] in the config",
                        "Fetch building permits": "no [permits] in the config",
                        "Fetch 311 requests": "no [seeclickfix] in the config",
                        "Fetch 311 requests from an open data portal": "no [socrata_311] in the config",
-                       "Compute 311 scorecard": "no [seeclickfix] or [socrata_311] in the config"}
+                       "Fetch 311 requests from a CKAN portal": "no [ckan_311] in the config",
+                       "Compute 311 scorecard": "no [seeclickfix] or [socrata_311] or [ckan_311] in the config"}
     assert result["ok"] and not set(skipped) & set(started)
     assert "Move saved documents to storage" in started
     # Minutes linked from Agenda Center and CivicClerk meetings need no [archive].
@@ -230,12 +259,13 @@ def test_a_town_without_a_source_skips_its_steps_without_starting_them(fake_step
 def test_sources_pick_a_group(fake_steps):
     only_311 = update.run("gloucester", sources="311")["steps"]
     assert [s["name"] for s in only_311] == ["Fetch 311 requests", "Fetch 311 requests from an open data portal",
-                                              "Compute 311 scorecard"]
+                                              "Fetch 311 requests from a CKAN portal", "Compute 311 scorecard"]
     meetings = update.run("gloucester", sources="meetings")["steps"]
     assert len(meetings) + len(only_311) == len(update.SOURCES)
     figures = [s["name"] for s in update.run("gloucester", sources="figures")["steps"]]
     assert figures == ["Fetch tax bill", "Fetch unemployment", "Fetch school figures", "Fetch budget figures",
-                       "Fetch housing figures", "Fetch place", "Fetch address ranges", "Fetch building permits"]
+                       "Fetch housing figures", "Fetch place", "Fetch council districts",
+                       "Fetch address ranges", "Fetch building permits"]
     assert set(figures) < {s["name"] for s in meetings}, "meetings is still everything but 311"
 
 
@@ -265,12 +295,13 @@ def test_the_bucket_keys_go_only_to_the_steps_that_use_them(monkeypatch):
         "Fetch meetings", "Fetch minutes", "Fetch School Committee documents", "Fetch school board meetings",
         "Fetch school board documents", "Fetch Diligent Community meetings", "Fetch BoardBook meetings",
         "Fetch Open Meetings portal meetings", "Fetch the city's meeting documents",
-        "Fetch the city website's meetings", "Fetch the city's WordPress meetings", "Fetch the town's Laserfiche documents",
+        "Fetch the city website's meetings", "Fetch the city website's meeting notices",
+        "Fetch the city's WordPress meetings", "Fetch the town's Laserfiche documents",
         "Fetch the city website's agendas and minutes pages", "Fetch the city website's calendar",
             "Fetch the city's CivicLive meetings", "Fetch the city's CivicWeb meetings", "Fetch the city's Granicus meetings",
             "Fetch the city's IQM2 meetings",
         "Fetch the school district's minutes library", "Summarize agendas", "Move saved documents to storage", "Fetch 311 requests",
-        "Fetch 311 requests from an open data portal", "Compute 311 scorecard"}
+        "Fetch 311 requests from an open data portal", "Fetch 311 requests from a CKAN portal", "Compute 311 scorecard"}
     assert given["Summarize agendas"] == sorted(["ANTHROPIC_API_KEY", *storage])
     assert given["Fetch unemployment"] == ["BLS_API_KEY"]
     assert given["Fetch 311 requests"] == given["Compute 311 scorecard"] == storage
@@ -417,3 +448,20 @@ def test_a_step_stopped_at_its_timeout_is_stopped_with_its_children(tmp_path):
         time.sleep(0.1)
     else:
         pytest.fail("the step's child outlived it")
+
+
+def test_a_step_given_a_grace_is_asked_to_stop_and_saves_before_its_killed(tmp_path):
+    import os
+    saved = tmp_path / "saved"
+    script = ("import signal, sys, time\n"
+              "def stop(*a):\n"
+              f"    open({str(saved)!r}, 'w').write('kept')\n"
+              "    sys.exit(3)\n"
+              "signal.signal(signal.SIGTERM, stop)\n"
+              "time.sleep(60)\n")
+    code, timed_out = update.run_alone([sys.executable, "-c", script], dict(os.environ), 2, grace=10)
+    assert timed_out and code is None and saved.read_text() == "kept"
+    # One that doesn't stop within its grace is killed all the same.
+    stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    code, timed_out = update.run_alone([sys.executable, "-c", stubborn], dict(os.environ), 1, grace=1)
+    assert timed_out and code is None

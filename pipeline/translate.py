@@ -435,7 +435,7 @@ def waits_for_glossary(data_dir: Path, lang: str, sha256: str, record: dict, kin
         if entry and entry["tries"] >= ATTEMPTS:
             below, glossary, source = (entry["key"].split(" ") + ["", "", ""])[:3]
             spent = (below == str(RETRY_BELOW) and source == source_hash(record, kind) and glossary != key)
-    today = today or date.today()
+    today = today or date.today()  # noqa: DTZ011 (which day a retry falls on, not a town's day)
     return spent and today.toordinal() % GLOSSARY_RETRY_DAYS != retry_day(sha256, key)
 
 

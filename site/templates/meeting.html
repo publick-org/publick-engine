@@ -79,6 +79,7 @@
 {%- elif label == "Present" %}{{ pgettext("roll call", "Present") }}
 {%- elif label == "Excused" %}{{ pgettext("roll call", "Excused") }}
 {%- elif label == "Non-Voting" %}{{ pgettext("roll call", "Non-Voting") }}
+{%- elif label == "Not present" %}{{ pgettext("roll call", "Not present") }}
 {%- else %}{{ label }}{% endif -%}
 {%- endmacro %}
 {# The roll calls read from the minutes' own text, without AI (pipeline/votes.py), for a town that shows them ([votes]
@@ -129,6 +130,46 @@
 {% endif %}
 {% if m.roll_calls_held %}
 <p class="small">{% trans count=m.roll_calls_held %}{{ count }} roll call in these minutes isn't shown: its counts and names don't agree, or a name isn't one of the members.{% pluralize %}{{ count }} roll calls in these minutes aren't shown: their counts and names don't agree, or a name isn't one of the members.{% endtrans %}</p>
+{% endif %}
+{%- endmacro %}
+
+{# A council's roll calls from the city's own record (pipeline/drupal_votes.py), for a town that shows roll calls
+   ([votes] show): each placed at this meeting because its agenda lists the docket, with the clerk's record of the
+   action and each vote's outcome as worded and groups with the names the clerk gives, checked against the members.
+   A vote the check held back is counted, never shown. #}
+{% macro city_roll_calls(m) -%}
+{% set en = ' lang="en"' | safe if page_lang != "en" else "" %}
+<h2 id="city-roll-calls">{{ _("Roll call votes") }}</h2>
+<div class="roll-call-coverage small">
+<p>{% if m.city_roll_calls_page %}{% trans url=m.city_roll_calls_page %}Each roll call as the city's <a href="{{ url }}">roll call record</a> gives it, by name, without AI.{% endtrans %}{% else %}{{ _("Each roll call as the city's roll call record gives it, by name, without AI.") }}{% endif %}{{ " " }}
+{{- _("The record doesn't date its votes: each is placed at this meeting because its agenda lists the docket, so a vote on one the agenda doesn't list isn't here.") }}</p>
+<p>{{ _("“Not recorded in this vote” is a member the record doesn't name in it. It doesn't say why: it doesn't mean absent, or a vote either way.") }}</p>
+</div>
+{% set fold = m.city_roll_calls | length > 3 %}
+{% if m.city_roll_calls %}
+{% if fold %}<details class="expand roll-call-list">
+  <summary>{% trans count=m.city_roll_calls | length %}Show the {{ count }} roll call vote{% pluralize %}Show the {{ count }} roll call votes{% endtrans %}</summary>{% endif %}
+<ol class="roll-calls">
+  {% for rc in m.city_roll_calls %}
+  <li class="roll-call">
+    {# Translators: a roll call's docket, by its number, such as "Docket 2208". #}
+    <p class="roll-call-item"><strong>{% trans docket=rc.docket %}Docket {{ docket }}{% endtrans %}</strong></p>
+    {% if rc.text %}<blockquote class="roll-call-motion"{{ en }}><p>{{ rc.text }}</p></blockquote>{% endif %}
+    {% for v in rc.votes %}
+    {% if v.outcome %}<p class="roll-call-result"{{ en }}>{{ v.outcome[:1] | upper }}{{ v.outcome[1:] }}.</p>{% endif %}
+    <dl class="roll-call-groups">
+      {% for g in v.groups %}<div><dt>{{ vote_label(g.label) }} ({{ g.count | number }})</dt><dd>{{ g.names | join(", ") }}</dd></div>{% endfor %}
+      {% if v.not_recorded %}<div><dt>{{ _("Not recorded in this vote") }} ({{ v.not_recorded | length | number }})</dt><dd>{{ v.not_recorded | join(", ") }}</dd></div>{% endif %}
+    </dl>
+    {% endfor %}
+    <p class="small"><a href="{{ rc.url }}">{{ _("In the city's roll call record") }}</a></p>
+  </li>
+  {% endfor %}
+</ol>
+{% if fold %}</details>{% endif %}
+{% endif %}
+{% if m.city_roll_calls_held %}
+<p class="small">{% trans count=m.city_roll_calls_held %}{{ count }} roll call vote placed at this meeting isn't shown: its counts and names don't agree, or a name isn't one of the members, or it gives a count alone.{% pluralize %}{{ count }} roll call votes placed at this meeting aren't shown: their counts and names don't agree, or a name isn't one of the members, or they give a count alone.{% endtrans %}</p>
 {% endif %}
 {%- endmacro %}
 
@@ -332,6 +373,7 @@
 <h2 id="minutes">{{ _("What was decided") }}</h2>
 {{ recording_part(rs, true, report_url, versions[0].path if rs.get("translated") else none, about) }}
 {% endif %}
+{% if m.city_roll_calls or m.city_roll_calls_held %}{{ city_roll_calls(m) }}{% endif %}
 {# A town that doesn't collect agendas and minutes yet links to where the city posts them. #}
 <h2 id="agenda">{{ _("Agenda and minutes") }}</h2>
 {% if m.documents_url and m.source == "civicclerk" %}
@@ -466,6 +508,7 @@
 {% endif %}
 {% endif %}
 
+{% if m.city_roll_calls or m.city_roll_calls_held %}{{ city_roll_calls(m) }}{% endif %}
 <h2 id="agenda">{% if m.date >= built_at.date().isoformat() %}{{ _("What's on the agenda") }}{% else %}{{ _("Agenda") }}{% endif %}</h2>
 {% if m.preview %}
 {% if m.preview.summary %}<p{{ english_attr(m.preview) }}>{{ gloss(m.preview.summary, m.preview.get("english")) }}</p>{% endif %}

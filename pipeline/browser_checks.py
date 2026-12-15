@@ -51,12 +51,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
-from pipeline import meeting_sources
+from pipeline import data_format, meeting_sources
 from pipeline.i18n import _, ngettext, plain_date
 
 FIELD = "browser_check"
@@ -211,16 +212,19 @@ LISTING_STATUS = {"Fetch meetings": "meetings/status.json"}
 BOARDS_NAMED = 4
 
 
-def school_source(step: str) -> meeting_sources.MeetingSource | None:
-    return next((s for s in meeting_sources.READERS if s.step == step and s.school), None)
+def school_source(step: str, config: dict | None = None) -> meeting_sources.MeetingSource | None:
+    """The school board's source the step reads, or None: for the town's config, not one its table says is the
+    city's own (school = false)."""
+    return next((s for s in meeting_sources.READERS
+                 if s.step == step and s.is_school((config or {}).get(s.table))), None)
 
 
 def instead(config: dict, step: str, blocked: set[str]) -> str | None:
     """Where a school board's documents come from when the step's source stops them: the listing of another
     source of the town's that carries documents and isn't stopped, or None."""
     for source in meeting_sources.READERS:
-        if (source.step != step and source.school and source.documents and source.table in config
-                and source.step not in blocked):
+        if (source.step != step and source.is_school(config.get(source.table)) and source.documents
+                and source.table in config and source.step not in blocked):
             return source.listing
     return None
 
@@ -287,6 +291,25 @@ def host_platform(seen: dict | None, host: str) -> str | None:
     return next((name for end, name in SERVICE_HOSTS.items() if host == end or host.endswith("." + end)), None)
 
 
+# A run record newer than this engine's, once warned of a process.
+_newer_warned: list[str] = []
+
+
+def run_record(data_dir: Path) -> dict:
+    """The town's run record (pipeline/data_format.py), or nothing when it's missing, can't be read, or is in a format
+    newer than this engine's: a hint of a source's platform never stops a run or a build."""
+    try:
+        found = data_format.load("run", Path(data_dir) / "run.json", {})
+    except data_format.FormatError as e:
+        if not _newer_warned:
+            _newer_warned.append(str(e))
+            print(f"::warning::{e}: the platforms it names aren't read for a refused source's notes.", file=sys.stderr)
+        return {}
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str], listing: str | None = None,
                 table: str | None = None) -> str | None:
     """The platform a refused source is on, from what the engine already knows: for a single host, the table
@@ -294,7 +317,7 @@ def platform_of(config: dict, data_dir: Path | None, step: str, hosts: list[str]
     (the run record's platforms, pipeline/platforms.py) or a host that is a platform's own service. For several
     hosts, only a platform every one of them was seen on: one host's platform isn't another's. None when nothing
     says."""
-    seen = read_json(Path(data_dir) / "run.json").get("platforms") if data_dir else None
+    seen = run_record(data_dir).get("platforms") if data_dir else None
     if listing:
         tables = [table] if table else listing_tables(config, listing)
     else:
@@ -504,7 +527,7 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
                          for name, r in sorted(listings.items()))
     where = where_text(host, platform_of(config, data_dir, step, hosts))
     read = last_read(data_dir, step)
-    school = school_source(step)
+    school = school_source(step, config)
     if school:
         # Translators: a school board's source named in why it's behind, such as "the school district's website".
         what = _("the {source}").format(source=_(school.listing))
@@ -513,7 +536,7 @@ def reason(config: dict, step: str, found: dict, blocked: set[str], field: str =
     return blocked_text(config, found, hosts, _("the website"), where, read)
 
 
-def label(step: str, found: dict, listings: dict | None = None) -> str:
+def label(step: str, found: dict, listings: dict | None = None, config: dict | None = None) -> str:
     """A row's label for a step whose source has no [freshness] row of its own."""
     if listings:
         # Translators: a data source on the Data status table. {listing} is where meetings are listed, such as
@@ -523,7 +546,7 @@ def label(step: str, found: dict, listings: dict | None = None) -> str:
         if source.step == step:
             # Translators: a data source on the Data status table. {listing} is where meetings are listed, such as
             # "school district's website".
-            return _("Meetings on the {listing}").format(listing=_(source.listing))
+            return _("Meetings on the {listing}").format(listing=_(source.listing_in((config or {}).get(source.table))))
     # Translators: a data source on the Data status table. {host} is a website, such as "www.example.org".
     return _("What this site reads from {host}").format(host=", ".join(found.get("hosts", [])) or "?")
 
@@ -628,6 +651,6 @@ def annotate(rows: list[dict], config: dict, checks: dict, files: dict | None = 
             continue
         added[key] = True
         # Nothing was updated: the row has no "last updated".
-        rows.append({"label": label(step, found, refused), "file": file or "", "updated_at": None, "max_days": None,
+        rows.append({"label": label(step, found, refused, config), "file": file or "", "updated_at": None, "max_days": None,
                      **mark})
     return rows

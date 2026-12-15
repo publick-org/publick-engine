@@ -7,8 +7,8 @@ on Gloucester's agendas this week", "what has the Planning Board decided about s
 towns' own documents.
 
 It reads only what each site already publishes ([Open data](site.md#open-data)):
-`/data/meetings.json` and `/meetings/data/decisions.csv`, and, for two tools, the town's document archive
-on its files host (below). It makes no model calls and keeps nothing
+`/data/meetings.json` and `/meetings/data/decisions.csv`; for two tools, the town's document archive
+on its files host (below); and for one, the states' public coverage files there. It makes no model calls and keeps nothing
 about the questions it is asked. The towns come from the network's sitemap index
 (`https://publick.org/sitemap.xml`), so a town is covered from its first build.
 
@@ -21,8 +21,9 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions (the agenda's, the minutes' and the recording's), board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
-| `search_documents(town, text?, board?, kind?, date_from?, date_to?, sort?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), newest first or best match first, by words or "a phrase" in their text, board, kind and dates, with a snippet marking the words |
+| `search_documents(town?, text?, board?, kind?, date_from?, date_to?, sort?, state?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), or by words of every Publick town's in a state at once, newest first or best match first, by words or "a phrase" in their text, board, kind and dates, with a snippet marking the words |
 | `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
+| `archive_coverage(state?, town?, status?, offset?, limit?)` | What the archive holds for each municipality in a state, and what it can't hold and why: the state's counts and its municipalities a page at a time, or one municipality's sources and boards |
 
 Every tool is marked read-only, and carries its title in its annotations too (`annotations.title`), where a
 directory listing reads it. Each answer carries the meeting's page, the town's document (the
@@ -109,15 +110,61 @@ night from every document the archive lists with text ([storage](storage.md#the-
 `archive/search/fulltext.json` beside it giving its format, version and digest. The server fetches the file
 once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` on Lambda) and keeps it there
 until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
-first. A search there matches every word as the start of a word (porter-stemmed: "rental" finds "rentals")
-and each "quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
-`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». An answer
+first. A search there matches every word of three letters or more as the start of a word (porter-stemmed:
+"rental" finds "rentals"), a shorter one whole ("a" doesn't match every word starting with "a"), and each
+"quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
+`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». A snippet is
+cut from the text in Python, where the most of the words are found together; a text where a word is found only
+by its stem is snippeted by FTS5 in an index of that page's texts alone. (Without a search file, below, every
+word is matched as the start of a word.) A search that runs past 15 seconds
+(`SEARCH_SECONDS`) is stopped, and the town is searched as below without its file. An answer
 from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
 documents the town's export has saved since then. At most 5,000 matches are counted.
 
-A town with no search file yet, a file in another format, one that can't be fetched, or a Python whose SQLite
-lacks FTS5 is searched as before, one text at a time from the archive (below), with `full_text.searched`
-false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
+A town with no search file yet, a file in another format, one that can't be fetched, a search of its file that
+ran past its time, or a Python whose SQLite lacks FTS5 is searched as before, one text at a time from the
+archive (below), with `full_text.searched` false and why. CI checks FTS5, with the files' tokenizer, in the Lambda runtime's own image.
+
+## A search by state
+
+`search_documents` with a `state` and no `town` searches the documents of every Publick town in the state at
+once, by words (`text` is required). It invokes the state search function (`pipeline/state_search_lambda.py`
+`search`), named by `STATE_SEARCH_FUNCTION`, which searches the state's search files (`pipeline/state_query.py`,
+a base and a delta built nightly from the towns' own), for at most `STATE_FUNCTION_SECONDS` (10). The function is
+asked for the towns `list_towns` gives in the state (an archive-only town only with `PUBLICK_MCP_ARCHIVE_ONLY`
+on), so its page and count are theirs alone; a state with more towns than one search names
+(`state_search_lambda.MAX_TOWNS`, 5,000) is searched town by town. It ranks and pages as a town's search file does: newest first or best match, the first `limit`, and
+`count` to 5,000. Each document carries its `town`, and the town-level fields but the meeting's page and
+Publick's copy, which `get_meeting` and `get_document_text` give. Its words are matched as a town's search file
+matches them (a word of one or two letters whole).
+
+Where the function isn't set (the variable unset, as for a server run by hand), answers with an error, fails,
+or doesn't answer within 15 seconds (`STATE_SEARCH_SECONDS`), the state is searched town by town instead, and
+only in part: at most `STATE_FALLBACK_TOWNS` (8) towns, the largest first where the state's coverage file gives
+their populations (waited for 3 seconds at most), four at a time, each by its own search file (a town with none
+isn't searched), for at most `STATE_FALLBACK_SECONDS` (20), and within `STATE_TOTAL_SECONDS` (38) of the
+question, inside the hosted server's deadline. That answer is newest first, has `full_text.searched` false and
+why, and `partial`: the towns searched, how many weren't, and that only part of the state was searched. Where
+no town could be searched, it's an error that says so.
+
+## Coverage
+
+`archive_coverage` (`pipeline/coverage_query.py`) answers from the states' public coverage files on the
+documents host (`PUBLICK_MCP_FILES`): `coverage/<st>.json` (format `publick-coverage`,
+`pipeline/coverage_public.schema.json`), and each held municipality's boards in `coverage/<st>/<geoid>.json`,
+which the coverage job writes (`pipeline/coverage_job.py`). Each file is cut to the public schema
+(`archive_coverage.PUBLIC_SCHEMA`, `DETAIL_SCHEMA`) and checked against it, and one that doesn't fit is
+refused, so an answer holds the public schema's fields only. A state with no file yet is answered with an
+error that says Publick hasn't published its coverage there yet.
+
+With `state` alone, it gives the file's date (`as_of`), the state's counts, the share of its residents
+whose municipality's documents are held (`residents_held_share`), what each status means, and its
+municipalities by name, a page at a time (`offset`, `limit` up to 500), each with its status, population and
+`town`: the name these tools give it, or null for one they don't list. `status` narrows the list to one
+status. With `town` (as these tools name it, or a municipality's name with `state`), it gives each match's
+sources (status, platform, the dates and counts of the documents held, and for a blocked source its reason in
+words, the vendor and since when) and, for a held one, its boards, read from its detail file only then (at
+most 20 municipalities for a shared name). Each state's file is parsed once while the reader keeps it. A town's server answers about its own town, a state's about its state.
 
 ## The document archive
 
@@ -238,7 +285,13 @@ cut off rather than left to the function's timeout. One `SiteReader` is shared b
 file is kept), and the servers are kept built, one
 a scope, up to `MAX_SERVERS` (64). The function reads two settings from its environment: `NETWORK` (the
 network's address) and `ORIGIN_SECRET`, which it requires in the `x-publick-origin-secret` header, so it
-answers only through the distribution. The site's hostname comes in `x-publick-host`, put there by the
+answers only through the distribution. Two more are optional: `PUBLICK_MCP_ARCHIVE_ONLY` (`on`, `true` or `1`)
+lists the towns with a document archive and no site of their own, from each state's public coverage file
+(`coverage/<st>.json` on the documents host, `PUBLICK_MCP_FILES`, by default `https://files.publick.org`), for
+the states the sites are in; unset, the town list is the sitemap's alone. `STATE_SEARCH_FUNCTION` names the
+state search function a search by state invokes (above); unset, a state is searched town by town. Such a town is named as the file names
+it (`slug`, `pipeline/archive_only.py`'s), never with a name the sitemap has; `list_towns` gives it with `"site": null` and its `archive`, the archive
+tools read it, and the tools that read a site's files say it has none. The site's hostname comes in `x-publick-host`, put there by the
 distribution's viewer function, since the function URL is asked by its own hostname. The SDK's guard
 against DNS rebinding, which it turns on for a server on localhost, is off: the server is on public
 addresses, and reached only through the distribution.
@@ -255,7 +308,8 @@ function caught is logged on a line that starts `FAILED`, and answered with a 50
 ### The package
 
 `requirements-mcp-lambda.txt` locks what the function needs: the MCP SDK, requests, and defusedxml (for the
-network's sitemap index), nothing else of the engine's. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
+network's sitemap index), nothing else of the engine's. boto3, which a search by state invokes its function
+with, is the runtime's own, and imported only when the function is named. `.github/scripts/mcp_lambda.sh` installs it by hash for the function's platform (Python 3.12 on
 arm64 with glibc 2.34, binary wheels only), adds the server's modules, compiles them (checked by hash, since a zip keeps times only to two seconds), and zips the lot (about 15 MB). CI's
 `mcp-lambda` job builds it on an arm64 runner and checks it as the function runs it: unpacked, with
 nothing on the path but the package and Python's own library, it answers `initialize` and `tools/list`, and
@@ -298,4 +352,6 @@ version moves up, add it there once the queries read it.
 scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
 can't be read, and the server through the MCP SDK's in-process client. `tests/test_archive_query.py` runs the
-archive's tools against a made-up town's archive.
+archive's tools against a made-up town's archive. `tests/test_state_documents.py` searches a state through a
+made-up Lambda client, and town by town where it errs, fails, times out or isn't set; `tests/test_coverage_query.py`
+answers from made-up coverage files.

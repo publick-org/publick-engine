@@ -11,6 +11,7 @@ two at once each write the year's manifest, and the later one's wins (what the o
   [document_archive]
   since = "2026-01-01"   # the first meeting date kept
   max_per_run = 200      # documents downloaded a run (default 200)
+  backfill_per_run = 0   # while backfilling, documents downloaded a run: 0, as many as the run's hours fit
   max_texts_per_run = 500  # held documents read from their PDFs a run (default 500)
 
 What's kept, under the town's [storage] prefix:
@@ -20,7 +21,10 @@ What's kept, under the town's [storage] prefix:
   OCR_PAGES pages and OCR_SECONDS a document (ocr_pages records the pages read and the PDF's pages, when not all;
   a reading cut short is kept as it is);
 - archive/listing.json: the listing pass's findings (pipeline/archive_listing.py): the links the town's own
-  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link;
+  listings gave from since on, read back past its readers' windows, that its data doesn't hold or link; and
+  archive/listing-meetings.json.gz, the pass's scratch store, which its next pass goes on from;
+- archive/holdings.json: what the manifests hold, a source and a board at a time (pipeline/archive_holdings.py),
+  written at the end of each run;
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
   town's address for the file, its sha256, and its PDF and text above, with when its PDF was read and the readings
   of it that failed (read_at, read_failures; read_record()); and the addresses that couldn't be read,
@@ -30,7 +34,9 @@ What's kept, under the town's [storage] prefix:
 A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
 (agenda_url, minutes_url) and holds none of that kind in the town's data, or that the town's listings gave when read
 back to since by the listing pass, run once a town before its first run with that since
-(pipeline/archive_listing.py), and the data doesn't hold or link; a link to a viewer (a Laserfiche portal's
+(pipeline/archive_listing.py), and the data doesn't hold or link; a state portal's copy (Rhode Island's Open Meetings portal) of a meeting's
+agenda or minutes the town's own listings give, held or still to come, isn't (archive_listing.portal_copies(): the
+town's copy is archived, the portal's only where it's missing; "portal_copies" counts those left out); a link to a viewer (a Laserfiche portal's
 DocView.aspx, a Google Drive file's or Doc's) is downloaded from its file's address (FILE_LINKS; Google's page for a
 large file is confirmed once, and its sign-in for a private one is said as such), unless the town's reader doesn't
 download from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never
@@ -38,14 +44,15 @@ worked around), when it's left linked and not asked for ("linked_only"). A file 
 holds isn't uploaded again; it's listed as held, with the town's own file for it (agendas/<id>.pdf). One already in
 the manifests (another meeting's, or a link under a new address) is listed for its meeting and not uploaded again. A
 town whose listings link nothing its data doesn't hold, with no manifest yet, gets an empty one for its newest past
-meeting's year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run; no
+meeting's year, so the archive is seen to have run. Newest meetings first, up to max_per_run downloads a run (a
+town backfilling, with more due than that, takes up to backfill_per_run, or as many as its hours fit; backfill()); no
 download starts after --hours, and the document being read then takes its download's retries and at most OCR_SECONDS
 of OCR more. What's left is the next run's. The summary's "kept" counts the documents the archive lists in all;
 "data_from" gives the first meeting in the town's data, "listed_from" how far back its listings were read, and
 "listed" the links that gave still wanted; "more_now" says a run now would have more to do; "done" that nothing is
 left but links given up; "next_retry_at" when the first link waiting to be tried again is due. A link that fails is
 tried again on a later run, RETRY_HOURS or more after, MAX_TRIES times in all. A host that refuses the reader (a
-browser check, a network block, a refused lane, a vendor with no turn free) isn't asked again in the run, and that
+browser check, a network block, a refused lane, a vendor with no turn free, a Retry-After past the client's cap) isn't asked again in the run, and that
 costs no try: such a town isn't done until the host lets the reader in. A host that times out or can't be reached
 costs the link asked a try, and isn't asked again in the run.
 
@@ -87,17 +94,24 @@ file downloaded this run was one the town's data already holds (held_reason()), 
 The manifests are read with the bucket's keys, from the bucket itself: a town without [storage], or a run without
 the keys, archives nothing, and a town whose data has no meetings.json is an error, not a town with nothing to
 archive. A dry run (PUBLICK_DRY_RUN) starts from no manifests and keeps what it would save under the data folder's
-meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run never reads. It takes no vendor's turn
-(pipeline/http.py VendorGate): a turn is held until the process ends, and a run of hours would keep the town's daily
-steps from the vendor. Its requests are spaced as its client spaces a host's, and how many towns are archived at
-once is the scheduler's to keep small. So a vendor the network limits (a limit for the gate) would be read around
-its limit: until the archive takes a turn a request, a network that sets one passes the vendor's name in
---skip-vendors, whose links wait (the summary's "skipped") and leave the town not done. A link's vendor is the
+meetings/archive/ (pipeline/documents.py DryRunDocuments), which a real run never reads. Where the environment
+names a vendor gate (PUBLICK_VENDOR_GATE, pipeline/http.py VendorGate), it holds a vendor's turn only while it reads
+that vendor, a slice of its links at a time, the vendors taking turns (in_turns()), and a listing step runs
+holding its vendor's turn (archive_listing.list_documents()). A vendor with no turn free goes to the back of the
+line, and after a few such asks waits for the next run (the summary's "refused"); its requests are spaced as its client spaces a host's. --skip-vendors names vendors not asked at all,
+whose links wait (the summary's "skipped") and leave the town not done. A link's vendor is the
 gate's name for it: its meeting's reader's (pipeline/meeting_reader.py Reader.vendor, "boardbook"), or, for a
 reader of any site, the link's host, as pipeline/http.py vendor_of() names it.
 
+A town with no site of its own (pipeline/archive_only.py) runs the same way, from a folder made for the run: its
+generated config, and a data folder whose meetings store is empty, so every document is the listing pass's and none
+is held. With --archive-only (its entry in its state's list), the run then checks each new source's first documents
+(pipeline/archive_opening.py), writes the check to --verify, and its holdings file counts only the sources that
+passed, so a source whose documents aren't yet known to be the town's isn't listed in a public file.
+
 Usage:
     python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-vendors boardbook,a.example,...]
+        [--gate-vendors opengov,...] [--archive-only ENTRY --verify FILE --municipalities CSV...]
 """
 
 from __future__ import annotations
@@ -106,7 +120,9 @@ import argparse
 import functools
 import importlib
 import json
+import math
 import os
+import shlex
 import html
 import re
 import shutil
@@ -114,6 +130,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -121,19 +138,21 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (agendacenter, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
                       meeting_sources, oldfiles, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
-from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, Refused, dry_run, gate_slug,
+from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, RateLimited, Refused, VendorGate, dry_run, gate_slug,
                            vendor_client)
 from pipeline.meeting_store import load_store, meetings_dir, sha256
 
 TABLE = "document_archive"
 FOLDER = "archive"
 MANIFESTS = f"{FOLDER}/manifests"
-# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json.
+# The listing pass's findings (pipeline/archive_listing.py), at archive/listing.json, and the scratch copy's store it
+# goes on from, at archive/listing-meetings.json.gz.
 LISTING = "listing.json"
+LISTING_KEPT = "listing-meetings.json.gz"
 FORMAT, VERSION = "publick-archive", 1
 MAX_PER_RUN = 200
 # Held documents read from their PDFs a run, at most: their summaries' records give the rest's text, at no cost.
@@ -260,6 +279,36 @@ class ArchiveStore:
     def write_listing(self, listing: dict) -> None:
         body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
+
+    def read_listing_kept(self, now: datetime) -> dict | str | None:
+        """The store the listing pass's last scratch copy left (archive_listing.kept_meetings()), or None: none yet,
+        a dry run's, or a stale or broken one. archive_listing.UNREADABLE where the bucket couldn't be read: the pass
+        reads from the start tonight, and keeps the store as it is (never a town stopped by it)."""
+        if isinstance(self.storage, DryRunDocuments):
+            return None
+        try:
+            body = self.storage.client.get_object(Bucket=self.storage.bucket,
+                                                  Key=self.storage.key(FOLDER, LISTING_KEPT))["Body"].read()
+        except Exception as e:
+            if "NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e):
+                return None
+            print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
+                  "read from the start tonight, and the store is kept as it was.", flush=True)
+            return archive_listing.UNREADABLE
+        return archive_listing.kept_meetings(body, now)
+
+    def write_listing_kept(self, meetings: dict, town: str, now: datetime) -> None:
+        """Keep the listing pass's scratch store for the next pass; one that can't be saved is a warning (the next
+        pass reads from the start), never the night's error."""
+        try:
+            self.storage.put(FOLDER, LISTING_KEPT, archive_listing.kept_file(meetings, town, now),
+                             cache_control=MANIFEST_CACHE)
+        except FetchError as e:
+            print(f"::warning::{town}: the listing pass's store couldn't be kept: {e}", flush=True)
+
+    def write_holdings(self, holdings: dict) -> None:
+        body = utf8(json.dumps(holdings, indent=1, sort_keys=True, ensure_ascii=False))
+        self.storage.put(FOLDER, archive_holdings.FILE, body, cache_control=MANIFEST_CACHE)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
         body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
@@ -777,20 +826,167 @@ def vendor_of(meeting: dict, url: str) -> str:
     return gate_slug(reader_vendor(meeting.get("source")) or (urlsplit(url).hostname or "").lower())
 
 
+def source_field(meeting: dict, kind: str, url: str | None, config: dict) -> dict:
+    """A manifest record's source (pipeline/archive_holdings.py), from the meeting it's listed for: {"source": id},
+    or {} for a transcript."""
+    try:
+        found = archive_holdings.source_id(meeting, kind, url, config, vendor_of)
+    except Exception:  # a meeting's fields that can't be read: the record is counted by its meeting, as before
+        return {}
+    return {"source": found} if found else {}
+
+
+def without_portal_copies(both: list[dict], store: dict, config: dict, by_url: dict,
+                          failed_entry: Callable[[dict], dict | None]) -> tuple[list[dict], int]:
+    """The wanted links but a state portal's copies of documents the town's own listings give, held or still to come
+    (archive_listing.portal_copies(): archived, or neither linked only nor given up), and how many were left out."""
+    copies = archive_listing.portal_copies(both, store, lambda w: w["key"] in by_url or (
+        not linked_only(config, w["url"]) and (failed_entry(w) or {}).get("tries", 0) < MAX_TRIES),
+        archived=lambda w: w["key"] in by_url, town=config.get("town", {}).get("name") or "")
+    return [w for w in both if w["key"] not in copies], len(copies)
+
+
+# A backfilling run's share of its time left, when its downloads would start, that its held documents' texts keep:
+# its downloads stop that much before the deadline (backfill()), so the site's own documents are still read.
+HELD_SHARE = 0.25
+
+
+def backfill(settings: dict, due: int, max_documents: int, deadline: float | None,
+             backfilling: bool = True, now=None) -> tuple[int, bool, float | None]:
+    """The downloads a town's run may make, whether it's backfilling (with backfilling False, never), and when its
+    downloads stop: the deadline, or for a backfilling run HELD_SHARE of the time left before it, for its held
+    documents' texts (now: the clock, when the downloads start). A town is backfilling while
+    more documents are due than a run's max_documents: a first pass back to since, or a listing that read further back.
+    Then its run takes up to backfill_per_run ([document_archive], when set), else as many as its hours (the
+    deadline) fit, so a large town's backfill takes the nights its hours need rather than its documents over
+    max_per_run. A run with no deadline (by hand, without --hours) keeps max_documents. Once fewer are due, the
+    town is caught up and its runs keep max_documents."""
+    if not backfilling or deadline is None or due <= max_documents:
+        return max_documents, False, deadline
+    ceiling = backfill_per_run(settings)
+    now = clock() if now is None else now
+    until = deadline if math.isinf(deadline) else deadline - max(deadline - now, 0.0) * HELD_SHARE
+    return (max(ceiling, max_documents) if ceiling else due), True, until
+
+
+# A vendor's turn is held for a slice of its links at a time: at most TURN_LINKS of them or TURN_SECONDS, then let go,
+# and the vendor goes to the back of the line (in_turns()). The run asks for a vendor's turn again no sooner than
+# TURN_PAUSE after letting it go, longer than the gate's wait between its asks, so a run waiting for that turn (a
+# town's daily step) gets it first. A vendor with no turn free is asked BUSY_TRIES times in a row before its links wait.
+TURN_LINKS = 20
+TURN_SECONDS = 60
+TURN_PAUSE = 25
+BUSY_TRIES = 3
+
+
+def in_turns(gate: VendorGate | None, todo: list[dict], counts: dict, skip: tuple[str, ...] = (),
+             until: float | None = None, sleep=time.sleep, gone=lambda item: False):
+    """The run's links in the order they're downloaded, each read holding its vendor's turn at the gate (gate, the
+    vendor gate, PUBLICK_VENDOR_GATE), a slice at a time: the vendors in the order of their newest link, each one's
+    links newest first, a slice of a vendor's links (TURN_LINKS, TURN_SECONDS) for each turn, then the next vendor's,
+    round and round. So a town's archive never holds a vendor's turn for long, whatever its backlog, and one vendor's
+    backlog doesn't keep another's newest links waiting. A vendor with no turn free (or whose gate failed) goes to the
+    back of the line, and after BUSY_TRIES such asks in a row its links are counted refused ("refused", and
+    "vendor_busy" for those never given), and wait for the next run. No turn is asked for after until (the run's
+    downloads' end): what's left is counted waiting. A vendor in skip (--skip-vendors) takes no turn: its links are
+    passed over as they come, and so does a vendor the gate doesn't limit (VendorGate.limits(), --gate-vendors): it
+    takes no turn, and is read in its place in the line, a slice at a time, without a pause. A link gone (one whose
+    host refused the run or couldn't be reached, which the run passes over without a request) is given without a
+    turn. Without a gate, the links as they are."""
+    if gate is None:
+        yield from todo
+        return
+    groups: dict[str, list[dict]] = {}
+    for item in todo:
+        groups.setdefault(vendor_of(item["meeting"], item["url"]), []).append(item)
+    # When each vendor's turn was last let go (or found busy): it's asked again TURN_PAUSE after that at the soonest.
+    line, busy, let_go = list(groups), dict.fromkeys(groups, 0), {}
+    while line:
+        if until is not None and clock() > until:
+            counts["waiting"] = sum(len(groups[v]) for v in line)
+            return
+        vendor = line.pop(0)
+        links = groups[vendor]
+        if vendor in skip or not gate.limits(vendor):
+            given = 0
+            while links and given < TURN_LINKS:
+                given += 1
+                yield links.pop(0)
+            if links:
+                line.append(vendor)
+            continue
+        while links and gone(links[0]):
+            yield links.pop(0)
+        if not links:
+            continue
+        if vendor in let_go and (pause := TURN_PAUSE - (clock() - let_go[vendor])) > 0:
+            sleep(pause)
+        try:
+            gate.enter(vendor)
+        except FetchError as e:
+            gate.release(vendor)  # forget it was busy: it's asked again
+            let_go[vendor] = clock()
+            busy[vendor] += 1
+            if busy[vendor] < BUSY_TRIES:
+                line.append(vendor)
+            else:
+                # Its links gone are passed over as ever (no request); the others wait.
+                yield from (item for item in links if gone(item))
+                left = sum(not gone(item) for item in links)
+                counts["refused"] += left
+                counts["vendor_busy"] = counts.get("vendor_busy", 0) + left
+                print(f"::notice::{vendor}: {e}; its {left} links wait for the next run.", flush=True)
+            continue
+        busy[vendor], started, given = 0, clock(), 0
+        try:
+            while links and given < TURN_LINKS and clock() - started <= TURN_SECONDS:
+                given += not gone(links[0])
+                yield links.pop(0)
+        finally:
+            gate.release(vendor)
+            let_go[vendor] = clock()
+        if links:
+            line.append(vendor)
+
+
+def archive_gate(limited: tuple[str, ...] | None = None) -> VendorGate | None:
+    """The archive's vendor gate, from PUBLICK_VENDOR_GATE (a command, as the daily steps' gate is): None without it,
+    or in a dry run. The archive holds a vendor's turn only while it reads the vendor (in_turns(), and around a
+    listing step, archive_listing.list_documents()), not as a step holds one, for its whole process. limited
+    (--gate-vendors) names the vendors the gate limits, the only ones it takes turns at; None for every vendor."""
+    command = os.environ.get(VENDOR_GATE_ENV, "").strip()
+    if not command or dry_run():
+        return None
+    gate = VendorGate(shlex.split(command))
+    gate.only = None if limited is None else frozenset(limited)
+    return gate
+
+
+def backfill_per_run(settings: dict) -> int:
+    """[document_archive] backfill_per_run: a whole number of documents, 0 (the default) for as many as the run's
+    hours fit. Anything else is a ValueError, raised before the night's work starts."""
+    ceiling = settings.get("backfill_per_run", 0)
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or ceiling < 0:
+        raise ValueError(f"[{TABLE}] backfill_per_run is a whole number of documents (0 for the run's hours), "
+                         f"not {ceiling!r}.")
+    return ceiling
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
         records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
-        withheld: set[str] | None = None, taken_down: dict | None = None) -> dict:
+        withheld: set[str] | None = None, taken_down: dict | None = None, backfilling: bool = False,
+        gate: VendorGate | None = None) -> dict:
     """Archive what the town's data links and, with the listing pass's findings (listing), what its listings gave
     from since on beyond that, newest first, within the run's limits; then list the held documents with their text
     (records: a held document's summary record by sha256, or None; max_texts: held documents read from their files;
     recordings: the town's recordings, whose transcripts are listed too; site: the held documents' meetings as the
-    site shows them, site_meetings(); without it, the store's records as they are);
+    site shows them, site_meetings(); without it, the store's records as they are; backfilling: whether a town
+    with more due than max_documents takes its backfill allowance, backfill());
     give the run's summary."""
     settings = config[TABLE]
     since, today = str(settings["since"]), now.date().isoformat()
-    stamp = now.isoformat(timespec="seconds")
-    town = config["slug"]
+    stamp, town = now.isoformat(timespec="seconds"), config["slug"]
     withheld = withheld_shas(config) if withheld is None else withheld
     if taken_down is not None:
         # take_down() has read the manifests and applied the list this night: its manifests are as saved.
@@ -817,7 +1013,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     keys = {w["key"] for w in own}
     listed = [w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store, since, today)
               if w["key"] not in keys]
-    both = sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True)
+    both, portal_copies = without_portal_copies(
+        sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True),
+        store, config, by_url, failed_entry)
     max_texts = settings.get("max_texts_per_run", MAX_TEXTS_PER_RUN) if max_texts is None else max_texts
     covers = check_covers(archive, both, by_url, failed_entry, max_texts, deadline)
     found = [w for w in both if w["key"] not in by_url]
@@ -825,6 +1023,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     # A link that failed and isn't due again (retry_due) waits for a later run.
     todo = [w for w in remaining if retry_due(failed_entry(w), now)]
     due_keys = {w["key"] for w in todo}
+    # Due: what a download could be asked for tonight, not a skipped vendor's links.
+    max_documents, backfilling, downloads_until = backfill(
+        settings, sum(not (skip_vendors and vendor_of(w["meeting"], w["url"]) in skip_vendors) for w in todo),
+        max_documents, deadline, backfilling)
     # Given up: failed MAX_TRIES times. Links left unsupported or unavailable are counted apart, at the end.
     stopped = [w for w in remaining if w["key"] not in due_keys and (failed_entry(w) or {}).get("tries", 0) >= MAX_TRIES]
     given_up = sum(1 for w in stopped if not failed_entry(w).get("reason"))
@@ -834,7 +1036,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
               "read": 0, "read_failures": 0, "packets": 0, "covers_checked": covers["checked"],
-              "covers_found": covers["found"]}
+              "covers_found": covers["found"], "portal_copies": portal_copies}
     errors, changed, written = list(took_down["errors"]), set(took_down["changed"]) | covers["changed"], set()
     errors += covers["errors"]
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
@@ -924,7 +1126,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             record = {"kind": held["kind"], "meeting": meeting["id"], "date": meeting["date"],
                       "board": meeting.get("body"), "title": meeting.get("title"),
                       "source_url": doc.get("source_url") or meeting.get(f"{held['kind']}_url"), "sha256": sha,
-                      "held": f"{held['field']}/{doc['file']}", "archived_at": stamp}
+                      "held": f"{held['field']}/{doc['file']}", "archived_at": stamp,
+                      **source_field(meeting, held["kind"], doc.get("source_url") or meeting.get(f"{held['kind']}_url"),
+                                     config)}
             if sha in withheld:
                 # Withheld by hand: listed, with no text, and none read.
                 record.update(text=None, text_from=None, withheld=True)
@@ -1023,9 +1227,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             unsaved += 1
 
     try:
-        for i, item in enumerate(todo):
-            if downloads >= max_documents or (deadline is not None and clock() > deadline):
-                counts["waiting"] = len(todo) - i
+        for i, item in enumerate(in_turns(gate, todo, counts, skip_vendors, downloads_until, gone=lambda item: (
+                (urlsplit(item["url"]).hostname or "").lower() in refused_hosts | unreachable_hosts))):
+            if downloads >= max_documents or (downloads_until is not None and clock() > downloads_until):
+                counts["waiting"] = len(todo) - i - counts.get("vendor_busy", 0)
                 break
             if unsaved >= SAVE_EVERY or (unsaved and clock() - saved_at > SAVE_SECONDS):
                 save()
@@ -1043,7 +1248,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             manifest = manifests.setdefault(year, new_manifest(town, year))
             record = {"kind": item["kind"], "meeting": meeting["id"], "date": meeting["date"],
                       "board": meeting.get("body"), "title": meeting.get("title"), "source_url": item["url"],
-                      "archived_at": stamp}
+                      "archived_at": stamp, **source_field(meeting, item["kind"], item["url"], config)}
             downloads += 1
             try:
                 if linkpage.is_page_document(item["url"], config.get("page_meetings", {})):
@@ -1068,8 +1273,10 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                             counts["packets"] += 1
                         record["cover_checked"] = True
             except FetchError as e:
-                if isinstance(e, (BrowserCheck, Refused)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
-                    # The host refused the reader: not asked again this run, and the link isn't charged a try.
+                if isinstance(e, (BrowserCheck, Refused, RateLimited)) or getattr(e, "kind", None) in (VENDOR_BUSY_KIND, GATE_ERROR_KIND):
+                    # The host refused the reader, or asked it to stay away (a Retry-After past the client's cap):
+                    # not asked again this run, and the link isn't charged a try. (A bare 429 past the client's
+                    # retries is the link's: it costs a try, as any other error does.)
                     refused_hosts.add(host)
                     counts["refused"] += 1
                     errors.append(f"{item['url']}: {e}")
@@ -1108,7 +1315,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     # The bucket refused a write: nothing more is saved this run, and what's archived so far is
                     # recorded.
                     errors.append(str(e))
-                    counts["waiting"] = len(todo) - i
+                    counts["waiting"] = len(todo) - i - counts.get("vendor_busy", 0)
                     break
                 record["text_from"] = how
                 if pages:
@@ -1158,6 +1365,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     later = min((datetime.fromisoformat(f["at"]) + timedelta(hours=RETRY_HOURS) for f in due if f.get("at")),
                 default=None)
     return {"updated_at": stamp, "since": since, "wanted": len(todo), **counts,
+            # Whether the town was backfilling (backfill()), and the downloads this run allowed.
+            "backfill": backfilling, "max_documents": max_documents,
             "unsupported": reasons.count(UNSUPPORTED), "unavailable": reasons.count(UNAVAILABLE),
             "held_reasons": dict(sorted(held_reasons.items())),
             # The documents the archive lists in all, this run's and earlier runs'.
@@ -1268,6 +1477,52 @@ def summary_record(data_dir: Path, sha: str) -> dict | None:
         return None
 
 
+def write_holdings(archive: ArchiveStore, config: dict, store: dict, now: datetime,
+                   only: set[str] | None = None) -> dict:
+    """What the archive holds, a source at a time (pipeline/archive_holdings.py), from the manifests as the run left
+    them, saved at archive/holdings.json: {sources, documents}, or {error} where it couldn't be built or saved. It's
+    a count of the manifests, so its failure is a warning, as the search file's is. only, given: the sources it
+    counts (an archive-only town's that checked out, pipeline/archive_opening.py)."""
+    try:
+        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        holdings = archive_holdings.summarize(manifests, store, config, vendor_of, is_held_key, now.date().isoformat(),
+                                              only=only)
+        archive.write_holdings(holdings)
+    except Exception as e:
+        return {"error": f"The holdings file could not be built or saved: {type(e).__name__}: {e}"}
+    return {"sources": len(holdings["sources"]), "documents": sum(s["total"] for s in holdings["sources"].values())}
+
+
+def open_sources(archive: ArchiveStore, config: dict, store: dict, now: datetime, town: dict, verify: Path,
+                 municipalities: list[Path]) -> tuple[set[str] | None, dict]:
+    """An archive-only town's sources' first documents checked (pipeline/archive_opening.py), the check written to
+    verify: the sources to count, and the summary's line. Where the check can't be made, None and the error: the
+    holdings file isn't written then (last night's stands), and the run fails."""
+    import csv
+    from pipeline import archive_opening
+    try:
+        rows = []
+        for path in municipalities:
+            with open(path, newline="", encoding="utf-8") as f:
+                rows += list(csv.DictReader(f))
+        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        by_source = archive_opening.documents_by_source(manifests, store, config, vendor_of, now.date().isoformat())
+
+        def read_text(path: str) -> str:
+            return archive.storage.get(FOLDER, path).decode("utf-8", "replace")
+
+        verified = archive_opening.check(town, by_source, archive_opening.read_previous(verify, town), rows, read_text,
+                                         now.isoformat(timespec="seconds"))
+        verify.parent.mkdir(parents=True, exist_ok=True)
+        verify.write_text(json.dumps(verified, indent=1, sort_keys=True), encoding="utf-8")
+    except Exception as e:
+        return None, {"error": f"The sources' first documents could not be checked: {type(e).__name__}: {e}"}
+    results = verified["sources"].values()
+    return archive_opening.passed(verified), {
+        "passed": sum(r.get("passed") is True for r in results), "failed": sum(r.get("passed") is False for r in results),
+        "waiting": sum(r.get("passed") is None for r in results)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--town", default=DEFAULT_TOWN)
@@ -1275,7 +1530,23 @@ def main() -> int:
     parser.add_argument("--max-documents", type=int, default=None, help="documents downloaded at most (default: the table's max_per_run)")
     parser.add_argument("--hours", type=float, default=None, help="start no download after this many hours")
     parser.add_argument("--skip-vendors", default="", help="vendors not asked, by the gate's names, comma-separated")
+    parser.add_argument("--gate-vendors", default=None,
+                        help="the vendors the gate (PUBLICK_VENDOR_GATE) limits, by its names, comma-separated: the "
+                             "only ones it takes turns at (default: every vendor)")
+    parser.add_argument("--archive-only", type=Path, metavar="ENTRY",
+                        help="a town with no site: its entry in its state's list (pipeline/archive_only.py, as JSON); "
+                             "its sources' first documents are checked, and its holdings count those that passed")
+    parser.add_argument("--verify", type=Path, help="with --archive-only: the check's file, read and written again")
+    parser.add_argument("--summary", type=Path, help="also write the run's summary here, as JSON")
+    parser.add_argument("--municipalities", type=Path, nargs="*", default=[],
+                        help="with --archive-only: every state's municipalities (pipeline/municipalities.py's CSV)")
     args = parser.parse_args()
+    if args.archive_only and not (args.verify and args.municipalities):
+        parser.error("--archive-only needs --verify and --municipalities")
+    try:
+        archive_only = json.loads(args.archive_only.read_text(encoding="utf-8")) if args.archive_only else None
+    except (OSError, ValueError) as e:
+        parser.error(f"--archive-only {args.archive_only}: {e}")
     config = load_config(args.town)
     if not configured(config, TABLE):
         return 0
@@ -1290,7 +1561,10 @@ def main() -> int:
         print(f"::error::[{TABLE}] needs the town's [storage] bucket: the archive is kept there, not in the data folder.")
         return 1
     max_documents = args.max_documents if args.max_documents is not None else config[TABLE].get("max_per_run", MAX_PER_RUN)
-    # No vendor's turn, even where the job's environment names a gate (above).
+    # A vendor's turn only while the archive reads it (archive_gate()); the steps the listing pass runs take none of
+    # their own, so the setting isn't passed on to them.
+    gate = archive_gate(None if args.gate_vendors is None else
+                        tuple(gate_slug(v) for v in args.gate_vendors.split(",") if v.strip()))
     os.environ.pop(VENDOR_GATE_ENV, None)
     client = vendor_client(None, config["site"]["user_agent"], settings=config.get("meetings", {}), delay=3.0)
     now = datetime.now(ZoneInfo(config["site"]["timezone"]))
@@ -1300,6 +1574,7 @@ def main() -> int:
         archive = ArchiveStore(storage, config["site"]["user_agent"])
         try:
             withheld = withheld_shas(config)
+            backfill_per_run(config[TABLE])
         except ValueError as e:
             print(f"::error::{config['slug']}: {e}")
             return 1
@@ -1309,17 +1584,18 @@ def main() -> int:
         store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
         if archive_listing.due(listing, since, now, config):
-            # The town's listings read back to since (pipeline/archive_listing.py), within the job's hours: the
-            # hosts the daily run holds back aren't asked, and a vendor held back tonight waits.
-            # A first pass (archive_listing.pass_share) may take the night's hours; a later one at most a share, the
-            # rest being tonight's downloads'. Without --hours, a pass has no limit (a run by hand).
-            share = archive_listing.pass_share(listing, since)
-            timeout = max(deadline - clock(), 0.0) * share if deadline is not None else None
+            # The town's listings read back to since (pipeline/archive_listing.py), within a share of the job's hours
+            # (a first pass too: a step out of time keeps what it read, and goes on the next night), the rest being
+            # tonight's downloads' and held documents' texts. The hosts the daily run holds back aren't asked, and a
+            # vendor held back tonight waits. Without --hours, a pass has no limit (a run by hand).
+            timeout = max(deadline - clock(), 0.0) * archive_listing.SHARE if deadline is not None else None
             held = browser_checks.hold(rhythms.load_checks(args.data), now, config["slug"])
             print(f"::group::Listing {config['slug']}'s documents from {since} (pipeline/archive_listing.py)",
                   flush=True)
-            listing = archive_listing.list_documents(args.town, CONFIG_DIR, args.data, config, store, since, now,
-                                                     listing, timeout, skip_vendors, held)
+            listing = archive_listing.list_documents(
+                args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
+                kept=archive.read_listing_kept(now), gate=gate,
+                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now))
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():
                 if not step["ok"]:
@@ -1341,7 +1617,7 @@ def main() -> int:
             site = site_meetings(store, town_recordings(args.data))
         summary = run(config, client, store, archive, now, max_documents, deadline, skip_vendors, listing,
                       records=functools.partial(summary_record, args.data), site=site, withheld=withheld,
-                      taken_down=took_down)
+                      taken_down=took_down, backfilling=args.max_documents is None, gate=gate)
         summary["taken_down"] = {k: took_down[k] for k in ("withheld", "restored", "unlisted", "errors")}
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
@@ -1352,11 +1628,38 @@ def main() -> int:
         summary["errors"] += summary["search"].pop("errors")
     except Exception as e:  # the search file is the archive's index, not the archive: its failure is a warning
         summary["errors"].append(f"The search file could not be built or saved: {type(e).__name__}: {e}")
+    # The meetings a document can be listed for: the data's records, the site's (held documents carry their ids), and
+    # the listing pass's (meetings read back past the readers' windows, which the data needn't have).
+    known = {**store, **site, **{link["meeting"]["id"]: link["meeting"] for link in (listing or {}).get("links", [])
+                                 if isinstance(link, dict) and isinstance(link.get("meeting"), dict)
+                                 and link["meeting"].get("id")}}
+    only, not_checked = None, None
+    if archive_only is not None:
+        only, summary["opened"] = open_sources(archive, config, known, now, archive_only, args.verify,
+                                               args.municipalities)
+        not_checked = summary["opened"].pop("error", None)
+    if not_checked:
+        # No holdings file tonight: one without the sources that passed would close them.
+        summary["holdings"] = {"error": not_checked}
+    else:
+        summary["holdings"] = write_holdings(archive, config, known, now, only)
+    if error := summary["holdings"].pop("error", None):
+        summary["errors"].append(error)
     print(json.dumps(summary, indent=2))
+    if args.summary:
+        # For whatever runs the town next (when it's due again: more_now, errors).
+        try:
+            args.summary.write_text(json.dumps(summary, sort_keys=True, default=str), encoding="utf-8")
+        except OSError as e:
+            print(f"::warning::The run's summary could not be written to {args.summary}: {e}")
     for error in summary["errors"]:
         print(f"::warning::{error}")
     if dry_run():
         print(f"Dry run: what would be archived is in {args.data / 'meetings' / FOLDER}.")
+    if not_checked:
+        # The check not made fails the job, so it's seen, as a warning isn't.
+        print(f"::error::{config['slug']}: {not_checked}")
+        return 1
     if summary["taken_down"]["errors"]:
         # A text withheld or given again whose step didn't take: the job fails, so it's seen, as a warning isn't.
         print(f"::error::{config['slug']}: withholding or giving back a document's text didn't take: "

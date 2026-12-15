@@ -479,3 +479,17 @@ def test_a_shared_files_step_was_last_read_when_it_last_succeeded(tmp_path):
     (tmp_path / "checks.json").write_text(json.dumps({"Fetch 311 requests": {"last_ok": "2026-11-28T09:00:00+00:00"}}))
     assert browser_checks.last_read(tmp_path, "Fetch 311 requests") == datetime(2026, 11, 28, 9, tzinfo=timezone.utc)
     assert browser_checks.last_read(tmp_path, "Fetch minutes") is None
+
+
+def test_a_run_record_a_newer_engine_saved_gives_no_platform_and_stops_nothing(tmp_path):
+    """The run record is read through pipeline/data_format.py: one in a format newer than this engine's is read as
+    none, as one that can't be read is, since a platform's name is only a hint."""
+    from pipeline import data_format
+    record = tmp_path / "run.json"
+    record.write_text(json.dumps({"format": 1, "platforms": {"www.town.gov": "CivicPlus"}}))
+    assert browser_checks.run_record(tmp_path) == {"platforms": {"www.town.gov": "CivicPlus"}}
+    record.write_text(json.dumps({"format": data_format.CURRENT["run"] + 1, "platforms": {"www.town.gov": "CivicPlus"}}))
+    assert browser_checks.run_record(tmp_path) == {}
+    record.write_text("not json")
+    assert browser_checks.run_record(tmp_path) == {}
+    assert browser_checks.run_record(tmp_path / "none") == {}

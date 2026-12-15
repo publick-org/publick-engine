@@ -297,6 +297,21 @@ msgstr[1] ""
 "%(count)s votaciones nominales de estas actas no se muestran: su conteo y sus nombres no "
 "coinciden, o uno de los nombres no es de un miembro."
 
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"%(count)s roll call vote placed at this meeting isn't shown: its counts and names don't agree, or"
+" a name isn't one of the members, or it gives a count alone."
+msgid_plural ""
+"%(count)s roll call votes placed at this meeting aren't shown: their counts and names don't "
+"agree, or a name isn't one of the members, or they give a count alone."
+msgstr[0] ""
+"%(count)s votación nominal asignada a esta reunión no se muestra: sus cifras y nombres no "
+"coinciden, un nombre no es de un miembro, o solo da una cifra."
+msgstr[1] ""
+"%(count)s votaciones nominales asignadas a esta reunión no se muestran: sus cifras y nombres no "
+"coinciden, un nombre no es de un miembro, o solo dan una cifra."
+
 #. %(count)s is how many routine decisions (approving minutes, accepting reports) a meeting made, 1 or
 #. more.
 #: site/templates/digest.html
@@ -1323,6 +1338,17 @@ msgstr "<a href=\"%(url)s\">Vea la grabación</a> de esta reunión en YouTube."
 msgid "<a href=\"/311/methodology/\">How the 311 numbers work</a>."
 msgstr "<a href=\"/311/methodology/\">Cómo funcionan los números del 311</a>."
 
+#. %(board)s is a city board's name, such as "Conservation Commission". %(source)s is the city, such as
+#. "City of Boston". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(board)s agendas and minutes:</strong> %(source)s, from the public folders linked on the"
+" <a href=\"%(url)s\">city's website</a>, from %(since)s on."
+msgstr ""
+"<strong>Agendas y actas de %(board)s:</strong> %(source)s, de las carpetas públicas enlazadas en "
+"el <a href=\"%(url)s\">sitio web de la ciudad</a>, desde %(since)s."
+
 #. %(board)s is a board's name, such as "Board of Education". %(source)s is the district, such as
 #. "Bristol Public Schools". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
@@ -1421,6 +1447,17 @@ msgstr ""
 "<strong>Actas (%(board)s):</strong> %(source)s, de la biblioteca de actas de su <a "
 "href=\"%(url)s\">sitio web</a>, desde %(since)s."
 
+#. %(boards)s lists boards, such as "Finance Committee, Policy Committee". %(source)s is who keeps the
+#. folders, such as "Beverly Public Schools". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(boards)s agendas and minutes:</strong> %(source)s, from its public folders on <a "
+"href=\"%(url)s\">Google Drive</a>, from %(since)s on."
+msgstr ""
+"<strong>Agendas y actas (%(boards)s):</strong> %(source)s, a partir de sus carpetas públicas en "
+"<a href=\"%(url)s\">Google Drive</a>, desde %(since)s."
+
 #. %(boards)s lists boards, such as "School Committee". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
 #, python-format
@@ -1432,6 +1469,17 @@ msgstr ""
 "<strong>Reuniones, agendas y actas (%(boards)s):</strong> el <a href=\"%(url)s\">portal de "
 "Reuniones Abiertas</a> de la Secretaría de Estado de Rhode Island, donde cada organismo público "
 "del estado presenta sus avisos y actas, desde %(since)s."
+
+#. %(boards)s lists city boards, such as "Zoning Board of Appeal, Licensing Board". %(source)s is the
+#. city, such as "City of Boston". %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>%(boards)s minutes:</strong> %(source)s, from the documents linked on the boards' pages "
+"of the <a href=\"%(url)s\">city's website</a>, from %(since)s on."
+msgstr ""
+"<strong>Actas de %(boards)s:</strong> %(source)s, de los documentos enlazados en las páginas de "
+"las juntas del <a href=\"%(url)s\">sitio web de la ciudad</a>, desde %(since)s."
 
 #: site/pages/about/index.html
 #, python-format
@@ -1547,6 +1595,17 @@ msgstr ""
 "<strong>Viene de una reunión anterior:</strong> un punto que, según la agenda, se pasó a esta "
 "reunión."
 
+#. %(publisher)s is who publishes the council district map, such as "City of Boston"; %(year)s is the
+#. year the districts were drawn.
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>Council district maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s "
+"boundaries."
+msgstr ""
+"<strong>Mapas de distritos del Concejo:</strong> <a href=\"%(url)s\">%(publisher)s</a>, límites "
+"de %(year)s."
+
 #: site/pages/about/index.html
 #, python-format
 msgid "<strong>District maps:</strong> <a href=\"%(url)s\">%(publisher)s</a>, %(year)s boundaries."
@@ -1603,6 +1662,16 @@ msgid ""
 msgstr ""
 "<strong>Cantidad grande:</strong> todavía no se usa. Hace falta un año de agendas de %(town)s con"
 " suficientes cantidades en dólares para saber qué es grande allí."
+
+#. %(since)s is a month, such as "January 2024".
+#: site/pages/about/index.html
+#, python-format
+msgid ""
+"<strong>Meetings and agendas:</strong> the public notices on the city's <a "
+"href=\"%(url)s\">website</a>, where its boards post them, from %(since)s on."
+msgstr ""
+"<strong>Reuniones y agendas:</strong> los avisos públicos del <a href=\"%(url)s\">sitio web</a> "
+"de la ciudad, donde sus juntas los publican, desde %(since)s."
 
 #. %(source)s is the city, such as "City of Hartford". %(since)s is a month, such as "January 2024".
 #: site/pages/about/index.html
@@ -3310,6 +3379,19 @@ msgstr "Costo por estudiante"
 msgid "Couldn't copy the link"
 msgstr "No se pudo copiar el enlace"
 
+#: site/pages/officials/index.html
+#, python-format
+msgid "Council District %(district)s"
+msgstr "Distrito del Concejo %(district)s"
+
+#. the address box's messages about council districts, drawn apart from the wards; keep each {name} as
+#. it is. {district} is a council district, such as "Council District 3", and {districts} several, such
+#. as "Council District 3 or Council District 4"; {street} is a street, such as "Main St".
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "Council District {district}"
+msgstr "Distrito del Concejo {district}"
+
 #: pipeline/common_strings.py
 msgid "Council President"
 msgstr "Presidente del Concejo"
@@ -3317,6 +3399,19 @@ msgstr "Presidente del Concejo"
 #: pipeline/common_strings.py
 msgid "Council Vice President"
 msgstr "Vicepresidente del Concejo"
+
+#: site/pages/officials/index.html
+msgid "Council districts"
+msgstr "Distritos del Concejo"
+
+#: site/pages/officials/index.html
+msgid ""
+"Council districts are drawn apart from the wards, so a ward can be in more than one district. The"
+" address box and the map above name your district with your ward."
+msgstr ""
+"Los distritos del Concejo se trazan aparte de los distritos de la ciudad, así que un distrito "
+"puede estar en más de un distrito del Concejo. El buscador de direcciones y el mapa de arriba "
+"indican su distrito del Concejo junto con su distrito."
 
 #: pipeline/common_strings.py
 msgid "Council on Aging"
@@ -3534,6 +3629,12 @@ msgstr ""
 "Los distritos usan los límites de %(year)s de %(publisher)s. Las diferencias entre distritos "
 "reflejan con qué frecuencia los residentes informan problemas y también cómo responde la ciudad."
 
+#. a roll call's docket, by its number, such as "Docket 2208".
+#: site/templates/meeting.html
+#, python-format
+msgid "Docket %(docket)s"
+msgstr "Expediente %(docket)s"
+
 #: site/templates/alerts.html
 msgid "Done. You won't get any more alerts, and nothing about you is kept."
 msgstr ""
@@ -3713,6 +3814,21 @@ msgid ""
 msgstr ""
 "Cada solicitud tiene el último estado que le dio la ciudad. Una solicitud con el estado "
 "%(closed)s cuenta como cerrada; cualquier otro estado cuenta como abierta."
+
+#: site/templates/meeting.html
+#, python-format
+msgid ""
+"Each roll call as the city's <a href=\"%(url)s\">roll call record</a> gives it, by name, without "
+"AI."
+msgstr ""
+"Cada votación nominal tal como la da el <a href=\"%(url)s\">registro de votaciones nominales</a> "
+"de la ciudad, por nombre, sin IA."
+
+#: site/templates/meeting.html
+msgid "Each roll call as the city's roll call record gives it, by name, without AI."
+msgstr ""
+"Cada votación nominal tal como la da el registro de votaciones nominales de la ciudad, por "
+"nombre, sin IA."
 
 #: site/templates/meeting.html
 msgid ""
@@ -4256,6 +4372,10 @@ msgid ""
 msgstr ""
 "De cada una: la categoría, el tipo, el distrito, cuándo se envió, y su estado más reciente y "
 "cuándo se le dio."
+
+#: site/pages/311/methodology/index.html
+msgid "For each one: category, ward, when it was submitted, its latest status, and when it was closed."
+msgstr "De cada una: la categoría, el distrito, cuándo se envió, su estado más reciente y cuándo se cerró."
 
 #: site/templates/meeting.html
 msgid "For information"
@@ -4966,6 +5086,10 @@ msgstr ""
 "escolares de Vermont; la ciudad se queda con el impuesto municipal."
 
 #: site/templates/meeting.html
+msgid "In the city's roll call record"
+msgstr "En el registro de votaciones nominales de la ciudad"
+
+#: site/templates/meeting.html
 msgid "In the minutes"
 msgstr "En las actas"
 
@@ -5042,10 +5166,30 @@ msgstr ""
 msgid "It was adopted on <time datetime=\"%(iso)s\">%(when)s</time>."
 msgstr "Se aprobó el <time datetime=\"%(iso)s\">%(when)s</time>."
 
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid ""
+"It's close to the line between {districts}, so its council district could be either. Check it on "
+"the map."
+msgstr ""
+"Está cerca del límite entre {districts}, así que su distrito del Concejo podría ser cualquiera de"
+" los dos. Revíselo en el mapa."
+
 #: site/templates/meeting.html
 #, python-format
 msgid "It's held online only: %(place)s."
 msgstr "Se realiza solo en línea: %(place)s."
+
+#. the map's message for a point's council district; keep {district} as it is.
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "It's in Council District {district}."
+msgstr "Está en el Distrito del Concejo {district}."
+
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "It's in {district}."
+msgstr "Está en el {district}."
 
 #: site/templates/moved.html
 #, python-format
@@ -6251,6 +6395,10 @@ msgid "No seat is elected by this district alone."
 msgstr "Ningún puesto se elige solo por este distrito."
 
 #: site/pages/officials/index.html
+msgid "No seat is elected by this district."
+msgstr "Ningún puesto se elige por este distrito del Concejo."
+
+#: site/pages/officials/index.html
 msgid "No seat is elected by this precinct alone."
 msgstr "Ningún puesto se elige solo por este precinto."
 
@@ -6364,6 +6512,11 @@ msgstr "No indicada"
 #, python-format
 msgid "Not listed on the %(listing)s"
 msgstr "No aparece en el %(listing)s"
+
+#: site/templates/meeting.html
+msgctxt "roll call"
+msgid "Not present"
+msgstr "No presente"
 
 #: site/templates/meeting.html
 msgid "Not recorded in this vote"
@@ -9589,6 +9742,11 @@ msgstr ""
 "El valor tasado neto de todo lo que gravó la ciudad en el año fiscal %(year)s fue de %(total)s, "
 "después de exenciones como las de personas mayores y veteranos."
 
+#: site/pages/311/index.html
+#, python-format
+msgid "The newest %(num)s are listed. Every one is in the CSV download."
+msgstr "Se muestran las %(num)s más recientes. Todas están en el CSV para descargar."
+
 #: site/pages/about/index.html
 #, python-format
 msgid ""
@@ -9670,6 +9828,15 @@ msgstr ""
 "la de la ciudad, la del condado, el impuesto estatal de educación y la de las escuelas locales. "
 "New Hampshire nombra cada tasa por su año tributario, que va del 1 de abril al 31 de marzo; el "
 "DRA fija la tasa de cada pueblo en el otoño."
+
+#: site/templates/meeting.html
+msgid ""
+"The record doesn't date its votes: each is placed at this meeting because its agenda lists the "
+"docket, so a vote on one the agenda doesn't list isn't here."
+msgstr ""
+"El registro no fecha sus votaciones: cada una se asigna a esta reunión porque su orden del día "
+"incluye el expediente, así que una votación sobre uno que el orden del día no incluye no aparece "
+"aquí."
 
 #: site/pages/data/index.html
 msgid ""
@@ -11057,6 +11224,10 @@ msgstr "Centro de Agendas de la ciudad"
 msgid "city's Archive Center"
 msgstr "Centro de Archivos de la ciudad"
 
+#: pipeline/meeting_sources.py
+msgid "city's Google Drive"
+msgstr "Google Drive de la ciudad"
+
 #: pipeline/meeting_sources.py site/templates/meeting.html
 msgid "city's events calendar"
 msgstr "calendario de eventos de la ciudad"
@@ -11633,6 +11804,13 @@ msgstr "{street} no está en la lista de direcciones. ¿Quiso decir una de estas
 msgid "{street} runs through {areas}. Add your house number to find yours."
 msgstr "{street} pasa por {areas}. Agregue el número de su casa para encontrar el suyo."
 
+#: site/pages/officials/index.html
+#, python-brace-format
+msgid "{street} runs through {districts}. Add your house number to find your council district."
+msgstr ""
+"{street} pasa por {districts}. Agregue el número de su casa para encontrar su distrito del "
+"Concejo."
+
 #: site/pages/streets/index.html
 #, python-brace-format
 msgid "{street}: {counts}."
@@ -11810,4 +11988,12 @@ msgid ""
 msgstr ""
 "“No consta en esta votación” es un miembro a quien las actas no nombran en ella. Las actas no "
 "dicen por qué: no quiere decir que estuviera ausente, ni que votara a favor o en contra."
+
+#: site/templates/meeting.html
+msgid ""
+"“Not recorded in this vote” is a member the record doesn't name in it. It doesn't say why: it "
+"doesn't mean absent, or a vote either way."
+msgstr ""
+"“No consta en esta votación” es un miembro a quien el registro no nombra en ella. No dice por "
+"qué: no significa ausente, ni un voto en un sentido u otro."
 

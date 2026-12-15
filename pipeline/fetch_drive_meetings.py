@@ -23,8 +23,9 @@ schedule before it happens is marked as no longer listed, not deleted.
 
 Other districts keep a folder per meeting instead (Lewiston's School
 Committee, with `meetings_folder`): one folder a school year ("2026-2027 School
-Committee"), and in it one folder a meeting, named by its date ("04 10-5-26",
-"01 September 8, 2025"). The meeting's agenda is in its folder ("00 10-5-26
+Committee") or a calendar year ("2026", Boston's Conservation Commission), and
+in it one folder a meeting, named by its date ("04 10-5-26", "01 September 8,
+2025", "23_December 9, 2026"). The meeting's agenda is in its folder ("00 10-5-26
 Amended Agenda.pdf"), and its minutes come later, in the packet of the meeting
 that approves them ("03a 9-21-26 Minutes.pdf"), so each set of minutes is
 attached by the date in its own name. A folder named "CANCELED MEETING 3/23/26"
@@ -35,10 +36,14 @@ order on or about 5:30 pm") when its text says so.
 Others keep a folder per board, holding its agendas and minutes together (South
 Portland's Board of Education committees, with `body_folders`, each board's
 folder by its id, or several): loose, or in folders inside it ("Past Agendas",
-"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it before
-`since` (its years, or its date: "Meeting 9.8.25") isn't read, so a run's
-requests don't grow with the years; one deeper than BODY_FOLDER_DEPTH is
-listed, not read. A file is an agenda or minutes by its name, the word written
+"Meeting Minutes", "2026", "2025-26"). A folder whose name dates it from
+`since` on is read. Of those whose names date them before `since` (their
+years, or their date: "Meeting 9.8.25"), the newest are read too, since a
+district can keep filing in last year's folder, and the next older ones only
+while those held a file dated from `since` on, at most OLDER_READ of them; of
+these only the files dated from `since` on are taken. The folders before
+`since` read don't grow with the years. A folder deeper than BODY_FOLDER_DEPTH
+is listed, not read. A file is an agenda or minutes by its name, the word written
 first where it has both ("Agenda incl Approval of Minutes"); one whose name
 says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
 left out and listed. Its date is the first in its name, anywhere in it. A file
@@ -53,6 +58,13 @@ year it ends), read as every reader of folders of years reads it
 several boards' agendas in one folder, without the board's name in the file
 names, can't be read this way. A schedule posted as a PDF isn't read, so a
 board read this way has its meetings listed as their agendas are posted.
+Read this way, page_url may be left out: the board's first folder is then
+linked as who posts its meetings. So may a folder a meeting's (meetings_folder),
+whose folder is then linked; the committees' folders (agendas_folder) need
+page_url. posted_on, the phrase a document's record says it was posted on, may
+be left out too: "the <body>'s Google Drive" where the table names its body,
+else "Google Drive". Every key a layout reads is checked as the config is
+loaded (meeting_sources.check_drive).
 
   [drive_meetings]
   source_name = "South Portland School Department"
@@ -104,9 +116,14 @@ MINUTES = re.compile(r"\bminutes\b", re.I)
 CALL_TO_ORDER = re.compile(r"\border\b\W+(?:\w+\W+){0,4}?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\b", re.I)
 # Folders inside a board's folder read (body_folders): by kind, then year, then month or meeting.
 BODY_FOLDER_DEPTH = 4
+# How many dates of folders named before since a board's folder read reads at most, newest first, each level.
+OLDER_READ = 2
 KIND = re.compile(r"\b(?P<minutes>minutes)\b|\b(?P<agendas>agenda)\b", re.I)
 # A packet's place in the folder ("00 ", "03a "), left out when telling copies of one document apart.
 PACKET_NUMBER = re.compile(r"^\d+[a-z]?\s+", re.I)
+# A meeting folder's place in its year, joined to its date by an underscore ("23_December 9, 2026", the Boston
+# Conservation Commission's), which would hide the date's first word.
+MEETING_NUMBER = re.compile(r"^\d{1,3}[a-z]?_(?=[A-Za-z])", re.I)
 
 
 def list_folder(page: str) -> list[dict]:
@@ -163,13 +180,14 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
     root = list_folder(client.get(folder_url(settings["meetings_folder"], settings.get("resource_key"))).text)
     meetings, agendas, minutes, left_out, unreadable = {}, [], {}, [], []
     for year in root:
-        found = SCHOOL_YEAR.search(year["name"])
-        if not year["folder"] or not found or int(found.group(2)) < int(since[:4]):
+        # A school year ("2026-2027 School Committee") by the year it ends, or a calendar year ("2026").
+        ends = dates.folder_year(year["name"])
+        if not year["folder"] or ends is None or ends < int(since[:4]):
             continue
         for folder in list_folder(client.get(folder_url(year["id"])).text):
             if not folder["folder"]:
                 continue
-            day = find_date(folder["name"])
+            day = find_date(MEETING_NUMBER.sub("", folder["name"]))
             if day is None:
                 unreadable.append(folder["name"])
                 continue
@@ -219,22 +237,50 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
     return files
 
 
-def board_files(client, folder_id: str, since: str, depth: int = 0) -> tuple[list[dict], list[str]]:
+def file_day(name: str) -> str | None:
+    """A board's file's date, the first in its name; underscores for spaces
+    ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces."""
+    return find_date(name.replace("_", " "))
+
+
+def named_before(name: str, since: str) -> str | None:
+    """The last day a folder's name says it can cover ("2025" -> 2025-12-31, "Meeting 9.8.25" -> 2025-09-08),
+    where that is before since; None for a folder named from since on, or not dated by its name."""
+    year, day = dates.folder_year(name), find_date(name)
+    if day and day < since:
+        return day
+    if year and year < int(since[:4]):
+        return f"{year}-12-31"
+    return None
+
+
+def board_files(client, folder_id: str, since: str, depth: int = 0,
+                old: bool = False) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
-    (BODY_FOLDER_DEPTH); a folder its name dates before since (its years, or its date) is passed over."""
-    files, deep = [], []
+    (BODY_FOLDER_DEPTH). Of the folders their names date before since (their years, or their date), the newest
+    are read (each folder that newest date names), and the next older ones only while those before held a
+    file dated from since on, at most OLDER_READ dates of them: which are read goes by the dates of the files in
+    them. From a folder named before since (old), only the files dated from since on are given, and nothing in
+    it is listed as too deep: what it holds from before since isn't the run's to report."""
+    files, deep, older = [], [], {}
     for entry in list_folder(client.get(folder_url(folder_id)).text):
         if not entry["folder"]:
-            files.append(entry)
-            continue
-        year, day = dates.folder_year(entry["name"]), find_date(entry["name"])
-        if (year and year < int(since[:4])) or (day and day < since):
-            continue
-        if depth + 1 >= BODY_FOLDER_DEPTH:
-            deep.append(entry["name"])
-            continue
-        more, too_deep = board_files(client, entry["id"], since, depth + 1)
-        files, deep = files + more, deep + too_deep
+            if not old or ((day := file_day(entry["name"])) and day >= since):
+                files.append(entry)
+        elif depth + 1 >= BODY_FOLDER_DEPTH:
+            # A folder too deep to read is listed, unless its name dates it before since.
+            if not old and not named_before(entry["name"], since):
+                deep.append(entry["name"])
+        elif last := named_before(entry["name"], since):
+            older.setdefault(last, []).append(entry)
+        else:
+            more, too_deep = board_files(client, entry["id"], since, depth + 1, old)
+            files, deep = files + more, deep + too_deep
+    for last in sorted(older, reverse=True)[:OLDER_READ]:
+        found = [f for entry in older[last] for f in board_files(client, entry["id"], since, depth + 1, True)[0]]
+        files += found
+        if not found:
+            break
     return files, deep
 
 
@@ -255,7 +301,7 @@ def body_folder_documents(client, settings: dict, since: str) -> dict:
                 # Underscores for spaces ("Committee_meeting_minutes_09-03-2026.pdf") read as spaces.
                 name = file["name"].replace("_", " ")
                 kind = KIND.search(name)
-                day = find_date(name)
+                day = file_day(file["name"])
                 if LEFT_OUT.search(name) or not kind:
                     left_out.append(file["name"])
                 elif day is None:
@@ -342,6 +388,15 @@ def find_meeting(store: dict, body: str, day: str, variant: str) -> dict | None:
                  if m["date"] == day and slugify(m["body"]) == slugify(body) and m.get("variant", "") == variant), None)
 
 
+def meetings_folder_page(settings: dict) -> str | None:
+    """A folder a meeting's table (meetings_folder): the folder's page, with its resource key, or None."""
+    folder = settings.get("meetings_folder")
+    if not (isinstance(folder, str) and folder):
+        return None
+    key = settings.get("resource_key")
+    return f"https://drive.google.com/drive/folders/{folder}" + (f"?resourcekey={key}" if key else "")
+
+
 def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: dict, stamp: str,
                 source_url: str | None = None) -> dict:
     title = f"{body}: {info['variant']}" if info["variant"] else body
@@ -349,7 +404,8 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
         "id": meeting_id,
         "source": "drive",
         "source_url": source_url or settings.get("page_url") or (
-            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder") else ""),
+            f"https://drive.google.com/drive/folders/{info['folder']}" if info.get("folder")
+            else meetings_folder_page(settings) or ""),
         "source_name": settings["source_name"],
         "first_seen": stamp,
         "last_seen": stamp,
@@ -369,6 +425,15 @@ def new_meeting(store: dict, meeting_id: str, body: str, info: dict, settings: d
     return meeting
 
 
+def posted_on(settings: dict) -> str:
+    """Where a document was posted, for its record: posted_on, else the board's Google Drive (a folder a meeting
+    names its board), else Google Drive."""
+    if settings.get("posted_on"):
+        return settings["posted_on"]
+    return f"the {settings['body']}'s Google Drive" if settings.get("meetings_folder") and settings.get("body") \
+        else "Google Drive"
+
+
 def download_document(client, file: dict, storage, folder: str, settings: dict, stamp: str) -> tuple[bytes, dict]:
     """Download a Drive file's PDF, save it under `folder`, and return its content and record."""
     content = client.get(FILE_URL.format(id=file["id"])).content
@@ -376,7 +441,7 @@ def download_document(client, file: dict, storage, folder: str, settings: dict, 
         raise FetchError(f"{file['name']}: not a PDF")
     return content, save_document(storage, folder, file["id"], content, stamp, title=file["name"],
                                   source_url=VIEW_URL.format(id=file["id"]), posted_by=settings["source_name"],
-                                  posted_on=settings["posted_on"], original_filename=file["name"])
+                                  posted_on=posted_on(settings), original_filename=file["name"])
 
 
 def read(job: Run) -> dict:

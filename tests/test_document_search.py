@@ -3,6 +3,7 @@
 import gzip
 import json
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -72,14 +73,75 @@ def make(reader, tmp_path, max_bytes=10_000_000):
     return aq.Archive(meetings, search_files=ds.SearchFiles(reader, tmp_path / "cache", max_bytes))
 
 
-def test_match_query_takes_words_as_starts_and_quoted_phrases_as_they_stand():
+def test_match_query_takes_longer_words_as_starts_and_quoted_phrases_as_they_stand():
     assert ds.match_query("Short-term rental") == '"short"* AND "term"* AND "rental"*'
     assert ds.match_query("voted 5-0") == '"voted"* AND "5 0"'
-    assert ds.match_query("' _") == '"_"*'
-    assert ds.match_query('NEAR(a b) OR col:x ^y') == '"near"* AND "a"* AND "b"* AND "or"* AND "col"* AND "x"* AND "y"*'
-    assert ds.match_query("3.5% of $1,000,000") == '"3 5" AND "of"* AND "1 000 000"'
+    assert ds.match_query("' _") == '"_"'
+    assert ds.match_query('NEAR(a b) OR col:x ^y') == '"near"* AND "a" AND "b" AND "or" AND "col"* AND "x" AND "y"'
+    assert ds.match_query("3.5% of $1,000,000") == '"3 5" AND "of" AND "1 000 000"'
     assert ds.match_query('"order of conditions" wetlands') == '"order of conditions" AND "wetlands"*'
     assert ds.match_query('" "') is None and ds.match_query(None) is None
+
+
+def test_a_word_of_one_or_two_letters_is_matched_whole():
+    assert ds.match_query("a th the") == '"a" AND "th" AND "the"*'
+    assert ds.match_query("10 percent") == '"10" AND "percent"*'
+
+
+def test_excerpts_mark_the_words_found_where_most_of_them_are():
+    pattern = ds._pattern(ds.match_query('"public hearing" rental a 5-0'))
+    text = "Agenda. The PUBLIC  hearing on rentals: voted 5-0, a motion."
+    assert ds._excerpt(text, pattern) == "Agenda. The «PUBLIC hearing» on «rentals»: voted «5-0», «a» motion."
+    # A common word near the start doesn't take the excerpt from where the vote is.
+    vote = ds._pattern(ds.match_query("of 5-0"))
+    text = "MINUTES OF THE BOARD " + "word " * 300 + "the motion of Smith passed 5-0 today " + "word " * 300
+    excerpt = ds._excerpt(text, vote, width=40)
+    assert "«of» Smith passed «5-0»" in excerpt and excerpt.startswith("…") and excerpt.endswith("…")
+    # Cut back to whole words, and only whole matches marked.
+    assert ds._excerpt("Bias was a rental here", ds._pattern(ds.match_query("a rental")), width=10) == \
+        "…was «a» «rental» here"
+    assert ds._excerpt("x" * 300 + " rental " + "y" * 300, pattern, width=10) is None  # not every term is there
+    assert ds._excerpt("an area", ds._pattern('"a"')) is None  # a short word whole, not the start of "an"
+
+
+def test_a_text_where_a_term_isnt_found_as_written_is_excerpted_by_the_index():
+    query = ds.match_query("rentals board")
+    texts = {1: "The board heard the rental ordinance.", 2: "No match here at all."}
+    got = ds._excerpts(query, texts, deadline=float("inf"))
+    assert "«rental»" in got[1] and "«board»" in got[1]
+    assert got[2] == "No match here at all."  # the index doesn't match it either: its start
+    late = ds._excerpts(query, {1: texts[1]}, deadline=0)
+    assert late[1] == "The board heard the rental ordinance."  # past the deadline: its start, unmarked
+
+
+def test_a_word_found_only_by_its_stem_is_excerpted_by_the_index(tmp_path):
+    # "rentals" is searched as "rental"*: the transcript's "rental" is found, though not as written.
+    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rentals")
+    tx = next(d for d in got["documents"] if d["document"] == TX)
+    assert "«rental»" in tx["snippet"]
+
+
+def test_the_time_limit_is_cleared_and_other_errors_are_raised(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "PROGRESS_STEPS", 1)
+    body, _ = search_file(ENTRIES, TEXTS)
+    path = tmp_path / "f.sqlite"
+    path.write_bytes(gzip.decompress(body))
+    db = sqlite3.connect(path)
+    rows, total = ds.search(db, ds.match_query("rental"), None, None, None, [], "newest", 20, lambda w, b, t: True,
+                            seconds=10)
+    assert total == 3 and db.execute("SELECT 1").fetchone() == (1,)
+    with pytest.raises(sqlite3.OperationalError):
+        ds.search(db, '"rental" AND nocolumn:x', None, None, None, [], "newest", 20, lambda w, b, t: True)
+    with pytest.raises(ds.SearchTooLong):
+        ds.search(db, ds.match_query("rental"), None, None, None, [], "newest", 20, lambda w, b, t: True, seconds=-1)
+    assert db.execute("SELECT count(*) FROM texts").fetchone() == (3,)  # the handler is gone after it
+
+
+def test_a_search_past_its_time_is_stopped_and_the_town_searched_as_before(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "SEARCH_SECONDS", -1)
+    monkeypatch.setattr(ds, "PROGRESS_STEPS", 1)
+    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rental")
+    assert not got["full_text"]["searched"] and "took longer than -1 seconds" in got["full_text"]["why"]
 
 
 def test_a_word_search_reads_the_search_file_with_snippets_newest_first(tmp_path):

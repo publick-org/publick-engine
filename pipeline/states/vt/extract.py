@@ -408,7 +408,7 @@ def main() -> int:
                 print(f"{name}: an older layout; skipped.")
                 continue
             raise SystemExit(f"{name}: not a workbook this command knows. See the list at the top of "
-                             "pipeline/states/vt/extract.py.")
+                             "pipeline/states/vt/extract.py.") from None
         found.setdefault(kind, []).append(years)
         print(f"{name}: {kind}, {', '.join(str(y) for y in sorted(years))}")
     for kind, batches in found.items():

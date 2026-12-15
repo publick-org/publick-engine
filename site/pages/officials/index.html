@@ -111,6 +111,7 @@
 
 {% set links = [] %}
 {% if o.wards %}{% set __ = links.append(("wards", say.find)) %}{% endif %}
+{% if o.wards and o.districts %}{% set __ = links.append(("districts", _("Council districts"))) %}{% endif %}
 {% for b in o.bodies %}{% set __ = links.append((b.id, b.name)) %}{% endfor %}
 
 {% if o.wards %}
@@ -140,6 +141,15 @@
   "citywide": _("Also representing you, elected citywide:"),
   "map": _("See it on the map"),
 } %}
+{#- A town with council districts beside its wards ([officials.districts]): the box names the district too, where
+    the address ranges have one (address.js); the same words are given every town's page. #}
+{# Translators: the address box's messages about council districts, drawn apart from the wards; keep each {name} as it is. {district} is a council district, such as "Council District 3", and {districts} several, such as "Council District 3 or Council District 4"; {street} is a street, such as "Main St". #}
+{% set __ = address_strings.update({
+  "district": _("Council District {district}"),
+  "in_district": _("It's in {district}."),
+  "near_district": _("It's close to the line between {districts}, so its council district could be either. Check it on the map."),
+  "street_districts": _("{street} runs through {districts}. Add your house number to find your council district."),
+}) %}
 <div class="address-box" id="address" data-index="{{ addresses.url }}" data-strings='{{ address_strings | tojson }}' data-places='{{ [town.name, town.state_abbr, town.state] | tojson }}' hidden>
   <form class="search-form" id="address-form">
     <label for="address-q">{{ _("Your street address") }}</label>
@@ -186,7 +196,10 @@
 } %}
 {% endif %}
 {% set __ = strings.update({"finding": _("Finding your location…")}) %}
-<div class="map ward-map" id="ward-map" data-wards="{{ wards_url }}" data-strings='{{ strings | tojson }}' role="region" aria-label="{{ say.map_label }}" hidden></div>
+{#- Council districts beside the wards (data-districts): the map draws their lines, and names the district a point is in. #}
+{# Translators: the map's message for a point's council district; keep {district} as it is. #}
+{% set __ = strings.update({"in_district": _("It's in Council District {district}.")}) %}
+<div class="map ward-map" id="ward-map" data-wards="{{ wards_url }}"{% if districts_url %} data-districts="{{ districts_url }}"{% endif %} data-strings='{{ strings | tojson }}' role="region" aria-label="{{ say.map_label }}" hidden></div>
 <div class="locate" id="locate" hidden>
   <button class="button" type="button" id="locate-button" aria-describedby="locate-note">{{ say.locate }}</button>
   <p class="small" id="locate-note">{{ say.locate_note }}</p>
@@ -206,6 +219,26 @@
     </ul>
     {% else %}
     <p class="small">{{ say.no_seat }}</p>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{# Council districts beside the wards ([officials.districts], pipeline/fetch_districts.py): each with the members it
+   elects, for the address box and the map to name with a reader's ward. #}
+{% if o.districts %}
+<h2 id="districts">{{ _("Council districts") }}</h2>
+<p>{{ _("Council districts are drawn apart from the wards, so a ward can be in more than one district. The address box and the map above name your district with your ward.") }}</p>
+<ul class="ward-list district-list">
+  {% for d in o.districts %}
+  <li id="{{ d.id }}" data-district="{{ d.district }}">
+    <h3>{{ _("Council District %(district)s", district=d.district) }}</h3>
+    {% if d.members %}
+    <ul>
+      {% for m in d.members %}<li>{{ m.body }}: <a href="#{{ m.anchor }}">{{ m.name }}</a></li>{% endfor %}
+    </ul>
+    {% else %}
+    <p class="small">{{ _("No seat is elected by this district.") }}</p>
     {% endif %}
   </li>
   {% endfor %}
@@ -237,6 +270,7 @@
   {% for m in b.members %}
     <tr id="{{ m.anchor }}">
       {% if b.show_seat %}<td>{% if m.wards | length == 1 %}<a href="#{{ m.wards[0].id }}">{{ m.seat }}</a>
+        {%- elif m.district_id and o.wards %}<a href="#{{ m.district_id }}">{{ m.seat }}</a>
         {%- else %}{{ m.seat }}{% if m.wards %}{% set ward_links = [] %}{% for w in m.wards %}{% set __ = ward_links.append(('<a href="#%s">%s</a>' | safe) % (w.id, w.ward)) %}{% endfor -%}
         <span class="cell-note"> {% if areas == "precincts" -%}
         {#- Translators: a seat elected by several precincts, such as "(Precincts 1, 2 and 3)": %(wards)s is all but the last precinct, %(last)s the last. -#}

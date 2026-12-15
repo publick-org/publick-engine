@@ -141,6 +141,16 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # Every board's meetings and agendas, from the meeting notices on the city's Drupal website.
+      - name: Fetch the city website's meeting notices
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_drupal_meetings --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
       # Every board's meetings from the city's WordPress calendar, and their agendas and minutes from its document library.
       - name: Fetch the city's WordPress meetings
         if: inputs.sources != '311'
@@ -234,6 +244,12 @@ jobs:
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
           STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
 
+      # A council's roll call votes from the city website's feed, placed at the meetings its notices list.
+      - name: Fetch council roll calls
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_drupal_votes --town "$TOWN"
+
       # Readable text and summaries of new agendas and minutes (skipped if no API key).
       - name: Summarize agendas
         if: inputs.sources != '311'
@@ -304,6 +320,13 @@ jobs:
         continue-on-error: true
         run: python -m pipeline.fetch_place --town "$TOWN"
 
+      # Council districts beside the wards, from the boundary file the config names: monthly at most,
+      # before the address ranges, which give each address its district too.
+      - name: Fetch council districts
+        if: inputs.sources != '311'
+        continue-on-error: true
+        run: python -m pipeline.fetch_districts --town "$TOWN"
+
       # The Officials page's address box: the Census Bureau's address ranges, each given its ward,
       # made again when a new year is published or the ward file changes.
       - name: Fetch address ranges
@@ -356,6 +379,16 @@ jobs:
         if: inputs.sources != 'meetings'
         continue-on-error: true
         run: python -m pipeline.fetch_socrata_311 --town "$TOWN"
+        env:
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+          STORAGE_SESSION_TOKEN: ${{ secrets.STORAGE_SESSION_TOKEN }}
+
+      # Or from its CKAN open data portal.
+      - name: Fetch 311 requests from a CKAN portal
+        if: inputs.sources != 'meetings'
+        continue-on-error: true
+        run: python -m pipeline.fetch_ckan_311 --town "$TOWN"
         env:
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}

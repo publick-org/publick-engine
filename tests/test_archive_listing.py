@@ -148,9 +148,10 @@ def make_town(tmp_path):
     return town
 
 
-def fake_steps(lists, fails=(), seen=None):
-    """A run_step that writes what each step lists into the scratch copy's store, as a reader would."""
-    def run_step(source, name, timeout, env, held):
+def fake_steps(lists, fails=(), seen=None, read=None):
+    """A run_step that writes what each step lists into the scratch copy's store, as a reader would. A step stopped
+    for time saves what it had read when asked to stop (read: its meetings, by step), else nothing."""
+    def run_step(source, name, timeout, env, held, grace=0.0):
         if seen is not None:
             seen.append((source.name, env, held))
         path = f"{env['PUBLICK_TOWN_DIR']}/data/meetings/meetings.json"
@@ -161,7 +162,11 @@ def fake_steps(lists, fails=(), seen=None):
             store = {}
         failed = fails.get(source.name) if isinstance(fails, dict) else None
         if "stopped after" in str(failed):
-            # A reader stopped for time is killed before it saves anything.
+            if read and source.name in read:
+                assert grace == listing.STOP_GRACE
+                store.update(read[source.name])
+                with open(path, "w") as f:
+                    json.dump(store, f)
             return {"name": source.name, "ok": False, "error": failed}
         store.update(lists.get(source.name, {}))
         with open(path, "w") as f:
@@ -212,6 +217,186 @@ def test_a_later_pass_reruns_only_whats_due_and_keeps_the_links_found(tmp_path):
     assert not listing.due(second, "2025-01-01", NOW + timedelta(days=90), config)
 
 
+def test_a_step_stopped_partway_keeps_what_it_read_and_the_next_night_goes_on_from_there(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
+    website = "Fetch the city website's meetings"
+    read = {website: {"2": meeting("2", "2025-05-05", agenda_url="https://city.example/a2")}}
+    lists = {website: {"3": meeting("3", "2025-03-03", agenda_url="https://city.example/a3")}}
+    kept = []
+    first = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   run_step=fake_steps({}, {website: "stopped after 1680 seconds"}, read=read),
+                                   keep=kept.append)
+    step = first["steps"][website]
+    # What it had read is kept: its links, and the store the next night starts from.
+    assert step["timed_out"] and step["listed"] == 1 and step["timeouts"] == 0 and not first["complete"]
+    assert [w["url"] for w in first["links"]] == ["https://city.example/a2"] and "2" in kept[0]
+    assert listing.step_due(step, NOW + timedelta(days=1))
+
+    def reader(store_seen):
+        steps = fake_steps(lists)
+
+        def run_step(source, *args, **kwargs):
+            env = args[2]
+            with open(f"{env['PUBLICK_TOWN_DIR']}/data/meetings/meetings.json") as f:
+                store_seen[source.name] = json.load(f)
+            return steps(source, *args, **kwargs)
+        return run_step
+    seen = {}
+    second = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01",
+                                    NOW + timedelta(days=1), first, run_step=reader(seen), kept=kept[0],
+                                    keep=kept.append)
+    assert list(seen) == [website] and "2" in seen[website]   # it starts from what it read the night before
+    assert second["complete"] and not listing.due(second, "2025-01-01", NOW + timedelta(days=90), config)
+    assert [w["url"] for w in second["links"]] == ["https://city.example/a2", "https://city.example/a3"]
+    assert {"2", "3"} <= set(kept[1])
+
+
+def test_a_since_moved_earlier_starts_from_what_the_last_pass_read(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY}
+    earlier = {"listed_from": "2025-06-01", "links": [{"key": "2|agenda|u2", "kind": "agenda", "url": "u2",
+                                                       "meeting": meeting("2", "2025-07-07")}],
+               "steps": {"Fetch meetings": {"ok": True, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    assert listing.due(earlier, "2025-01-01", NOW, config)
+    kept = {"2": meeting("2", "2025-07-07", agenda_url="u2")}
+    seen = []
+
+    def run_step(source, name, timeout, env, held, grace=0.0):
+        with open(f"{env['PUBLICK_TOWN_DIR']}/data/meetings/meetings.json") as f:
+            seen.append((source.name, env[http.LISTING_ENV], set(json.load(f))))
+        return fake_steps({"Fetch meetings": {"1": meeting("1", "2025-02-02", agenda_url="u1")}})(
+            source, name, timeout, env, held)
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   earlier, run_step=run_step, kept=kept)
+    # Each reader opened back to the new since, from the meetings it read back to the old one: those it has read
+    # (and their links) it goes on from, by its own rules, and reads the months before.
+    assert seen[0] == ("Fetch meetings", "2025-01-01", {"2"})
+    assert [w["url"] for w in found["links"]] == ["u2", "u1"] and found["complete"]
+
+
+def test_a_step_stopped_three_nights_listing_nothing_new_goes_weekly_and_one_listing_more_doesnt(tmp_path):
+    town = make_town(tmp_path)
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": False, "timed_out": True, "timeouts": 2, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    read = {"Fetch meetings": {"5": meeting("5", "2025-04-04", agenda_url="https://city.example/a5")}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 1800 seconds",
+                                                            "Fetch minutes": None}, read=read))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 0 and "weekly" not in step["error"] and "listing 1 documents more" in step["error"]
+    assert listing.step_due(step, NOW + timedelta(days=1))
+    # The third night running that lists nothing more: weekly.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 1800 seconds",
+                                                            "Fetch minutes": None}))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 3 and "listing nothing more" in step["error"] and "weekly" in step["error"]
+    assert not listing.step_due(step, NOW + timedelta(days=1))
+    # Stopped only because it held a vendor's turn (TURN_STEP_SECONDS): not counted, so never made weekly for it.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, earlier, gate=Gate(),
+                                   run_step=fake_steps({}, {"Fetch meetings": "stopped after 480 seconds",
+                                                            "Fetch minutes": None}))
+    step = found["steps"]["Fetch meetings"]
+    assert step["timeouts"] == 2 and "weekly" not in step["error"]
+
+
+def test_a_kept_store_that_couldnt_be_read_is_left_as_it_was(tmp_path):
+    town = make_town(tmp_path)
+    kept = []
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}), kept=listing.UNREADABLE,
+                                   keep=kept.append)
+    assert found["complete"] and kept == []
+
+
+def test_a_real_step_asked_to_stop_saves_what_its_reader_read(tmp_path):
+    """python -m pipeline.archive_listing step <reader>, stopped at its time through update.run_alone's grace: the
+    store the reader held is saved, and the child it started doesn't outlive it."""
+    import os
+    import time
+    data = tmp_path / "data"
+    (data / "meetings").mkdir(parents=True)
+    child = tmp_path / "child"
+    (tmp_path / "slow_reader.py").write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "from pipeline.meeting_store import load_store\n"
+        "def main():\n"
+        f"    store = load_store(Path({str(data)!r}))\n"
+        "    store['1'] = {'id': '1', 'date': '2025-02-02', 'agenda_url': 'https://city.example/a1'}\n"
+        "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"    open({str(child)!r}, 'w').write(str(p.pid))\n"
+        "    time.sleep(60)\n")
+    env = {**os.environ, http.LISTING_ENV: "2025-01-01",
+           "PYTHONPATH": os.pathsep.join([str(tmp_path), os.getcwd()])}
+    started = time.monotonic()
+    code, timed_out = update.run_alone([sys.executable, "-m", "pipeline.archive_listing", "step", "slow_reader"],
+                                       env, 8, grace=30)
+    assert timed_out and time.monotonic() - started < 30
+    assert set(json.loads((data / "meetings" / "meetings.json").read_text())) >= {"1"}
+    pid = int(child.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the step's child outlived it")
+
+
+def test_the_kept_store_is_read_back_and_one_that_cant_be_is_none():
+    store = {"1": meeting("1", "2025-02-02", agenda_url="https://city.example/a1")}
+    assert listing.kept_meetings(listing.kept_file(store, "gloucester", NOW)) == store
+    kept = listing.kept_file(store, "gloucester", NOW)
+    assert listing.kept_meetings(kept, NOW + timedelta(days=listing.KEPT_DAYS - 1)) == store
+    # Stale: its readers read from the start, finding what was posted since for the meetings it had read.
+    assert listing.kept_meetings(kept, NOW + timedelta(days=listing.KEPT_DAYS)) is None
+    assert listing.kept_meetings(None) is None and listing.kept_meetings(b"not gzip") is None
+    import gzip
+    assert listing.kept_meetings(gzip.compress(b'{"format": "other", "meetings": {}}')) is None
+
+
+def test_a_step_asked_to_stop_saves_what_its_reader_holds(tmp_path, monkeypatch):
+    import os
+    import signal
+
+    from pipeline import meeting_store
+    data = tmp_path / "data"
+    (data / "meetings").mkdir(parents=True)
+    monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
+    monkeypatch.setattr(meeting_store, "_OPEN", {})
+    monkeypatch.setattr(listing, "open_constants", lambda since, today: None)
+    import pipeline.fetch_meetings as fm
+
+    def main():
+        store = meeting_store.load_store(data)
+        store["1"] = meeting("1", "2025-02-02", agenda_url="https://city.example/a1")
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("not stopped")
+    monkeypatch.setattr(fm, "main", main)
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        assert listing.step_main(["pipeline.fetch_meetings", "--town", "gloucester"]) == 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert set(meeting_store.load_store(data)) == {"1"}
+
+
+def test_a_store_is_kept_for_a_stop_only_in_a_listing_step(tmp_path, monkeypatch):
+    from pipeline import meeting_store
+    monkeypatch.setattr(meeting_store, "_OPEN", {})
+    monkeypatch.delenv(http.LISTING_ENV, raising=False)
+    meeting_store.load_store(tmp_path)
+    assert meeting_store.open_stores() == []
+
+
 def test_the_minutes_step_runs_with_the_meetings_it_reads_against(tmp_path):
     town = make_town(tmp_path)
     earlier = {"listed_from": "2025-01-01", "links": [],
@@ -223,7 +408,7 @@ def test_the_minutes_step_runs_with_the_meetings_it_reads_against(tmp_path):
     assert [s[0] for s in seen] == ["Fetch meetings", "Fetch minutes"]
 
 
-def test_a_pass_from_another_since_starts_over(tmp_path):
+def test_a_pass_from_another_since_runs_every_step_again_and_keeps_the_links_still_wanted(tmp_path):
     town = make_town(tmp_path)
     earlier = {"listed_from": "2026-01-01", "links": [{"key": "x|agenda|u", "kind": "agenda", "url": "u",
                                                        "meeting": meeting("x", "2026-02-02")}],
@@ -231,7 +416,11 @@ def test_a_pass_from_another_since_starts_over(tmp_path):
     seen = []
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
                                    "2025-01-01", NOW, earlier, run_step=fake_steps({}, {}, seen))
-    assert len(seen) == 2 and found["links"] == []
+    assert len(seen) == 2 and [w["key"] for w in found["links"]] == ["x|agenda|u"]
+    # since moved later, past the link's meeting: it's no longer wanted.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2026-03-01", NOW, earlier, run_step=fake_steps({}, {}))
+    assert found["links"] == []
 
 
 def test_a_readers_held_back_vendor_waits(tmp_path, monkeypatch):
@@ -250,7 +439,7 @@ def test_a_pass_out_of_time_runs_no_more_steps(tmp_path):
     town = make_town(tmp_path)
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
                                    "2025-01-01", NOW, timeout=0,
-                                   run_step=lambda *a: pytest.fail("no step should run"))
+                                   run_step=lambda *a, **k: pytest.fail("no step should run"))
     assert not found["complete"] and all(s["not_run"] for s in found["steps"].values())
 
 
@@ -290,7 +479,8 @@ def test_still_wanted_drops_what_the_data_has_since_held_or_linked():
 
 def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_ago():
     config = {"slug": "gloucester", **CITY}
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     assert listing.due(None, "2025-01-01", NOW, config)
     done = {"listed_from": "2025-01-01", "steps": {"Fetch meetings": ok, "Fetch minutes": ok}}
     assert not listing.due(done, "2025-01-01", NOW + timedelta(days=60), config)
@@ -307,7 +497,8 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
 def test_a_listing_is_refreshed_when_a_reader_leaves_the_config():
     config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
     website = "Fetch the city website's meetings"
-    ok = {"ok": True, "at": NOW.isoformat()}
+    # Each step done at its reader's version now (Fetch minutes, with an Archive Center, is at 2).
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
     failed = {"ok": False, "error": "refused", "at": NOW.isoformat()}
     earlier = {"listed_from": "2025-01-01", "complete": False, "links": [],
                "steps": {"Fetch meetings": ok, "Fetch minutes": ok, website: failed}}
@@ -464,6 +655,29 @@ def test_a_documents_known_address_is_answered_without_asking_or_waiting(monkeyp
         assert answer.content.startswith(b"%PDF") and answer.url == url
 
 
+def test_a_civicweb_or_diligent_document_is_answered_without_asking(monkeypatch):
+    monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
+    for url in ("https://hartford.civicweb.net/document/136597/?printPdf=true",
+                "https://hartford.civicweb.net/document/136596",
+                "https://hartfordschools.community.highbond.com/document/9403/?printPdf=true"):
+        assert http.DOCUMENT_ADDRESS.search(url)
+    for url in ("https://hartford.civicweb.net/Services/MeetingsService.svc/meetings/17086/meetingDocuments",
+                "https://hartford.civicweb.net/Portal/MeetingInformation.aspx?Id=17086",
+                "https://www.example.gov/document/12/notes.html"):
+        assert not http.DOCUMENT_ADDRESS.search(url)
+
+
+def test_a_civicweb_document_is_asked_for_outside_a_listing(monkeypatch):
+    """The daily run downloads a portal's documents as before: the stub is a listing pass's only."""
+    monkeypatch.delenv(http.LISTING_ENV, raising=False)
+    client = http.PoliteClient("test", delay=0)
+    asked = []
+    monkeypatch.setattr(client, "_send_checked", lambda url, *a, **k: asked.append(url) or "answer")
+    monkeypatch.setattr(client, "_crawl_delay", lambda *a: None)
+    assert client.get("https://hartford.civicweb.net/document/136597/?printPdf=true") == "answer"
+    assert asked == ["https://hartford.civicweb.net/document/136597/?printPdf=true"]
+
+
 def test_a_listing_page_is_asked_as_usual(monkeypatch):
     monkeypatch.setenv(http.LISTING_ENV, "2025-01-01")
     for url in ("https://www.town.example/Archive.aspx?AMID=40", "https://www.town.example/AgendaCenter/Search/?a=1",
@@ -474,7 +688,7 @@ def test_a_listing_page_is_asked_as_usual(monkeypatch):
 def test_a_readers_kept_errors_are_warnings_and_a_failed_step_holds_back_the_minutes(tmp_path):
     town = make_town(tmp_path)
 
-    def run_step(source, name, timeout, env, held):
+    def run_step(source, name, timeout, env, held, grace=0.0):
         folder = f"{env['PUBLICK_TOWN_DIR']}/data/meetings"
         if source.name == "Fetch meetings":
             # One past meeting's page gone: the daily run prints it and goes on.
@@ -497,7 +711,7 @@ def test_a_step_with_too_little_time_isnt_started_or_charged(tmp_path):
                "steps": {"Fetch meetings": {"ok": False, "timed_out": True, "timeouts": 2, "at": NOW.isoformat()}}}
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
                                    "2025-01-01", NOW, earlier, timeout=listing.MIN_STEP_SECONDS - 1,
-                                   run_step=lambda *a: pytest.fail("no step should start"))
+                                   run_step=lambda *a, **k: pytest.fail("no step should start"))
     assert found["steps"]["Fetch meetings"] == {"ok": False, "not_run": True, "at": NOW.isoformat(timespec="seconds"),
                                                 "timeouts": 2, "error": "not run: the pass's time was up"}
 
@@ -551,13 +765,13 @@ def test_a_reader_named_by_its_hosts_waits_only_while_one_of_its_hosts_is_held_b
     [host] = listing.step_hosts(next(s for s in listing.sources(config) if s.name == "Fetch meetings"), config)
     found = listing.list_documents("gloucester", town / "config", town / "data", config, {},
                                    "2025-01-01", NOW, skip_vendors=(host,),
-                                   run_step=lambda *a: pytest.fail("no step should run"))
+                                   run_step=lambda *a, **k: pytest.fail("no step should run"))
     assert found["steps"]["Fetch meetings"]["not_run"] and not found["complete"]
     # A vendor held back that the reader isn't set to read (another reader's, "opengov") doesn't hold it up.
     ran = []
     found = listing.list_documents("gloucester", town / "config", town / "data", config, {},
                                    "2025-01-01", NOW, skip_vendors=("opengov",),
-                                   run_step=lambda source, *a: ran.append(source.name) or {"ok": True})
+                                   run_step=lambda source, *a, **k: ran.append(source.name) or {"ok": True})
     assert "Fetch meetings" in ran and not found["steps"]["Fetch meetings"].get("not_run")
 
 
@@ -570,8 +784,177 @@ def test_a_sources_listings_keep_their_own_settings():
     assert listings[1]["max_documents_per_run"] == listing.CAP
 
 
-def test_a_first_pass_from_since_takes_the_nights_hours_and_a_later_one_a_share():
-    assert listing.pass_share(None, "2025-01-01") == 1.0
-    # since moved earlier: every reader reads back further, as on a town's first night.
-    assert listing.pass_share({"listed_from": "2026-01-01", "steps": {}}, "2025-01-01") == 1.0
-    assert listing.pass_share({"listed_from": "2025-01-01", "steps": {}}, "2025-01-01") == listing.SHARE
+def test_a_step_whose_reader_lists_more_now_runs_once_more(tmp_path):
+    """A town listed back to since, every step done, before the Archive Center's collections were read in full: its
+    minutes step (and the meetings step it reads against) runs once more, its links added to those kept, and the
+    step records the version it ran at, so it isn't run again."""
+    assert listing.step_version("Fetch minutes", CITY) == 2
+    assert listing.step_version("Fetch minutes", {"meetings": CITY["meetings"]}) == 1  # no Archive Center
+    assert listing.step_version("Fetch meetings", CITY) == 1
+    kept = {"key": "1|minutes|https://city.example/m1", "kind": "minutes", "url": "https://city.example/m1",
+            "meeting": meeting("1", "2026-07-14")}
+    earlier = {"listed_from": "2025-01-01", "links": [kept], "complete": True,
+               "steps": {"Fetch meetings": {"ok": True, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    config = {"slug": "gloucester", **CITY}
+    assert listing.due(earlier, "2025-01-01", NOW, config)
+    assert not listing.due(earlier, "2025-01-01", NOW, {"slug": "gloucester", "meetings": CITY["meetings"],
+                                                         "agenda_center": {"since": "2026-01-01"}})
+    town = make_town(tmp_path)
+    seen = []
+    lists = {"Fetch minutes": {"7": meeting("7", "2025-03-04", minutes=[doc("https://city.example/m7")])}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   earlier, run_step=fake_steps(lists, seen=seen))
+    assert [name for name, *_ in seen] == ["Fetch meetings", "Fetch minutes"]
+    assert found["steps"]["Fetch minutes"] == {"ok": True, "at": NOW.isoformat(timespec="seconds"), "version": 2}
+    assert "version" not in found["steps"]["Fetch meetings"]
+    assert {w["url"] for w in found["links"]} == {"https://city.example/m1", "https://city.example/m7"}
+    assert not listing.due(found, "2025-01-01", NOW, config)
+    # A step that ran at a version that isn't a number runs again.
+    assert listing.step_due({"ok": True, "version": "2"}, NOW, 2)
+
+
+def test_a_step_waiting_on_a_failed_step_doesnt_bring_it_back_nightly():
+    """Fetch minutes not run because Fetch meetings timed out its third night: neither runs until Fetch meetings'
+    weekly retry, rather than Fetch minutes bringing it back every night."""
+    config = {"slug": "gloucester", **CITY}
+    meetings = {"ok": False, "timed_out": True, "timeouts": listing.MAX_TIMEOUTS, "at": NOW.isoformat(),
+                "error": "stopped after 1800 seconds"}
+    waiting = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": meetings,
+                         "Fetch minutes": {"ok": False, "not_run": True, "at": NOW.isoformat(),
+                                           "error": "not run: Fetch meetings failed"}}}
+    assert not listing.due(waiting, "2025-01-01", NOW + timedelta(days=1), config)
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"],
+                             NOW + timedelta(days=listing.RELIST_DAYS), config) == {"Fetch meetings", "Fetch minutes"}
+    # Before its third night, Fetch meetings is due anyway, and Fetch minutes runs after it.
+    waiting["steps"]["Fetch meetings"] = {**meetings, "timeouts": 1}
+    assert listing.due_steps(waiting["steps"], ["Fetch meetings", "Fetch minutes"], NOW + timedelta(days=1),
+                             config) == {"Fetch meetings", "Fetch minutes"}
+
+
+
+def portal_item(i: str, day: str, body: str, kind: str = "agenda", start: str | None = None, source="opengov") -> dict:
+    return {"key": f"{i}|{kind}|p{i}", "kind": kind, "url": f"p{i}",
+            "meeting": {**meeting(i, day), "source": source, "body": body},
+            **({"start_time": start} if start else {})}
+
+
+def test_a_state_portals_copy_of_a_document_the_towns_own_listings_give_isnt_archived_too():
+    # The town's data holds the Town Council's agenda of February 3; its own listing gives the Planning Board's of
+    # February 4. The portal has both, the Harbor Commission's (the town's own don't), and the council's minutes.
+    store = {"1": {**meeting("1", "2025-02-03"), "body": "Town Council", "agendas": [doc("t1")]}}
+    wanted = [portal_item("opengov-1", "2025-02-03", "Town Council"),
+              portal_item("opengov-1", "2025-02-03", "Town Council", "minutes"),
+              portal_item("opengov-2", "2025-02-04", "Planning Board"),
+              portal_item("opengov-3", "2025-02-04", "Harbor Commission"),
+              portal_item("2", "2025-02-04", "Planning Board", source="civicplus")]
+    assert listing.portal_copies(wanted, store, lambda w: True) == {"opengov-1|agenda|popengov-1",
+                                                                    "opengov-2|agenda|popengov-2"}
+    # A town link that won't be archived (given up, or linked only) leaves the portal's wanted.
+    assert listing.portal_copies(wanted, store, lambda w: False) == {"opengov-1|agenda|popengov-1"}
+    # Without the town's own, every portal link is wanted.
+    assert listing.portal_copies(wanted[:4], {}, lambda w: True) == set()
+
+
+def test_a_boards_two_meetings_of_a_day_on_the_portal_are_two():
+    # The town's own listing has the council's 7 PM meeting; the portal has its 6 PM work session too.
+    wanted = [portal_item("opengov-10", "2026-03-10", "Town Council", start="18:00"),
+              portal_item("opengov-11", "2026-03-10", "Town Council", start="19:00"),
+              portal_item("5", "2026-03-10", "Town Council", start="19:00", source="civicplus")]
+    assert listing.portal_copies(wanted, {}, lambda w: True) == {"opengov-11|agenda|popengov-11"}
+    # A town agenda with no time, and both on the portal: which is the copy can't be told, so both are kept.
+    untimed = [*wanted[:2], {k: v for k, v in wanted[2].items() if k != "start_time"}]
+    assert listing.portal_copies(untimed, {}, lambda w: True) == set()
+    # Neither side timed (links listed before times were kept): one portal link for one town document is a copy.
+    bare = [{k: v for k, v in w.items() if k != "start_time"} for w in (wanted[0], wanted[2])]
+    assert listing.portal_copies(bare, {}, lambda w: True) == {"opengov-10|agenda|popengov-10"}
+    # A portal link already archived isn't counted as left out.
+    assert listing.portal_copies(bare, {}, lambda w: True, archived=lambda w: w["meeting"]["source"] == "opengov") == set()
+
+
+def test_a_cancelled_town_meeting_gives_no_document():
+    cancelled = portal_item("5", "2026-03-10", "Town Council", source="civicplus")
+    cancelled["meeting"]["status"] = "cancelled"
+    wanted = [portal_item("opengov-10", "2026-03-10", "Town Council"), cancelled]
+    assert listing.portal_copies(wanted, {}, lambda w: True) == set()
+
+
+class Gate:
+    """A stand-in for the archive's vendor gate: each enter and release, in order; busy: the names with no turn free
+    (every name, with True)."""
+
+    def __init__(self, busy=(), only=None):
+        self.busy, self.calls, self.only = busy, [], only
+
+    def limits(self, name):
+        return self.only is None or name in self.only
+
+    def enter(self, name):
+        self.calls.append(("enter", name))
+        if self.busy is True or name in self.busy:
+            raise listing.FetchError(f"{name}: no turn free", None, "vendor_busy")
+
+    def release(self, name):
+        self.calls.append(("release", name))
+
+
+def test_turns_takes_each_name_or_none_and_lets_go_of_what_it_took():
+    assert listing.turns(None, ["a"]) == []
+    gate = Gate()
+    assert listing.turns(gate, ["a", "b"]) == ["a", "b"] and gate.calls == [("enter", "a"), ("enter", "b")]
+    gate = Gate(busy={"b"})
+    assert listing.turns(gate, ["a", "b"]) is None
+    assert gate.calls == [("enter", "a"), ("enter", "b"), ("release", "a"), ("release", "b")]
+    # A name the gate doesn't limit takes no turn.
+    gate = Gate(busy={"b"}, only={"a"})
+    assert listing.turns(gate, ["a", "b"]) == ["a"] and gate.calls == [("enter", "a")]
+
+
+def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
+    town = make_town(tmp_path)
+    seen, gate = [], Gate()
+    steps = fake_steps({}, {}, seen)
+    held_while_running = []
+
+    timeouts = []
+
+    def run_step(*a, **k):
+        # The step runs holding its turn: the gate's last word is an enter, not yet let go.
+        held_while_running.append(gate.calls[-1][0] == "enter")
+        timeouts.append(a[2])
+        return steps(*a, **k)
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=run_step, gate=gate)
+    assert seen and all(step["ok"] for step in found["steps"].values()) and all(held_while_running)
+    # Holding a turn, a step runs at most TURN_STEP_SECONDS, even in a pass with no time limit.
+    assert timeouts and all(t == listing.TURN_STEP_SECONDS - listing.STOP_GRACE for t in timeouts)
+    # Each step's turns are taken before it and all let go after it: as many releases as enters, none left held.
+    entered = [n for kind, n in gate.calls if kind == "enter"]
+    assert entered and sorted(entered) == sorted(n for kind, n in gate.calls if kind == "release")
+    # No turn free anywhere: no step runs, each says why, and it's due again.
+    seen, gate = [], Gate(busy=True)
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}, {}, seen), gate=gate)
+    # (A step that needs another one reports that one as not run.)
+    errors = [step["error"] for step in found["steps"].values()]
+    assert seen == [] and any("no turn free" in e for e in errors)
+    assert all("no turn free" in e or "wasn't run" in e for e in errors)
+    assert all(listing.step_due(step, NOW + timedelta(days=1)) for step in found["steps"].values())
+
+
+@pytest.mark.parametrize("town, own, portal, copy", [
+    # Bristol's own site names its council with the town's name; the portal's every_body board doesn't.
+    ("Bristol", "Bristol Town Council", "Town Council", True),
+    ("Bristol", "Town Council", "Town Council", True),
+    # Warren's School Committee isn't the regional district's, whose name has Warren in it, nor is Bristol's.
+    ("Warren", "School Committee", "Bristol Warren Regional School District School Committee", False),
+    ("Bristol", "School Committee", "Bristol Warren Regional School District School Committee", False),
+    ("Warren", "Warren Town Council", "Town Council", True),
+    ("Warren", "Zoning Board", "Zoning Board of Review", False),
+])
+def test_namesake_boards(town, own, portal, copy):
+    wanted = [portal_item("opengov-1", "2026-03-10", portal),
+              portal_item("1", "2026-03-10", own, source="civicplus")]
+    found = listing.portal_copies(wanted, {}, lambda w: True, town=town)
+    assert found == ({"opengov-1|agenda|popengov-1"} if copy else set())

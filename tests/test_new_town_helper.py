@@ -13,7 +13,7 @@ import pytest
 import requests
 from conftest import BUILT_AT
 
-from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, laserfiche, new_town, revize
+from pipeline import build_site, civiclive, civicplus, contrast, digest, fetch_meetings, http, laserfiche, new_town, revize
 from pipeline import config as config_mod
 from pipeline.http import FetchError
 from pipeline.states.ma import lookups
@@ -1027,3 +1027,209 @@ def test_the_helpers_states_are_the_packages():
     assert {code: (s.name, s.fips) for code, s in new_town.STATES.items()} == {
         "CT": ("Connecticut", "09"), "MA": ("Massachusetts", "25"), "ME": ("Maine", "23"),
         "NH": ("New Hampshire", "33"), "RI": ("Rhode Island", "44"), "VT": ("Vermont", "50")}
+
+
+# ---- The school district's website ---------------------------------------------------------
+
+SCHOOLS = "https://www.methuen.k12.ma.us/"
+SCHOOLS_LINK = (f'<a href="https://www.facebook.com/beverlyschools">Beverly Public Schools</a>'
+                f'<a href="https://library.beverlyma.gov/">Beverly Public Schools reading list</a>'
+                f'<a href="{SCHOOLS}">Beverly Public Schools</a>')
+
+
+def school_pages(answer) -> list:
+    """Beverly's pages, with a homepage that links a school district's website, which answers as given."""
+    home = (SAVED / "home_civicplus.html").read_text().replace("</body>", SCHOOLS_LINK + "</body>")
+    return [(r"methuen\.k12\.ma\.us", answer), *city_pages(home)]
+
+
+def finalsite_check() -> Page:
+    """Methuen Public Schools' Finalsite site's answer (December 2026): Cloudflare's challenge, with nothing of the
+    site's own, its per-request tokens replaced."""
+    return Page((SAVED / "school_finalsite_check.html").read_bytes(), SCHOOLS, 403, {"cf-mitigated": "challenge"})
+
+
+@pytest.fixture
+def finalsite_dns(monkeypatch):
+    """Methuen's host points to Finalsite's, as DNS answers for www.methuen.k12.ma.us."""
+    monkeypatch.setattr(new_town, "host_names", lambda host: ["clients.finalsitecdn.com", host, "methuenk12maus.finalsite.com"])
+
+
+@pytest.fixture
+def no_dns(monkeypatch):
+    def lookup(host):
+        raise AssertionError("DNS asked when the page could say")
+    monkeypatch.setattr(new_town, "host_names", lookup)
+
+
+def test_school_site_is_the_homepages_link_to_another_site():
+    # Not a social page, nor the town's own subdomain, nor a file: the district's site.
+    assert new_town.school_site_link(SCHOOLS_LINK, BASE + "/") == SCHOOLS
+    assert new_town.school_site_link('<a href="https://cdn.example.net/b.pdf">Public Schools Budget</a>', BASE) is None
+    # New England's names for a district towns share.
+    for label in ("SAU 16", "RSU #21", "Champlain Valley Supervisory District", "School Administrative Unit 39"):
+        assert new_town.school_site_link(f'<a href="https://d.example.org/">{label}</a>', BASE) == "https://d.example.org/"
+    # A link labelled "Schools" alone (Methuen's menu) is taken when nothing names the district; "Charter Schools" isn't.
+    assert new_town.school_site_link('<a href="https://bps.example.org/">Schools</a>', BASE) == "https://bps.example.org/"
+    assert new_town.school_site_link('<a href="https://doe.example.org/">Charter Schools</a>', BASE) is None
+    assert new_town.school_site_link('<a href="https://bps.example.org/">Schools</a><a href="https://d.example.org/">'
+                                     'Beverly Public Schools</a>', BASE) == "https://d.example.org/"
+    assert new_town.school_site_link('<a href="/schools">Public Schools</a>', BASE) is None
+
+
+def test_finalsite_behind_a_browser_check_with_no_school_board_listed_is_a_gap(tmp_path, network, finalsite_dns):
+    town, out, code = beverly(tmp_path, network, school_pages(finalsite_check()))
+    assert code == 0 and not town.stopped
+    assert town.site["school_site"] == {"url": SCHOOLS, "refused": "check", "finalsite": True}
+    found = next(a for a in town.answers if a.what == "School district's website")
+    assert found.answer == "Finalsite, behind a browser check: nothing on it reads"
+    assert found.source.startswith(SCHOOLS) and "confirm" in found.source
+    # Beverly's saved Agenda Center lists no school board: the gap is said, in the report and the config.
+    assert new_town.school_board(town) is None
+    assert any("Finalsite) is behind a browser check" in text and "don't post the school board" in text
+               for _, text in town.notes)
+    left = [text for _, text in town.todo if "School Committee's meetings" in text]
+    assert left and f"The district's Finalsite site ({SCHOOLS}) answers with a browser check" in left[0]
+    assert "listings don't post the school board" in left[0]
+    assert "behind a browser check" in new_town.report(town, town.todo)
+
+
+def test_finalsite_behind_a_check_points_to_the_towns_own_posting(finalsite_dns):
+    town = new_town.NewTown("Methuen", "MA", BASE, today=TODAY)
+    town.site.update(home=SCHOOLS_LINK, base_url=BASE,
+                     agenda_center=[{"category": "School Committee", "date": "2026-10-01", "minutes_url": None}])
+    new_town.find_school_site(town, FakeClient([(r"methuen\.k12", finalsite_check())]))
+    assert any("own listings post the School Committee, which the config reads" in text for _, text in town.notes)
+
+
+@pytest.mark.parametrize("raised, refused", [
+    (new_town.BrowserCheck(SCHOOLS), "check"),
+    # The engine's client: a host held back since an earlier check, and a firewall's refusal.
+    (http.BrowserCheck(f"{SCHOOLS}: answered with a browser check since 2026-12-01", 403, "browser_check"), "check"),
+    (http.NetworkBlock(f"{SCHOOLS}: refused by a firewall", 403, "network_block"), "block"),
+])
+def test_each_kind_of_refusal_is_said(finalsite_dns, raised, refused):
+    town = new_town.NewTown("Methuen", "MA", BASE, today=TODAY, school_url=SCHOOLS)
+    new_town.find_school_site(town, FakeClient([(r"methuen\.k12", raised)]))
+    assert town.site["school_site"] == {"url": SCHOOLS, "refused": refused, "finalsite": True}
+    assert town.notes and "never work around it" in town.notes[0][1]
+    assert new_town.school_site_gap(town)
+
+
+def test_a_site_that_cant_be_read_is_not_called_a_check(no_dns):
+    town = new_town.NewTown("Methuen", "MA", BASE, today=TODAY, school_url=SCHOOLS)
+    new_town.find_school_site(town, FakeClient([]))
+    assert town.site["school_site"]["refused"] is None and not town.notes
+    assert "could not be read" in town.answers[0].answer and new_town.school_site_gap(town) == ""
+
+
+def test_a_finalsite_site_that_reads_is_said_to(tmp_path, network, no_dns):
+    page = Page((FIXTURES / "finalsite_board.html").read_bytes(), SCHOOLS)
+    town, out, _ = beverly(tmp_path, network, school_pages(page))
+    # Known from the page's own marks: no DNS asked.
+    assert town.site["school_site"] == {"url": SCHOOLS, "refused": None, "finalsite": True}
+    assert next(a for a in town.answers if a.what == "School district's website").answer == "Finalsite, read"
+    assert not any("browser check" in text for _, text in town.notes)
+    assert new_town.school_site_gap(town) == ""
+
+
+def test_a_school_site_on_another_platform_is_not_called_finalsite(tmp_path, network, no_dns):
+    page = Page((FIXTURES / "linkpage_waltham.html").read_bytes(), SCHOOLS.replace("methuen", "waltham"))
+    town, _, _ = beverly(tmp_path, network, school_pages(page))
+    assert town.site["school_site"]["finalsite"] is False and town.site["school_site"]["refused"] is None
+    assert next(a for a in town.answers if a.what == "School district's website").answer == "its platform not named, read"
+
+
+def test_no_link_to_the_district_is_said():
+    town = new_town.NewTown("Beverly", "MA", BASE, today=TODAY)
+    town.site.update(home="<a href='/x'>Home</a>", base_url=BASE)
+    new_town.find_school_site(town, FakeClient([]))
+    assert "school_site" not in town.site and "--school-site" in town.answers[0].answer
+
+
+# ---- Rhode Island's Open Meetings portal ----------------------------------------------------
+
+OPENGOV_TODAY = date(2026, 12, 15)
+
+
+def opengov_pages(town: str, completed: str | None = None) -> list:
+    """A town's bare homepage, and the Open Meetings portal's feeds for its name: its upcoming meetings'
+    (tests/fixtures/opengov_upcoming_<town>.xml, as the portal gave them on 2026-12-15), and its completed
+    meetings' (the town's completed fixture where given, else none)."""
+    from fakes import FakeOpenGov
+    upcoming = (FIXTURES / f"opengov_upcoming_{town.lower()}.xml").read_text()
+    done = (FIXTURES / completed).read_text() if completed else FakeOpenGov.feed([])
+    return [(rf"^https://www\.{town.lower()}ri\.gov/?$", Page("<html><title>Town of " + town + "</title></html>",
+                                                              f"https://www.{town.lower()}ri.gov/")),
+            (rf"feedType=1&.*PublicBodies={town}$", Page(upcoming)),
+            (rf"feedType=3&.*PublicBodies={town}$", Page(done))]
+
+
+def rhode_island_town(name: str, pages: list) -> new_town.NewTown:
+    town = new_town.NewTown(name, "RI", f"https://www.{name.lower()}ri.gov", today=OPENGOV_TODAY)
+    new_town.find_platform(town, FakeClient(pages))
+    return town
+
+
+@pytest.mark.parametrize("name, boards", [
+    ("Bristol", {"Bristol Town Council": "Town Council", "Bristol Zoning Board of Review": "Zoning Board of Review",
+                 "Bristol Warren Regional School District School Committee":
+                     "Bristol Warren Regional School District School Committee"}),
+    ("Newport", {"Newport City Council": "City Council", "Newport School Committee - Finance Advisory":
+                 "School Committee - Finance Advisory", "Newport Bicycle & Pedestrian Advisory Commission":
+                 "Bicycle & Pedestrian Advisory Commission"}),
+    ("Warren", {"Warren Zoning Board": "Zoning Board", "Warren Recreation Board": "Recreation Board"}),
+])
+def test_a_rhode_island_towns_bodies_are_found_on_the_open_meetings_portal(name, boards):
+    # A town with no platform of its own on its site: the portal alone is its meetings' source, and step 1 goes on.
+    town = rhode_island_town(name, opengov_pages(name))
+    found = town.site["opengov"]
+    assert found["prefix"] == name and found["meetings"] >= 3
+    assert boards.items() <= found["bodies"].items()
+    assert any(a.what == "Open Meetings portal" for a in town.answers)
+
+
+def test_the_portals_table_needs_no_person():
+    town = rhode_island_town("Bristol", opengov_pages("Bristol", "opengov_town_completed.xml"))
+    town.codes["kind"] = "town"
+    c = new_town.Config({})
+    new_town.config_opengov(c, town, date(2026, 1, 1))
+    text = "\n".join(c.lines)
+    table = tomllib.loads(text)["opengov_meetings"]
+    assert table == {"page_url": "https://opengov.sos.ri.gov/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201",
+                     "source_name": "Rhode Island Open Meetings portal", "since": "2026-01-01", "prefix": "Bristol",
+                     "every_body": True}
+    assert new_town.FILL_IN not in text
+    from pipeline import opengov
+    opengov.check({"slug": "bristol", "opengov_meetings": table})
+    assert new_town.town_readers(town) == {"opengov"}
+
+
+def test_a_town_outside_rhode_island_isnt_asked_of_the_portal():
+    pages = opengov_pages("Warren")
+    town = new_town.NewTown("Warren", "VT", "https://www.warrenri.gov", today=OPENGOV_TODAY)
+    client = FakeClient(pages)
+    with pytest.raises(new_town.Stop):
+        new_town.find_platform(town, client)
+    assert not any("opengov" in u for u in client.urls)
+
+
+def test_a_portal_that_cant_be_read_is_noted():
+    pages = opengov_pages("Warren")[:1] + [(r"opengov", FetchError("HTTP 503", 503))]
+    with pytest.raises(new_town.Stop):
+        rhode_island_town("Warren", pages)
+
+
+def test_a_browser_check_at_the_portal_is_noted_not_the_towns():
+    pages = opengov_pages("Warren")[:1] + [(r"opengov", new_town.BrowserCheck("https://opengov.sos.ri.gov/RSSFeed/Rss"))]
+    town = new_town.NewTown("Warren", "RI", "https://www.warrenri.gov", today=OPENGOV_TODAY)
+    with pytest.raises(new_town.Stop):
+        new_town.find_platform(town, FakeClient(pages))
+    assert any("browser check" in text for _, text in town.notes)
+
+
+def test_a_platform_to_set_up_by_hand_beside_the_portal_is_noted():
+    pages = opengov_pages("Warren")
+    pages[0] = (pages[0][0], Page('<html><div id="dnn_ctr123">DotNetNuke</div></html>', "https://www.warrenri.gov/"))
+    town = rhode_island_town("Warren", pages)
+    assert "opengov" in town.site and any("DotNetNuke" in text for _, text in town.notes)

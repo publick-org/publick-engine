@@ -73,7 +73,7 @@
 {# Translators: the credit line readers are asked to copy. %(network)s is the network's name and %(domain)s its website, such as "publick.org". #}
 <blockquote class="credit-example"><p>{% if site.get("network_url") %}{% trans network=site.network, domain=site.network_url | replace("https://", "") %}Summary by {{ network }} ({{ domain }}), AI-generated from the city's agenda.{% endtrans %}
   {%- else %}{% trans network=site.network %}Summary by {{ network }}, AI-generated from the city's agenda.{% endtrans %}{% endif %}</p></blockquote>
-{% if config.seeclickfix is defined or config.socrata_311 is defined %}
+{% if source_311 %}
 <p>{% trans url="/about/#reuse" %}Some of what's here keeps its own terms, such as 311 requests: <a href="{{ url }}">what you can reuse, and how</a>.{% endtrans %}</p>
 {% endif %}
 {% endif %}

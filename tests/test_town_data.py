@@ -10,7 +10,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from pipeline import config as config_module
-from pipeline import town_data
+from pipeline import data_format, town_data
 
 AT = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
 CONFIG = {"slug": "nashua", "town": {"state_abbr": "NH"}, "storage": {"prefix": "nashua-nh"}, "town_data": {"mode": "both"}}
@@ -934,3 +934,102 @@ def test_the_pull_s_mark_says_whether_the_daily_manifest_lists_the_run_record(st
     mark = town_data.read_mark(tmp_path / "c")
     town_data.write_mark(tmp_path / "c", mark["manifests"], mark["unfinished"])
     assert "recorded" not in town_data.read_mark(tmp_path / "c") and not town_data.record_listed(tmp_path / "c")
+
+
+# ---- File formats (pipeline/data_format.py) ------------------------------------------------------------
+
+def test_each_writer_s_manifest_keeps_the_formats_its_engine_saves(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    daily, _ = store.manifest("daily")
+    recordings, _ = store.manifest("recordings")
+    assert daily["formats"] == {k: data_format.CURRENT[k] for k in ("identities", "meetings", "run", "summary")}
+    assert recordings["formats"] == {"recordings": data_format.CURRENT["recordings"]}
+
+
+def test_an_engine_rolled_back_onto_data_a_newer_one_saved_is_refused_at_its_pull(store, s3, tmp_path, monkeypatch):
+    """A newer engine saves the town's meetings one format up; the engine before it, rolled back, is refused at the
+    pull, before it downloads anything, with the town, the file and both formats, and leaves no mark to push from."""
+    known = data_format.CURRENT["meetings"]
+    with monkeypatch.context() as newer:
+        newer.setitem(data_format.CURRENT, "meetings", known + 1)
+        saved(store, s3, folder(tmp_path / "a", DAILY))
+    fresh = tmp_path / "fresh"
+    with pytest.raises(town_data.TownDataError) as refused:
+        town_data.pull(store, fresh, "daily", store_only=True)
+    assert str(refused.value) == (
+        f"town data: nashua-nh's data was saved by a newer engine than this one, which isn't run on it (daily "
+        f"manifest: meetings/meetings.json is in format {known + 1}, newer than this engine's {known})")
+    assert not fresh.exists() or not any(fresh.rglob("*"))
+    assert town_data.read_mark(fresh) is None
+    # Why, kept in the store for the daily alert, which reads every town's run record and this beside it.
+    assert json.loads(s3.objects["nashua-nh/refused.json"]) == {
+        "at": AT.isoformat(timespec="seconds"), "writer": "daily",
+        "newer": [f"daily manifest: meetings/meetings.json is in format {known + 1}, newer than this engine's {known}"]}
+    # A refusal that can't be kept is a warning: the town is refused all the same.
+    s3.broken.add(("put", "nashua-nh/refused.json"))
+    with pytest.raises(town_data.TownDataError, match="saved by a newer engine"):
+        town_data.pull(store, fresh, "daily", store_only=True)
+    # Every writer of the town is refused: the recordings run too, which may write only its own files, so it neither
+    # keeps a refusal nor reads one.
+    s3.broken.clear()
+    s3.objects.pop("nashua-nh/refused.json", None)
+    puts, gets = len(s3.puts), len(s3.gets)
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, fresh, "recordings", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.gets[gets:] and len(s3.puts) == puts
+    assert "nashua-nh/refused.json" not in s3.objects
+
+
+def test_a_newer_recordings_file_is_kept_as_refused_by_the_daily_pull(store, s3, tmp_path, monkeypatch):
+    """The recordings run keeps no refusal, but the daily pull reads its manifest too: the same file refuses it, and
+    it keeps the refusal for the daily alert."""
+    known = data_format.CURRENT["recordings"]
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    with monkeypatch.context() as newer:
+        newer.setitem(data_format.CURRENT, "recordings", known + 1)
+        saved(store, s3, folder(tmp_path / "a", RECORDINGS), "recordings", "r")
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "recordings", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.objects
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert json.loads(s3.objects["nashua-nh/refused.json"])["newer"] == [
+        f"recordings manifest: meetings/recordings.json is in format {known + 1}, newer than this engine's {known}"]
+
+
+def test_the_command_fails_a_refused_town_with_its_reason(store, s3, tmp_path, monkeypatch, capsys):
+    with monkeypatch.context() as newer:
+        newer.setitem(data_format.CURRENT, "summary", data_format.CURRENT["summary"] + 1)
+        saved(store, s3, folder(tmp_path / "a", DAILY))
+    monkeypatch.setattr(town_data, "Store", lambda config: store)
+    monkeypatch.setattr(town_data, "load_config", lambda town: {**CONFIG, "town_data": {"mode": "store"}})
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    monkeypatch.setattr("sys.argv", ["town_data", "pull", "--writer", "daily", "--data", str(tmp_path / "b")])
+    assert town_data.main() == 1
+    assert "::error::town data: nashua-nh's data was saved by a newer engine" in capsys.readouterr().out
+
+
+def test_a_manifest_from_before_formats_were_kept_is_pulled(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    manifest, _ = store.manifest("daily")
+    manifest.pop("formats")
+    s3.objects["nashua-nh/manifests/daily.json"] = json.dumps(manifest).encode()
+    assert town_data.pull(store, tmp_path / "fresh", "daily", store_only=True)["pulled"] == len(DAILY)
+
+
+def test_a_refusal_ends_at_its_writer_s_next_pull_that_isn_t_refused(store, s3, tmp_path, monkeypatch):
+    newer = data_format.CURRENT["meetings"] + 1
+    with monkeypatch.context() as on_newer:
+        on_newer.setitem(data_format.CURRENT, "meetings", newer)
+        saved(store, s3, folder(tmp_path / "a", DAILY))
+    with pytest.raises(town_data.TownDataError):
+        town_data.pull(store, tmp_path / "b", "daily", store_only=True)
+    assert json.loads(s3.objects["nashua-nh/refused.json"])["writer"] == "daily"
+    # Rolled forward: the recordings writer's pull isn't refused, and leaves the daily writer's refusal; the daily
+    # writer's ends it.
+    monkeypatch.setitem(data_format.CURRENT, "meetings", newer)
+    town_data.pull(store, tmp_path / "c", "recordings", store_only=True, first=True)
+    assert "nashua-nh/refused.json" in s3.objects
+    town_data.pull(store, tmp_path / "d", "daily", store_only=True)
+    assert "nashua-nh/refused.json" not in s3.objects

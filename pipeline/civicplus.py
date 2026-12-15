@@ -566,25 +566,63 @@ def parse_title_date(title: str) -> str | None:
 def parse_archive_index(page: str, base_url: str) -> list[dict]:
     """Parse the Archive Center main page (Archive.aspx).
 
-    Returns one entry per collection with its most recent items (the page
-    lists about 15 per collection)."""
+    Returns one entry per collection with its most recent items: the page lists the items most recently posted to
+    each collection, up to a number the site sets (index_items()), and a collection's own page
+    (parse_archive_collection) lists them all."""
     collections = []
     for m in re.finditer(
         r'<label for="amidDDN(\d+)">(.*?)</label>\s*</span>\s*<br>\s*<select[^>]*>(.*?)</select>', page, re.S
     ):
         amid, name, options = m.group(1), clean_text(m.group(2)).rstrip(":").strip(), m.group(3)
         name = re.sub(r"\s{2,}", " ", name)
-        items = []
-        for adid, title in re.findall(r'<option value="1_\d_0_(\d+)">([^<]*)</option>', options):
-            title = clean_text(title)
-            items.append({
-                "id": adid,
-                "title": title,
-                "date": parse_title_date(title),
-                "url": f"{base_url.rstrip('/')}/Archive.aspx?ADID={adid}",
-            })
+        items = [archive_item(adid, title, base_url)
+                 for adid, title in re.findall(r'<option value="1_\d_0_(\d+)">([^<]*)</option>', options)]
         collections.append({"id": amid, "name": name, "items": items})
     return collections
+
+
+def index_items(collections: list[dict]) -> int:
+    """How many of a collection's items the main page lists at most (those most recently posted): as many as it lists
+    of any collection (15 on the sites read so far)."""
+    return max((len(c["items"]) for c in collections), default=0)
+
+
+def archive_item(adid: str, title: str, base_url: str) -> dict:
+    title = clean_text(title)
+    return {"id": adid, "title": title, "date": parse_title_date(title),
+            "url": f"{base_url.rstrip('/')}/Archive.aspx?ADID={adid}"}
+
+
+def collection_url(base_url: str, amid: str) -> str:
+    """A collection's own page, which lists every item it holds (its menu's "All Archive Items")."""
+    return f"{base_url.rstrip('/')}/Archive.aspx?AMID={amid}"
+
+
+def parse_archive_collection(page: str, base_url: str) -> list[dict]:
+    """Parse a collection's own page (Archive.aspx?AMID=): every item it holds, as parse_archive_index gives them,
+    each once, in the page's order. Only the items' own tables ("Archive Details") are read, not other links on the
+    page."""
+    items, seen = [], set()
+    tables = "".join(re.findall(r'<table summary="Archive Details">.*?</table>', page, re.S | re.I))
+    for adid, title in re.findall(r'<a\s[^>]*href="[^"]*Archive\.aspx\?ADID=(\d+)"[^>]*>\s*<span>(.*?)</span>', tables,
+                                  re.S | re.I):
+        if adid not in seen:
+            seen.add(adid)
+            items.append(archive_item(adid, title, base_url))
+    return items
+
+
+def collection_truncated(collection: dict, since: str, limit: int) -> bool:
+    """Whether the main page may leave out items of a collection dated since or later: it lists as many items as it
+    lists of any (limit, index_items()), and the earliest posted of them (the lowest ADID: the city numbers items as it posts
+    them) is dated since or later, or has no date. The items it leaves out were posted before that one, so are mostly
+    of earlier meetings; once it's dated before since, those are taken to be too. A collection of exactly limit
+    items is read for nothing, once a run that reads collections."""
+    items = [i for i in collection["items"] if i["id"].isdigit()]
+    if not items or len(items) < limit:
+        return False
+    earliest = min(items, key=lambda i: int(i["id"]))
+    return not earliest["date"] or earliest["date"] >= since
 
 
 def collection_body(name: str) -> tuple[str, str]:

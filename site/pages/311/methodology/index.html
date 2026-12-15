@@ -65,7 +65,7 @@
 
 <p class="source-note">{% trans %}Data from <a href="https://seeclickfix.com">seeclickfix.com</a> under <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/">CC BY-NC-SA 3.0</a>.{% endtrans %} {% trans url=site.repo_url %}The data and code are in the <a href="{{ url }}">public repository</a>.{% endtrans %}</p>
 {% else %}
-{# A city's open data portal ([socrata_311]): no acknowledged times, addresses or map points. #}
+{# A city's open data portal ([socrata_311] or [ckan_311]): no acknowledged times, addresses or map points. #}
 {% set settings = source_311.settings %}
 <p class="lede">{% trans name=source_311.name, url=source_311.url, portal=source_311.portal %}Everything comes from the 311 requests {{ name }} publishes on its open data portal, <a href="{{ url }}">{{ portal }}</a>.{% endtrans %}</p>
 
@@ -75,7 +75,11 @@
   {% if settings.scope_note is defined %}
   <li>{{ settings.scope_note }}</li>
   {% endif %}
+  {% if source_311.status_dates %}
   <li>{{ _("For each one: category, type, ward, when it was submitted, and its latest status and when it was set.") }}</li>
+  {% else %}
+  <li>{{ _("For each one: category, ward, when it was submitted, its latest status, and when it was closed.") }}</li>
+  {% endif %}
   <li>{{ _("The city's data has no address, map location, or time a request was acknowledged, so this site has no maps, repeat locations, or time to acknowledge.") }}</li>
   <li>{{ _("Not collected: descriptions or who submitted it.") }}</li>
 </ul>
@@ -87,7 +91,9 @@
 <h2 id="measures">{{ _("Measures") }}</h2>
 <dl class="defs">
   <dt>{{ _("Time to close") }}</dt><dd>{{ _("Submission to the date of the request's closed status. Requests still open are left out, so the typical time to close is for closed requests only.") }}</dd>
+  {% if source_311.status_dates %}
   <dt>{{ _("No update in over a year") }}</dt><dd>{{ _("An open request whose status hasn't changed in more than a year. Some may have been fixed and never closed; others may never have been handled. The data doesn't show which. They still count as open.") }}</dd>
+  {% endif %}
   <dt>{{ _("Typical (median)") }}</dt><dd>{{ _("Half took less time, half took more. Unlike an average, a few very old requests don't skew it.") }}</dd>
   <dt>{{ _("1 in 10 took over") }}</dt><dd>{{ _("The 90th percentile: how long the slowest requests take.") }}</dd>
   {% if has_areas %}

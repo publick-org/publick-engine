@@ -91,7 +91,8 @@ def waiting(data_dir: Path, since: str = "") -> tuple[dict[str, dict], dict[str,
 
 
 def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
-    today = today or date.today()
+    # The runner's day where the caller gives none, as network.document_coverage() does.
+    today = today or date.today()  # noqa: DTZ011
     since = (today - timedelta(days=WINDOW_DAYS)).isoformat()
     minutes_by = (today - timedelta(days=MINUTES_DAYS)).isoformat()
     meetings, _ = listings.read(data_dir, town=town)

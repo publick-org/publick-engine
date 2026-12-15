@@ -41,8 +41,11 @@ HOST = re.compile(r"[a-z0-9-]+\.iqm2\.com")
 
 # A meeting's row on the calendar, up to the next row or the end of the list.
 ROW = re.compile(r'<div class="Row MeetingRow[^"]*"[^>]*>(.*?)(?=<div class="Row MeetingRow|</form>|\Z)', re.S)
-# The link to the meeting's page, with the title that describes it.
-DETAIL = re.compile(r'<a href="([^"]*Detail_Meeting\.aspx\?ID=(\d+))"[^>]*\btitle="([^"]*)"', re.S | re.I)
+# The link to the meeting's page, with the title that describes it. The portal doesn't escape quotes
+# in a title (a location such as Committee "B" (City Hall 3rd Floor)), so the title ends at the quote
+# that closes the tag or comes before the tag's next attribute.
+DETAIL = re.compile(r'<a href="([^"]*Detail_Meeting\.aspx\?ID=(\d+))"[^>]*?\btitle="(.*?)"(?=\s*/?>|\s+[\w-]+=)',
+                    re.S | re.I)
 # A document's link: its address (empty where there's no document yet) and its label.
 FILE_LINK = re.compile(r"<a href='([^']*)'[^>]*>([^<]+)</a>", re.I)
 VIDEO = re.compile(r"SplitView\.aspx\?Mode=Video&(?:amp;)?MeetingID=(\d+)", re.I)

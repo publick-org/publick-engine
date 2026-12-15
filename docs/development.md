@@ -27,6 +27,8 @@ pipeline/                   Python package
   fetch_diligent_meetings.py   Daily: a school board's meetings, agendas and minutes (a Diligent Community portal) -> data/meetings/
   fetch_meetingdocs_meetings.py   Daily: a board's meetings, agendas and minutes (a city's listing of its events' documents) -> data/meetings/
   fetch_proudcity_meetings.py     Daily: every board's meetings, agendas and minutes (a city's ProudCity website, what changed since the last run) -> data/meetings/
+  fetch_drupal_meetings.py        Daily: every board's meetings and agendas (a city's Drupal meeting notices, through its JSON:API, what changed since the last run) -> data/meetings/
+  fetch_drupal_votes.py           Daily: a council's roll call votes (a city's Drupal roll call feed), placed at the meetings its notices' agendas list their dockets -> data/meetings/drupal_votes.json
   fetch_wordpress_meetings.py     Daily: every board's meetings (a city's WordPress calendar, The Events Calendar), and their agendas and minutes (the site's document library, what changed since the last run) -> data/meetings/
   fetch_boardbook_meetings.py   Daily: a school board's meetings, agendas and minutes (its organization's page on BoardBook Premier) -> data/meetings/
   fetch_laserfiche_meetings.py   Daily: every board's agendas and minutes (a town's Laserfiche repository, by the portal's search) -> data/meetings/
@@ -108,6 +110,8 @@ pipeline/                   Python package
                             (its cursor in data/311/sync.json); a new town's history a month at a time (also --backfill YYYY-MM)
   fetch_socrata_311.py      Daily: a city's Socrata open data portal ([socrata_311]) -> data/311/requests.json, the rows
                             changed since the last run (its cursor in data/311/sync.json), instead of SeeClickFix
+  fetch_ckan_311.py         Daily: a city's CKAN open data portal ([ckan_311]) -> data/311/requests.json: the requests
+                            created since the last run, every open one, and the ones saved as open that closed since
   source_311.py             Which source a town's 311 requests come from, and what it records, for the scorecard and pages
   compute_311.py            Daily: requests -> data/311/scorecard.json
   fetch_finance.py, fetch_budget.py, fetch_schools.py   Tax bill, budget, school figures, from the town's state's source -> data/finance/, data/schools/
@@ -120,9 +124,12 @@ pipeline/                   Python package
   fetch_labor.py            Unemployment rate (BLS LAUS) -> data/labor/
   fetch_place.py            Whether the town is a city or a town by law (Census TIGERweb) -> data/place.json, once;
                             the site's wording says "the city" or "the town" to match (i18n.py)
+  fetch_districts.py        Council districts beside the wards, from the boundary file [officials.districts] names (an
+                            ArcGIS layer or a GeoJSON file) -> data/districts.geojson; asked again monthly
   fetch_addresses.py        The Officials page's address box: the Census Bureau's address ranges (TIGER/Line ADDRFEAT) for
                             the counties the town's wards are in, each range given its ward -> data/addresses.json;
-                            made again when the Census Bureau publishes a new year, or the ward file changes
+                            made again when the Census Bureau publishes a new year, or the ward file
+                            (or the district file) changes
   fetch_permits.py          Building and demolition permits (city Data Hub) -> data/permits/
   fetch_housing.py          Housing (Census, plus the state's own figures: Massachusetts's SHI and parcels) -> data/housing/
   documents.py              Where agenda and minutes PDFs live: the town's bucket, or data/meetings/
@@ -145,7 +152,7 @@ pipeline/                   Python package
                             can't be read for a week, tried again each run until then) the run record keeps for
                             network.py officials, one issue for a person; it never changes the list
   rhythms.py                How often each figure source publishes: when it's checked, and when it's behind
-  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), revize.py (a Revize site's agendas pages and calendar), schedule.py, seeclickfix.py, socrata.py   Source parsers
+  civicplus.py, agendacenter.py, civicclerk.py, legistar.py, primegov.py, dnn.py, filelist.py, finalsite.py, ical.py, linkpage.py, apptegy.py (Apptegy pages: column layouts, document folders, short links), agenda_minutes.py (minutes linked from a later meeting's agenda), proudcity.py, drupal.py (a Drupal site's notices, read through JSON:API), tribe.py (The Events Calendar's events), wpdocs.py (a WordPress document library's agendas and minutes), htmlfile.py (a web page's text as a PDF), wordpress.py (a WordPress site's REST API: paging, fields, what changed), revize.py (a Revize site's agendas pages and calendar), schedule.py, seeclickfix.py, socrata.py, ckan.py   Source parsers
   meeting_names.py          Which board a calendar entry is for, from its name
   dates.py                  Dates in titles, file names, labels and pages, read the same way by every source parser
   geo.py                    Ward/precinct point-in-polygon lookup
@@ -282,6 +289,7 @@ export PYTHONPATH=../publick-engine
 python -m pipeline.fetch_meetings         # update meetings from the city website
 python -m pipeline.fetch_311              # update 311 requests from SeeClickFix
 python -m pipeline.fetch_socrata_311      # or from the city's open data portal ([socrata_311])
+python -m pipeline.fetch_ckan_311         # or ([ckan_311])
 python -m pipeline.compute_311            # recompute the 311 scorecard
 ANTHROPIC_API_KEY=... python -m pipeline.summarize   # agenda text and previews (optional)
 python -m pipeline.build_site             # writes _site/

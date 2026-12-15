@@ -115,11 +115,18 @@ def find(config: dict, client, store: dict, meetings: dict, moved: dict, since: 
                     board, item["makes_meeting"] = recordings.TOWN_MEETING, True
                     item["listing"] = recording_meetings.made_id(item)
                 if not board:
-                    # Another program, or a meeting not listed (yet): looked for again each run, not kept.
-                    if recordings.names_a_body(item.get("title", "")) or (
-                            recording_meetings.TABLE in config and recordings.mentions_town_meeting(item.get("title", ""), town)):
+                    # Another program, or a meeting not listed (yet): looked for again each run, not kept. Reported
+                    # where its title names a kind of body, or two words of a board's name listed that day (a
+                    # committee titled by a name it no longer has), so a person sees it; a channel's other programs
+                    # aren't.
+                    title = item.get("title", "")
+                    if recordings.names_a_body(title) or (
+                            recording_meetings.TABLE in config and recordings.mentions_town_meeting(title, town)):
                         counts["unmatched"].append(f"{item.get('title')} ({item['id']}): no board listed that day "
                                                    "is named in its title")
+                    elif near := recordings.near_a_listed_board(title, item["date"], meetings, town):
+                        counts["unmatched"].append(f"{item.get('title')} ({item['id']}): no board listed that day "
+                                                   f"is named in its title; it has words of the {near}'s name")
                     continue
                 item["board"] = board
             kept.append(item)

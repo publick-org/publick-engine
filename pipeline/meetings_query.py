@@ -12,6 +12,15 @@ the live sites over HTTPS, listing the towns from the network's sitemap index (p
 which lists every live town from its first build), so no list of towns is kept here. Another reader
 (the sites' bucket, say) only has to give the same two methods.
 
+With archive-only towns on (ARCHIVE_ONLY_ENV, or archive_only=True), SiteReader also lists the towns with no
+site of their own whose document archive holds a source: each state's public coverage file
+(<files>/coverage/<st>.json, pipeline/archive_coverage.py) gives them, with their name (slug) and the archive's
+address, for each state the sites are in. A name the sitemap has is a site's, never an archive-only town's (a site
+that went live since the file was written). Such a town has an archive and no site files: the archive tools
+(pipeline/archive_query.py) read its archive, and the tools that read a site's files say it has none. A state's
+file is kept COVERAGE_TTL seconds, and one that couldn't be read isn't asked for again for FAILED_TTL. Off, the
+town list is the sitemap's alone. sites() is the sitemap's list either way: what a town's own server needs.
+
 A Scope narrows every answer to one town or one state: a server for gloucester-ma answers only about
 Gloucester, one for "ma" only about Massachusetts's towns. A town's server reads only that town's
 files, not the network's town list.
@@ -28,6 +37,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -43,6 +53,16 @@ from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
 NETWORK = "https://publick.org"
+# The documents host, where each state's public coverage file is (coverage/<st>.json).
+FILES = "https://files.publick.org"
+# Whether SiteReader lists archive-only towns ("1", "true" or "on"), and the documents host it reads them from.
+ARCHIVE_ONLY_ENV, FILES_ENV = "PUBLICK_MCP_ARCHIVE_ONLY", "PUBLICK_MCP_FILES"
+COVERAGE_FORMAT = "publick-coverage"
+# A town's public status in the coverage file when its archive holds a source.
+ARCHIVE_HELD = ("held", "held_scanned")
+# How long a state's coverage file is kept (it's written nightly), how long one that couldn't be read waits before
+# it's asked for again, how many are kept, and the longest one read may take.
+COVERAGE_TTL, FAILED_TTL, COVERAGE_FILES, COVERAGE_TIMEOUT = 3600, 60, 64, 5
 USER_AGENT = "Publick meetings query (+https://publick.org)"
 
 MEETINGS_PATH = "/data/meetings.json"
@@ -91,7 +111,10 @@ class QueryError(ValueError):
 @dataclass(frozen=True)
 class Town:
     slug: str
+    # The town's site, or "" for an archive-only town.
     site: str
+    # An archive-only town's archive: <files>/<prefix>/archive/. A town with a site finds its own from its export.
+    archive: str | None = None
 
     @property
     def state(self) -> str:
@@ -109,6 +132,33 @@ def town_from_site(url: str, network_host: str, scheme: str = "https") -> Town |
     if not TOWN_SLUG.match(slug):
         return None
     return Town(slug=slug, site=f"{scheme}://{host}/")
+
+
+def archive_only_towns(body: bytes, state: str) -> list[Town]:
+    """The towns a state's public coverage file gives with an archive holding a source and no site, by the name the
+    file gives them (slug, the coverage job's: pipeline/archive_only.py). A file that isn't one gives none."""
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(data, dict) or data.get("format") != COVERAGE_FORMAT or not isinstance(data.get("towns"), list):
+        return []
+    found = []
+    for t in data["towns"]:
+        if not isinstance(t, dict) or t.get("site") or t.get("status") not in ARCHIVE_HELD:
+            continue
+        slug, archive = t.get("slug"), t.get("archive")
+        if not isinstance(slug, str) or not TOWN_SLUG.match(slug) or slug[-2:] != state:
+            continue
+        if not isinstance(archive, str) or not archive.startswith("https://") or not archive.endswith("/archive/"):
+            continue
+        found.append(Town(slug, "", archive))
+    return found
+
+
+def no_site(town: Town) -> QueryError:
+    return QueryError(f"{town.slug} has no site: Publick keeps only its archive of agendas and minutes, which "
+                      "search_documents and get_document_text read. It has no meetings or decisions to give.")
 
 
 @dataclass(frozen=True)
@@ -199,8 +249,12 @@ class SiteReader:
 
     def __init__(self, network: str = NETWORK, ttl: float = 600, cache_size: int = 256,
                  session: requests.Session | None = None, timeout: float = 30,
-                 max_towns: int = MAX_TOWNS_PER_SEARCH, fetch_cache_size: int = 64):
+                 max_towns: int = MAX_TOWNS_PER_SEARCH, fetch_cache_size: int = 64, files: str | None = None,
+                 archive_only: bool | None = None):
         self.network = network.rstrip("/")
+        self.files = (files or os.environ.get(FILES_ENV) or FILES).rstrip("/")
+        self.archive_only = (archive_only if archive_only is not None
+                             else os.environ.get(ARCHIVE_ONLY_ENV, "").strip().lower() in ("1", "true", "on"))
         self.network_host = urlparse(self.network).hostname or ""
         self.scheme = urlparse(self.network).scheme or "https"
         self.session = session or requests.Session()
@@ -210,6 +264,9 @@ class SiteReader:
         self._cache = _Cache(ttl, cache_size)
         # The archive's files have a cache of their own, so a search's texts don't push the towns' files out.
         self._fetched = _Cache(ttl, fetch_cache_size)
+        # The states' coverage files, parsed, and those that couldn't be read just now.
+        self._coverage = _Cache(COVERAGE_TTL, COVERAGE_FILES)
+        self._failed = _Cache(FAILED_TTL, COVERAGE_FILES)
 
     def _get(self, url: str, cache: _Cache | None = None, keep_missing: bool = False) -> bytes:
         cache = cache or self._cache
@@ -232,6 +289,10 @@ class SiteReader:
         return response.content
 
     def towns(self) -> list[Town]:
+        return self._with_archive_only(self.sites())
+
+    def sites(self) -> list[Town]:
+        """The towns with a site of their own: the sitemap's."""
         url = self.network + "/sitemap.xml"
         body = self._get(url)
         # The list parsed from those bytes is kept beside them, so a network of thousands of towns isn't parsed
@@ -253,7 +314,40 @@ class SiteReader:
         self._cache.put("towns:" + url, (body, tuple(towns)))
         return list(towns)
 
+    def _with_archive_only(self, sites: list[Town]) -> list[Town]:
+        if not self.archive_only:
+            return list(sites)
+        return sorted(sites + self._archive_only(sites), key=lambda t: t.slug)
+
+    def _archive_only(self, sites: list[Town]) -> list[Town]:
+        """The archive-only towns of the states the sites are in, from each state's coverage file, but for a name a
+        site has; a state whose file isn't there, or can't be read just now, gives none."""
+        taken = {t.slug for t in sites}
+        states = sorted({t.state for t in sites})
+        kept = {st: self._coverage.get(st) for st in states}
+        wanted = [st for st in states if kept[st] is None and self._failed.get(st) is None]
+        if wanted:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for st, found in zip(wanted, pool.map(self._read_coverage, wanted), strict=True):
+                    kept[st] = found
+        return [t for st in states for t in (kept[st] or ()) if t.slug not in taken]
+
+    def _read_coverage(self, state: str) -> tuple[Town, ...] | None:
+        url = f"{self.files}/coverage/{state}.json"
+        try:
+            response = self.session.get(url, timeout=min(self.timeout, COVERAGE_TIMEOUT))
+        except requests.RequestException:
+            response = None
+        if response is None or (response.status_code >= 400 and response.status_code != 404):
+            self._failed.put(state, True)
+            return None
+        found = tuple(archive_only_towns(response.content, state)) if response.status_code == 200 else ()
+        self._coverage.put(state, found)
+        return found
+
     def read(self, town: Town, path: str) -> bytes:
+        if not town.site:
+            raise FileNotFoundError(f"{town.slug} has no site")
         return self._get(town.site.rstrip("/") + path)
 
     def fetch(self, url: str) -> bytes:
@@ -337,6 +431,11 @@ class Meetings:
         if not self.scope.allows(slug):
             raise QueryError(f"This server answers only about {self.scope.describe()}.")
         if self.scope.town:
+            if getattr(self.reader, "archive_only", False):
+                # An archive-only town's server (run by hand: the hosted ones serve towns with sites) reads its archive.
+                found = next((t for t in self.reader.towns() if t.slug == slug and not t.site), None)
+                if found:
+                    return found
             # A town's server needs only that town's files, not the network's list.
             return town_from_site(f"{self.reader.scheme}://{slug}.{self.reader.network_host}/",
                                   self.reader.network_host, self.reader.scheme)
@@ -356,11 +455,14 @@ class Meetings:
         page = towns[offset:offset + limit]
         return {"total": len(towns), "offset": offset,
                 "next_offset": offset + limit if offset + limit < len(towns) else None,
-                "towns": [{"town": t.slug, "state": t.state.upper(), "site": t.site} for t in page]}
+                "towns": [{"town": t.slug, "state": t.state.upper(), "site": t.site or None,
+                           **({"archive": t.archive} if not t.site else {})} for t in page]}
 
     # One town's meetings.
 
     def export(self, town: Town) -> dict:
+        if not town.site:
+            raise no_site(town)
         try:
             data = json.loads(self.reader.read(town, MEETINGS_PATH))
         except FileNotFoundError:
@@ -381,7 +483,7 @@ class Meetings:
         try:
             built = datetime.fromisoformat(export["built_at"])
         except (KeyError, TypeError, ValueError):
-            return date.today()
+            return date.today()  # noqa: DTZ011 (an export without its build time)
         return datetime.now(built.tzinfo).date()
 
     def upcoming(self, town: str | None, days: int = 14) -> dict:
@@ -463,9 +565,12 @@ class Meetings:
             # A town's server reads only its own files, so a state is checked against the town, not the town list.
             if state and state != place.state:
                 raise QueryError(f"{place.slug} isn't in {state.upper()}: give the town or the state.")
+            if not place.site:
+                raise no_site(place)
             towns = [place]
         else:
-            towns = self.towns(state)
+            # An archive-only town has no decisions: it's left out, not named as unread.
+            towns = [t for t in self.towns(state) if t.site]
         found = []
         rows, unread = self.reader.decisions(towns)
         for place, row in rows:

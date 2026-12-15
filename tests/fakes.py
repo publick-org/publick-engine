@@ -197,9 +197,12 @@ class FakeAnthropic:
         "headline": "ADA compliance with the city's operations director and a draft plan for recruiting a student member.",
         "summary": "The commission will meet with the city's Assistant Director of Operations about ADA compliance and review a draft description for recruiting a student member.",
         # As the model returns them: each with what the agenda says happens to it (summarize.ITEM_LABELS).
-        "items": [{"item": "ADA compliance with Joe Lucido", "action": "unstated", "action_words": ""},
-                  {"item": "Student member recruitment description", "action": "unstated", "action_words": ""},
-                  {"item": "Community updates", "action": "unstated", "action_words": ""}],
+        "items": [{"item": "ADA compliance with Joe Lucido", "action": "unstated", "action_words": "",
+                   "section": "none", "section_words": ""},
+                  {"item": "Student member recruitment description", "action": "unstated", "action_words": "",
+                   "section": "none", "section_words": ""},
+                  {"item": "Community updates", "action": "unstated", "action_words": "",
+                   "section": "none", "section_words": ""}],
         "start_time": "",
         "location": "",
     }
@@ -992,6 +995,72 @@ class FakeSocrata:
         keys = [k.strip() for k in query["$order"].split(",")]
         rows.sort(key=lambda r: tuple(self.value(r.get(k)) for k in keys))
         return JSONResponse(rows[:int(query["$limit"])])
+
+
+def ckan_rows() -> list[dict]:
+    """Real rows of Boston's 311 resource on data.boston.gov (254adca6-64ab-4c5c-9fc0-a6da622be185), with the
+    columns the reader can keep: the newest on December 13, 2026, some from September, the oldest still open
+    (August 2025), and some closed from August 2025."""
+    import json
+    return json.loads((FIXTURES / "ckan_311_rows.json").read_text())
+
+
+class FakeCKAN:
+    """A CKAN portal's datastore_search over rows (ckan_rows() by default): limit, offset, sort (columns, each
+    asc or desc), fields, filters (a column to a value or a list of values) and distinct, as CKAN takes them. A
+    test changes rows between runs, or while a run reads (on_page, called before each request), as the city's
+    daily load would. rows_max caps a page, as a portal's ckan.datastore.search.rows_max does (32,000 by
+    default), and the result says the limit used. A distinct search sorted by _id (the default) is refused,
+    as PostgreSQL refuses it."""
+
+    def __init__(self, rows=None, on_page=None, failing=False, resource="254adca6-64ab-4c5c-9fc0-a6da622be185",
+                 rows_max=32000):
+        self.rows = rows if rows is not None else ckan_rows()
+        self.rows_max = rows_max
+        self.on_page = on_page
+        self.failing = failing
+        self.resource = resource
+        self.urls = []
+        self.request_count = 0
+
+    def get(self, url):
+        import json
+        from urllib.parse import parse_qs, urlsplit
+        self.urls.append(url)
+        self.request_count += 1
+        if self.on_page:
+            self.on_page(self)
+        if self.failing:
+            from pipeline.http import FetchError
+            raise FetchError("data.example.gov: HTTP 503", 503)
+        parts = urlsplit(url)
+        assert parts.path == "/api/3/action/datastore_search", url
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        if query.get("resource_id") != self.resource:
+            return JSONResponse({"success": False, "error": {"__type": "Not Found Error", "message": "Not found: Resource"}})
+        if query.get("distinct") == "true" and not query.get("sort"):
+            return JSONResponse({"success": False, "error": {"__type": "Validation Error",
+                                                             "message": "for SELECT DISTINCT, ORDER BY expressions must appear in select list"}})
+        rows = list(self.rows)
+        for column, wanted in json.loads(query.get("filters", "{}")).items():
+            wanted = wanted if isinstance(wanted, list) else [wanted]
+            rows = [r for r in rows if r.get(column) in wanted]
+        for key in reversed([k.strip() for k in query.get("sort", "").split(",") if k.strip()]):
+            column, _, order = key.partition(" ")
+            # Nulls last, as PostgreSQL sorts them ascending.
+            rows.sort(key=lambda r: (r.get(column) is None, 0 if r.get(column) is None else r.get(column)),
+                      reverse=order.strip() == "desc")
+        columns = query["fields"].split(",") if "fields" in query else None
+        if columns:
+            rows = [{c: r.get(c) for c in columns} for r in rows]
+        if query.get("distinct") == "true":
+            rows = list({json.dumps(r, sort_keys=True): r for r in rows}.values())
+        total = len(rows)
+        offset, limit = int(query.get("offset", 0)), min(int(query.get("limit", 100)), self.rows_max)
+        result = {"records": rows[offset:offset + limit], "limit": limit}
+        if query.get("include_total") != "false":
+            result["total"] = total
+        return JSONResponse({"success": True, "result": result})
 
 
 def boardbook_package(title: str, agenda_pages: int = 2, attachments: tuple = ("Draft minutes", "Presentation"),

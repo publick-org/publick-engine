@@ -143,8 +143,17 @@ DECISION_LABEL_PROPERTIES = {"title": {"type": "string"}, "main": {"type": "bool
 # another, so an item's action is read from what its agenda says of it, not from its section's name.
 ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unstated")
 
+# Which part of its agenda an item is listed in, by the agenda's own headings or markings, for the meeting page to
+# fold a consent agenda's items into one line (pipeline/consent.py): consent (a consent agenda or calendar, taken up
+# in one motion), hearing (a heading of public hearings), regular (any other heading), none (no heading). Read from
+# the agenda's headings, not from the item's own note, as an item's action words are: a consent agenda's items can
+# each carry a note ("FCV", "be approved", "Refer B&F"), and its heading can be pages above them, over subheadings.
+ITEM_SECTIONS = ("consent", "hearing", "regular", "none")
+
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
-# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()).
+# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()); and its
+# section (ITEM_SECTIONS) and that section's heading as the agenda writes it, which the fact check looks for in the
+# agenda where the section is consent (item_section_problems()), and is given only for a consent item.
 ITEM_LABELS = """
   - item: a short plain-English phrase. For an item whose action is continued (below), the phrase says it is moved, with the date the agenda gives (for example "Public hearing on shopping cart regulations, moved to December 8, 2026"): "continued" alone reads as if it were taken up at this meeting. Only such an item: one the board is asked to vote at this meeting to put off is taken up at this meeting, and its phrase doesn't say it is moved. For an item that isn't this meeting's business, but an action an earlier meeting already took, which the agenda reprints with its outcome for the record (for example, orders adopted or denied under suspension of the rules at the last meeting), the phrase ends with that meeting's date and the outcome, in parentheses (for example "Sidewalk snow removal ordinance (October 14, 2026, adopted)"), or "earlier meeting" where the agenda gives no date (for example "Parking study (earlier meeting, approved)"): an outcome without it reads as a vote at this meeting. Not an item this meeting takes up after an earlier one put it off, continued, tabled, held or referred it, nor one it is asked to reconsider or approve again: those are this meeting's business, and have their own action.
   - action: what the agenda says happens to the item at this meeting, in one word. Go by the agenda's own markings (an action column, a note beside the item, a section's heading or note), never by what the item is about:
@@ -154,9 +163,16 @@ ITEM_LABELS = """
     referred: it is to be sent on to a committee, a department, or another board, to be decided later, not at this meeting (for example "refer to Finance", "to be referred to the Committee on Claims", "first reading and referral").
     information: no decision is asked: a report, presentation, or communication received, read, or placed on file (on a consent agenda too), one the agenda marks as information only, or an earlier meeting's action that the agenda reprints with its outcome for the record (above).
     unstated: the agenda doesn't say.
-  - action_words: the agenda's own words that say what happens to the item, copied exactly as written, at most 12 words. Where the item has a note of its own, its note ("Cont. to 12/8/2026" beside a hearing listed under a heading of public hearings), not its section's heading; otherwise the words of its section that say what happens to its items (a consent agenda's "will be enacted by one motion") (for example "refer B&F", "FCV", "TO BE REFERRED TO THE COMMITTEE ON CLAIMS AND PENDING SUITS", "Information only", "Cont. to 12/8/2026"). An empty string when the action is unstated."""
+  - action_words: the agenda's own words that say what happens to the item, copied exactly as written, at most 12 words. Where the item has a note of its own, its note ("Cont. to 12/8/2026" beside a hearing listed under a heading of public hearings), not its section's heading. A note printed beside one item is that item's only: never give it for the item before or after it. Otherwise the words of its section that say what happens to its items (a consent agenda's "will be enacted by one motion") (for example "refer B&F", "FCV", "TO BE REFERRED TO THE COMMITTEE ON CLAIMS AND PENDING SUITS", "Information only", "Cont. to 12/8/2026"). An empty string when the action is unstated.
+  - section: the part of the agenda the item is listed in, in one word. Go by the agenda's own headings or markings, never by what the item is about or what happens to it:
+    consent: listed on the agenda's consent agenda (or consent calendar, consent items), whose items are taken up together in one motion, under a subheading inside it too (a consent agenda's "PERSONNEL", "Information to be Received and Filed", or "REPORTS OF COMMITTEES" before the motion that adopts it), or marked as a consent item where the agenda marks them one by one. Not an item listed among those removed or held from the consent agenda: that is regular.
+    hearing: listed under a heading of public hearings.
+    regular: listed under any other heading (for example "New Business", "Action List", "Communications").
+    none: the agenda doesn't list its items under headings.
+  - section_words: for an item whose section is consent, the consent agenda's own heading, copied exactly as the agenda writes it, at most 12 words ("CONSENT AGENDA", "Consent Calendar"), not a subheading inside it, or where the agenda marks its consent items one by one, its words that say what the mark means ("* Denotes Consent Agenda item"). An empty string for any other section."""
 ITEM_LABEL_PROPERTIES = {"item": {"type": "string"}, "action": {"type": "string", "enum": list(ITEM_ACTIONS)},
-                         "action_words": {"type": "string"}}
+                         "action_words": {"type": "string"}, "section": {"type": "string", "enum": list(ITEM_SECTIONS)},
+                         "section_words": {"type": "string"}}
 
 # How an agenda says the public can comment in writing or remotely, for the meeting page to say it where a reader looks
 # for it (pipeline/written_comment.py). Each part is checked against the agenda's text (pipeline/factcheck.py
@@ -231,16 +247,23 @@ KINDS = {
         # orders adopted and denied under suspension of the rules on November 24) says that meeting's date and the
         # outcome (or "earlier meeting" where the agenda gives no date), and is information, not a vote; the headline
         # and the summary leave it out. remake_since stays, so only the agendas
-        # of meetings since version 11's are made again.
-        "version": 12,
-        "remake_since": "2026-12-08",
+        # of meetings since version 11's are made again. Version 13: each item's section (ITEM_SECTIONS) and its
+        # heading's words, for the page to fold a consent agenda by them, not by the item's action words (Manchester's
+        # Board of Mayor and Aldermen agenda of 2026-12-15 lists twenty items under its "CONSENT AGENDA" heading, each
+        # with a note of its own), each item listed its own entry, and an item's note never given for its neighbor's.
+        # remake_since: today, so the upcoming meetings' agendas are made again; an older
+        # agenda's page folds by its action words.
+        "version": 13,
+        "remake_since": "2026-12-14",
         "folder": "agendas",
         # Room for a model's thinking at a high effort as well as the summary, which ran to about 2,100
         # tokens at most before each item had its action and the agenda's words for it (version 7), some 30
         # tokens more an item: an agenda of 90 items or more (Lawrence's, Holyoke's) needs about 5,000. Only
         # what's written is paid for. 32,000, as minutes have: Worcester's City Council agenda of 2026-12-08 (15
-        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort.
-        "max_tokens": 32000,
+        # pages, about 70 items) took the model's thinking and its items past 16,000 at a high effort. 64,000 since version
+        # 13, which gives each item its section: the same agenda, each of its 72 items an entry, ran past 32,000. The
+        # summary is streamed (summarize_pdf()), as a request for that many tokens must be.
+        "max_tokens": 64000,
         "system": "You summarize public meeting agendas from a city government for residents. Agendas are often scanned images, so read every character carefully.\n\n"
                   + SUMMARY_RULES,
         "prompt": """This is the posted agenda for: {title}, {date}.
@@ -248,7 +271,7 @@ KINDS = {
 Return:
 - headline: one sentence of at most 25 words saying what the meeting will take up. Lead with the business residents are most likely to look for, named as they would search for it: public hearings; projects and developments, with their street addresses or names; new rules, ordinances, or moratoriums; taxes, fees, budgets, and contracts, with their dollar amounts; schools. Put routine business (such as accepting a road, approving minutes, or hearing reports) after these, or leave it out. Start with the business itself, not with who is meeting (write "Public hearing on the 2026 Housing Compass Plan.", not "Board will hold a public hearing on ..."). Do not mention the board, the date, the time, or the place; readers already see those. An item the agenda puts off to a later meeting is not taken up at this one: name it as moved to its date, or leave it out. Nor is an earlier meeting's action the agenda reprints with its outcome for the record: leave it out.""" + short_headline_label("Public hearing on the 2026 Housing Compass Plan") + """
 - summary: 1 or 2 short sentences on what the meeting will cover. Name the main business items, not an earlier meeting's action the agenda reprints for the record. Do not repeat the board's name, the date, the time, or the place.
-- items: each agenda item, in order. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
+- items: each agenda item, in order: one entry for each item the agenda lists, its consent agenda's included. Don't combine separate items into one. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
 - location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
 - comment: what the agenda says about commenting in writing or remotely. Each part is an empty string where the agenda doesn't say it:""" + COMMENT_LABELS,
@@ -653,13 +676,18 @@ def split_decisions(result: dict) -> dict:
 
 def split_items(result: dict) -> dict:
     """An agenda summary as saved: its items as phrases, as every page and translation reads them, and beside
-    them each one's action (ITEM_ACTIONS) in "item_actions", and the agenda's words for it in "item_action_words"."""
+    them each one's action (ITEM_ACTIONS) in "item_actions", and the agenda's words for it in "item_action_words"; and
+    where the summary gives them, each one's section (ITEM_SECTIONS) in "item_sections", and its heading's words in
+    "item_section_words"."""
     if not result.get("items") or not isinstance(result["items"][0], dict):
         return result
     entries = result["items"]
+    sections = ({"item_sections": [i["section"] if i["section"] in ITEM_SECTIONS else "none" for i in entries],
+                 "item_section_words": [i.get("section_words") or "" for i in entries]}
+                if all("section" in i for i in entries) else {})
     return {**result, "items": [i["item"] for i in entries],
             "item_actions": [i["action"] if i["action"] in ITEM_ACTIONS else "unstated" for i in entries],
-            "item_action_words": [i["action_words"] for i in entries]}
+            "item_action_words": [i["action_words"] for i in entries], **sections}
 
 
 def as_saved(result: dict) -> dict:

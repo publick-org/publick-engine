@@ -145,6 +145,18 @@ def test_providences_calendar():
     assert rows[2]["agenda_url"] is None
 
 
+def test_a_title_with_quotes_in_it():
+    # The portal leaves a quote in a title as it is: the location is read whole, and an attribute after
+    # the title still ends it.
+    row = ROWS[0].replace("City Council Chamber", 'Committee "B"')
+    assert 'Committee "B"' in row
+    assert iqm2.parse_row(row, HOST)["location"] == (
+        'Committee "B" (3rd Floor), 3rd Floor City Hall, 25 Dorrance Street, Providence, RI 02903')
+    detail = iqm2.DETAIL.search(row)
+    after = row[:detail.end(3) + 1] + ' class="x"' + row[detail.end(3) + 1:]
+    assert iqm2.parse_row(after, HOST)["location"] == iqm2.parse_row(row, HOST)["location"]
+
+
 def test_a_page_that_isnt_the_whole_list():
     first, last = date(2026, 10, 1), date(2026, 12, 31)
     assert iqm2.listing_problem(PAGE, first, last, iqm2.row_count(PAGE)) is None

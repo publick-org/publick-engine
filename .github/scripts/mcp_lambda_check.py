@@ -34,10 +34,19 @@ def main(package: str) -> None:
                                   "clientInfo": {"name": "check", "version": "1"}}, 1)
         assert info["serverInfo"]["name"] == "publick-meetings", info
         tools = sorted(t["name"] for t in ask("tools/list", {}, 2)["tools"])
-        assert "search_decisions" in tools, tools
+        assert {"search_decisions", "search_documents", "archive_coverage"} <= set(tools), tools
+        # boto3, which a search by state invokes its function with, is the runtime's own, not the package's: the
+        # server starts without it, and with no function named never imports it.
+        from pipeline import archive_query
+        assert archive_query.StateSearch.from_env().function is None
+        assert "boto3" not in sys.modules
         # A town's search file needs FTS5, with the tokenizer it's built with, in the runtime's own SQLite.
         from pipeline import document_search
         assert document_search.FTS5, "this Python's SQLite has no FTS5 with " + document_search.TOKENIZER
+        # The state search functions, from the same package: a request is checked before any file is read.
+        from pipeline import state_search_lambda
+        answer = state_search_lambda.search({"state": "Massachusetts", "query": "budget"})
+        assert answer.get("reason") == "request", answer
         import sqlite3
         print(f"The package answers, with {len(tools)} tools: {', '.join(tools)}; SQLite {sqlite3.sqlite_version} "
               "has FTS5")

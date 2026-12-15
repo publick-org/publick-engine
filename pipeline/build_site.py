@@ -71,7 +71,7 @@ from pipeline import mentions as mentions_mod
 from pipeline import moments
 from pipeline.meeting_names import words
 from pipeline import i18n
-from pipeline import fetch_addresses
+from pipeline import fetch_addresses, fetch_districts
 from pipeline import officials as officials_mod
 from pipeline import share_cards as share_cards_mod
 from pipeline import source_311
@@ -80,7 +80,7 @@ from pipeline import streets as streets_mod
 from pipeline import structured
 from pipeline import summarize
 from pipeline import translate
-from pipeline import votes
+from pipeline import drupal_votes, votes
 from pipeline import written_comment
 from pipeline.meeting_store import slugify
 from pipeline.i18n import N_, _, month_name, month_year, ngettext, pgettext, plain_date, weekday_name
@@ -757,6 +757,12 @@ LISTINGS = {"civicclerk": N_("city's meeting portal"), "legistar": N_("city's me
 CALENDAR = N_("city calendar")
 
 
+def listings_for(config: dict) -> dict[str, str]:
+    """Where each source lists a meeting, for the town: LISTINGS, with a city's own [page_meetings] or
+    [drive_meetings] (school = false) named as the city's (meeting_sources.listings)."""
+    return {**LISTINGS, **meeting_sources.listings(config)}
+
+
 # Start times a listing can give that are most likely typos (3:30 AM for 3:30 PM).
 LIKELY_TIMES = ("06:00", "23:00")
 
@@ -1302,13 +1308,14 @@ def board_other_names(meetings: list[dict], boards) -> tuple[dict[str, set[str]]
 def load_meetings(data_dir: Path, today: date, summary_model: str | None = None, terms: list[dict] | None = None,
                   corrections: list[dict] | None = None, withheld: list[dict] | None = None, town: str = "",
                   vote_members=None, translation_how: str | None = None, glossary_matches: dict | None = None,
-                  records=None) -> dict:
+                  records=None, listing_words: dict[str, str] | None = None) -> dict:
     """The town's meetings, for its pages. vote_members, for a town that shows roll call votes ([votes] show):
     the members of the body whose meetings these are, by its English name (votes.members_for), the roll calls
     read from its minutes are checked against. glossary_matches, if given, keeps the glossary terms found in
     each meeting for the town's other languages (glossary_for()). records: the summarize.Records the build's
     languages (Shared) or a summary run share, which reads each summary once; without it, each is read once for this
-    call. Each meeting is given a summary of its own (saved_summary()), since the pages change what they're given."""
+    call. Each meeting is given a summary of its own (saved_summary()), since the pages change what they're given.
+    listing_words: where each source lists a meeting, for the town (listings_for()); LISTINGS without it."""
     records = records or summarize.Records(data_dir)
 
     def saved_summary(doc: dict, kind: str) -> dict | None:
@@ -1319,12 +1326,15 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
 
     # What's too long and what's been given up on, read once for every meeting.
     long_pages, stopped = summarize.too_long_pages(data_dir), summarize.stopped_early(data_dir)
+    # The roll calls placed at meetings from a city's roll call feed (pipeline/fetch_drupal_votes.py).
+    city_votes = drupal_votes.placed_votes(data_dir)
     status_path = data_dir / "meetings" / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else None
 
     # A meeting the city lists in more than one place is shown as one (pipeline/listings.py), at its
     # own address (pipeline/identity.py).
-    store, _moved = listings.read(data_dir, lambda m: _(LISTINGS.get(m.get("source", "calendar"), CALENDAR)), town,
+    listing_words = listing_words or LISTINGS
+    store, _moved = listings.read(data_dir, lambda m: _(listing_words.get(m.get("source", "calendar"), CALENDAR)), town,
                                   records)
     meetings = sorted(store.values(), key=lambda m: (m["date"], m.get("start_time") or "", m["body"], m["id"]))
     # A meeting recorded with another that day (recordings.recorded_with()) links that one's page
@@ -1343,12 +1353,12 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
         m.setdefault("documents_url", None)
         m.setdefault("notice_url", None)
         # Where the meeting is listed, in sentences like "Removed from the city calendar".
-        m["listing"] = _(LISTINGS.get(m["source"], CALENDAR))
+        m["listing"] = _(listing_words.get(m["source"], CALENDAR))
         m["url"] = f"/meetings/{m['slug']}/"
         # Its other addresses, already published (its listings' own pages), send readers to it.
         m["also_urls"] = [f"/meetings/{a}/" for a in m.get("addresses", [])]
         for x in m.get("listings", []):
-            x["listing"] = _(LISTINGS.get(x["source"], CALENDAR))
+            x["listing"] = _(listing_words.get(x["source"], CALENDAR))
         # The board's name as the city writes it; m["body"] is the one shown, translated for another language.
         m["body_en"] = m["body"]
         m["body_slug"] = slugify(m["body"])
@@ -1392,6 +1402,17 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
             m["roll_calls_read"] = found is not None
             if found:
                 m["roll_calls"], m["roll_calls_held"] = found
+        # A council's roll calls from the city's own record (pipeline/drupal_votes.py), placed at this meeting by its
+        # agenda, checked ones only, for a town that shows them, whether or not its minutes are here.
+        m["city_roll_calls"], m["city_roll_calls_held"] = [], 0
+        members = vote_members(m["body"]) if vote_members else []
+        if members:
+            ids = dict.fromkeys([m["id"], *(x["id"] for x in m.get("listings", []))])
+            found = {rc["id"]: rc for i in ids for rc in city_votes["meetings"].get(i, [])}
+            m["city_roll_calls"], m["city_roll_calls_held"] = drupal_votes.shown(sorted(found.values(),
+                                                                                         key=lambda rc: rc["id"]),
+                                                                                  members)
+            m["city_roll_calls_page"] = city_votes["page_url"]
         m["minutes_too_large"] = bool(m["minutes_doc"]) and summarize.too_long(data_dir, m["minutes_doc"], long_pages)
         m["agenda_too_large"] = bool(m["agenda"]) and summarize.too_long(data_dir, m["agenda"], long_pages)
         # A document whose summary stopped early too many times waits for none (summarize.MAX_TRIES).
@@ -1619,20 +1640,37 @@ def meeting_links(config: dict) -> dict:
         # source of them: no reader of the city's own in [meetings].
         "website": website,
         "website_only": bool(website) and not any(k in m for k in CITY_MEETING_READERS),
-        "schools": meeting_sources.posted_by(config, leave_out=meeting_sources.CITY + (("opengov",) if opengov_only else ()))
+        # The boards of a city's own [page_meetings] (school = false), for the About page.
+        "city_page_boards": city_page_boards(config),
+        "schools": meeting_sources.posted_by(config, leave_out=meeting_sources.city_sources(config)
+                                             + (("opengov",) if opengov_only else ()))
                    + page_sources(config),
         # Where the minutes come from, each source's note from its own entry, for the past meetings page.
         "minutes_sources": meeting_sources.minutes_sources(config),
     }
 
 
+def city_page_boards(config: dict) -> list[str]:
+    """The boards of a city's own [page_meetings] (school = false): its body, then each page's board, once each;
+    none for a school district's table."""
+    table = config.get("page_meetings") or {}
+    if not table or meeting_sources.BY_SOURCE["page"].is_school(table):
+        return []
+    boards = [table.get("body"), *(p if isinstance(p, str) else p.get("board") for p in table.get("pages", {}).values())]
+    return list(dict.fromkeys(b for b in boards if b))
+
+
 def page_sources(config: dict) -> list[dict]:
     """Who posts the pages of [page_meetings.pages] that name their own source_name, each once, with its first
     page (Manchester's school district folders, where the table's own source is a city department), unless
-    another table names that source already."""
+    another table names that source already. A city's own table (school = false) has none: its pages are all the
+    city's, said as its website."""
     named = {config[t]["source_name"] for t in meeting_sources.TABLES if t in config and config[t].get("source_name")}
     found = []
-    for url, page in (config.get("page_meetings") or {}).get("pages", {}).items():
+    table = config.get("page_meetings") or {}
+    if not meeting_sources.BY_SOURCE["page"].is_school(table):
+        return found
+    for url, page in table.get("pages", {}).items():
         name = page.get("source_name") if isinstance(page, dict) else None
         if name and name not in named:
             named.add(name)
@@ -1936,7 +1974,8 @@ def needed_texts(config: dict, data_dir: Path, lang: str, built_at: datetime, re
         meetings = load_meetings(data_dir, built_at.date(), config.get("summaries", {}).get("model"),
                                  glossary.shown(config, lang, tr), config.get("meetings", {}).get("corrections", []),
                                  config.get("summaries", {}).get("withheld", []), config["town"]["name"],
-                                 translation_how=translate.asked_how(config), records=records)
+                                 translation_how=translate.asked_how(config), records=records,
+                                 listing_words=listings_for(config))
         for m in meetings["all"]:
             tr.board(m["body"])
         for b in meetings["boards"]:
@@ -2002,7 +2041,8 @@ def localize_officials(officials: dict, tr: TownStrings) -> None:
             body["note"] = tr(body["note"])
         for m in body["members"] + (body["incoming"]["members"] if body.get("incoming") else []):
             member(m)
-    for m in [m for ward in officials["wards"] for m in ward["members"]] + officials["citywide"]:
+    for m in ([m for ward in officials["wards"] for m in ward["members"]] + officials["citywide"]
+              + [m for district in officials["districts"] for m in district["members"]]):
         m["body"] = tr.board(m["body"])
         member(m)
 
@@ -2203,6 +2243,8 @@ def build_language(config: dict, lang: str, langs: list[str], out_dir: Path, dat
                   # Where the 311 requests come from, and what it records (acknowledged times, map points, links).
                   source_311=source_311.describe(config),
                   meeting_links=links, officials=officials.officials, wards_url=officials.wards_url,
+                  # Council districts beside the wards ([officials.districts]): their map file, and their source.
+                  districts_url=officials.districts_url, district_source=fetch_districts.settings(config),
                   # The address box's file, its ranges' year, and its page, which the street lookup links.
                   addresses=officials.addresses and {"year": officials.addresses["year"], "url": officials.addresses_url, "page": f"{prefix}/officials/"},
                   streets_url=streets.url, answers_url=answers_url, street_sources=street_sources, street_example=example_street(streets.index), permits=permits, data_status=freshness.check(config, data_dir, built_at, shared.records),
@@ -2283,7 +2325,7 @@ def language_meetings(english_config: dict, config: dict, tr: TownStrings, terms
                              config.get("meetings", {}).get("corrections", []),
                              config.get("summaries", {}).get("withheld", []), config["town"]["name"], vote_members,
                              translate.asked_how(english_config), (shared or Shared()).glossary_matches,
-                             (shared or Shared()).records)
+                             (shared or Shared()).records, listings_for(english_config))
     # A board's name alone in this language, for its pages' titles (the pages show its English name too),
     # unless another board's is the same: then with its English name after it, as elsewhere.
     alone = defaultdict(set)
@@ -2412,6 +2454,10 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["tidy_recommendation"] = lambda text: tidy_recommendation(text, governing_body)
     env.globals["how_checked"] = factcheck.how_checked
     env.globals["names_town"] = lambda name: names_town(name, config["town"]["name"])
+    # The page a meeting source's table links as who posts its meetings ("drive" -> its page_url, else its first
+    # board's folder): MeetingSource.page(), so a table may leave out a page its source can do without.
+    env.globals["source_page"] = lambda source: meeting_sources.BY_SOURCE[source].page(
+        config[meeting_sources.table_of(source)])
     env.filters["english"] = in_english
     # Text for a search result's description: one line, plain, at most limit characters (clip).
     env.filters["fit"] = lambda text, limit: clip(structured.plain(text), limit)
@@ -2449,8 +2495,8 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
         dataset=lambda name, description, url, files, **kw: structured.dataset(
             name, description, url, [base_url + f for f in files], site, config["town"], base_url + "/", **kw),
         seeclickfix_license=structured.SEECLICKFIX,
-        # The 311 downloads' license: SeeClickFix's, or the portal's when [socrata_311] names it.
-        license_311=structured.SEECLICKFIX if "seeclickfix" in config else config.get("socrata_311", {}).get("license_url"))
+        # The 311 downloads' license: SeeClickFix's, or the portal's when its table names it.
+        license_311=structured.SEECLICKFIX if "seeclickfix" in config else source_311.settings(config).get("license_url"))
     # Each filter of the engine's runs as a page is rendered, never as its template compiles: the compiled templates
     # are shared by the town's languages (Shared.templates), and a filter given a constant ("2026-09-27" | date) says it
     # in the language rendered.
@@ -2498,14 +2544,17 @@ def street_lookup(config: dict, meetings: list[dict], permits: dict | None, data
 
 class OfficialsPage(NamedTuple):
     """The Officials page's data (officials_mod.load()); its ward map's shapes, as written to wards.json and
-    its address with the file's version; and the same for its address box's street ranges. Each None where
-    the town has none."""
+    its address with the file's version; the same for its council districts' shapes (districts.json), for a
+    town with districts beside its wards; and for its address box's street ranges. Each None where the town
+    has none."""
     officials: dict | None = None
     wards_json: str | None = None
     wards_url: str | None = None
     addresses: dict | None = None
     addresses_json: str | None = None
     addresses_url: str | None = None
+    districts_json: str | None = None
+    districts_url: str | None = None
 
 
 def officials_page(config: dict, data_dir: Path, boards: list[dict], built_at: datetime, tr: TownStrings) -> OfficialsPage:
@@ -2518,13 +2567,20 @@ def officials_page(config: dict, data_dir: Path, boards: list[dict], built_at: d
     if ward_shapes:
         wards_json = json.dumps(ward_shapes, separators=(",", ":"))
         wards_url = f"/officials/wards.json?v={hashlib.sha256(wards_json.encode()).hexdigest()[:10]}"
+    # The council districts' shapes, for the map to name a point's district with its ward: only with the ward map.
+    district_shapes = officials_mod.district_map_data(data_dir, config) if ward_shapes else []
+    districts_json = districts_url = None
+    if district_shapes:
+        districts_json = json.dumps(district_shapes, separators=(",", ":"))
+        districts_url = f"/officials/districts.json?v={hashlib.sha256(districts_json.encode()).hexdigest()[:10]}"
     # The address box's street ranges, each with its ward (pipeline/fetch_addresses.py): only for a
-    # town with ward seats, and only when they were made with the town's ward file.
+    # town with ward seats, and only when they were made with the town's ward file (and district file).
     addresses = fetch_addresses.load(data_dir, config) if officials["wards"] and not officials["at_large"] else None
     if addresses:
         addresses_json = json.dumps(fetch_addresses.page_data(addresses), ensure_ascii=False, separators=(",", ":"))
         addresses_url = f"/officials/addresses.json?v={hashlib.sha256(addresses_json.encode()).hexdigest()[:10]}"
-    return OfficialsPage(officials, wards_json, wards_url, addresses, addresses_json, addresses_url)
+    return OfficialsPage(officials, wards_json, wards_url, addresses, addresses_json, addresses_url,
+                         districts_json, districts_url)
 
 
 def write_search_answers(out_dir: Path, lang: str, built_at: datetime, streets: dict | None, boards: list[dict] | None,
@@ -2984,6 +3040,8 @@ def officials_files(pages: LanguagePages, officials: OfficialsPage) -> None:
         (pages.out_dir / "officials" / "wards.json").write_text(officials.wards_json, encoding="utf-8")
     if officials.addresses_json:
         (pages.out_dir / "officials" / "addresses.json").write_text(officials.addresses_json, encoding="utf-8")
+    if officials.districts_json:
+        (pages.out_dir / "officials" / "districts.json").write_text(officials.districts_json, encoding="utf-8")
 
 
 def street_index(meetings: list[dict], permits: list[dict], requests: list[dict], today: date, town: dict,

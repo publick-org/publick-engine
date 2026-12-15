@@ -129,7 +129,7 @@
 {% trans url=opengov[0].source_url %}Earlier meetings are on the <a href="{{ url }}">state's Open Meetings portal</a>.{% endtrans %}
 {% elif portal %}
 {# Translators: %(name)s is a school district, such as "Burlington School District". #}
-{% trans url=config[portal[0].source ~ "_meetings"].page_url, name=portal[0].source_name %}Earlier meetings are on the <a href="{{ url }}">{{ name }} meeting portal</a>.{% endtrans %}
+{% trans url=source_page(portal[0].source), name=portal[0].source_name %}Earlier meetings are on the <a href="{{ url }}">{{ name }} meeting portal</a>.{% endtrans %}
 {% elif drive %}
 {# Translators: %(name)s is a school district, such as "Beverly Public Schools". #}
 {% trans url=drive[0].source_url, name=drive[0].source_name %}Earlier meetings are on the <a href="{{ url }}">{{ name }} website</a>.{% endtrans %}

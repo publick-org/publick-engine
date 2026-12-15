@@ -83,6 +83,9 @@ class FakeReader(mq.SiteReader):
         self.reads.append(("network", "/sitemap.xml"))
         return [mq.Town(s, f"https://{s}.publick.org/") for s in ("bristol-ct", "gloucester-ma", "salem-ma")]
 
+    def sites(self):
+        return [t for t in self.towns() if t.site]
+
     def _get(self, url):
         slug, path = url.removeprefix("https://").split(".publick.org", 1)
         self.reads.append((slug, path))
@@ -535,7 +538,7 @@ def test_server_tools_are_read_only_and_scoped():
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions", "search_documents",
-                                               "get_document_text"}
+                                               "get_document_text", "archive_coverage"}
             assert all(t.title and t.annotations.title == t.title and t.annotations.read_only_hint
                        and t.annotations.destructive_hint is False for t in tools)
             assert all(len(t.name) <= 64 for t in tools)
