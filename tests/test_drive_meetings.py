@@ -597,3 +597,83 @@ def test_the_towns_drive_tables_still_load():
     for table in (LEWISTON, {"source_name": "Example", "since": "2026-01-01", "body_folders": {"Board": ["a", "b"]}}):
         config["drive_meetings"] = table
         meeting_sources.check(config)
+
+
+@pytest.mark.parametrize("rule, month, day", [
+    ("second Tuesday", (2026, 8), "2026-08-11"),
+    ("Second tuesday", (2026, 9), "2026-09-08"),
+    ("first Monday", (2026, 6), "2026-06-01"),
+    ("fourth Thursday", (2026, 10), "2026-10-22"),
+    ("last Thursday", (2026, 10), "2026-10-29"),
+    ("last Monday", (2026, 2), "2026-02-23"),
+    ("every Tuesday", (2026, 8), None),
+    ("fifth Tuesday", (2026, 8), None),
+    (None, (2026, 8), None),
+])
+def test_a_boards_regular_day_of_the_month(rule, month, day):
+    assert fetch_drive_meetings.regular_day(rule, *month) == day
+
+
+def test_a_file_named_by_its_month_alone_is_dated_by_its_boards_regular_day(tmp_path):
+    """South Portland's Policy Committee, as listed 2026-12-15: "SB Policy Committee MINUTES August 2026.pdf". With
+    meets, each is dated by its board's regular day that month, listed as so dated, and an agenda and minutes of
+    one month join one meeting, as does one of a month whose dated files name another day (a meeting moved off its
+    regular day); a month before since is left out, in a folder named before since too. Without
+    meets, or for another board, it stays unreadable."""
+    drive = MadeUpDrive({
+        "policy": [("y25", "2025", True), ("pa", "SB Policy Committee AGENDA August 2026.pdf"),
+                   ("pm", "SB Policy Committee MINUTES August 2026.pdf"), ("pj", "_SB Policy Committee AGENDA june 2026.pdf"),
+                   ("pd", "Policy Committee Agenda 12-8-2026.pdf"), ("pold", "SB Policy Committee MINUTES May 2026.pdf"),
+                   ("po", "Policy Committee Agenda 10-5-2026.pdf"), ("pom", "SB Policy Committee MINUTES October 2026.pdf")],
+        "y25": [("pf", "SB Policy Committee MINUTES February 2026.pdf"), ("pn", "SB Policy Committee MINUTES November 2025.pdf")],
+        "finance": [("fa", "Finance Committee AGENDA August 2026.pdf")],
+        "workshop": [("pw", "SB Policy Committee Workshop AGENDA September 2026.pdf")],
+    })
+    config = load_config("gloucester")
+    config["drive_meetings"] = {
+        "source_name": "Example School Department", "posted_on": "the committees' Google Drive folders",
+        "since": "2026-06-01", "body_folders": {"Policy Committee": ["policy", "workshop"], "Finance Committee": "finance"},
+        "meets": {"Policy Committee": "second Tuesday"}}
+    meeting_sources.check(config)
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    docs = sorted((m["body"], m["date"], kind, d["original_filename"]) for m in store.values()
+                  for kind in ("agendas", "minutes") for d in m.get(kind, []))
+    assert docs == [
+        ("Policy Committee", "2026-06-09", "agendas", "_SB Policy Committee AGENDA june 2026.pdf"),
+        ("Policy Committee", "2026-08-11", "agendas", "SB Policy Committee AGENDA August 2026.pdf"),
+        ("Policy Committee", "2026-08-11", "minutes", "SB Policy Committee MINUTES August 2026.pdf"),
+        ("Policy Committee", "2026-10-05", "agendas", "Policy Committee Agenda 10-5-2026.pdf"),
+        ("Policy Committee", "2026-10-05", "minutes", "SB Policy Committee MINUTES October 2026.pdf"),
+        ("Policy Committee", "2026-12-08", "agendas", "Policy Committee Agenda 12-8-2026.pdf")]
+    assert len({m["id"] for m in store.values() if m["date"] == "2026-08-11"}) == 1
+    assert status["dated_by_schedule"] == ["SB Policy Committee AGENDA August 2026.pdf",
+                                           "SB Policy Committee MINUTES August 2026.pdf",
+                                           "SB Policy Committee MINUTES October 2026.pdf",
+                                           "_SB Policy Committee AGENDA june 2026.pdf"]
+    # A workshop's month alone doesn't date it.
+    assert status["unreadable_names"] == ["Finance Committee AGENDA August 2026.pdf",
+                                          "SB Policy Committee Workshop AGENDA September 2026.pdf"]
+    # A second run lists none as newly dated.
+    again = fetch_drive_meetings.run(config, MadeUpDrive(drive.folders), tmp_path,
+                                     now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    assert again["documents_added"] == 0 and again["dated_by_schedule"] == []
+
+    del config["drive_meetings"]["meets"]
+    status = fetch_drive_meetings.run(config, MadeUpDrive(drive.folders), tmp_path / "plain",
+                                      now=datetime(2026, 12, 15, 7, 0, tzinfo=ZoneInfo("America/New_York")))
+    assert status["dated_by_schedule"] == []
+    assert "SB Policy Committee MINUTES August 2026.pdf" in status["unreadable_names"]
+
+
+@pytest.mark.parametrize("table, message", [
+    ({"body_folders": {"Board": "a"}, "meets": {"Board": "every Tuesday"}}, "meets gives a board"),
+    ({"body_folders": {"Board": "a"}, "meets": {"Other": "second Tuesday"}}, "meets gives a board"),
+    ({"body_folders": {"Board": "a"}, "meets": "second Tuesday"}, "meets gives a board"),
+    ({"meetings_folder": "root", "body": "Board", "meets": {"Board": "second Tuesday"}}, "meets is read only"),
+])
+def test_meets_is_checked_as_the_config_is_loaded(table, message):
+    config = load_config("gloucester")
+    config["drive_meetings"] = {"source_name": "Example", "since": "2026-01-01", **table}
+    with pytest.raises(SystemExit, match=message):
+        meeting_sources.check(config)

@@ -47,7 +47,11 @@ is listed, not read. A file is an agenda or minutes by its name, the word writte
 first where it has both ("Agenda incl Approval of Minutes"); one whose name
 says neither ("Policy Committee Meeting - December 8, 2026.pdf", "Slides") is
 left out and listed. Its date is the first in its name, anywhere in it. A file
-in two boards' folders is the first's.
+in two boards' folders is the first's. A file named by its month alone ("SB Policy Committee MINUTES August
+2026.pdf") is dated where `meets` gives its board's regular day ("first Monday"): by the one day the board's
+dated files name that month, if they name one (a meeting moved off its day), else by its regular day that month;
+it is listed as so dated in the run it is added. A special meeting's or a workshop's isn't dated this way. Without
+`meets` it is listed as unreadable.
 
 The same setting reads a board's agendas folder and minutes folder, each a
 folder per year (Londonderry School District's School Board: "2026 Agendas",
@@ -74,6 +78,9 @@ loaded (meeting_sources.check_drive).
   [drive_meetings.body_folders]
   "Board of Education Finance Committee" = "<folder id>"
   "Board of Education Buildings & Grounds Committee" = ["<agendas' folder id>", "<minutes' folder id>"]
+
+  [drive_meetings.meets]
+  "Board of Education Policy Committee" = "second Tuesday"
 
 Usage:
     python -m pipeline.fetch_drive_meetings [--town gloucester]
@@ -124,6 +131,15 @@ PACKET_NUMBER = re.compile(r"^\d+[a-z]?\s+", re.I)
 # A meeting folder's place in its year, joined to its date by an underscore ("23_December 9, 2026", the Boston
 # Conservation Commission's), which would hide the date's first word.
 MEETING_NUMBER = re.compile(r"^\d{1,3}[a-z]?_(?=[A-Za-z])", re.I)
+# A board's regular day of the month (meets): "second Tuesday", "last Thursday".
+MEETS = re.compile(r"(?P<nth>first|second|third|fourth|last)\s+(?P<weekday>(?:mon|tues|wednes|thurs|fri|satur|sun)day)",
+                   re.I)
+NTH = ("first", "second", "third", "fourth")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# A meeting not on a board's regular day, by its file's name.
+OFF_SCHEDULE = re.compile(r"\b(?:special|workshop|emergency|joint)\b", re.I)
+# A month and its year, with no day: "MINUTES August 2026", "AGENDA july 2026".
+MONTH_AND_YEAR = re.compile(dates.MONTH + r",?\s+(?P<year>\d{4})(?!\d)", re.I)
 
 
 def list_folder(page: str) -> list[dict]:
@@ -243,6 +259,29 @@ def file_day(name: str) -> str | None:
     return find_date(name.replace("_", " "))
 
 
+def regular_day(rule: str | None, year: int, month: int) -> str | None:
+    """The day of a month a board's regular schedule (meets) gives: "second Tuesday" of 2026-08 -> 2026-08-11,
+    "last Thursday" -> the month's last Thursday; None without a rule, or for a rule that isn't one day a month."""
+    found = MEETS.fullmatch(rule.strip()) if isinstance(rule, str) else None
+    if not found:
+        return None
+    weekday = WEEKDAYS.index(found["weekday"].lower())
+    first = date(year, month, 1)
+    days = [first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * week) for week in range(5)]
+    days = [d for d in days if d.month == month]
+    nth = found["nth"].lower()
+    return (days[-1] if nth == "last" else days[NTH.index(nth)]).isoformat()
+
+
+def month_day(name: str, rule: str | None) -> str | None:
+    """A file named by its month alone ("SB Policy Committee MINUTES August 2026.pdf"): the day of that month its
+    board's regular schedule (meets) gives, or None (no month in its name, or no schedule)."""
+    for found in MONTH_AND_YEAR.finditer(name.replace("_", " ")):
+        if (month := dates.month_number(found["month"], exact=True)):
+            return regular_day(rule, int(found["year"]), month)
+    return None
+
+
 def named_before(name: str, since: str) -> str | None:
     """The last day a folder's name says it can cover ("2025" -> 2025-12-31, "Meeting 9.8.25" -> 2025-09-08),
     where that is before since; None for a folder named from since on, or not dated by its name."""
@@ -255,17 +294,18 @@ def named_before(name: str, since: str) -> str | None:
 
 
 def board_files(client, folder_id: str, since: str, depth: int = 0,
-                old: bool = False) -> tuple[list[dict], list[str]]:
+                old: bool = False, meets: str | None = None) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
     (BODY_FOLDER_DEPTH). Of the folders their names date before since (their years, or their date), the newest
     are read (each folder that newest date names), and the next older ones only while those before held a
     file dated from since on, at most OLDER_READ dates of them: which are read goes by the dates of the files in
     them. From a folder named before since (old), only the files dated from since on are given, and nothing in
-    it is listed as too deep: what it holds from before since isn't the run's to report."""
+    it is listed as too deep: what it holds from before since isn't the run's to report. A file named by its month
+    alone is dated there by the board's regular schedule (meets), as body_folder_documents dates it."""
     files, deep, older = [], [], {}
     for entry in list_folder(client.get(folder_url(folder_id)).text):
         if not entry["folder"]:
-            if not old or ((day := file_day(entry["name"])) and day >= since):
+            if not old or ((day := file_day(entry["name"]) or month_day(entry["name"], meets)) and day >= since):
                 files.append(entry)
         elif depth + 1 >= BODY_FOLDER_DEPTH:
             # A folder too deep to read is listed, unless its name dates it before since.
@@ -274,10 +314,10 @@ def board_files(client, folder_id: str, since: str, depth: int = 0,
         elif last := named_before(entry["name"], since):
             older.setdefault(last, []).append(entry)
         else:
-            more, too_deep = board_files(client, entry["id"], since, depth + 1, old)
+            more, too_deep = board_files(client, entry["id"], since, depth + 1, old, meets)
             files, deep = files + more, deep + too_deep
     for last in sorted(older, reverse=True)[:OLDER_READ]:
-        found = [f for entry in older[last] for f in board_files(client, entry["id"], since, depth + 1, True)[0]]
+        found = [f for entry in older[last] for f in board_files(client, entry["id"], since, depth + 1, True, meets)[0]]
         files += found
         if not found:
             break
@@ -287,11 +327,14 @@ def board_files(client, folder_id: str, since: str, depth: int = 0,
 def body_folder_documents(client, settings: dict, since: str) -> dict:
     """The agendas and minutes in each board's folder (body_folders), from since on: each by the kind its
     name says (the word written first, where it has both), dated by the first date in its name. A file in
-    two boards' folders is the first's."""
-    found, documents, left_out, unreadable, seen = [], [], [], [], set()
+    two boards' folders is the first's. A file named by its month alone is dated, where its board has a regular
+    schedule (meets), by the board's one other day that month its files name, or else by its regular day, and
+    listed in by_schedule."""
+    found, documents, left_out, unreadable, by_schedule, seen = [], [], [], [], [], set()
+    meets, by_month = settings.get("meets") or {}, []
     for body, folders in settings["body_folders"].items():
         for folder_id in [folders] if isinstance(folders, str) else folders:
-            files, deep = board_files(client, folder_id, since)
+            files, deep = board_files(client, folder_id, since, meets=meets.get(body))
             left_out += [note for note in (f"{name} (a folder too deep to read)" for name in deep) if note not in left_out]
             for file in files:
                 if file["id"] in seen:
@@ -302,16 +345,32 @@ def body_folder_documents(client, settings: dict, since: str) -> dict:
                 name = file["name"].replace("_", " ")
                 kind = KIND.search(name)
                 day = file_day(file["name"])
+                # A special meeting or workshop isn't held on the board's regular day: its month alone doesn't date it.
+                scheduled = day is None and not OFF_SCHEDULE.search(name) and bool(
+                    day := month_day(file["name"], meets.get(body)))
                 if LEFT_OUT.search(name) or not kind:
                     left_out.append(file["name"])
                 elif day is None:
                     unreadable.append(file["name"])
-                elif day >= since:
-                    documents.append((kind.lastgroup, body, file, {
+                elif scheduled or day >= since:
+                    document = (kind.lastgroup, body, file, {
                         "date": day, "variant": "", "left_out": False, "folder": folder_id,
                         "revised": bool(re.search(r"\b(?:revised|amended)\b", name, re.I)),
-                        "special": bool(re.search(r"\bspecial\b", name, re.I))}))
-    return {"found": found, "documents": documents, "left_out": left_out, "unreadable": unreadable}
+                        "special": bool(re.search(r"\bspecial\b", name, re.I))})
+                    (by_month if scheduled else documents).append(document)
+    # A month's file joins the day the board's dated files name that month, where they name one: a meeting
+    # moved off its regular day ("9.8.26 Policy Committee Agenda" after Labor Day) keeps its minutes.
+    named = {}
+    for _, body, _, info in documents:
+        named.setdefault((body, info["date"][:7]), set()).add(info["date"])
+    for kind, body, file, info in by_month:
+        days = named.get((body, info["date"][:7]), set())
+        info["date"] = next(iter(days)) if len(days) == 1 else info["date"]
+        if info["date"] >= since:
+            by_schedule.append(file["name"])
+            documents.append((kind, body, file, info))
+    return {"found": found, "documents": documents, "left_out": left_out, "unreadable": unreadable,
+            "by_schedule": by_schedule}
 
 
 def body_for(folder_name: str, bodies: dict) -> str | None:
@@ -458,7 +517,7 @@ def read(job: Run) -> dict:
     scheduled = (update_schedule(store, client.get(settings["schedule_url"]).text, settings, now.date(), stamp)
                  if settings.get("schedule_url") else 0)
 
-    added, created, left_out, unreadable, errors = 0, 0, [], [], []
+    added, created, left_out, unreadable, by_schedule, errors = 0, 0, [], [], [], []
     documents = []
     if settings.get("meetings_folder"):
         body = settings["body"]
@@ -482,6 +541,7 @@ def read(job: Run) -> dict:
         layout = body_folder_documents(client, settings, since)
         found, left_out, unreadable = layout["found"], layout["left_out"], layout["unreadable"]
         documents = [d for d in layout["documents"] if d[2]["id"] not in known]
+        by_schedule = [d[2]["name"] for d in documents if d[2]["name"] in layout["by_schedule"]]
     else:
         found = []
         for kind, root in (("agendas", settings["agendas_folder"]), ("minutes", settings["minutes_folder"])):
@@ -528,6 +588,8 @@ def read(job: Run) -> dict:
         # File names without a readable date ("B & F Agenda 6_17_2.pdf"): check these by hand.
         "unreadable_names": sorted(unreadable),
         "new_unreadable_names": sorted(set(unreadable) - set(reported)),
+        # Files added this run that were named by their month alone, dated by their board's regular schedule (meets).
+        "dated_by_schedule": sorted(by_schedule),
         "errors": errors,
     }
     return status
