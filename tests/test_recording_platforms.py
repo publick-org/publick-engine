@@ -466,7 +466,10 @@ def test_gemini_transcribes_a_video_a_part_at_a_time(monkeypatch):
     video = first["input"][0]
     assert video["uri"] == "https://www.youtube.com/watch?v=abc"
     # The API takes the offsets as strings of seconds; a number is refused (400, "Invalid input at 'input[0].processing'").
-    assert video["processing"] == {"type": "static", "start_offset": "0s", "end_offset": "1200s", "fps": gemini.FPS}
+    assert video["processing"] == {"type": "static", "start_offset": "0s", "end_offset": "1200s", "fps": gemini.FPS,
+                                   "content_layers": ["audio"]}
+    # Asked of the Flex tier, at half the price.
+    assert first["service_tier"] == "flex"
     assert second["input"][0]["processing"]["start_offset"] == "1200s" and second["input"][0]["processing"]["end_offset"] == "1500s"
     assert first["store"] is False
     assert "from 0:20:00 to 0:25:00" in second["input"][1]["text"]
@@ -518,6 +521,21 @@ def test_gemini_errors_are_a_failed_try():
     # A meeting with no speech at all.
     with pytest.raises(transcribe.TranscribeError, match="heard nothing"):
         gemini.transcribe(FakeHTTP((200, interaction("[no speech]"))), "abc", 600, "x", "2026-10-26", "k")
+
+
+def test_a_part_flex_sheds_is_asked_of_the_standard_tier():
+    waits, paid = [], []
+    shed = (503, {"error": {"message": "gemini-3.8-flash is currently experiencing high demand"}})
+    post = FakeHTTP(shed, (429, {"error": {"message": "too many requests"}}), (200, interaction("[0:00:05] Good evening.")))
+    data, text = gemini.ask(post, gemini.request("abc", 0, 600, "x", "2026-10-26"), "k", sleep=waits.append,
+                            paid=lambda model, d: paid.append(d["service_tier"]))
+    assert [kwargs["json"]["service_tier"] for _, kwargs in post.calls] == ["flex", "flex", "standard"]
+    assert waits == list(gemini.RETRY_WAITS[:2]) and paid == ["standard"]
+    # Answered by Flex: paid as Flex.
+    paid.clear()
+    gemini.ask(FakeHTTP((200, interaction("[0:00:05] Hello."))), gemini.request("abc", 0, 600, "x", "2026-10-26"), "k",
+               paid=lambda model, d: paid.append(d["service_tier"]))
+    assert paid == ["flex"]
 
 
 def test_gemini_asks_again_while_busy_or_answering_nothing():

@@ -11,8 +11,9 @@ be, so the video is asked for CLIP_SECONDS at a time (the request's
 start_offset and end_offset, in seconds), each part's paragraphs with their
 time in the video, and a last part shorter than MIN_LAST_PART is asked for
 with the one before it, since the API refuses a part with no frame in it. The
-offsets are strings of seconds ("1200s"), as the API takes them. The picture isn't needed: it's sampled as rarely as the API
-allows (FPS). The model thinks as little as it can (THINKING): its thoughts
+offsets are strings of seconds ("1200s"), as the API takes them. The picture isn't needed: only the sound is
+sent (CONTENT_LAYERS), and each part is asked of the half-price Flex tier
+first (SERVICE_TIER). The model thinks as little as it can (THINKING): its thoughts
 add nothing to a transcript, and at the model's default level it has
 answered a part full of speech with nothing.
 
@@ -96,6 +97,15 @@ MAX_OUTPUT_TOKENS = 16000
 TIMEOUT = 600
 # Seconds to wait before asking for a part again.
 RETRY_WAITS = (30, 120, 300)
+# Only the recording's sound is sent: the picture adds nothing to a transcript, and its frames, even at FPS, were a
+# fifth of each part's input tokens. Asked of 3 meetings' parts, transcripts from the sound alone agreed with those
+# from the whole video as those did with each other.
+CONTENT_LAYERS = ["audio"]
+# Each part is asked first of Gemini's Flex tier, at half the standard price, answered in minutes rather than
+# seconds. Flex sheds requests when Google is busy (HTTP 503 or 429): a part shed FLEX_TRIES times is asked of the
+# standard tier for its remaining tries, so a busy day costs more rather than leaving transcripts waiting.
+SERVICE_TIER = "flex"
+FLEX_TRIES = 2
 RETRY_STATUS = {429, 500, 502, 503, 504}
 NO_SPEECH = "[no speech]"
 # Asked for a part the model's filters refuse: its filters refused none of the parts gemini-3.8-flash did, where
@@ -154,10 +164,12 @@ def request(video_id: str, start: int, end: int, title: str, date: str, model: s
         "store": False,
         "input": [
             {"type": "video", "uri": video_url(video_id),
-             "processing": {"type": "static", "start_offset": f"{start}s", "end_offset": f"{end}s", "fps": FPS}},
+             "processing": {"type": "static", "start_offset": f"{start}s", "end_offset": f"{end}s", "fps": FPS,
+                            "content_layers": CONTENT_LAYERS}},
             {"type": "text", "text": prompt},
         ],
         "generation_config": {"max_output_tokens": MAX_OUTPUT_TOKENS, "temperature": 0, "thinking_level": THINKING},
+        "service_tier": SERVICE_TIER,
     }
 
 
@@ -219,7 +231,9 @@ class Blocked(FetchError):
 def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> tuple[dict, str]:
     """One part's interaction and its text, asked again after a wait while the API is busy or answers nothing.
     gate() is called before each request is sent, and raises Unavailable to send none; paid(model, interaction)
-    after each one answered (HTTP 2xx), which is paid for, even with nothing in it."""
+    after each one answered (HTTP 2xx), which is paid for, even with nothing in it, its "service_tier" the tier it
+    was asked of. A request of the Flex tier shed FLEX_TRIES times (HTTP 503 or 429) is asked of the standard tier."""
+    shed = 0
     for wait in (*RETRY_WAITS, None):
         if gate:
             gate()
@@ -232,7 +246,7 @@ def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> t
             if response.status_code < 400:
                 data = response.json()
                 if paid:
-                    paid(body["model"], data)
+                    paid(body["model"], {**data, "service_tier": body.get("service_tier", "standard")})
                 text = output_text(data)
                 if text.strip():
                     return data, text
@@ -248,6 +262,10 @@ def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> t
                     raise Blocked(error.args[0], response.status_code)
                 if response.status_code not in RETRY_STATUS:
                     raise error
+                if body.get("service_tier") == "flex" and response.status_code in (429, 503):
+                    shed += 1
+                    if shed >= FLEX_TRIES:
+                        body = {**body, "service_tier": "standard"}
         if wait is None:
             if isinstance(error, FetchError) and error.status in RETRY_STATUS:
                 raise Unavailable(error.args[0], error.status)

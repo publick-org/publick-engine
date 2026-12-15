@@ -63,8 +63,10 @@ def test_each_answered_request_is_a_line_in_the_towns_log_and_counts_in_its_mont
         ("recording", f"gemini:int-{n}", "youtube-abc", gemini.MODEL) for n in (1, 2, 3)]
     # Thoughts are billed as output.
     assert lines[0]["usage"] == {"input_tokens": 100_000, "output_tokens": 2_500}
-    assert lines[0]["cost"] == pytest.approx((100_000 * 2.0 + 2_500 * 10.0) / 1e6)
-    assert lines[1]["cost"] == pytest.approx(90_000 * 2.0 / 1e6)
+    # Answered on the Flex tier: half the standard price gemini_prices gives.
+    assert lines[0]["tier"] == "flex"
+    assert lines[0]["cost"] == pytest.approx((100_000 * 2.0 + 2_500 * 10.0) / 1e6 * youtube.FLEX_SHARE)
+    assert lines[1]["cost"] == pytest.approx(90_000 * 2.0 / 1e6 * youtube.FLEX_SHARE)
     row = json.loads((tmp_path / cost_log.LEDGER).read_text())[MONTH]
     assert row["recording_cost"] == pytest.approx(sum(e["cost"] for e in lines), abs=1e-4)
     assert cost_log.month_cost(row) == pytest.approx(row["recording_cost"])
