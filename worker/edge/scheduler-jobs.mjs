@@ -8,6 +8,10 @@
 //   daily       a daily run of the network workflow (WORKFLOW), and any new sitemap submitted to Search Console;
 //   recordings  the recordings run (RECORDINGS_WORKFLOW);
 //   archive     the nightly document archive run (ARCHIVE_WORKFLOW), with its inputs' defaults;
+//   home        the network workflow's home check (WORKFLOW with home_check, never daily): publick.org's homepage
+//               rebuilt if a town launched since its last build. A town goes live in its first fetches on AWS Batch,
+//               which no network run follows, so without it the homepage would list the town only the next morning.
+//               Run every 20 minutes (its schedule's rate); a check with no town new does nothing;
 //   uptime      the uptime check, as at UPTIME_CRON, sent out in batches (below).
 // The "network stopped" watch (scheduler.js watch) isn't here: it checks that this scheduler works, so it runs
 // elsewhere.
@@ -36,11 +40,11 @@
 // the uptime queue and throws if any isn't taken; the marks (makeMarks); the clock; the log; and a wait.
 import { createPrivateKey, createSign } from "node:crypto";
 
-import { RETRY_MS, reportDown, siteHosts, startRun, startWorkflow } from "../scheduler.js";
+import { RETRY_MS, reportDown, siteHosts, startHomeCheck, startRun, startWorkflow } from "../scheduler.js";
 import { submitSitemaps } from "../search.js";
 import { pool } from "./forms.mjs";
 
-export const JOBS = ["release", "engine", "daily", "recordings", "archive", "uptime"];
+export const JOBS = ["release", "engine", "daily", "recordings", "archive", "home", "uptime"];
 // Hosts in one uptime message, and checked at once within it.
 export const UPTIME_BATCH = 50;
 export const CHECKS_AT_ONCE = 10;
@@ -215,6 +219,7 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
     archive: { what: `${env.REPOSITORY}'s ${env.ARCHIVE_WORKFLOW || "archive.yml"}`,
                start: (e) => startWorkflow(e, e.REPOSITORY, e.ARCHIVE_WORKFLOW || "archive.yml") },
     daily: { what: `a daily run of ${env.REPOSITORY}'s ${env.WORKFLOW}`, start: (e) => startRun(e) },
+    home: { what: `a home check of ${env.REPOSITORY}'s ${env.WORKFLOW}`, start: (e) => startHomeCheck(e) },
   };
 
   // Starts one workflow, once for its job and time.

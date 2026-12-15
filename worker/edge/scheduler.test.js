@@ -119,7 +119,7 @@ const dispatches = () => calls.filter((c) => c.method === "POST" && c.url.endsWi
 
 test("dry: says what it would start, and touches neither GitHub nor the secrets", async () => {
   const s = scheduler({ env: { SCHEDULER_MODE: "dry" } });
-  for (const job of ["release", "engine", "daily", "recordings", "archive"]) await s.run({ job, at: AT });
+  for (const job of ["release", "engine", "daily", "recordings", "archive", "home"]) await s.run({ job, at: AT });
   assert.equal(calls.length, 0);
   assert.equal(s.asked.secrets, 0);
   assert.match(s.lines[0], /^DRY: would start publick-org\/publick-engine's release\.yml \(release at 2026-12-11 09:05 UTC\)$/);
@@ -363,4 +363,38 @@ test("the archive job starts archive.yml once a night, with its inputs' defaults
   assert.deepEqual(dispatches().map((c) => [c.url.replace("https://api.github.com/repos/", ""), c.body]), [
     ["publick-org/publick.org/actions/workflows/archive.yml/dispatches", { ref: "main" }],
   ]);
+});
+
+test("the home job starts the network workflow's home check, never a daily run, once for its time", async () => {
+  const db = fakeDb();
+  const at = "2026-12-15T10:04:00Z";
+  const first = scheduler({ db });
+  assert.deepEqual(await first.run({ job: "home", at }), { job: "home", started: true });
+  assert.deepEqual(await scheduler({ db }).run({ job: "home", at }), { job: "home", started: false });
+  assert.deepEqual(dispatches().map((c) => [c.url.replace("https://api.github.com/repos/", ""), c.body]), [
+    ["publick-org/publick.org/actions/workflows/network.yml/dispatches", { ref: "main", inputs: { home_check: "true" } }],
+  ]);
+  assert.equal(first.lines[0], "Started a home check of publick-org/publick.org's network.yml (home at 2026-12-15 10:04 UTC)");
+  // Twenty minutes on is a start of its own; and no sitemaps are submitted with it.
+  await scheduler({ db }).run({ job: "home", at: "2026-12-15T10:24:00Z" });
+  assert.equal(dispatches().length, 2);
+  assert.ok(dispatches().every((c) => !("daily" in c.body.inputs)));
+  assert.ok(!calls.some((c) => c.url.includes("sitemap")));
+});
+
+test("dry: the home job says what it would start", async () => {
+  const s = scheduler({ env: { SCHEDULER_MODE: "dry" } });
+  await s.run({ job: "home", at: AT });
+  assert.equal(calls.length, 0);
+  assert.equal(s.lines[0], "DRY: would start a home check of publick-org/publick.org's network.yml (home at 2026-12-11 09:05 UTC)");
+});
+
+test("a home check GitHub refuses fails the invocation and gives its claim back", async () => {
+  const db = fakeDb();
+  const path = "POST /repos/publick-org/publick.org/actions/workflows/network.yml/dispatches";
+  routes[path] = [422, { message: "Unexpected inputs provided: [\"home_check\"]" }];
+  await assert.rejects(scheduler({ db }).run({ job: "home", at: AT }), /network\.yml's home check: HTTP 422/);
+  assert.equal(db.items.size, 0);
+  routes[path] = [204, null];
+  assert.equal((await scheduler({ db }).run({ job: "home", at: AT })).started, true);
 });
