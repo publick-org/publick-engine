@@ -258,7 +258,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                  description="The full text of a town's documents: every agenda and minutes Publick holds for it "
                              "(those its site saved, and past meetings' documents in its archive beyond them) and its "
                              "recordings' machine transcripts. Narrowed by any of: all the words in text (each as "
-                             "the start of a word; \"a phrase\" in quotes as it stands), the board (board), kind "
+                             "the start of a word, though a word of one or two letters is matched whole where the "
+                             "town has a search file; \"a phrase\" in quotes as it stands), the board (board), kind "
                              "(agenda, minutes or transcript) and dates (date_from, date_to, YYYY-MM-DD); newest "
                              "first, or sort=\"best match\". limit: up to 100, 20 if left out. Each has the town's "
                              "address for it (record), Publick's copy, its meeting's page, how its text was read "
@@ -268,8 +269,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     async def search_documents(
             town: TownArg = None,
             text: Annotated[str | None, about(
-                "Words that must all be in the document's text, each as the start of a word; \"a phrase\" in "
-                "quotes as it stands.")] = None,
+                "Words that must all be in the document's text, each as the start of a word (one or two letters "
+                "whole, where the town has a search file); \"a phrase\" in quotes as it stands.")] = None,
             board: Annotated[str | None, about(
                 "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
             kind: Annotated[str | None, about(

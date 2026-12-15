@@ -4,9 +4,10 @@ The archive run builds archive/search/fulltext.sqlite.gz for each town, with arc
 (its format, version, digest and sizes). This module reads them over HTTPS with the server's Reader, keeps each
 town's file unpacked in a folder (SEARCH_CACHE, the function's /tmp on Lambda) up to a number of bytes
 (SEARCH_CACHE_BYTES, least recently used out first, room made before a file is written), and searches it: every
-word as the start of a word (porter-stemmed, so "rental" finds "rentals"), a word with marks inside it ("5-0",
-"3.5%") and any "quoted phrase" as a phrase, newest first or by how well it matches, with an excerpt marked
-«like this».
+word of three letters or more as the start of a word (porter-stemmed, so "rental" finds "rentals"), a shorter one
+whole, a word with marks inside it ("5-0", "3.5%") and any "quoted phrase" as a phrase, newest first or by how well
+it matches, with an excerpt marked «like this». A search that runs past SEARCH_SECONDS is stopped, and the town is
+searched without its file.
 
 A town with no search file, a file in a format this doesn't read, one larger than the folder may hold, one that
 can't be fetched or read, or a Python whose SQLite lacks FTS5, is answered without it: archive_query.py searches the
@@ -42,6 +43,14 @@ STALE_PART_SECONDS = 3600
 SORTS = ("newest", "best match")
 # How long a search waits for another request's fetch of the same file before searching without it.
 FETCH_WAIT_SECONDS = 15
+# How long one search of a file may run before it's stopped, well inside the server's own time limit.
+SEARCH_SECONDS = 15
+# SQLite's virtual machine steps between checks of the time.
+PROGRESS_STEPS = 10_000
+# The characters of text on each side of the first match in an excerpt.
+EXCERPT_CHARS = 120
+# A word this short or shorter is matched whole: as a prefix, "a" or "th" expands to thousands of terms.
+WHOLE_WORD_CHARS = 2
 
 # One process's fetches, whichever server (scope) asks: a file is fetched once at a time, and room made once at a time.
 _LOCK = threading.Lock()
@@ -71,8 +80,9 @@ def _tokens(text: str) -> list[str]:
 
 def match_query(text: str | None) -> str | None:
     """An FTS5 query for the words of text, all of them: each "quoted phrase" as it stands, a word with marks
-    inside it ("5-0", "3.5%") as the phrase of its parts, every other word as the start of a word. None for no
-    words. Each term is quoted, so nothing in text is read as FTS5's own syntax."""
+    inside it ("5-0", "3.5%") as the phrase of its parts, a word of WHOLE_WORD_CHARS or fewer whole, every other
+    word as the start of a word. None for no words. Each term is quoted, so nothing in text is read as FTS5's own
+    syntax."""
     text = text or ""
     parts = []
     for phrase in re.findall(r'"([^"]*)"', text):
@@ -85,12 +95,16 @@ def match_query(text: str | None) -> str | None:
             # A figure ("5-0", "3.5%", "1,000,000"): its parts together.
             parts.append('"' + " ".join(words) + '"')
         else:
-            parts += [f'"{w}"*' for w in words]
+            parts += [f'"{w}"' if len(w) <= WHOLE_WORD_CHARS else f'"{w}"*' for w in words]
     return " AND ".join(parts) or None
 
 
 class FileError(Exception):
     """A town's search file that couldn't be fetched or read just now: it's searched without it."""
+
+
+class SearchTooLong(FileError):
+    """A search of the file that ran past SEARCH_SECONDS: the town is searched without it."""
 
 
 class SearchFiles:
@@ -240,10 +254,26 @@ class SearchFiles:
 
 
 def search(db: sqlite3.Connection, query: str, kind: str | None, start: str | None, end: str | None,
-           board_words: list[str], sort: str, limit: int, matches) -> tuple[list[dict], int]:
+           board_words: list[str], sort: str, limit: int, matches,
+           seconds: float | None = None) -> tuple[list[dict], int]:
     """The listings whose text matches query, within the kind, dates and board (each of board_words starting a
     word of its board or title, as matches(words, board, title) says), newest first or best match first: the first
-    limit, each with an excerpt, and how many match in all, counted to MAX_MATCHES."""
+    limit, each with an excerpt, and how many match in all, counted to MAX_MATCHES. Raises SearchTooLong past
+    seconds (SEARCH_SECONDS if not given)."""
+    seconds = SEARCH_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
+    db.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_STEPS)
+    try:
+        return _search(db, query, kind, start, end, board_words, sort, limit, matches, deadline)
+    except sqlite3.OperationalError as error:
+        if time.monotonic() > deadline:
+            raise SearchTooLong(f"its search file took longer than {seconds:g} seconds to search") from None
+        raise error
+    finally:
+        db.set_progress_handler(None, 0)
+
+
+def _search(db, query, kind, start, end, board_words, sort, limit, matches, deadline):
     db.create_function("board_has", 3, lambda words, board, title: matches(json.loads(words), board, title),
                        deterministic=True)
     where, args = ["fulltext MATCH ?"], [query]
@@ -272,9 +302,101 @@ def search(db: sqlite3.Connection, query: str, kind: str | None, start: str | No
             WHERE e.rowid = ?""", (entry_id,))
         names = [c[0] for c in cursor.description]
         r = dict(zip(names, cursor.fetchone(), strict=True))
-        excerpt = db.execute("SELECT snippet(fulltext, 0, '«', '»', '…', 32) FROM fulltext "
-                             "WHERE fulltext MATCH ? AND rowid = ?", (query, text_id)).fetchone()
-        r["excerpt"] = " ".join((excerpt[0] if excerpt else "").split())
         r["ocr_pages"] = json.loads(r["ocr_pages"]) if r["ocr_pages"] else None
-        found.append(r)
-    return found, total
+        found.append((text_id, r))
+    # The page is found: its excerpts never lose it, whatever the time.
+    db.set_progress_handler(None, 0)
+    texts = dict(db.execute(f"SELECT id, text FROM texts WHERE id IN ({','.join('?' * len(page))})",
+                            [text_id for _, text_id in page]))
+    excerpts = _excerpts(query, texts, deadline)
+    for text_id, r in found:
+        r["excerpt"] = excerpts.get(text_id, "")
+    return [r for _, r in found], total
+
+
+def _excerpts(query: str, texts: dict[int, str], deadline: float) -> dict[int, str]:
+    """Each text's excerpt for the query, by text id. Made in Python from the text: a snippet() in the file's own
+    index loads every term the query matches in every text, once for each row, which for a common word or a short
+    prefix takes seconds a row. A text where a term isn't found as written (a match by porter stem, "running" for
+    "runs", or one with diacritics) is excerpted by snippet() in a small index of those texts alone, if there's time;
+    otherwise from its start."""
+    pattern = _pattern(query)
+    found, unplaced = {}, {}
+    for text_id, text in texts.items():
+        excerpt = _excerpt(text, pattern) if pattern else None
+        if excerpt is None:
+            unplaced[text_id] = text
+        else:
+            found[text_id] = excerpt
+    if unplaced and time.monotonic() < deadline:
+        page = sqlite3.connect(":memory:")
+        page.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_STEPS)
+        try:
+            page.execute(f"CREATE VIRTUAL TABLE page USING fts5(text, tokenize='{TOKENIZER}')")
+            page.executemany("INSERT INTO page (rowid, text) VALUES (?, ?)", unplaced.items())
+            found.update((rowid, " ".join(excerpt.split())) for rowid, excerpt in page.execute(
+                "SELECT rowid, snippet(page, 0, '«', '»', '…', 32) FROM page WHERE page MATCH ?", (query,)))
+        except sqlite3.OperationalError:
+            pass  # past the deadline: these are excerpted from their start
+        finally:
+            page.close()
+    for text_id, text in unplaced.items():
+        if text_id not in found:
+            found[text_id] = _around(text, 0, min(len(text), 2 * EXCERPT_CHARS), [])
+    return found
+
+
+def _pattern(query: str) -> re.Pattern | None:
+    """A regular expression for the terms of a match_query() query, each its own group (t0, t1, ...): a phrase's
+    words with anything not a word between them, a "term"* as a word that starts with it, a "term" whole."""
+    terms = []
+    for phrase, star in re.findall(r'"([^"]*)"(\*?)', query):
+        words = phrase.split()
+        if words:
+            terms.append(f"(?P<t{len(terms)}>(?<![^\\W_])" + r"[\W_]+".join(map(re.escape, words))
+                         + (r"[^\W_]*" if star else r"(?![^\W_])") + ")")
+    return re.compile("|".join(terms), re.IGNORECASE) if terms else None
+
+
+def _excerpt(text: str, pattern: re.Pattern, width: int = EXCERPT_CHARS) -> str | None:
+    """The stretch of text, about 2 × width characters, that holds the most of the query's terms (the first such),
+    on one line, each match in it marked «like this»; None where a term isn't found in the text as written."""
+    hits = list(pattern.finditer(text))
+    if {m.lastgroup for m in hits} != set(pattern.groupindex):
+        return None
+    # The window of hits with the most different terms: the first, of those with the most.
+    best, best_at, seen, j = 0, (0, 0), {}, 0
+    for i, first in enumerate(hits):
+        while j < len(hits) and hits[j].end() - first.start() <= 2 * width:
+            seen[hits[j].lastgroup] = seen.get(hits[j].lastgroup, 0) + 1
+            j += 1
+        if len(seen) > best:
+            best, best_at = len(seen), (i, max(j, i + 1))
+        if j > i:
+            seen[first.lastgroup] -= 1
+            if not seen[first.lastgroup]:
+                del seen[first.lastgroup]
+        else:
+            j = i + 1
+    inside = hits[best_at[0]:best_at[1]] if best else hits[:1]  # a match longer than the window stands alone
+    span_start, span_end = inside[0].start(), inside[-1].end()
+    spare = max(0, 2 * width - (span_end - span_start)) // 2
+    return _around(text, max(0, span_start - spare), min(len(text), span_end + spare), inside)
+
+
+def _around(text: str, start: int, end: int, marked: list[re.Match]) -> str:
+    """text[start:end], cut back to whole words, on one line, with the matches marked «like this»."""
+    first = marked[0].start() if marked else end
+    last = marked[-1].end() if marked else start
+    if start > 0 and not text[start - 1].isspace():
+        space = re.search(r"\s", text[start:first])
+        start = start + space.end() if space else first
+    if end < len(text) and not text[end].isspace():
+        space = [m.start() for m in re.finditer(r"\s", text[last:end])]
+        end = last + space[-1] if space else last
+    parts, at = [], start
+    for m in marked:
+        parts += [text[at:m.start()], "«", m.group(0), "»"]
+        at = m.end()
+    parts.append(text[at:end])
+    return ("…" if start else "") + " ".join("".join(parts).split()) + ("…" if end < len(text) else "")
