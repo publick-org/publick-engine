@@ -91,8 +91,8 @@ def stamp_of(when: str, zone: ZoneInfo) -> str | None:
 def last_change(m: dict, zone: ZoneInfo) -> str | None:
     """When what the meeting's event says last changed, as its DTSTAMP: the latest of when its listing was first
     seen, each change to the listing since (its history), and each agenda saved (which can give another start
-    time). The same in every build until the meeting changes, so a build with nothing new writes the same file; a
-    calendar app compares SEQUENCE and DTSTAMP only to order its copies, and a later change has a later one."""
+    time). The same in every build until the meeting changes, so a build with nothing new writes the same file, and a
+    later change has a later one. Still RFC 5545's form, a UTC date-time."""
     stamps = [m.get("first_seen"), *(h.get("at") for h in m.get("history") or []),
               *(d.get("fetched_at") for d in m.get("agendas") or [])]
     found = [s for s in (stamp_of(x, zone) for x in stamps if x) if s]

@@ -1104,20 +1104,27 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
             # An engine's deploy that writes no result: published as before, then checked.
             published_as = None
         publish_result.unlink(missing_ok=True)
-        if published_as and published_as.get("unchanged"):
-            # The live build has these files already (pipeline/deploy.py publish()): nothing was written, so there's
-            # nothing new for the second bucket or for visitors' check.
+        unchanged = bool(published_as and published_as.get("unchanged"))
+        if unchanged:
+            # The live build has these files already (pipeline/deploy.py publish()): nothing was written.
             result["unchanged"] = True
             print(f"{name}: the live build {published_as.get('build')} has the same files; nothing was published.")
-        elif steps[-1]["ok"]:
+        if steps[-1]["ok"]:
             # The same build in the second bucket, if there is one, before visitors' check, so the two differ as
-            # briefly as can be.
+            # briefly as can be. Even when the first bucket had it already: the second may not (it failed, or is new),
+            # and its own publish writes nothing when it has.
             mirror = mirror_steps(env, town, site, town_dir, python)
             if mirror is not None:
                 result["mirror"] = mirror
-            # What visitors get, through the Worker, is the build just published.
-            steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
-                                                  "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
+            # What visitors get, through the Worker, is the build just published. A build already live that visitors'
+            # check last passed on isn't checked again; one that failed it, or was never checked, is.
+            last_live = next((s for s in reversed(before.get("steps") or []) if s.get("name") == "Check live site"), None)
+            if unchanged and last_live and last_live.get("ok"):
+                steps.append({"name": "Check live site", "ok": True, "error": None, "seconds": 0.0,
+                              "skipped": "the build is the one already live, and its last check passed"})
+            else:
+                steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
+                                                      "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()

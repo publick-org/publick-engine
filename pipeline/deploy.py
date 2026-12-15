@@ -368,7 +368,7 @@ def unchanged(live: dict | None, digest: str, prefix: str, redirects: dict, page
     whose data/meetings.json is among its files)."""
     if not live or not live.get("build"):
         return False
-    return (build_digest(live["build"]) == digest and live.get("blobs", "blobs/") == prefix
+    return (live.get("format") == FORMAT and build_digest(live["build"]) == digest and live.get("blobs", "blobs/") == prefix
             and (live.get("redirects") or {}) == redirects and (live.get("document_pages") or []) == pages_named)
 
 

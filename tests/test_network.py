@@ -2631,8 +2631,8 @@ def test_the_plan_command_takes_since_and_prints_the_build_inputs(tmp_path, monk
     assert capsys.readouterr().out.split() == network.build_inputs()
 
 
-def test_a_build_the_live_site_has_skips_the_mirror_and_the_live_check(tmp_path, steps, monkeypatch):
-    calls, _ = steps
+def test_a_build_the_live_site_has_skips_visitors_check_once_it_passed(tmp_path, steps, monkeypatch):
+    calls, failing = steps
     monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
     fake = network.step
 
@@ -2643,17 +2643,37 @@ def test_a_build_the_live_site_has_skips_the_mirror_and_the_live_check(tmp_path,
 
     monkeypatch.setattr(network, "step", publish_unchanged)
     root = make_root(tmp_path)
-    result = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
-    assert [c["name"] for c in calls][-1] == "Publish site"
-    assert result["ok"] and result["deployed"] and result["unchanged"] and "mirror" not in result
-    assert not (root / "towns" / "gloucester-ma" / ".publish-result.json").exists()
-    # A publish that wrote a new build: the mirror and visitors' check follow, as before.
+    town = root / "towns" / "gloucester-ma"
+    (town / "data").mkdir()
+    run = lambda: network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)  # noqa: E731
+    # No check of it recorded yet: checked. The second bucket is published to all the same (its own publish writes
+    # nothing if it has the build).
+    result = run()
+    names = [c["name"] for c in calls]
+    assert names[-3:] == ["Publish site to the mirror", "Prune site on the mirror", "Check live site"]
+    assert result["ok"] and result["deployed"] and result["unchanged"]
+    assert not (town / ".publish-result.json").exists()
+    # Its check passed: the same build again isn't checked, and the record keeps a passed check.
+    calls.clear()
+    result = run()
+    assert "Check live site" not in [c["name"] for c in calls] and "Publish site to the mirror" in [c["name"] for c in calls]
+    live = [s for s in result["steps"] if s["name"] == "Check live site"]
+    assert live[0]["ok"] and live[0]["skipped"] and result["deployed"]
+    # A check that failed is run again on the next run, unchanged or not.
+    calls.clear()
+    monkeypatch.setattr(network, "step", fake)
+    failing.add("Check live site")
+    run()
+    failing.clear()
+    monkeypatch.setattr(network, "step", publish_unchanged)
+    calls.clear()
+    run()
+    assert "Check live site" in [c["name"] for c in calls]
+    # A publish that wrote a new build: checked, as before.
     calls.clear()
     monkeypatch.setattr(network, "step", fake)
     result = network.run_town(make_root(tmp_path / "new"), "gloucester-ma", fetch=False, deploy=True, reports=None)
-    assert [c["name"] for c in calls][-3:] == ["Publish site to the mirror", "Prune site on the mirror",
-                                               "Check live site"]
-    assert "unchanged" not in result
+    assert [c["name"] for c in calls][-1] == "Check live site" and "unchanged" not in result
 
 
 def test_the_checks_are_skipped_for_a_build_they_passed_on_the_same_engine(tmp_path, steps):

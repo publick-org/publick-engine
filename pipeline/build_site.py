@@ -3574,12 +3574,13 @@ def write_llms_txt(out_dir: Path, config: dict, langs: list[str]) -> None:
 AGENDA_TIMES_LISTED = 10
 
 
-def agenda_time_report(export: dict) -> dict:
+def agenda_time_report(export: dict, today: str | None = None) -> dict:
     """For the town's run record (run.json, "agenda_times"): of the upcoming meetings in the open data export
     (meetings_export()) that are scheduled and listed, with a listed start time and an agenda whose text was read (one
     with a summary, whose record keeps it), how many have an agenda that gives another time (agenda_start()), and the
-    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows."""
-    today = (export.get("built_at") or "")[:10]
+    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows. today: the build's date,
+    YYYY-MM-DD; without it, the export's built_at's (the newest data's, which can be days before the build)."""
+    today = today or (export.get("built_at") or "")[:10]
     upcoming = [m for m in export.get("meetings", []) if m["date"] >= today and m.get("start_time")
                 and m.get("status") == "scheduled" and m.get("listed") is not False
                 and (m.get("agenda") or {}).get("summary")]
@@ -3619,7 +3620,8 @@ def main() -> None:
         # For the run record: the upcoming meetings whose agenda gives another start time than their listing.
         export = args.out / "data" / "meetings.json"
         if export.exists():
-            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")))
+            town_today = datetime.now(ZoneInfo(load_config(args.town)["site"]["timezone"])).date().isoformat()
+            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")), town_today)
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for lang, texts in missing.items():
         if texts.get("drafted"):
