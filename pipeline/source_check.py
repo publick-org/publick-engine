@@ -26,13 +26,15 @@ check_minutes(); where no reader matched, the homepage's links to its agendas or
 at most one under it) read for dated agenda and minutes links. In a state with a portal, the portal too.
 
 Each source the check saw gets one observation (the format pipeline/coverage_state.py merge() reads): {geoid,
-source, at, check, result: readable | refused | none | error, code, host, website, platform, vendor, reader,
-reader_exists, listing_url, docs_found, newest, listing_read, cause}. A source is named as the archive names it
+source, at, check, result: readable | refused | error, code, host, website, platform, vendor, reader,
+reader_exists, listing_url, docs_found, newest, cause}. A source is named as the archive names it
 (pipeline/document_archive.py vendor_of()): its scope, its kind, and the reader's vendor where the reader has one,
 else the host its documents are on. The rules from a town's check to its sources:
 - each reader the helper found gives a source for each kind it lists (both, where it can't tell);
-- with no reader, the listing read gives a source for each kind it has dated documents of, at their host; a listing
-  read with no dated documents at all, or a homepage read in full with no link to one, gives "none" (listing_read);
+- with no reader, the listing read gives a source for each kind it has dated documents of, at their host (named as
+  the archive names a source on a vendor's host); a listing with no dated documents, or no listing, gives nothing:
+  this check never says nothing is posted ("none"), since a page of boards, documents it can't date, or a list a
+  script builds all look the same to it as a page with nothing on it;
 - a refusal (a browser check, a network block, robots.txt shutting out the engine's product token, a host asking
   to wait) counts against the sources on the host that gave it; one of the homepage, against every source the
   state has on that host, or the site's minutes source if none;
@@ -40,8 +42,8 @@ else the host its documents are on. The rules from a town's check to its sources
 - a source the state has on the homepage's host, refused when last seen and not seen in this check, is readable:
   the host answered;
 - a check that was partial (a request not sent because its vendor or another town's host was stopped, a step of
-  the helper that failed, a listing link that couldn't be read, a helper result this module doesn't know) gives no
-  "none" and ends no refusal: what wasn't read can't say nothing is there.
+  the helper that failed, a helper result this module doesn't know) ends no refusal, and a reader it found that
+  listed nothing says nothing.
 
 Pacing: requests to one host are kept DELAY apart (or its Crawl-delay, where longer) across the run's threads, and
 requests to one group too: a vendor's hosts are one group (VENDORS, by host suffix); any other host is grouped by
@@ -50,8 +52,9 @@ run's own: two runs at once don't share it.
 
 Stopping:
 - a host that refuses is asked nothing more in the run (the town that was refused carries on with its other hosts);
-- a vendor's group that refuses, or any group that answers a 429 or asks to wait past the client's cap, is asked
-  nothing more; a town that would have asked it is checked without it (partial);
+- a group that answers a 429 or asks to wait past the client's cap is asked nothing more (a refusal stops only its
+  host: the helper asks vendors for tenants a town may not have); a town that would have asked it is checked
+  without it (partial);
 - once too_limited() (two vendors, or a share of the groups seen, have asked to wait: the run's own address is
   likely being limited), no town is started;
 - no town is started outside --hours, or after --start-by, nor within TOWN_MARGIN of the hours' end, and nothing is
@@ -321,13 +324,9 @@ class Pace:
         return None
 
     def refused(self, host: str, asker: int) -> None:
-        """A host refused: it's asked nothing more, nor is its vendor's group, if it's a vendor's."""
-        host = host.lower()
-        group = vendor_group(host)
+        """A host refused: it's asked nothing more."""
         with self.lock:
-            self.refused_hosts.setdefault(host, asker)
-            if group:
-                self.stopped_groups.setdefault(group, f"{group} refused earlier in the run")
+            self.refused_hosts.setdefault(host.lower(), asker)
 
     def limited(self, host: str) -> None:
         """A host asked to wait (a 429, or longer than the client waits): its group is asked nothing more."""
@@ -390,6 +389,14 @@ class Client(nt.Client):
         self.refusals: list[dict] = []
         self.partial: list[str] = []
         self.skipped: str | None = None
+        # Requests really sent, and the host the last one went to (a redirect's hop included).
+        self.sends, self.last_host = 0, None
+        send = self.session.send
+
+        def counted(request, **kwargs):
+            self.sends, self.last_host = self.sends + 1, _host(request.url)
+            return send(request, **kwargs)
+        self.session.send = counted
         if robots.parse is not _keep_text:
             robots.parse = _keep_text
 
@@ -422,19 +429,19 @@ class Client(nt.Client):
             self.pace.refused(host, self.id)
 
     def get(self, url, *args, **kwargs):
-        sent = self.request_count
+        sent = self.sends
         try:
             response = super().get(url, *args, **kwargs)
         except (Skipped, NotAsked):
             raise
         except http.RateLimited as e:
-            if self.request_count == sent:
+            if self.sends == sent:
                 # Held back before it was sent (another town's request was asked to wait): not this town's refusal.
                 why = f"{_host(url)} was asked to wait earlier in the run"
                 if why not in self.partial:
                     self.partial.append(why)
                 raise NotAsked(str(e), None, "not_asked") from e
-            self._refusal(_host(url), "rate_limited", url, e.status)
+            self._refusal(self.last_host or _host(url), "rate_limited", url, e.status)
             raise
         except nt.BrowserCheck as e:
             # Raised for the page that showed it, which a redirect may have taken to another host.
@@ -442,7 +449,8 @@ class Client(nt.Client):
             raise
         except FetchError as e:
             if code := refusal_code(e):
-                self._refusal(_host(url), code, url, e.status)
+                # The host that answered: a redirect's last hop, where the request was sent.
+                self._refusal((self.last_host if self.sends > sent else None) or _host(url), code, url, e.status)
             raise
         if len(response.text) < 20000 and (kind := page_refusal(response.text)):
             self._refusal(_host(response.url or url), REFUSED_KINDS[kind], response.url or url, response.status_code)
@@ -753,9 +761,6 @@ def listing(client: Client, page: str, page_url: str, out: dict, today: date) ->
                 out["listing_url"] = link
             continue
         out["listing_read"], out["listing_url"] = True, link
-        out["listing_kind"] = page_kind(text, link)
-        out["listing_links_any_document"] = any(DOC.search(x["url"]) or FILE.search(x["url"])
-                                                for x in linkpage.links_in(text, link))
         listed = dated_docs(text, link, today)
         out["page_reader_meetings"] = max(out.get("page_reader_meetings", 0), page_reader(text, link, today))
         if not listed:
@@ -875,19 +880,17 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                     add(sid, result="readable", host=host, docs_found=docs.get(kind),
                         newest=docs.get(f"newest_{kind}"), vendor=vendor_group(host), listing_url=listing_url,
                         **fields)
-        elif listing_url:
+        elif listing_url and (r := refusal_on(_host(listing_url))):
+            # The listing's host refused it: every source the state has there, or its minutes if none.
             host = _host(listing_url)
-            kind = {"agenda": "agendas", "minutes": "minutes"}.get(check.get("listing_kind") or "", "minutes")
-            if r := refusal_on(host):
-                add(f"town/{kind}/{archive_place(host)}", result="refused", code=r["code"], host=host,
-                    vendor=vendor_group(host), listing_url=listing_url, **fields)
-            elif (not partial and not check.get("listing_unread") and check.get("listing_read")
-                  and check.get("listing_kind") and not check.get("listing_links_any_document") and not page_links):
-                # A page of agendas or minutes, read, that links no document of any kind. Anything less (a page
-                # of boards, links this module can't date, a menu it couldn't follow) says nothing.
-                for k in (("agendas", "minutes") if check["listing_kind"] == "document" else (kind,)):
-                    add(f"town/{k}/{archive_place(host)}", result="none", host=host, docs_found=0,
-                        listing_read=True, vendor=vendor_group(host), listing_url=listing_url, **fields)
+            place = archive_place(host)
+            named = [sid for sid, src in old.items() if sid.split("/", 2)[2] == place
+                     or _latest(src).get("host") == host] or [f"town/minutes/{place}"]
+            for sid in named:
+                add(sid, result="refused", code=r["code"], host=host, vendor=vendor_group(host),
+                    listing_url=listing_url, **fields)
+        # A listing with no dated documents says nothing: a page of boards, documents this module can't date, a
+        # list a page builds with a script or a frame all look the same as a page with nothing posted.
     home_robots = next((r for k, r in (check.get("robots") or {}).items() if _host(k) == site_host), {})
     if home_robots.get("disallows_home"):
         # robots.txt shuts out the engine's product token: every source on the site's host is refused by it.
@@ -899,7 +902,8 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
         for sid in on_site:
             # The host answered: a refusal seen last time is over, though this check named its sources otherwise.
             last = _latest(old[sid])
-            if sid not in out and last.get("result") == "refused" and last.get("host") == site_host:
+            if (sid not in out and last.get("result") == "refused" and last.get("host") == site_host
+                    and not refusal_on(site_host)):
                 add(sid, result="readable", host=site_host)
     _portal(check, add)
     return list(out.values())
@@ -1189,7 +1193,9 @@ def main(argv: list[str] | None = None) -> int:
         sites = network_sites(a.network, a.state, rows, problems)
     geoids = []
     if a.geoids and a.geoids.startswith("bucket:"):
-        if store is None or (body := store.get(a.geoids.removeprefix("bucket:"))) is None:
+        if store is None:
+            p.error("--geoids bucket:KEY reads the list from --bucket")
+        if (body := store.get(a.geoids.removeprefix("bucket:"))) is None:
             print(f"error: {a.geoids} isn't in the coverage bucket", file=sys.stderr)
             return 1
         geoids = [g.strip() for g in body.decode().splitlines() if g.strip()]
@@ -1279,11 +1285,10 @@ def from_probe(line: dict, geoid: str, today: date) -> dict:
             urls[key] = line.get("home_url")
         hosts[key] = {"hosts_agendas": [_host(urls[key])], "hosts_minutes": [_host(urls[key])]}
     check["reader_urls"] = urls
-    if line.get("docs_source") == "engine reader" and len(readers) == 1:
+    if line.get("docs_source") == "engine reader" and len(found) == 1 and readers:
         check["reader_docs"] = {k: {**summary, **hosts[k]} for k in readers}
     if not found and line.get("listing_url") and line.get("docs_source") == "site page":
-        # Read and dated; a listing the line names without dated documents may not have been read at all, and
-        # its kind isn't known: it gives nothing ("none" needs both).
+        # Read and dated; a listing the line names without dated documents gives nothing, as in a check.
         host = _host(line["listing_url"])
         check["listing_url"], check["listing_read"] = line["listing_url"], True
         check["page_reader_meetings"] = line.get("page_reader_meetings") or 0

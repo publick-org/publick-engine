@@ -117,21 +117,24 @@ def test_old_documents_on_a_listing_are_not_none():
     assert o["result"] == "readable" and o["docs_found"] == 0
 
 
-def test_a_page_of_minutes_read_that_links_no_document_is_none():
-    [o] = sc.observations(check(readers=[], listing_url=SITE + "/minutes", listing_read=True, listing_links=1,
-                                listing_kind="minutes", listing_links_any_document=False), None, AT)
-    assert (o["source"], o["result"], o["listing_read"]) == ("town/minutes/www.example.gov", "none", True)
-
-
 @pytest.mark.parametrize("fields", [
-    {"listing_kind": None},                          # a page of boards, or anything not about agendas or minutes
-    {"listing_links_any_document": True},            # documents this module couldn't date
-    {"page_reader_meetings": 5},                     # meetings the page-of-links reader reads
+    {},                                              # a page read with nothing dated on it
+    {"page_reader_meetings": 5},
+    {"listing_unread": 1},
 ])
-def test_a_listing_that_may_hold_documents_isnt_none(fields):
-    base = {"readers": [], "listing_url": SITE + "/x", "listing_read": True, "listing_links": 1,
-            "listing_kind": "minutes", "listing_links_any_document": False}
-    assert [o for o in sc.observations(check(**{**base, **fields}), None, AT) if o["result"] == "none"] == []
+def test_a_listing_with_no_dated_documents_says_nothing(fields):
+    base = {"readers": [], "listing_url": SITE + "/minutes", "listing_read": True, "listing_links": 1}
+    assert sc.observations(check(**{**base, **fields}), None, AT) == []
+
+
+def test_a_refused_listing_refuses_the_sources_on_its_host_and_ends_nothing():
+    refused = {"observations": [{"at": "2026-12-08", "result": "refused", "host": "www.example.gov",
+                                 "code": "network_block"}]}
+    previous = {"sources": {"town/agendas/www.example.gov": refused}}
+    found = by_source(sc.observations(check(
+        readers=[], listing_url=SITE + "/agendas", listing_unread=1, robots={SITE: {"disallows_home": False}},
+        refused=[{"host": "www.example.gov", "code": "network_block"}]), previous, AT))
+    assert {sid: o["result"] for sid, o in found.items()} == {"town/agendas/www.example.gov": "refused"}
 
 
 def test_no_listing_link_on_a_homepage_says_nothing():
@@ -157,14 +160,9 @@ def test_a_reader_that_listed_nothing_in_a_partial_check_says_nothing():
     assert sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}, partial="x"), None, AT) == []
 
 
-@pytest.mark.parametrize("fields", [
-    {"listing_links": 2, "listing_unread": 2},                                      # neither link could be read
-    {"listing_links": 2, "listing_unread": 1, "listing_url": SITE + "/b", "listing_read": True},
-    {"listing_url": SITE + "/minutes", "listing_read": True, "listing_kind": "minutes",
-     "partial": "civicclerk refused earlier in the run"},
-])
-def test_a_partial_check_gives_no_none(fields):
-    assert [o for o in sc.observations(check(readers=[], **fields), None, AT) if o["result"] == "none"] == []
+def test_no_observation_is_none():
+    for fields in ({"listing_links": 0}, {"listing_url": SITE + "/minutes", "listing_read": True}, {"portal": 0}):
+        assert all(o["result"] != "none" for o in sc.observations(check(readers=[], **fields), None, AT))
 
 
 def test_a_page_of_links_the_reader_reads_needs_its_settings():
@@ -313,10 +311,11 @@ def test_a_host_that_refused_is_the_refused_towns_own_and_others_partial(tmp_pat
     assert p.why_stopped("www.other.gov", 1) is None
 
 
-def test_a_vendor_that_refused_stops_all_its_hosts(tmp_path):
+def test_a_vendor_host_that_refused_stops_only_itself(tmp_path):
+    # The helper asks vendors for tenants a town may not have: one refusal doesn't stop the vendor.
     p = pace(tmp_path)
     p.refused("a.portal.civicclerk.com", 1)
-    assert p.why_stopped("b.portal.civicclerk.com", 2)[1] == "other"
+    assert p.why_stopped("b.portal.civicclerk.com", 2) is None
 
 
 def test_vendors_that_ask_to_wait_stop_the_run_and_a_few_small_hosts_dont(tmp_path):
@@ -407,7 +406,6 @@ def test_a_refusal_partway_through_a_towns_check_is_kept_and_the_check_goes_on(t
 
 def test_a_vendor_stopped_by_another_town_makes_this_check_partial_not_skipped(tmp_path, monkeypatch):
     p = pace(tmp_path)
-    p.refused("other.api.civicclerk.com", 999)
     home = b"<html><p>Welcome</p></html>"
     c, _ = client(tmp_path, {SITE + "/": (200, home, {})}, monkeypatch, p)
 
@@ -415,6 +413,7 @@ def test_a_vendor_stopped_by_another_town_makes_this_check_partial_not_skipped(t
         sc.nt.try_get(client, "https://exampletownma.api.civicclerk.com/v1/Events")
     monkeypatch.setattr(sc.nt, "find_platform", find_platform)
     monkeypatch.setattr(sc.nt, "check_minutes", lambda town, client, sample: None)
+    p.limited("other.api.civicclerk.com")
     out = sc.check_town(TOWN, c, TODAY)
     assert out["result"] == "read" and "civicclerk" in out["partial"]
     assert sc.observations(out, None, AT) == []
@@ -612,3 +611,12 @@ def test_no_town_starts_after_start_by(tmp_path, monkeypatch):
 def test_a_town_with_no_sources_yet_is_due_one_night_a_month():
     nights = [d for d in range(sc.NEW_TOWN_PERIOD) if sc.due("2500001", {}, TODAY + timedelta(days=d))]
     assert len(nights) == 1
+
+
+def test_a_refusal_after_a_redirect_is_the_hosts_that_gave_it(tmp_path, monkeypatch):
+    page = (FIXTURES / "akamai_access_denied.html").read_bytes()
+    c, _ = client(tmp_path, {SITE + "/minutes": (302, b"", {"Location": "https://records.example.net/m"}),
+                             "https://records.example.net/m": (403, page, {})}, monkeypatch)
+    with pytest.raises(http.FetchError):
+        c.get(SITE + "/minutes")
+    assert [r["host"] for r in c.refusals] == ["records.example.net"]
