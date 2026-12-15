@@ -35,20 +35,23 @@ else the host its documents are on. The rules from a town's check to its sources
   the archive names a source on a vendor's host); a listing with no dated documents, or no listing, gives nothing:
   this check never says nothing is posted ("none"), since a page of boards, documents it can't date, or a list a
   script builds all look the same to it as a page with nothing on it;
-- a refusal (a browser check, a network block, robots.txt shutting out the engine's product token, a host asking
-  to wait) counts against the sources on the host that gave it; one of the homepage, against every source the
+- a refusal (a browser check or a network block, as pipeline/http.py tells them from an answer's status and
+  page, or a host asking to wait) counts against the sources on the host that gave it; robots.txt's rules aren't
+  a refusal (its Crawl-delay is kept); one of the homepage, against every source the
   state has on that host, or the site's minutes source if none;
 - a homepage that didn't answer is an error, which confirms nothing either way;
 - a source the state has on the homepage's host, refused when last seen and not seen in this check, is readable:
   the host answered;
-- a check that was partial (a request not sent because its vendor or another town's host was stopped, a step of
-  the helper that failed, a helper result this module doesn't know) ends no refusal, and a reader it found that
-  listed nothing says nothing.
+- a check that was partial (a request to the town's own host, or to a vendor its homepage links, not sent because
+  it was stopped earlier in the run; a step of the helper that failed; a helper result this module doesn't know)
+  ends no refusal, and a reader it found that listed nothing says nothing. A request not sent to a vendor the
+  helper only guessed at (a tenant named for the town) leaves the check whole.
 
 Pacing: requests to one host are kept DELAY apart (or its Crawl-delay, where longer) across the run's threads, and
 requests to one group too: a vendor's hosts are one group (VENDORS, by host suffix); any other host is grouped by
 the /24 of the address it resolves to, so towns on one hosting company's servers share one pace. The pace is the
-run's own: two runs at once don't share it.
+run's own: two runs at once don't share it, so runs are to be started one after another (a chain of jobs, each
+starting when the one before ends).
 
 Stopping:
 - a host that refuses is asked nothing more in the run (the town that was refused carries on with its other hosts);
@@ -95,9 +98,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pipeline import archive_coverage as ac
-from pipeline import dates, http, linkpage, opengov, robots
+from pipeline import dates, http, linkpage, opengov
 from pipeline import new_town as nt
-from pipeline.http import BROWSER_CHECK, NETWORK_BLOCK, FetchError, HostLimiter, gate_slug
+from pipeline.http import FetchError, HostLimiter, gate_slug
 
 CHECK = "recheck"
 DELAY = 1.5             # seconds between two requests to one host, or one group
@@ -277,8 +280,6 @@ class Pace:
         self.limited_groups: set[str] = set()
         self.groups_seen: set[str] = set()
         self.refused_hosts: dict[str, int] = {}
-        # Whether each site's robots.txt shuts the product token out, as the first client to read it found.
-        self.robots: dict[str, bool] = {}
         self.ids = itertools.count(1)
         self.stopping: str | None = None
         self._stop = threading.Event()
@@ -342,39 +343,6 @@ class Pace:
             return vendors >= LIMITED_VENDORS or len(self.limited_groups) >= share
 
 
-_robots_text = threading.local()
-_parse = robots.parse
-
-
-def _keep_text(text, *args, **kwargs):
-    """robots.parse, keeping the text it was given for this thread (Client._robots_for reads it)."""
-    _robots_text.text = text
-    return _parse(text, *args, **kwargs)
-
-
-def disallows_home(text: str, token: str = robots.PRODUCT_TOKEN) -> bool:
-    """Whether a robots.txt shuts the product token out of the whole site: a group naming the token exactly (its
-    product token, before any "/") whose rules disallow "/" and allow nothing. Groups for "*" aren't ours."""
-    groups, agents, rules, in_rules = [], [], [], False
-    for line in text.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if ":" not in line:
-            continue
-        key, value = (part.strip() for part in line.split(":", 1))
-        key = key.lower()
-        if key == "user-agent":
-            if in_rules:
-                groups.append((agents, rules))
-                agents, rules, in_rules = [], [], False
-            agents.append(value.split("/", 1)[0].strip().lower())
-        elif key in ("allow", "disallow"):
-            in_rules = True
-            rules.append((key, value))
-    groups.append((agents, rules))
-    ours = [r for a, r in groups if token.lower() in a]
-    return any(("disallow", "/") in r and not any(k == "allow" and v for k, v in r) for r in ours)
-
-
 class Client(nt.Client):
     """The helper's client, its requests paced by host and group across the run's threads (the run's limiter),
     noting each refusal it's given, and stopping where the run stops."""
@@ -385,9 +353,9 @@ class Client(nt.Client):
         self.limiter = pace.limiter
         self.pace = pace
         self.id = next(pace.ids)
-        self.robots_seen: dict[str, dict] = {}
         self.refusals: list[dict] = []
-        self.partial: list[str] = []
+        # Requests not sent because their host or group was stopped by another town's check: (host, why).
+        self.partial: list[tuple[str, str]] = []
         self.skipped: str | None = None
         # Requests really sent, and the host the last one went to (a redirect's hop included).
         self.sends, self.last_host = 0, None
@@ -397,8 +365,6 @@ class Client(nt.Client):
             self.sends, self.last_host = self.sends + 1, _host(request.url)
             return send(request, **kwargs)
         self.session.send = counted
-        if robots.parse is not _keep_text:
-            robots.parse = _keep_text
 
     def _wait(self, host, lane, crawl_delay=None, where=None):
         if stopped := self.pace.why_stopped(host, self.id):
@@ -406,8 +372,8 @@ class Client(nt.Client):
             if kind == "run":
                 self.skipped = self.skipped or why
                 raise Skipped(f"{where or host}: not asked: {why}", None, "skipped")
-            if kind == "other" and why not in self.partial:
-                self.partial.append(why)
+            if kind == "other":
+                self.partial.append((host.lower(), why))
             raise NotAsked(f"{where or host}: not asked: {why}", None, "not_asked")
         group = self.pace.group(host)
         portal = portal_of(host)
@@ -437,9 +403,7 @@ class Client(nt.Client):
         except http.RateLimited as e:
             if self.sends == sent:
                 # Held back before it was sent (another town's request was asked to wait): not this town's refusal.
-                why = f"{_host(url)} was asked to wait earlier in the run"
-                if why not in self.partial:
-                    self.partial.append(why)
+                self.partial.append((_host(url), f"{_host(url)} was asked to wait earlier in the run"))
                 raise NotAsked(str(e), None, "not_asked") from e
             self._refusal(self.last_host or _host(url), "rate_limited", url, e.status)
             raise
@@ -452,33 +416,7 @@ class Client(nt.Client):
                 # The host that answered: a redirect's last hop, where the request was sent.
                 self._refusal((self.last_host if self.sends > sent else None) or _host(url), code, url, e.status)
             raise
-        if len(response.text) < 20000 and (kind := page_refusal(response.text)):
-            self._refusal(_host(response.url or url), REFUSED_KINDS[kind], response.url or url, response.status_code)
         return response
-
-    def _robots_for(self, url, host, timeout):
-        _robots_text.text = None
-        rules = super()._robots_for(url, host, timeout)
-        key = robots.key(url)
-        if key not in self.robots_seen:
-            text = getattr(_robots_text, "text", None)
-            seen = {"crawl_delay": rules.crawl_delay, "unreachable": bool(rules.unreachable)}
-            if text is not None:
-                self.pace.robots[key] = disallows_home(text)
-            if key in self.pace.robots:
-                seen["disallows_home"] = self.pace.robots[key]
-            self.robots_seen[key] = seen
-        return rules
-
-
-def page_refusal(text: str) -> str | None:
-    """A page that is a refusal: "browser check" or "block"."""
-    head = (text or "")[:20000]
-    if BROWSER_CHECK.search(head):
-        return "browser check"
-    if NETWORK_BLOCK.search(head):
-        return "block"
-    return None
 
 
 def refusal_code(error: Exception) -> str | None:
@@ -490,8 +428,9 @@ def refusal_code(error: Exception) -> str | None:
     if isinstance(error, http.RateLimited) or getattr(error, "status", None) == 429:
         return "rate_limited"
     if isinstance(error, FetchError):
-        kind = page_refusal(error.body or "") or error.kind
-        return REFUSED_KINDS.get(kind or "")
+        # pipeline/http.py's own kinds: a browser check or block page on a 403, 429 or 503 (or Cloudflare's
+        # challenge header), never the words alone on a page that answered, nor on any other error.
+        return REFUSED_KINDS.get(error.kind or "")
     return None
 
 
@@ -580,8 +519,6 @@ def get_text(client: Client, url: str) -> str | None:
     except Skipped:
         raise
     except Exception:
-        return None
-    if len(response.text) < 20000 and page_refusal(response.text):
         return None
     return response.text
 
@@ -698,9 +635,7 @@ def check_town(town: dict, client: Client, today: date) -> dict:
             out["error"] = str(e)[:300]
             return out
         page = home.text
-        if len(page) < 20000 and page_refusal(page):
-            out["result"] = "refused"
-            return out
+        out["home_page"] = page[:300_000]
         out["home_url"] = home.url
         out["site_host"] = _host(home.url) or out["site_host"]
         out["marks"] = marks(page)
@@ -737,14 +672,25 @@ def check_town(town: dict, client: Client, today: date) -> dict:
         out["result"], out["error"] = "error", f"{type(e).__name__}: {str(e)[:300]}"
     finally:
         out["refused"] = client.refusals
-        out["robots"] = client.robots_seen
         out["requests"] = client.request_count
         out["seconds"] = round(time.time() - started)
-        if client.partial:
-            out["partial"] = out.get("partial") or client.partial[0]
+        if why := next((w for h, w in client.partial if mattered(h, out.get("site_host"), out.get("home_page"))),
+                       None):
+            out["partial"] = out.get("partial") or why
+        out.pop("home_page", None)
         if client.skipped and out.get("result") != "skipped":
             out["result"], out["error"] = "skipped", client.skipped
     return out
+
+
+def mattered(host: str, site_host: str | None, page: str | None) -> bool:
+    """Whether a request not sent to host leaves a town's check partial: it was to the town's own host, or to a
+    vendor whose host the homepage links. The helper's guesses at a vendor (a tenant named for the town) don't."""
+    host = (host or "").lower()
+    if not site_host or host == site_host or nt.site_domain(host) == nt.site_domain(site_host):
+        return True
+    suffix = next((s for s in VENDORS if host == s or host.endswith("." + s)), None)
+    return bool(page) and ((suffix and suffix in page.lower()) or host in page.lower())
 
 
 def listing(client: Client, page: str, page_url: str, out: dict, today: date) -> None:
@@ -891,14 +837,9 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                     listing_url=listing_url, **fields)
         # A listing with no dated documents says nothing: a page of boards, documents this module can't date, a
         # list a page builds with a script or a frame all look the same as a page with nothing posted.
-    home_robots = next((r for k, r in (check.get("robots") or {}).items() if _host(k) == site_host), {})
-    if home_robots.get("disallows_home"):
-        # robots.txt shuts out the engine's product token: every source on the site's host is refused by it.
-        for sid in [s for s in out if out[s].get("host") == site_host] or [f"town/minutes/{site_place}"]:
-            kept = {k: v for k, v in (out.get(sid) or {}).items()
-                    if k in ("platform", "vendor", "reader", "reader_exists", "listing_url")}
-            add(sid, **kept, result="refused", code="robots_disallow", host=site_host)
-    elif not partial and "disallows_home" in home_robots:
+    if not partial:
+        # The homepage answered (this is a check that read it): a refusal of its host seen last time is over, though
+        # this check named the host's sources otherwise, unless the host refused something in this check too.
         for sid in on_site:
             # The host answered: a refusal seen last time is over, though this check named its sources otherwise.
             last = _latest(old[sid])
@@ -1212,7 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
     prefix = f"{OBSERVATIONS}/{st}/{today.isoformat()}/{CHECK}-{run_id}-{attempt}"
     pace = Pace(Path(tempfile.mkdtemp(prefix="source-check-rate-")), deadline=window[1])
     signal.signal(signal.SIGTERM, lambda *_: pace.stop("stopped (SIGTERM)"))
-    written, parts = [], [0]
+    written, parts, lost = [], [0], []
 
     def write(lines: list[str]) -> None:
         parts[0] += 1
@@ -1230,6 +1171,7 @@ def main(argv: list[str] | None = None) -> int:
                     if attempt == 2:
                         print(f"error: {key} not written ({len(lines)} observations): {type(e).__name__}: {e}",
                               file=sys.stderr)
+                        lost.append(key)
                         return
                     time.sleep(5)
         written.append(key)
@@ -1239,8 +1181,8 @@ def main(argv: list[str] | None = None) -> int:
     counts = run(towns, previous, pace, write, window[1], a.threads, os.environ.get("PUBLICK_ENGINE_VERSION"),
                  today=today, start_by=last_start if last_start < window[1] else None)
     print(json.dumps({"state": a.state.upper(), "selected": len(towns), **counts, "problems": len(problems),
-                      "written": written}))
-    return 0
+                      "written": written, "lost": lost}))
+    return 1 if lost else 0
 
 
 # ---- seed: another run of the helper's step 1, as observations ----------------------------------------------------

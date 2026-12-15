@@ -132,7 +132,7 @@ def test_a_refused_listing_refuses_the_sources_on_its_host_and_ends_nothing():
                                  "code": "network_block"}]}
     previous = {"sources": {"town/agendas/www.example.gov": refused}}
     found = by_source(sc.observations(check(
-        readers=[], listing_url=SITE + "/agendas", listing_unread=1, robots={SITE: {"disallows_home": False}},
+        readers=[], listing_url=SITE + "/agendas", listing_unread=1,
         refused=[{"host": "www.example.gov", "code": "network_block"}]), previous, AT))
     assert {sid: o["result"] for sid, o in found.items()} == {"town/agendas/www.example.gov": "refused"}
 
@@ -171,28 +171,11 @@ def test_a_page_of_links_the_reader_reads_needs_its_settings():
     assert (o["reader"], o["reader_exists"], o["platform"]) == ("by hand", True, "page of links")
 
 
-def test_robots_shutting_out_the_engine_refuses_the_sites_sources():
-    refused = {"observations": [{"at": "2026-12-08", "result": "refused", "host": "www.example.gov",
-                                 "code": "robots_disallow"}]}
-    previous = {"sources": {"town/agendas/www.example.gov": refused}}
-    found = by_source(sc.observations(check(readers=[], listing_url=SITE + "/m", listing_read=True,
-                                            listing_docs=docs(minutes=2), robots={SITE: {"disallows_home": True}}),
-                                      previous, AT))
-    assert [(o["result"], o["code"]) for o in found.values()] == [("refused", "robots_disallow")]
-    # The source refused last week isn't taken as answered while robots.txt still shuts the engine out.
-    assert "town/agendas/www.example.gov" not in found
-
-
 def test_a_refusal_seen_last_time_on_the_sites_host_ends_when_it_answers():
     refused = {"observations": [{"at": "2026-12-08", "result": "refused", "host": "www.example.gov"}]}
     previous = {"sources": {"town/minutes/www.example.gov": refused, "town/agendas/www.example.gov": refused}}
-    robots = {SITE: {"disallows_home": False}}
-    found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}, robots=robots),
-                                      previous, AT))
-    assert found["town/agendas/www.example.gov"]["result"] == "readable"
-    # robots.txt not known this time (unreadable, or read by an earlier town's client): no refusal ends.
     found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE}), previous, AT))
-    assert "town/agendas/www.example.gov" not in found
+    assert found["town/agendas/www.example.gov"]["result"] == "readable"
     found = by_source(sc.observations(check(readers=["wordpress"], reader_urls={"wordpress": SITE},
                                             partial="the helper failed"), previous, AT))
     assert "town/agendas/www.example.gov" not in found
@@ -226,21 +209,6 @@ def test_two_rechecks_a_week_apart_confirm_a_block_in_the_coverage_state():
     state, events = coverage_state.merge(state, "ma", rows, second, {}, {}, {"off": {}}, {}, date(2026, 12, 8))
     assert state["towns"][GEOID]["sources"]["town/minutes/www.example.gov"]["status"] == "blocked"
     assert [e["event"] for e in events] == ["blocked"]
-
-
-# ---- robots.txt --------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("text, disallowed", [
-    ("User-agent: publick\nDisallow: /\n", True),
-    ("User-agent: Publick/1.0\nDisallow: /\n", True),
-    ("User-agent: ck\nDisallow: /\n", False),                      # a substring isn't the token
-    ("User-agent: *\nDisallow: /\n", False),                       # a generic group isn't ours
-    ("User-agent: publick\nDisallow: /admin\n", False),
-    ("User-agent: publick\nDisallow: /\nAllow: /minutes\n", False),
-    ("User-agent: other\nUser-agent: publick\nDisallow: /\n", True),
-])
-def test_robots_shuts_out_the_product_token_only_when_it_says_so(text, disallowed):
-    assert sc.disallows_home(text) is disallowed
 
 
 # ---- Which towns -------------------------------------------------------------------------------------------------
@@ -404,9 +372,12 @@ def test_a_refusal_partway_through_a_towns_check_is_kept_and_the_check_goes_on(t
     assert [(o["result"], o["code"]) for o in found] == [("refused", "network_block")]
 
 
-def test_a_vendor_stopped_by_another_town_makes_this_check_partial_not_skipped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("linked, partial", [(False, False), (True, True)])
+def test_a_vendor_stopped_by_another_town_makes_this_check_partial_where_the_town_links_it(
+        tmp_path, monkeypatch, linked, partial):
     p = pace(tmp_path)
-    home = b"<html><p>Welcome</p></html>"
+    home = (b'<html><a href="https://exampletownma.portal.civicclerk.com">Meetings</a></html>' if linked
+            else b"<html><p>Welcome</p></html>")
     c, _ = client(tmp_path, {SITE + "/": (200, home, {})}, monkeypatch, p)
 
     def find_platform(town, client):
@@ -415,8 +386,9 @@ def test_a_vendor_stopped_by_another_town_makes_this_check_partial_not_skipped(t
     monkeypatch.setattr(sc.nt, "check_minutes", lambda town, client, sample: None)
     p.limited("other.api.civicclerk.com")
     out = sc.check_town(TOWN, c, TODAY)
-    assert out["result"] == "read" and "civicclerk" in out["partial"]
-    assert sc.observations(out, None, AT) == []
+    assert out["result"] == "read"
+    assert bool(out.get("partial")) is partial
+    assert "home_page" not in out
 
 
 def test_a_429_stops_the_hosts_group(tmp_path, monkeypatch):
@@ -577,15 +549,6 @@ def test_a_request_held_back_for_another_towns_429_isnt_this_towns_refusal(tmp_p
     assert c.refusals == [] and c.partial
 
 
-def test_robots_read_by_one_client_is_known_to_the_next(tmp_path, monkeypatch):
-    p = pace(tmp_path)
-    robots_txt = b"User-agent: publick\nDisallow: /\n"
-    for _ in range(2):
-        c, _ = client(tmp_path, {SITE + "/robots.txt": (200, robots_txt, {})}, monkeypatch, p)
-        c._robots_for(SITE + "/", "www.example.gov", 10)
-        assert c.robots_seen[SITE]["disallows_home"] is True
-
-
 def test_the_real_helper_on_a_plain_site_isnt_partial(tmp_path, monkeypatch):
     home = b"<html><head><title>Town of Example, Massachusetts</title></head><body>Welcome</body></html>"
     c, _ = client(tmp_path, {SITE + "/": (200, home, {})}, monkeypatch)
@@ -620,3 +583,18 @@ def test_a_refusal_after_a_redirect_is_the_hosts_that_gave_it(tmp_path, monkeypa
     with pytest.raises(http.FetchError):
         c.get(SITE + "/minutes")
     assert [r["host"] for r in c.refusals] == ["records.example.net"]
+
+
+@pytest.mark.parametrize("status, body, headers", [
+    # A homepage that answered, with Cloudflare's Turnstile on a contact form.
+    (200, b'<html><title>Town of Example</title><div class="cf-turnstile"></div>'
+          b'<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>Just a moment</html>', {}),
+    # A missing page on a site behind Imperva, whose script is on every page.
+    (404, b'<html><script src="/_Incapsula_Resource?SWJIYLWA=1"></script>Not found. Reference #18.0.1.a</html>', {}),
+])
+def test_block_words_on_a_page_that_isnt_a_refusal_arent_one(tmp_path, monkeypatch, status, body, headers):
+    c, _ = client(tmp_path, {SITE + "/": (status, body, headers)}, monkeypatch)
+    monkeypatch.setattr(sc.nt, "find_platform", lambda town, client: None)
+    monkeypatch.setattr(sc.nt, "check_minutes", lambda town, client, sample: None)
+    out = sc.check_town(TOWN, c, TODAY)
+    assert out["result"] in ("read", "homepage error") and out["refused"] == []
