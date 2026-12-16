@@ -42,7 +42,7 @@ jobs:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           EVALUATED: >-
-            ^(pipeline/(summarize|factcheck|translate|glossary|evaluate|evaluate_translations|evaluate_agendas|evaluate_recordings|transcribe|moments|digest_subject|evaluate_digest)\.py|evals/(minutes|translations|agendas|recordings|digest_subjects)\.json|\.github/workflows/evaluate\.yml)$
+            ^(pipeline/(summarize|factcheck|translate|glossary|evaluate|evaluate_translations|evaluate_agendas|evaluate_recordings|transcribe|moments|digest_subject|evaluate_digest)\.py|evals/(minutes|translations|agendas|recordings|digest_subjects)\.json|evals/planted/.+|\.github/workflows/evaluate\.yml)$
           # A line of requirements.txt's diff that adds or removes the SDK's pin.
           SDK_PIN: >-
             ^[-+]anthropic(\[|[=<>!~;[:space:]]|$)
