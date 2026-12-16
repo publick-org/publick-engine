@@ -106,6 +106,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,7 +135,8 @@ STATE_FAILURES = 3
 # the engine version, the layers under defaults/ (a state's layer, defaults/states/<st>.toml, its towns alone; the
 # rest every town), the town's own folder less its data/, and the daily worker that runs it on AWS Batch. Anything
 # else, the workflows under .github/ among them, touches no town. build_inputs() gives the same list as paths for a
-# workflow's `paths:` filter.
+# workflow's `paths:` filter. A publish's plan of an engine-version moved to a newer release takes the canaries alone
+# (plan()'s engine_canaries): the other towns take it at their next daily run.
 ENGINE_FILE = "engine-version"
 SHARED_FILES = (ENGINE_FILE, "workers/daily-town.sh", "workers/daily_aws.py")
 SHARED_FOLDERS = (f"{LAYERS}/",)
@@ -230,8 +232,8 @@ def changed_towns(files: list[str], towns: list[str], states: dict[str, str] | N
 
 def release(version: str | None) -> tuple[int, ...] | None:
     """An engine release's version (v1.150.0) as numbers to compare; None for anything else (a branch, a commit)."""
-    parts = (version or "").strip().removeprefix("v").split(".")
-    return tuple(int(p) for p in parts) if parts and all(p.isdigit() for p in parts) else None
+    m = re.fullmatch(r"v(\d+(?:\.\d+)*)", (version or "").strip())
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
 def engine_moved_up(root: Path, since: str | None) -> bool:
@@ -666,7 +668,12 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             runs_only = runs_only_changes(root, changed, since)
             changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None
-        if engine_canaries and ENGINE_FILE in changed and engine_moved_up(root, since):
+        moved_up = engine_canaries and ENGINE_FILE in changed and engine_moved_up(root, since)
+        if engine_canaries and ENGINE_FILE in changed and not moved_up:
+            print("::notice::engine-version didn't move to a newer release since the commit compared with (a rollback, "
+                  "or a version that isn't a release, or no commit to compare with): every town is published.",
+                  file=sys.stderr)
+        if moved_up:
             # A publish of an engine moved to a newer release (engine_canaries): the canaries take it now, with what
             # else changed; every other town takes it at its next daily run, which builds with the engine-version it
             # reads then. One moved back (a rollback), or whose move can't be told, takes every town, as before.
@@ -2762,8 +2769,10 @@ def main() -> int:
     p.add_argument("--slot", type=int, help="which of those runs this is (default: all towns)")
     p.add_argument("--towns", help="only these town folders, comma-separated")
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
-    p.add_argument("--engine-canaries", action="store_true", help="with --changed, a publish's: an engine-version "
-                   "change publishes the canaries alone, and every other town takes the engine at its next daily run")
+    p.add_argument("--engine-canaries", action="store_true", help="with --changed and --since, a publish's: "
+                   "engine-version moved to a newer release publishes the canaries alone, and every other town takes "
+                   "the engine at its next daily run (up to about a day later). To publish every town at once (an urgent "
+                   "fix), plan without --changed (the network workflow run by hand with no towns and no fetch)")
     p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
                    "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)

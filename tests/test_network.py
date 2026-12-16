@@ -2760,3 +2760,37 @@ def test_an_engine_move_s_publish_takes_the_canaries_alone(tmp_path):
     assert len(planned(["engine-version"], since=since, engine_canaries=True)) == 5
     (root / "engine-version").write_text("v1.10.0\n")
     assert len(planned(["engine-version"], engine_canaries=True)) == 5
+
+
+def test_an_engine_move_with_other_inputs_and_versions_that_can_t_be_told(tmp_path):
+    root = make_root(tmp_path, ("gloucester-ma", "salem-ma", "manchester-nh", "keene-nh"))
+    for name, text in {"gloucester": '[town]\nstate_abbr = "MA"\n[permits]\nfile = "x"\n',
+                       "salem": '[town]\nstate_abbr = "MA"\n',
+                       "manchester": '[town]\nstate_abbr = "NH"\n[seeclickfix]\nplace = 1\n',
+                       "keene": '[town]\nstate_abbr = "NH"\n'}.items():
+        next((root / "towns").glob(f"{name}-*/config")).joinpath(f"{name}.toml").write_text(text)
+    (root / "engine-version").write_text("v1.150.9\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))  # noqa: E731
+    canaries = network.canaries(root)
+    (root / "engine-version").write_text("v1.150.10\n")
+    assert planned(["engine-version"], since=since, engine_canaries=True) == sorted(canaries)
+    # With a state's layer: the canaries and that state's towns; with the daily worker: every town.
+    assert planned(["engine-version", "defaults/states/nh.toml"], since=since, engine_canaries=True) \
+        == sorted(set(canaries) | {"manchester-nh", "keene-nh"})
+    assert len(planned(["engine-version", "workers/daily-town.sh"], since=since, engine_canaries=True)) == 4
+    # The same version, or a commit to compare with that isn't there: every town.
+    (root / "engine-version").write_text("v1.150.9 \n")
+    assert len(planned(["engine-version"], since=since, engine_canaries=True)) == 4
+    (root / "engine-version").write_text("v1.150.10\n")
+    assert len(planned(["engine-version"], since="0" * 40, engine_canaries=True)) == 4
+
+
+def test_only_a_release_is_a_version_to_compare():
+    assert network.release("v1.150.3") == (1, 150, 3) and network.release("v1.150.10") > network.release("v1.150.9")
+    for other in ("", "v", "1234567", "V1.2.3", "v1.150.3-rc1", "v1.²", "my-branch", None):
+        assert network.release(other) is None
