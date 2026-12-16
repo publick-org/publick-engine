@@ -9,7 +9,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
 from pipeline import agendacenter, data_format, fetch_meetings, fetch_minutes, files, identity
-from pipeline.http import BrowserCheck, FetchError, RateLimited
+from pipeline.http import BrowserCheck, FetchError, RateLimited, Refused
 from pipeline.meeting_store import load_store
 
 BASE = "https://www.cityofmalden.org"
@@ -541,8 +541,7 @@ class FailingAgendas(FakeAgendaCenter):
         return super().get(url)
 
 
-@pytest.mark.parametrize("status, runs", [(403, 1), (500, fetch_meetings.PAST_AGENDA_TRIES),
-                                          (429, fetch_meetings.PAST_AGENDA_TRIES)])
+@pytest.mark.parametrize("status, runs", [(403, 1), (500, fetch_meetings.PAST_AGENDA_TRIES)])
 def test_a_past_agenda_that_fails_is_tried_on_a_few_runs(malden, tmp_path, status, runs):
     # A refusal of the file once; another failure on PAST_AGENDA_TRIES runs: the queue isn't held for 90 days.
     malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
@@ -574,6 +573,33 @@ def test_a_refusal_or_rate_limit_stops_the_runs_past_agendas_and_counts_no_try(m
         assert sum(1 for u in client.urls if any(m["agenda_url"] in u for m in past)) == 1
         assert status["calendars"]["Agenda Center"]["past_waiting"] == 5
     assert not any(m.get("agenda_link_checked") or m.get("past_agenda_tries") for m in past)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_429_or_503_stops_the_runs_past_agendas_and_counts_a_try(malden, tmp_path, status):
+    # The client's retries didn't outlast it: no more this run; the meeting is tried again on the next.
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+    client = FailingAgendas(status)
+    status_ = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    past = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+    assert sum(1 for u in client.urls if any(m["agenda_url"] in u for m in past)) == 1
+    assert status_["calendars"]["Agenda Center"]["past_waiting"] == 5
+    tried = [m for m in past if m.get("past_agenda_tries")]
+    assert len(tried) == 1 and not tried[0].get("agenda_link_checked")
+
+
+def test_a_cool_down_refusal_doesnt_mark_a_past_agenda_checked(malden, tmp_path):
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+
+    class CoolingDown(FakeAgendaCenter):
+        def get(self, url):
+            if "/AgendaCenter/ViewFile/Agenda/" in url:
+                raise Refused(f"cooling down: {url}", 403)
+            return super().get(url)
+
+    fetch_meetings.run(malden, CoolingDown(), tmp_path, now=NOW)
+    past = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+    assert past and not any(m.get("agenda_link_checked") for m in past)
 
 
 def test_no_past_agendas_are_asked_for_when_the_agenda_center_fails(malden, tmp_path):
