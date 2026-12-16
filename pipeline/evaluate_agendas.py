@@ -16,6 +16,10 @@ says, for the whole set and each agenda:
 - for an agenda whose written-comment deadline, address, or remote comment was read by hand ("comment": each part
   written down, null where the agenda gives none), what the page would show of each (factcheck.comment_shown()):
   right, missed (not shown), or wrong (shown, and not what the agenda says), and what the check took away.
+- for every agenda, any headline, short headline, sentence of the summary or item that writes about what the model was
+  given rather than the meeting ("No agenda appears in the document provided": factcheck.input_problems()), which the
+  page leaves out, and fails the run; and for a file posted as an agenda that isn't one ("not_agenda"), whether the
+  headline the page shows says what it is (its pattern "says"), reported only.
 
 An item written down with consent (whether the agenda lists it on its consent agenda, by its headings) is graded by
 the section the check keeps for it (factcheck.shown()'s "item_sections", "none" where it didn't find the heading):
@@ -148,7 +152,18 @@ def judge(document: dict, result: dict, paid: float, transcript: str | None, pag
             "groups": [[g, len(entries)] for g, entries in groups] if groups else None,
             "problems": [p for p in record["fact_check"]["problems"] if p["field"] == "item_actions"], "expected": rows,
             "comment": comment_rows(document.get("comment"), record),
-            "short_headline": short_headlines.grade(record, document)}
+            "short_headline": short_headlines.grade(record, document),
+            # What the model wrote about what it was given ("the document provided"), which the page leaves out.
+            "about_input": [{"field": p["field"], **({"entry": p["entry"]} if "entry" in p else {}), "what": p["what"]}
+                            for p in factcheck.input_problems(record, "agenda")],
+            **({"not_agenda": not_agenda_row(document["not_agenda"], shown)} if document.get("not_agenda") else {})}
+
+
+def not_agenda_row(expected: dict, shown: dict) -> dict:
+    """For a file posted as an agenda that isn't one, the headline as the page shows it (shown: factcheck.shown()'s), and
+    whether it says what the document is (expected["says"])."""
+    headline = (shown or {}).get("headline") or ""
+    return {"headline": headline, "says": bool(headline and re.search(expected["says"], headline))}
 
 
 def evaluate(document: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -180,7 +195,8 @@ def totals_of(results: list[dict]) -> dict:
     out = {"agendas": len(results), "stopped": 0, "items": 0, "given": 0, "taken_away": 0, "right": 0, "wrong": 0,
            "missing": 0, "wrong_caught": 0, "wrong_shown": 0, "right_taken_away": 0, "grouped": 0, "cost": 0.0,
            "comment_right": 0, "comment_missed": 0, "comment_wrong": 0, "labeled": 0, "unlabeled": 0,
-           "consent_right": 0, "consent_missed": 0, "consent_wrong": 0, "consent_wrong_shown": 0, "folded": 0}
+           "consent_right": 0, "consent_missed": 0, "consent_wrong": 0, "consent_wrong_shown": 0, "folded": 0,
+           "about_input": 0, "not_agenda": 0, "not_agenda_said": 0}
     for r in results:
         out["cost"] += r.get("cost", 0.0)
         if "stopped" in r:
@@ -191,6 +207,10 @@ def totals_of(results: list[dict]) -> dict:
         out["taken_away"] += r["taken_away"]
         out["grouped"] += bool(r["groups"])
         out["folded"] += bool(r.get("folded"))
+        out["about_input"] += bool(r.get("about_input"))
+        if "not_agenda" in r:
+            out["not_agenda"] += 1
+            out["not_agenda_said"] += r["not_agenda"]["says"]
         for row in r["expected"]:
             out[row["status"]] += 1
             out["wrong_caught"] += bool(row.get("caught"))
@@ -243,6 +263,12 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
                     note += f" — consent {c['status']}" + (" **folded**" if c["status"] == "wrong" and c["folded"] else "")
                 note += f"; section {c['given']} (\"{c['words']}\")"
             lines.append(f"- `{row['match']}`: {row['status']} (expected {'/'.join(row['expected'])}{given}){note}")
+        for p in r.get("about_input", []):
+            where = p["field"] + (f" {p['entry']}" if "entry" in p else "")
+            lines.append(f"- **about its input**, left off the page: {where}: {p['what'][:160]}")
+        if row := r.get("not_agenda"):
+            lines.append(f"- not an agenda: the page's headline {'says' if row['says'] else '**does not say**'} what it is: "
+                         f"{row['headline'][:160]!r}")
         for p in r["problems"]:
             lines.append(f"  - item {p['entry']}, action taken away ({p['what'][:120]}): {r['items'][p['entry'] - 1][:120]}")
         for row in r.get("comment", []):
@@ -266,6 +292,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         f"- How to comment, written down by hand: {t['comment_right']} right, {t['comment_missed']} missed, "
         f"{t['comment_wrong']} wrong and shown.",
         short_headlines.total_line(t["short_headlines"]),
+        f"- Summaries that write about what the model was given (\"the document provided\"): {t['about_input']}; files "
+        f"that aren't agendas whose headline says so: {t['not_agenda_said']} of {t['not_agenda']}.",
         f"- Agendas whose summary was cut off: {t['stopped']}.",
         f"- Right: {t['right']} of {written} written down (at least {RIGHT_AT_LEAST:.0%} to pass).",
         f"- Cost: {money(t['cost'])} ({money(t['cost'] / max(len(results), 1), 4)} an agenda).",
@@ -273,7 +301,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
     ]
     sections = t["consent_right"] + t["consent_missed"] + t["consent_wrong"]
     return "\n".join(lines), bool(t["wrong_shown"] or t["comment_wrong"] or t["consent_wrong_shown"] or t["unlabeled"]
-                                  or t["stopped"] or t["consent_right"] < RIGHT_AT_LEAST * sections
+                                  or t["about_input"] or t["stopped"] or t["consent_right"] < RIGHT_AT_LEAST * sections
                                   or t["right"] < RIGHT_AT_LEAST * written)
 
 

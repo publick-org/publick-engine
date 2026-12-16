@@ -56,12 +56,15 @@ PROMPTS = {
 # restates the rule on decisions above it (a vote announced, a motion said to carry or fail, a roll call read) and adds
 # that a claim about a vote in public comment or a letter read aloud isn't one. It applies to every meeting: the
 # recording set measures the decisions it gives.
+# So was the agenda prompt's last paragraph, on a file posted as an agenda that isn't one and on never writing about what
+# the model was given (summarize.NOT_AN_AGENDA): the site leaves such text out of the agendas already summarized
+# (pipeline/factcheck.py input_problems()), so they stay.
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (13, "1e1a6d89e1d71e3c"),
+    "summary of an agenda (summarize.KINDS)": (13, "48ca2447c79b7c21"),
     # The line on a finding that carried and lets a change go ahead (approved) was added to minutes and recordings without a
     # bump: such a finding given other, as before, still reads true, so those summaries stay rather than all made again.
     "summary of minutes (summarize.KINDS)": (7, "3bbaf4bad9a0c338"),

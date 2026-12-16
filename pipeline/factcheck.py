@@ -779,9 +779,12 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         problems += item_action_problems(record, doc, meeting_date, pages)
         problems += item_section_problems(record, doc, pages)
         problems += comment_problems(record, doc, meeting_date)
+    # Text that writes about the document the model was given, not about the meeting (input_problems()).
+    # Not held against the summary's facts ("hard"): it's hidden by its kind (hides()), checked or not.
+    problems += input_problems(record, kind)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
-    hard = [p for p in problems if p["kind"] not in NOTED and p["field"] not in ("decision_titles", "short_headline")]
+    hard = [p for p in problems if p["kind"] not in (*NOTED, "input") and p["field"] not in ("decision_titles", "short_headline")]
     result = "ok" if not hard else ("failed" if source in ("pdf", "recording") else "weak")
     return {"version": VERSION, "source": source, "result": result, "problems": problems,
             **({"pages": on_page} if on_page is not None else {}),
@@ -2464,13 +2467,73 @@ def sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])", text or "") if s]
 
 
+# A summary's text that writes about what the model was given, not about the meeting: "No agenda for this meeting
+# appears in the document provided." (Boston's Retirement Board, 2026-12-22, whose agenda was the city's memo of
+# its 2026 meeting dates), "The document is a memo listing ...", "this PDF", "unclear from the text", "the vote
+# isn't in the document.". A reader sees no document "provided" to anyone, so the sentence reads as a broken page. It
+# happens wherever a town posts something else as a meeting's only file (a schedule, a cancellation notice, a cover
+# letter), so it's caught by its words, not by reading pages. Not words about a meeting's own papers: "documents
+# provided by the developer", "the materials provided were incomplete", "the text of the ordinance", "The document
+# outlines 300 new units" (a reporter's way of naming a plan), "errors in the transcript" (a hearing's), "the PDF of the
+# budget is posted": a word that names a summary's input only where nothing else reads that way, since what's matched
+# isn't shown.
+ABOUT_INPUT = re.compile(
+    # "the document provided.", "in the text given,", "the PDF provided here": what was given, at its clause's end, not
+    # "the documents provided by the applicant" or "the text provided and voted to adopt it".
+    r"(?i)\b(?:the|this)\s+(?:document|text|pdf|transcript|excerpt|input)s?\s+(?:you\s+)?(?:provided|given|supplied|"
+    r"uploaded|shared)(?=\s*(?:[.,;:!?)]|$|\s+(?:here|above|below|to\s+me)\b))"
+    # "the provided document", "based on the given text", "the provided agenda".
+    r"|\b(?:the|this)\s+(?:provided|uploaded|supplied|given)\s+(?:document|text|pdf|file|transcript|excerpt|input|agenda|"
+    r"minutes)\b"
+    # "this PDF".
+    r"|\bthis\s+pdf\b"
+    # "The document is a memo ...", "The transcript doesn't say ...", "The document appears to be a cover letter": the
+    # document itself as a sentence's subject, with what only a reader of it as a file would say of it.
+    r"|(?:^|[.;:!?]\s+|,\s+(?:but|and|so)\s+)(?:the|this)\s+(?:document|pdf|transcript)\s+(?:doesn't|does\s+not|isn't|"
+    r"is\s+not|appears|seems|lacks|has\s+no|only|ends|cuts\s+off)\b"
+    r"|(?:^|[.;:!?]\s+)(?:the|this)\s+(?:document|pdf)\s+is\s+(?:a|an|only)\b"
+    # "It is unclear from the text", "not clear from the document".
+    r"|\b(?:unclear|not\s+clear)\s+from\s+(?:the|this)\s+(?:document|text|pdf|transcript|excerpt)\b"
+    # "... isn't in the document.": the document as where something is or isn't, at its clause's end.
+    r"|\b(?:in|within)\s+(?:the|this)\s+(?:document|pdf)(?=\s*(?:[.,;:!?]|$))")
+
+
+def about_input(text: str) -> str | None:
+    """The words in a summary's text that write about what the model was given (ABOUT_INPUT), or None."""
+    m = ABOUT_INPUT.search(text or "")
+    return m.group(0).strip(" .,;:!?") if m else None
+
+
+def input_problems(record: dict, kind: str) -> list[dict]:
+    """Each headline, short headline, sentence of the summary, item or decision of a summary that writes about the
+    document the model was given rather than about the meeting (about_input()): kind "input", never only noted, and
+    hidden wherever the summary was checked, and wherever it wasn't (shown()), as it needs no document to find. Each
+    sentence of the summary is its own ("what": the sentence), so the others are shown."""
+    problems = []
+    for field in (*FIELDS.get(kind, ()), "short_headline", "decision_titles"):
+        value = record.get(field)
+        if not value:
+            continue
+        if isinstance(value, list):
+            problems += [{"field": field, "entry": i + 1, "kind": "input", "what": words}
+                         for i, text in enumerate(value) if isinstance(text, str) and (words := about_input(text))]
+        elif not isinstance(value, str):
+            continue
+        elif field == "summary":
+            problems += [{"field": field, "kind": "input", "what": s} for s in sentences(value) if about_input(s)]
+        elif words := about_input(value):
+            problems.append({"field": field, "kind": "input", "what": words})
+    return problems
+
+
 def hides(fc: dict, p: dict) -> bool:
     """Whether a problem keeps its entry, or its headline or summary, off the site (shown()): one found
     against the document's full text that isn't only noted. A decision's title is shown without its own. A short
-    headline with one isn't shown wherever it was checked, as a title isn't (check())."""
+    headline with one isn't shown wherever it was checked, as a title isn't (check()). Text that writes about the
+    model's input ("input", input_problems()) isn't shown however the summary was checked: it needs no document."""
     if p["kind"] in NOTED or p["field"] == "decision_titles":
         return False
-    return fc["result"] == "failed" or p["field"] == "short_headline"
+    return fc["result"] == "failed" or p["field"] == "short_headline" or p["kind"] == "input"
 
 
 def shown(display: dict | None, record: dict | None, kind: str, lang: str | None = None) -> dict | None:
@@ -2497,13 +2560,18 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     - an agenda's comment (how to comment in writing or remotely) keeps only the parts the check found in the agenda
       (comment_shown()).
     Weaker checks (scanned pages, a transcription) hide nothing else: what they can't find may be
-    on a page they can't read."""
-    if not display or not record or not record.get("fact_check"):
+    on a page they can't read. Nor does no check at all, but for text that writes about the model's input
+    (input_problems()), which is found here, in a summary checked before it was looked for too, and never shown."""
+    about = input_problems(record, kind) if display and record else []
+    if not display or not record or (not record.get("fact_check") and not about):
         # An item's action, and how to comment, are shown only where the agenda's words for them were found.
         unchecked = ("item_actions", "item_sections", "comment")
         return ({k: v for k, v in display.items() if k not in unchecked} if display and any(k in display for k in unchecked)
                 else display)
-    fc = record["fact_check"]
+    fc = record.get("fact_check") or {"source": "none", "result": "unchecked", "problems": []}
+    had = {(p["field"], p.get("entry"), p["what"]) for p in fc["problems"] if p["kind"] == "input"}
+    if new := [p for p in about if (p["field"], p.get("entry"), p["what"]) not in had]:
+        fc = {**fc, "problems": fc["problems"] + new}
     out = dict(display)
     english = (lang == "en") if lang else (display is record or display.get("headline") == record.get("headline"))
     lang = "en" if english else lang or i18n.language()
