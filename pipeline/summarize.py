@@ -138,10 +138,7 @@ SUMMARY_RULES = """Summary rules:
 - Write the way a local reporter writes a brief: say what happened, in the words residents use. Vary how sentences start; don't open each one with "The board", "Members", or "Also".
 - Don't say what didn't happen (such as "No votes were taken" or "The meeting was informational") unless the board was expected to act and didn't.
 - Name at most three things in a row. For more, give the most important ones, or a count ("approved six permits").
-- The summary adds what the headline leaves out. Don't say again what the headline says.
-- Write about the meeting and what the town posted, never about what you were given: no "the document provided", "the text", "this PDF", or "the transcript". Where what the town posted for this meeting isn't its agenda or minutes (a schedule of the year's meeting dates, a cancellation notice, a cover letter), the headline says what it is, as a resident would read it (for example "The city posted its 2026 meeting schedule here, not an agenda."), and the summary gives what it says about this meeting, if anything."""
-# The last rule above was added without bumping the kinds' versions: summaries already made stay, and the site leaves
-# out any of their text that writes about its input (pipeline/factcheck.py input_problems()). New summaries get it.
+- The summary adds what the headline leaves out. Don't say again what the headline says."""
 
 # What each decision of minutes or a recording is about, for the past meetings page to filter by
 # (pipeline/build_site.py TOPIC_NAMES says each one).
@@ -206,6 +203,15 @@ COMMENT_LABELS = """
   - remote_words: where the agenda says the public can comment or speak at the meeting remotely (by Zoom, by phone, online), its own words that say so, copied exactly as written, at most 30 words. Not words that only say how to watch or listen to the meeting."""
 COMMENT_PROPERTIES = {key: {"type": "string"} for key in ("deadline_words", "deadline_date", "deadline_time", "send_to",
                                                          "remote_words")}
+
+# For a file posted as a meeting's agenda that isn't one (a schedule of the year's meeting dates, a cancellation
+# notice, a cover letter): the headline says what it is, not what the model was given ("No agenda for this meeting
+# appears in the document provided.", Boston's Retirement Board, 2026-12-22). Last in the agenda prompt, after what's
+# asked of the items, which it leaves as they were. Added without bumping the agenda's version: summaries already made
+# stay, and the site leaves out any of their text that writes about its input (pipeline/factcheck.py input_problems()).
+NOT_AN_AGENDA = """
+
+If what the town posted for this meeting isn't an agenda (for example a schedule of the year's meeting dates, a cancellation notice, or a cover letter), the headline says what it is, as a resident would read it (for example "The city posted its 2026 meeting schedule here, not an agenda."), and the summary gives what it says about this meeting, if anything. In every field, write about the meeting and what the town posted, never about what you were given: no "the document provided", "the text", or "this PDF"."""
 
 # Run limits for a town whose [summaries] table leaves them out.
 DEFAULT_MAX_PER_RUN = 50
@@ -294,7 +300,7 @@ Return:
 - items: each agenda item, in order: one entry for each item the agenda lists, its consent agenda's included. Don't combine separate items into one. Skip routine items such as call to order, roll call, approval of minutes, and adjournment. For each:""" + ITEM_LABELS + """
 - start_time: when the meeting starts, as the agenda gives it, in 24-hour HH:MM form (for example 19:00 for 7:00 PM). An empty string if the agenda gives no time.
 - location: where the meeting is held, as the agenda gives it, on one line: the room and building, and the street address if shown. For a meeting held only online, the service it names (for example "Zoom"). An empty string if the agenda gives no place.
-- comment: what the agenda says about commenting in writing or remotely. Each part is an empty string where the agenda doesn't say it:""" + COMMENT_LABELS,
+- comment: what the agenda says about commenting in writing or remotely. Each part is an empty string where the agenda doesn't say it:""" + COMMENT_LABELS + NOT_AN_AGENDA,
         "schema": {
             "type": "object",
             "properties": {

@@ -53,19 +53,19 @@ PROMPTS = {
 # restates the rule on decisions above it (a vote announced, a motion said to carry or fail, a roll call read) and adds
 # that a claim about a vote in public comment or a letter read aloud isn't one. It applies to every meeting: the
 # recording set measures the decisions it gives.
-# So was the summary rule against writing about what the model was given ("the document provided") and on a file that
-# isn't the meeting's agenda or minutes (summarize.SUMMARY_RULES), to the agenda, minutes and recording prompts: the
-# site leaves such text out of the summaries already made (pipeline/factcheck.py input_problems()), so they stay.
+# So was the agenda prompt's last paragraph, on a file posted as an agenda that isn't one and on never writing about what
+# the model was given (summarize.NOT_AN_AGENDA): the site leaves such text out of the agendas already summarized
+# (pipeline/factcheck.py input_problems()), so they stay.
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (13, "89409c7c7b9446a8"),
+    "summary of an agenda (summarize.KINDS)": (13, "48ca2447c79b7c21"),
     # The line on a finding that carried and lets a change go ahead (approved) was added to minutes and recordings without a
     # bump: such a finding given other, as before, still reads true, so those summaries stay rather than all made again.
-    "summary of minutes (summarize.KINDS)": (7, "32888ed21403c98a"),
-    "summary of a recording's transcript (summarize.KINDS)": (7, "74e9cf749c674028"),
+    "summary of minutes (summarize.KINDS)": (7, "3bbaf4bad9a0c338"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "6bbcfd90c5566103"),
     "transcription (summarize.TRANSCRIBE)": (1, "23045e656c054c81"),
     "translation (translate.VERSION)": (8, "f06ed605563e3f18"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and
