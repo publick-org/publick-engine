@@ -48,6 +48,44 @@ def test_a_note_in_the_location_box_is_not_a_place():
     assert trust["location_name"] == "" and trust["address"] == ""
 
 
+def test_a_cancellation_stamped_in_the_description():
+    """Gloucester's clerk leaves the name as it was and stamps the event's description "POSTED: ... ||
+    CANCELLED: ..." (its Planning Board calendar, December 2026)."""
+    page = (FIXTURES / "civicplus_list_gloucester_2026-12.html").read_text(encoding="utf-8")
+    events = {e["id"]: e for e in civicplus.parse_list(page, "https://www.gloucester-ma.gov")}
+    assert events["13080"]["title"] == "Planning Board" and events["13080"]["status"] == "cancelled"
+    assert events["13083"]["status"] == "cancelled"  # its Subcommittee, December 3
+    assert [e["status"] for i, e in events.items() if i not in ("13080", "13083")] == ["scheduled"] * (len(events) - 2)
+
+
+@pytest.mark.parametrize("description, status", [
+    ("POSTED: December 14, 2026 @ 10:14 AM  ||  CANCELLED: December 15, 2026 @ 8:11 AM", "cancelled"),
+    ("POSTED 12/3/2026 @ 4:15 PM || CANCELED 12/4/2026 @ 9:36 AM", "cancelled"),
+    ("POSTED: December 1, 2026 || Cancelled Dec. 3, 2026", "cancelled"),
+    ("CANCELLED", "cancelled"),
+    ("POSTED: November 3, 2026 || POSTPONED: November 5, 2026", "postponed"),
+    # Not a stamp: the city's own words, or another status.
+    ("POSTED: November 24, 2026 @ 12:28 PM || REVISED: December 1, 2026", None),
+    ("Rescheduled from the meeting cancelled on December 3", None),
+    ("Cancelled meetings are listed on the clerk's page", None),
+    ("Click More Details for the Teams Link", None),
+    ("", None),
+])
+def test_stamp_status(description, status):
+    assert civicplus.stamp_status(description) == status
+
+
+def test_a_cancellation_stamped_in_the_feed():
+    """The calendar's RSS feed gives the same description, after the event's date, time and place."""
+    feed = (FIXTURES / "civicplus_calendar.xml").read_text(encoding="utf-8")
+    stamped = feed.replace("POSTED: September 24, 2026 @ 3:42 PM",
+                           "POSTED: September 24, 2026 @ 3:42 PM  ||  CANCELLED: September 25, 2026 @ 9:00 AM", 1)
+    before = civicplus.parse_calendar_feed(feed, "https://www.gloucester-ma.gov")
+    after = civicplus.parse_calendar_feed(stamped, "https://www.gloucester-ma.gov")
+    assert [e["status"] for e in before] == ["scheduled"] * len(before)
+    assert [e["status"] for e in after] == ["cancelled"] + ["scheduled"] * (len(after) - 1)
+
+
 @pytest.mark.parametrize("title, body, shown", [
     ("CITY COUNCIL REGULAR MEETING", "City Council", "City Council Regular Meeting"),
     ("PLANNING BOARD - PUBLIC HEARING", "Planning Board", "Planning Board - Public Hearing"),

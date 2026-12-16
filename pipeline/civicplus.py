@@ -72,6 +72,25 @@ def status_of(text: str) -> str:
                  if any(labels(text, m) for m in rx.finditer(text))), "scheduled")
 
 
+# A clerk's stamp in an event's description, beside when the notice was posted: "POSTED: December 14, 2026 @
+# 10:14 AM || CANCELLED: December 15, 2026 @ 8:11 AM" (Gloucester's Planning Board, 2026-12-17, whose name stayed
+# "Planning Board"). The word opens the description or a part of it set off by "|", and is followed by a colon, a
+# date, or nothing: a description is the city's own words ("Rescheduled from December 3", a festival's blurb), so a
+# status word anywhere else in it isn't taken for the meeting's. "Rescheduled" isn't read here: a stamp doesn't say
+# whether this is the meeting moved, or the day it moved to.
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+STAMP = re.compile(rf"(?:^|\|)\s*(cancell?ed|postponed)\b\s*(?::|$|(?=\d|{MONTH}\s+\d))", re.I)
+
+
+def stamp_status(description: str) -> str | None:
+    """A meeting's status from a clerk's stamp in its event's description, if there is one."""
+    match = STAMP.search(description or "")
+    if not match:
+        return None
+    word = match.group(1).lower()
+    return "postponed" if word == "postponed" else "cancelled"
+
+
 def without_status(text: str) -> str:
     """A listing's name without the status words that label its meeting."""
     for rx in STATUS_WORDS.values():
@@ -268,6 +287,10 @@ def parse_calendar_feed(content: bytes | str, base_url: str) -> list[dict]:
             "location": clean_text(entry.get("calendarevent_location")),
         }
         event.update(parse_title(entry.get("title", "")))
+        # The feed gives the event's description after its date, time and place: "Description:<br>POSTED: ...".
+        note = re.split(r"<strong>\s*Description:\s*</strong>", entry.get("summary", ""), maxsplit=1, flags=re.I)
+        if event["status"] == "scheduled" and len(note) == 2:
+            event["status"] = stamp_status(clean_text(note[1])) or "scheduled"
         events.append(event)
     return events
 
@@ -361,6 +384,8 @@ LIST_CALENDAR = re.compile(r'<div id="CID(\d+)" class="calendar">')
 LIST_EVENT = re.compile(r'<h3>\s*<a id="eventTitle_(\d+)"[^>]*>(.*?)</a>', re.S)
 LIST_DATE = re.compile(r'<div class="date">(.*?)</div>', re.S)
 LIST_PLACE = re.compile(r'itemprop="location"[^>]*>\s*<span itemprop="name">(.*?)</span>', re.S)
+# The event's description, in the page's hidden schema.org data: where a clerk stamps a meeting cancelled.
+LIST_DESCRIPTION = re.compile(r'<p itemprop="description">(.*?)</p>', re.S)
 LIST_NOTE = re.compile(r'<div class="name">\s*<(?:p|ul|div|strong)\b', re.S)
 ADDRESS_PART = re.compile(r'itemprop="(streetAddress|addressLocality|addressRegion|postalCode)">(.*?)</span>', re.S)
 
@@ -424,6 +449,9 @@ def parse_list(page: str, base_url: str) -> list[dict]:
                 "address": list_address(chunk),
             }
             event.update(parse_title(item.group(2)))
+            note = LIST_DESCRIPTION.search(chunk)
+            if event["status"] == "scheduled" and note:
+                event["status"] = stamp_status(clean_text(note.group(1))) or "scheduled"
             events.append(event)
     return events
 
