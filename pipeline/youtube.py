@@ -53,8 +53,9 @@ theirs with one key, whose requests a day are limited (Meter):
 
 - Each answered request is a line in the town's cost log, kind "recording",
   with the recording's id, the model, and its tokens (pipeline/cost_log.py),
-  at the prices [recordings] gemini_prices gives the model, dollars per
-  million tokens of input (the video's frames and sound, and the prompt) and
+  at the prices [recordings] gemini_prices gives the model (the standard
+  tier's; an answer from the Flex tier costs FLEX_SHARE of them), dollars per
+  million tokens of input (the video's sound, and the prompt) and
   of output (the transcript, and the model's thoughts); a model with no
   price there is logged with its tokens, at no cost. It counts in the
   month's recording_cost. A town of a network without the private store
@@ -352,6 +353,10 @@ def media(client, source: dict, recording: dict) -> dict | None:
     return None
 
 
+# What a request answered on Gemini's Flex tier costs, as a share of the standard tier's price (gemini.SERVICE_TIER).
+FLEX_SHARE = 0.5
+
+
 class Meter:
     """A run's requests to Gemini (the module docstring): each counted against [recordings] gemini_daily_requests
     before it's sent (gate()), and each answered written to the town's cost log (paid()). The log is opened
@@ -423,12 +428,16 @@ class Meter:
                       "its requests are logged with their tokens only")
         cost = ((usage["input_tokens"] * price.get("input_price", 0) + usage["output_tokens"] * price.get("output_price", 0))
                 / 1e6) if price else 0.0
+        # gemini_prices are the standard tier's; a request answered on the Flex tier costs FLEX_SHARE of them.
+        tier = interaction.get("service_tier") or "standard"
+        if tier == "flex":
+            cost *= FLEX_SHARE
         rid = interaction.get("id")
         key = f"gemini:{rid}" if isinstance(rid, str) and rid else cost_log.request_key(None)
         try:
             log = self.open()
             if log is not None:
-                log.add("recording", key, cost, doc=recording, model=model, usage=usage)
+                log.add("recording", key, cost, doc=recording, model=model, usage=usage, tier=tier)
         except (cost_log.StoreError, OSError, ValueError) as e:
             # The transcript goes on; the next request isn't sent (gate()).
             self.stopped = f"Gemini: a request couldn't be written to the cost log ({type(e).__name__})"

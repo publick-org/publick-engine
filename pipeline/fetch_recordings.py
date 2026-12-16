@@ -73,8 +73,10 @@ MAX_TRIES = recordings.MAX_TRIES
 # a four-hour meeting's took 7.6 minutes, and the Recordings runs of 2026-10-30 to 2026-11-02 took 1.3%
 # to 7.5% of each recording's length.
 DOWNLOAD_SHARE = 1 / 12
-# How much faster than real time Gemini is counted on to transcribe a YouTube video, a part at a time.
-YOUTUBE_SPEED = 10
+# How much faster than real time Gemini is counted on to transcribe a YouTube video, a part at a time: a 20-minute
+# part took 20 to 35 seconds on the standard tier, but Flex (gemini.SERVICE_TIER) aims at 1 to 15 minutes and sheds
+# parts when Google is busy, so a run counts on less.
+YOUTUBE_SPEED = 3
 # Counted for a recording whose platform doesn't give its length, until its audio is read.
 UNKNOWN_SECONDS = 3 * 3600
 
