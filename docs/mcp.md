@@ -102,6 +102,34 @@ Each agenda, minutes and recording that `search_meetings` and `get_meeting` give
 `get_document_text` gives whole. The server's instructions say the same: summaries and decisions are an
 index; the record is the town's document, to be read before a figure, a date, a name or a vote is quoted.
 
+## The staff memo prompt
+
+The server offers one prompt, `staff_memo`, with two arguments: `town`, as its site names it
+(`gloucester-ma`) or by its name and state (`Gloucester, MA`), at most 64 characters and, on a state's server,
+in that state; and `matter`, the matter pending before the town's board as its agenda names it. A town's own
+server writes for its own town: `town` may be left out there, and another town is refused. `prompts/get` gives the
+method for a staff memo, the research memo a council's staff write for its members before a hearing, to
+run in the reader's own client with these tools:
+
+- what is proposed and where it stands, and the town's own history on it, from the town's record;
+- what other towns did on the same question and what happened after, found by searching the state's towns
+  (`search_decisions` and `search_documents` with `state`), not from a list of neighbours; where a search
+  of the whole state is refused as too large, the memo says so and names the towns it searched instead;
+- the legal angle as the record gives it, and open questions and options for the board;
+- before a claim that the record shows nothing, a search of the whole state for it, every result gone
+  through and each that could answer it opened (a decision `search_decisions` lists, by its document), and
+  the claim worded as "a search of Publick found no …" only if none does;
+- a note at the top that a model wrote the memo from the public record, that it can miss facts, and that
+  the towns' documents are the record; and a citation to a document for every claim.
+
+A town's own server can't search other towns, so its prompt says to say so and points to
+`https://publick.org/mcp`. A `matter` longer than 2,000 characters, or a town it doesn't take, is refused as
+invalid params, with the reason. The server's instructions end
+with the same method in a few sentences, for clients that don't show a server's prompts. The prompt's
+name is logged with its request (a name that isn't one, as `(other)`), never its arguments; a `prompts/get`
+that fails is logged by the SDK with the type of the error that failed alone, since the error's text can quote
+what the client sent.
+
 ## The search file
 
 A word search (`search_documents` with `text`) reads the town's search file where it has one
@@ -349,9 +377,9 @@ version moves up, add it there once the queries read it.
 ## Tests
 
 `tests/test_meetings_lambda.py` sends function URL events through the hosted server: each address's
-scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged.
+scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged, a prompt's request included.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
-can't be read, and the server through the MCP SDK's in-process client. `tests/test_archive_query.py` runs the
+can't be read, and the server through the MCP SDK's in-process client, its `staff_memo` prompt included. `tests/test_archive_query.py` runs the
 archive's tools against a made-up town's archive. `tests/test_state_documents.py` searches a state through a
 made-up Lambda client, and town by town where it errs, fails, times out or isn't set; `tests/test_coverage_query.py`
 answers from made-up coverage files.

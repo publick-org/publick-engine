@@ -701,3 +701,70 @@ def test_a_recording_in_parts_has_no_one_document():
     assert mq._brief(m, day)["recording"]["document"] == "c" * 64 and mq._whole(m, day)["recording"]["document"] == "c" * 64
     del m["recording"]["transcript_sha256"]  # in parts, or an export from before it
     assert "document" not in mq._brief(m, day)["recording"] and "document" not in mq._whole(m, day)["recording"]
+
+
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
+def test_server_offers_the_staff_memo_prompt(scope):
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from mcp.shared.exceptions import MCPError
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            assert client.server_capabilities.prompts is not None
+            [prompt] = (await client.list_prompts()).prompts
+            assert prompt.name == "staff_memo" and prompt.description
+            args = {a.name: a for a in prompt.arguments}
+            # A server for one town writes for its own town, which may be left out; every other needs the town.
+            assert set(args) == {"town", "matter"} and all(a.description for a in args.values())
+            assert args["town"].required == (scope.town is None) and args["matter"].required
+
+            matter = "Order {CC#2026-025} amending Sec. 2.3.8 to prohibit data centers"
+            sent = {"matter": matter} if scope.town else {"town": "Gloucester, MA", "matter": matter}
+            [message] = (await client.get_prompt("staff_memo", sent)).messages
+            text = message.content.text
+            assert message.role == "user"
+            # The reader's words as they are, braces and all.
+            assert matter in text and ("salem-ma" if scope.town else "Gloucester, MA") in text
+            # The method: the banner, the search before a silence claim, the board's options, citations.
+            assert "Written by an AI model from the towns' public records" in text
+            assert "a search of Publick found no" in text
+            assert "Open questions and options for the board" in text
+            assert "first 8 characters of the document id" in text
+            # Other towns by statewide search, unless the server answers about one town only.
+            assert ("state, no town" in text) == (scope.town is None)
+            assert (f"{mq.NETWORK}/mcp" in text) == (scope.town is not None)
+            assert "{" + "other_towns}" not in text and "{" + "silence_where}" not in text
+
+            # The instructions carry a short recipe, for clients that don't show prompts.
+            recipe = client.instructions.split("staff_memo prompt", 1)[1]
+            assert "a search of Publick found no" in recipe and "options for the board" in recipe
+            assert ("refused as too large" in recipe) == (scope.town is None)
+
+            # A statewide search refused as too large is said, not taken for silence.
+            assert ("refused as too large" in text) == (scope.town is None)
+
+            # Refused with the reason, as invalid params.
+            town = {} if scope.town else {"town": "salem-ma"}
+            bad = [({**town, "matter": "x" * 2001}, "up to 2000 characters"), ({**town, "matter": "  "}, "matter:")]
+            if not scope.town:
+                bad += [({"town": "x" * 62 + "-ma", "matter": matter}, "town:"),
+                        ({"town": "salem", "matter": matter}, "town:"), ({"town": "  ", "matter": matter}, "town:")]
+            if scope.town:
+                bad += [({"town": "gloucester-ma", "matter": matter}, "salem-ma only")]
+                await client.get_prompt("staff_memo", {"town": "Salem-MA", "matter": matter})
+            if scope.state:
+                bad += [({"town": "Hartford, CT", "matter": matter}, "MA's towns only"),
+                        ({"town": "bristol-ct", "matter": matter}, "MA's towns only")]
+            for sent, why in bad:
+                with pytest.raises(MCPError) as refused:
+                    await client.get_prompt("staff_memo", sent)
+                assert refused.value.error.code == -32602 and why in refused.value.error.message, sent
+            if not scope.town:
+                for name in ("salem-ma", "SALEM-MA", "Manchester-by-the-Sea, MA", "Gloucester,ma", "St. Johnsbury, VT"
+                             if not scope.state else "Martha\u2019s Vineyard, MA"):
+                    await client.get_prompt("staff_memo", {"town": name, "matter": matter})
+
+    asyncio.run(run())
