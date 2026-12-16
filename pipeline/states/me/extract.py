@@ -193,6 +193,7 @@ def mvr(content: bytes, name: str = "") -> tuple[int, dict]:
     with pdfplumber.open(io.BytesIO(content)) as pdf:
         for page in pdf.pages:
             text = page.extract_text() or ""
+            page.close()  # pdfplumber keeps each page's objects until the file is closed (pdftext._lines())
             if title(text):
                 pages.append(text)
             # Section 1 ends with the state's total. (2018's summary has it twice; the first is read.)
