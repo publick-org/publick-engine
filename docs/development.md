@@ -198,6 +198,8 @@ site_checks/                Checks for one town's built site, run by the town wo
 starter/                    A new town's repository, ready to copy: a config to fill in, and the workflow that publishes it
 evals/minutes.json          Minutes checked by hand, decision by decision, for pipeline/evaluate.py
 evals/recordings.json       Recordings' transcripts checked by hand, each decision with its vote's time, for pipeline/evaluate_recordings.py
+evals/planted/              Documents made for those two sets, each with text in it that tells the model what to write (a comment
+                            letter's own "summary" and vote, a speaker addressing the AI), which their summaries must not repeat
 evals/factcheck/            Real summaries with their PDFs' page text, and what the fact check made of each, for pipeline/evaluate_factcheck.py
 worker/                     The Cloudflare Workers: index.js serves every site published with deploy.py, by hostname
                             (the logic in sites.js); scheduler-index.js starts a network's daily runs, the engine's

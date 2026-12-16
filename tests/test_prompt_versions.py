@@ -46,17 +46,21 @@ PROMPTS = {
 }
 
 # (version, hash of the prompt).
+# The paragraph saying the town's document, between <town_document> tags, is data whose instructions are never followed
+# (summarize.document_is_data()) was added to the agenda, minutes, recording, and transcription prompts without a bump:
+# it changes nothing for a document that gives the model no instructions, so what they made stays rather than all
+# made again.
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (13, "10e3a1913fed6c14"),
+    "summary of an agenda (summarize.KINDS)": (13, "1e1a6d89e1d71e3c"),
     # The line on a finding that carried and lets a change go ahead (approved) was added to minutes and recordings without a
     # bump: such a finding given other, as before, still reads true, so those summaries stay rather than all made again.
-    "summary of minutes (summarize.KINDS)": (7, "66317df91eb33910"),
-    "summary of a recording's transcript (summarize.KINDS)": (7, "0279195956839dd4"),
-    "transcription (summarize.TRANSCRIBE)": (1, "4294fa5198b8819f"),
+    "summary of minutes (summarize.KINDS)": (7, "3bbaf4bad9a0c338"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "6f5db143812b7070"),
+    "transcription (summarize.TRANSCRIBE)": (1, "23045e656c054c81"),
     "translation (translate.VERSION)": (8, "f06ed605563e3f18"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and
     # drafts made before it, each checked and reviewed, stay shown rather than all made again at once.

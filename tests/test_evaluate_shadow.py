@@ -61,8 +61,8 @@ def test_each_document_is_summarized_again_as_a_run_sends_it():
     assert minutes["output_config"]["effort"] == "medium" and agenda["output_config"]["effort"] == "medium"
     # The prompt of the document's kind, with its meeting's title, and the document itself.
     assert minutes["system"] == summarize.KINDS["minutes"]["system"] and agenda["system"] == summarize.KINDS["agenda"]["system"]
-    assert minutes["messages"][0]["content"][1]["text"].startswith("These are the posted minutes for: Planning Board Meeting, 2026-09-22.")
-    assert minutes["messages"][0]["content"][0]["type"] == "document"
+    assert minutes["messages"][0]["content"][-1]["text"].startswith("These are the posted minutes for: Planning Board Meeting, 2026-09-22.")
+    assert minutes["messages"][0]["content"][1]["type"] == "document"
     # Without an effort, none is sent.
     client = FakeAnthropic()
     run(client, effort=None)

@@ -61,7 +61,7 @@ def test_a_recording_is_summarized_from_its_transcript(config, data_dir):
     summary = summarize.run(config, client, data_dir, limit=10, now=NOW)
     assert summary["summarized"] == 1, summary
     request = client.calls[0]
-    document, prompt = request["messages"][0]["content"]
+    _, document, _, prompt = request["messages"][0]["content"]
     # The transcript goes as text, with the board's members to spell their names.
     assert document["source"] == {"type": "text", "media_type": "text/plain", "data": TRANSCRIPT}
     assert "machine transcript of the recording of: City Council, 2026-10-27" in prompt["text"]
@@ -134,7 +134,7 @@ def test_a_meeting_in_parts_is_summarized_from_every_part(config, data_dir):
     recordings.save(data_dir, store)
     client = FakeAnthropic()
     summarize.run(config, client, data_dir, limit=10, now=NOW)
-    sent = client.calls[0]["messages"][0]["content"][0]["source"]["data"]
+    sent = client.calls[0]["messages"][0]["content"][1]["source"]["data"]
     assert sent.startswith("Part 1: City Council - October 27, 2026\n[0:00:05]")
     assert "Part 2: Part 2\n[0:00:01] The second part." in sent
 

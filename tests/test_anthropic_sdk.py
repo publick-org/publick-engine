@@ -86,7 +86,7 @@ def test_a_summary_streams_through_the_real_sdk():
     # As the API version this SDK sends takes it: the document in the user's turn, and no sampling settings.
     assert headers["anthropic-version"] == "2026-10-21"
     assert not {"temperature", "top_p", "top_k"} & set(body)
-    assert [m["role"] for m in body["messages"]] == ["user"] and body["messages"][0]["content"][0]["type"] == "document"
+    assert [m["role"] for m in body["messages"]] == ["user"] and body["messages"][0]["content"][1]["type"] == "document"
     assert body["output_config"]["format"]["type"] == "json_schema"
 
 
@@ -158,7 +158,7 @@ def test_a_batch_goes_through_the_real_sdk():
     assert batches == {"high": {"id": "msgbatch_1", "seconds": 420, "cancelled": False}}
     [body] = sent
     assert [r["custom_id"] for r in body["requests"]] == ["doc-0", "doc-1", "doc-2"]
-    assert body["requests"][0]["params"]["messages"][0]["content"][0]["type"] == "document"
+    assert body["requests"][0]["params"]["messages"][0]["content"][1]["type"] == "document"
     assert not {"temperature", "top_p", "top_k"} & set(body["requests"][0]["params"])
 
     # As pipeline/summarize.py's collect_batch() and pipeline/evaluate_batch.py's collect() read them: by id.

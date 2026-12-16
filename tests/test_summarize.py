@@ -38,7 +38,7 @@ def test_request_sends_pdf_and_asks_for_structured_output(tmp_path):
     summarize.run(config, client, tmp_path, limit=1, now=FETCHED_AT)
     call = client.calls[0]
     assert call["model"] == config["summaries"]["model"]
-    document = call["messages"][0]["content"][0]
+    document = call["messages"][0]["content"][1]
     assert document["type"] == "document" and document["source"]["media_type"] == "application/pdf"
     assert call["output_config"]["format"]["type"] == "json_schema"
 
@@ -69,7 +69,7 @@ def test_a_pdf_with_a_text_layer_is_sent_as_its_pages_text(tmp_path):
     minutes_town(tmp_path)
     client = FakeAnthropic()
     summarize.run(config, client, tmp_path, limit=1, now=FETCHED_AT)
-    (document, prompt) = client.calls[0]["messages"][0]["content"]
+    (_, document, _, prompt) = client.calls[0]["messages"][0]["content"]
     assert document["source"]["media_type"] == "text/plain" and prompt["type"] == "text"
     text = document["source"]["data"]
     # Each of the PDF's pages, by its number, with every line of its text, its running header and footer too.
@@ -368,7 +368,7 @@ def test_new_documents_go_before_the_backlog(tmp_path):
     result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, backlog_allowance=0)
     assert result["summarized"] == 12 and result["remaining"] == 4
     assert "older documents wait" in result["stopped"] and not result["errors"]
-    titles = [c["messages"][0]["content"][1]["text"] for c in client.calls]
+    titles = [c["messages"][0]["content"][-1]["text"] for c in client.calls]
     assert not any("July 23" in t or "2026-07-23" in t for t in titles)
 
 
@@ -683,7 +683,7 @@ def test_a_scan_is_transcribed_a_few_pages_a_request(tmp_path, monkeypatch):
     result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
     asks = [c for c in client.calls if set(c["output_config"]["format"]["schema"]["properties"]) == {"transcript"}]
     assert result["transcribed"] == 1 and len(asks) == -(-pages // 2)
-    assert "pages 1 to 2 of" in asks[0]["messages"][0]["content"][1]["text"]
+    assert "pages 1 to 2 of" in asks[0]["messages"][0]["content"][-1]["text"]
     record = saved(tmp_path, sha)
     assert record["transcript_source"] == "ai" and record["transcribed_at"]
     assert "transcript_cost" not in record and "transcript_usage" not in record
