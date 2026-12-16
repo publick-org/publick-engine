@@ -81,7 +81,7 @@ LAYERS = "defaults"
 # A meeting source's [<source>_meetings] tables are pipeline/meeting_sources.py's.
 TABLES = {"site", "town", "sections", "analytics", "digest", "alerts", "meetings", "archive", *meeting_sources.TABLES,
           "recordings", "seeclickfix", "socrata_311", "ckan_311",
-          "storage", "town_data", "runs", "document_archive", "summaries", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
+          "storage", "town_data", "runs", "document_archive", "summaries", "matters", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
           "permits", "freshness", "officials", "votes", "drupal_votes", "absences", "strings"}
 # Merged into every town, not only one whose own file has the table: wording looked up by key.
 EVERY_TOWN = ("terms", "strings")
@@ -125,6 +125,8 @@ LAYER_KEYS = {
     "labor": {"state_series": str, "bulk_file": str},
     "schools": {"portal": str},
     "document_archive": {"since": str, "max_per_run": int},
+    # The record of matters (pipeline/matters.py): whether it's kept, and the first meeting date it reads.
+    "matters": {"mode": ("off", "shadow", "on"), "since": str},
     # How many of a board's recent meetings with no recording found give its pages the line saying so
     # (pipeline/recording_line.py); filled in only for a town with its own [recordings].
     # And what the network's runs may send Gemini a day, and its models' prices (pipeline/youtube.py).

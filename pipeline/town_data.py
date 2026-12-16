@@ -90,8 +90,9 @@ RECORDINGS_FILES = ("meetings/recordings.json", "meetings/recordings_status.json
 PUBLISH_FILES = ("published.json",)  # pipeline/network.py's PUBLISHED_RECORD
 # Under data/, kept in git: written by people at setup, not by runs.
 IN_GIT = ("README.md", "static/")
-# Under data/, never uploaded: what the town's requests cost (pipeline/cost_log.py keeps them private).
-PRIVATE = (f"{cost_log.FOLDER}/", cost_log.LEDGER)
+# Under data/, never uploaded: what the town's requests cost (pipeline/cost_log.py keeps them private), and its
+# record of matters kept without the private store (pipeline/matters.py's FOLDER).
+PRIVATE = (f"{cost_log.FOLDER}/", cost_log.LEDGER, "matters/")
 # The folder a pull leaves its mark in, under data/: never uploaded, and not the town's data.
 MARK_DIR = ".town-data/"
 MARK = MARK_DIR + "pulled.json"

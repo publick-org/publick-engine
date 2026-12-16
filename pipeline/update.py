@@ -107,6 +107,10 @@ SOURCES = [
     Source("Fetch council roll calls", "pipeline.fetch_drupal_votes", "meetings", table="drupal_votes", dry_run=True),
     Source("Summarize agendas", "pipeline.summarize", "meetings", secrets=("ANTHROPIC_API_KEY", *STORAGE, *COSTS),
            table="summaries"),
+    # The town's private record of matters, from its agendas and minutes (pipeline/matters.py): its own caps, and its
+    # record in the private store; the archive's documents are read from its public address.
+    Source("Keep matters record", "pipeline.matters", "meetings",
+           secrets=("ANTHROPIC_API_KEY", *cost_log.PRIVATE_KEYS, *cost_log.MATTERS_CAP_KEYS), table="matters"),
     # The weekly digest's subject and top story, from the summaries just made (pipeline/digest_subject.py): only
     # between an issue's Saturday build and its Sunday send, for a town whose digest is emailed.
     Source("Write digest subject", "pipeline.digest_subject", "meetings",
