@@ -13,6 +13,12 @@
 {% endif %}
 <ul class="footer-links">
   <li><a href="/about/">{{ _("About") }}</a></li>
+  {# The network's own About page, on its site ([site] network_url), where it has one: in English, which links its
+     other languages. #}
+  {% if site.get("network_url") and site.get("network") %}
+  {# Translators: %(network)s is the network's name, such as "Publick". #}
+  <li><a href="{{ site.network_url | trim('/') }}/about/"{% if lang != "en" %} hreflang="en"{% endif %}>{% trans network=site.network %}About {{ network }}{% endtrans %}</a></li>
+  {% endif %}
   {# The For reporters page, where the town has it (pipeline/reporters.py). #}
   {% if reporters_url %}
   <li><a href="{{ reporters_url }}">{{ _("For reporters") }}</a></li>

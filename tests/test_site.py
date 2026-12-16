@@ -124,6 +124,30 @@ def test_support_link_only_when_the_network_sets_one(tmp_path, page_files, data_
                    for p in (tmp_path / "blank").rglob("*.html"))
 
 
+def test_network_about_link_only_with_a_network_url(tmp_path, page_files, data_dir, config):
+    """With [site] network_url, every page's footer links the network's About page, named for the network in each
+    language; without it, no page does."""
+    from conftest import BUILT_AT
+    assert config["site"].get("network_url") is None
+    assert not any(">About Publick<" in page.read_text() for page in page_files)
+    town = copy.deepcopy(config)
+    town["site"]["network_url"] = "https://publick.org/"
+    town["site"]["languages"] = ["en", "es"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(build_site, "load_config", lambda slug: town)
+        build_site.build("gloucester", tmp_path / "site", data_dir=data_dir, now=BUILT_AT)
+    site = tmp_path / "site"
+    footers = [(page, page.read_text()) for page in site.rglob("*.html")]
+    footers = [(page, text[text.index('class="footer-links"'):]) for page, text in footers if 'class="footer-links"' in text]
+    assert footers
+    for page, footer in footers:
+        if page.is_relative_to(site / "es"):
+            assert '<a href="https://publick.org/about/" hreflang="en"' in footer, page
+            assert ">Acerca de Publick<" in footer, page
+        else:
+            assert '<a href="https://publick.org/about/"' in footer and ">About Publick<" in footer, page
+
+
 def test_share_image(site_dir, config):
     image = f"https://{config['site']['domain']}/static/share/{config['slug']}.png"
     assert f'<meta property="og:image" content="{image}?v=' in (site_dir / "311" / "index.html").read_text()

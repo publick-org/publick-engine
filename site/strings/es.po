@@ -2181,6 +2181,12 @@ msgstr "Resúmenes hechos con IA"
 msgid "About"
 msgstr "Acerca de"
 
+#. %(network)s is the network's name, such as "Publick".
+#: site/templates/footer.html
+#, python-format
+msgid "About %(network)s"
+msgstr "Acerca de %(network)s"
+
 #: site/pages/meetings/decisions/index.html site/pages/meetings/past/index.html
 #: site/templates/digest.html
 msgid "About AI summaries"
