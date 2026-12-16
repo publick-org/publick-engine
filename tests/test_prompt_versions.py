@@ -73,8 +73,8 @@ PINNED = {
     "drafted text (translate.NAMES_VERSION)": (2, "3df0dba9c6397f65"),
     "digest subject (digest_subject.VERSION)": (1, "adfb5068ffa7d1f8"),
     # Each event and second look keeps its prompt's version, as a record of what made it; nothing is made again.
-    "record of matters (matters.VERSION)": (1, "737d57fded546fdf"),
-    "second look at a matter (matters.RELOOK_VERSION)": (1, "38d588881a131885"),
+    "record of matters (matters.VERSION)": (1, "afbb09fe31c56a7c"),
+    "second look at a matter (matters.RELOOK_VERSION)": (1, "7dd302cc0170a5ba"),
 }
 
 

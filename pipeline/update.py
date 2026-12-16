@@ -107,10 +107,6 @@ SOURCES = [
     Source("Fetch council roll calls", "pipeline.fetch_drupal_votes", "meetings", table="drupal_votes", dry_run=True),
     Source("Summarize agendas", "pipeline.summarize", "meetings", secrets=("ANTHROPIC_API_KEY", *STORAGE, *COSTS),
            table="summaries"),
-    # The town's private record of matters, from its agendas and minutes (pipeline/matters.py): its own caps, and its
-    # record in the private store; the archive's documents are read from its public address.
-    Source("Keep matters record", "pipeline.matters", "meetings",
-           secrets=("ANTHROPIC_API_KEY", *cost_log.PRIVATE_KEYS, *cost_log.MATTERS_CAP_KEYS), table="matters"),
     # The weekly digest's subject and top story, from the summaries just made (pipeline/digest_subject.py): only
     # between an issue's Saturday build and its Sunday send, for a town whose digest is emailed.
     Source("Write digest subject", "pipeline.digest_subject", "meetings",
@@ -133,6 +129,11 @@ SOURCES = [
     # Each body's members looked for on its own page, weekly: what doesn't match goes to the network's issue.
     Source("Check officials", "pipeline.check_officials", "meetings", table="officials"),
     Source("Move saved documents to storage", "pipeline.documents", "meetings", args=("upload",), secrets=STORAGE),
+    # The town's private record of matters, from its agendas and minutes (pipeline/matters.py): its own caps, and its
+    # record in the private store; the archive's documents are read from its public address. It writes nothing the
+    # data commit takes, so town.yml runs it after that commit.
+    Source("Keep matters record", "pipeline.matters", "meetings",
+           secrets=("ANTHROPIC_API_KEY", *cost_log.PRIVATE_KEYS, *cost_log.MATTERS_CAP_KEYS), table="matters"),
     Source("Fetch 311 requests", "pipeline.fetch_311", "311", secrets=STORAGE, table="seeclickfix", dry_run=True),
     # A town's 311 requests from its Socrata open data portal, instead of SeeClickFix.
     Source("Fetch 311 requests from an open data portal", "pipeline.fetch_socrata_311", "311", secrets=STORAGE,
