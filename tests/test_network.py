@@ -589,10 +589,12 @@ def test_a_fetching_run_that_published_no_town_fails(tmp_path):
     assert not ok and "**2 not published**" in table and "No town in this run was published" in table
 
 
-def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, steps):
+def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, steps, monkeypatch):
     """A daily run that couldn't publish, then a fix published by a push: the run record says
     the town is published, and when, so the status page and the alert don't wait for the next day."""
     _, failing = steps
+    clock = {"at": "2026-10-02T09:00:00+00:00"}
+    monkeypatch.setattr(network, "now", lambda: clock["at"])
     root = make_root(tmp_path)
     (root / "towns" / "gloucester-ma" / "data").mkdir()
     failing.add("Check site")
@@ -600,6 +602,7 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     record_path = root / "towns" / "gloucester-ma" / "data" / network.RUN_RECORD
     assert not daily["deployed"] and json.loads(record_path.read_text())["last_good_at"] is None
     failing.clear()
+    clock["at"] = "2026-10-02T11:00:00+00:00"
     push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
     # Recorded in a file of its own: run.json is the fetching run's alone (pipeline/town_data.py's writers).
     raw = json.loads(record_path.read_text())
@@ -608,13 +611,14 @@ def test_a_run_that_publishes_without_fetching_updates_the_run_record(tmp_path, 
     assert published["fetched_at"] == daily["finished_at"] and published["published_at"] == push["finished_at"]
     record = network.run_record(root, "gloucester-ma")
     assert record["deployed"] and record["ok"] and record["published_at"] == push["finished_at"]
-    assert record["last_good_at"] == push["finished_at"] and record["finished_at"] == daily["finished_at"]
+    # Its last good update is the fetch the push put up, not the push.
+    assert record["last_good_at"] == daily["finished_at"] and record["finished_at"] == daily["finished_at"]
     assert [s["name"] for s in record["steps"]] == ["Fetch new data", "Build site", "Check site", "Publish site",
                                                     "Check live site"]
     behind = {r["folder"]: r for r in network.behind(root, at=network.datetime.fromisoformat(push["finished_at"]))}
     # Published, so not behind; the town here has no meetings, which its record says and the alert names.
     assert behind["gloucester-ma"]["problems"] == [network.NO_MEETINGS]
-    assert behind["gloucester-ma"]["last_good_at"] == push["finished_at"]
+    assert behind["gloucester-ma"]["last_good_at"] == daily["finished_at"]
 
 
 def test_a_publish_is_past_once_the_town_fetches_again_and_its_last_good_update_is_kept(tmp_path, steps,
@@ -628,16 +632,47 @@ def test_a_publish_is_past_once_the_town_fetches_again_and_its_last_good_update_
     root = make_root(tmp_path)
     (root / "towns" / "gloucester-ma" / "data").mkdir()
     failing.add("Check site")
-    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    first = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     failing.clear()
-    push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
     failing.add("Check site")
     daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
     record = network.run_record(root, "gloucester-ma")
     # The new fetching run's own result: the publish before it doesn't stand in for its failed checks.
     assert not record["deployed"] and record["finished_at"] == daily["finished_at"] and "published_at" not in record
-    assert record["last_good_at"] == push["finished_at"]
+    # The fetch the push put up.
+    assert record["last_good_at"] == first["finished_at"]
     assert (root / "towns" / "gloucester-ma" / "data" / network.PUBLISHED_RECORD).exists()
+
+
+def test_a_town_republished_without_fetching_is_behind_from_its_last_good_fetch(tmp_path, steps, monkeypatch):
+    """A town whose daily runs die before they record anything, while an engine's move republishes it each day: the
+    same data put up again isn't an update, so it's behind BEHIND_HOURS after its last good fetch."""
+    from datetime import datetime, timedelta, timezone
+    start = datetime(2026, 12, 15, 9, 33, tzinfo=timezone.utc)
+    clock = {"at": start}
+    monkeypatch.setattr(network, "now", lambda: clock["at"].isoformat())
+    monkeypatch.setattr(network, "no_meetings", lambda *a, **k: False)  # A town with meetings: listed only if behind.
+    root = make_root(tmp_path)
+    (root / "towns" / "gloucester-ma" / "data").mkdir()
+    daily = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)
+    for hours in (8, 20, 29):
+        clock["at"] = start + timedelta(hours=hours)
+        push = network.run_town(root, "gloucester-ma", fetch=False, deploy=True, reports=None)
+    record = network.run_record(root, "gloucester-ma")
+    assert record["published_at"] == push["finished_at"] and record["last_good_at"] == daily["finished_at"]
+    assert "gloucester-ma" not in {r["folder"] for r in network.behind(root, at=start + timedelta(hours=29))}
+    at = start + timedelta(hours=network.BEHIND_HOURS, minutes=1)
+    row = {r["folder"]: r for r in network.behind(root, at=at)}["gloucester-ma"]
+    assert row["last_good_at"] == daily["finished_at"]
+
+
+def test_a_publish_of_a_record_without_its_time_is_not_merged(tmp_path):
+    """A run record with no finished_at (a hand-made or damaged run.json) can't be matched to a publish: the record
+    stands as it is, and is read, rather than fail every town's listing."""
+    record = {"deployed": False, "last_good_at": "2026-10-01T09:00:00+00:00", "steps": []}
+    published = {"fetched_at": None, "published_at": "2026-10-02T09:00:00+00:00", "steps": []}
+    assert network.with_published(record, published) is record
 
 
 def test_a_publish_is_read_with_its_run_record(tmp_path):
@@ -648,7 +683,7 @@ def test_a_publish_is_read_with_its_run_record(tmp_path):
                  "seconds": 60, "engine": "v2", "corrections": [],
                  "steps": [{"name": "Build site", "ok": True}, {"name": "Publish site", "ok": True}]}
     merged = network.with_published(record, published)
-    assert merged["deployed"] and merged["ok"] and merged["last_good_at"] == "2026-10-02T11:00:00+00:00"
+    assert merged["deployed"] and merged["ok"] and merged["last_good_at"] == "2026-10-02T09:00:00+00:00"
     assert merged["published_engine"] == "v2" and merged["published_seconds"] == 60 and merged["corrections"] == []
     assert [s["name"] for s in merged["steps"]] == ["Fetch new data", "Build site", "Publish site"]
     assert not record["deployed"]  # The record read isn't changed.

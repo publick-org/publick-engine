@@ -334,8 +334,10 @@ def with_published(record: dict, published: dict | None) -> dict:
     its build, checks, and publish, if that publish followed this fetching run and the record's own last publish (a
     collect's, republished()): one that followed an earlier fetching run is past. So a site fixed and published after a daily run that couldn't publish it isn't shown
     as not published, on the status page and in the daily alert, until the next daily run. When the town is next
-    due is unchanged (full_fetch_at)."""
-    if not record or not published or published.get("fetched_at") != record.get("finished_at"):
+    due is unchanged (full_fetch_at). Its last good update is the fetching run's time, not the publish's: a publish
+    that fetched nothing (an engine's move, a push) puts up the same data again, so a town whose daily runs stop
+    recording is still behind (behind())."""
+    if not record or not published or not record.get("finished_at") or published.get("fetched_at") != record["finished_at"]:
         return record
     if record.get("published_at") and record["published_at"] >= published.get("published_at", ""):
         return record
@@ -357,7 +359,7 @@ def with_published(record: dict, published: dict | None) -> dict:
     if "corrections" in published:
         record["corrections"] = published["corrections"]
     if good(record):
-        record["last_good_at"] = published["published_at"]
+        record["last_good_at"] = record["finished_at"]
     return record
 
 
