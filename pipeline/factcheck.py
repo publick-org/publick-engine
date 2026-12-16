@@ -40,7 +40,11 @@ withdrawn, or other) and a quote: the minutes' own words for it
 ("decision_evidence", beside "decisions", one entry each). More checks:
 - The quote is in the document, word for word, with the document's spacing,
   line breaks, and punctuation ignored, and a page header or line number
-  allowed inside it ("quote").
+  allowed inside it ("quote"). A recording's quote may slip from its
+  transcript by a word or two (SLIPS): a word left out or heard another way,
+  never a figure or a word that says how a vote went. Of the 1,092 decisions
+  of 281 recordings' summaries (December 2026), 23 quotes weren't found word
+  for word, and 9 aren't with the slips.
 - The decision's numbers, dates, and names are near the quote: in the
   passage from a little before it, where the motion usually is, to a little
   after ("away"), so an amount or name can't move from one motion to another.
@@ -64,7 +68,14 @@ withdrawn, or other) and a quote: the minutes' own words for it
   listed ("unanchored"), not held back: of the network's 2,044 approved
   decisions with a quote, 28 are, and all were right, their minutes saying it
   in words the check doesn't read ("Vote unless doubted, no doubt"), or in a
-  roll call's table.
+  roll call's table. An outcome with words of its own (referred, continued,
+  tabled, recommended, withdrawn: SAYS) whose words aren't in both the
+  decision and its quote is listed too ("unsaid"), and the decision is shown
+  without its outcome: such a quote most often ends before the result ("Motion
+  by Jamie, seconded by Lauren, to move the proclamation forward"), or the
+  result is in words SAYS doesn't read. Where the quote says the motion
+  failed, or its count is against, the decision is still held back
+  ("outcome").
 - The headline, and each sentence of the summary, agree with the decisions
   they're about ("outcome", on the headline or the summary): one that says
   yes (approved, adopted, passed) where that decision was denied, or its
@@ -169,7 +180,11 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # space after the point ("$ 575, 578. 50"); Methuen's "HOLD" as continued; a veto overridden
 # ("approved notwithstanding the disapproval of the Mayor") not as a no. 15: a decision whose own words say the motion
 # to do what its outcome says didn't carry ("Motion to deny the sign failed 0-3", denied: against_itself()).
-VERSION = 15
+# 16: an outcome whose words aren't in the decision or its quote ("unsaid") is noted, and the decision shown without its
+# outcome, not held back; more of the words for referred (sent, forwarded, advanced or submitted to a body), continued
+# ("moved to next month", "remain on the agenda"), tabled and continued ("kept the ordinance in committee") and withdrawn
+# ("removed", "pulled", "rescinded").
+VERSION = 16
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -193,7 +208,7 @@ ITEM_SECTION_VERSION = 1
 COMMENT_VERSION = 1
 
 # What's noted, not failed (see check() and shown()).
-NOTED = ("tally", "away", "unanchored", "spelling", "off_agenda", "unlisted", "action", "section", "comment")
+NOTED = ("tally", "away", "unanchored", "unsaid", "spelling", "off_agenda", "unlisted", "action", "section", "comment")
 
 FIELDS = {"agenda": ("headline", "summary", "items"), "minutes": ("headline", "summary", "decisions"),
           "recording": ("headline", "summary", "decisions", "discussion")}
@@ -737,7 +752,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
                      for p in recording_checks(kind, record["short_headline"], streets, on_agenda, False, meeting_date)]
     on_page = None
     if kind in QUOTED and "decision_evidence" in record:
-        located = Located(doc)
+        located = Located(doc, SLIPS if kind == "recording" else 0)
         at = page_at(pages, record.get("transcript_pages"))
         on_page = [decision_page(located, (evidence or {}).get("quote"), at)
                    for evidence in record["decision_evidence"][:len(record.get("decisions") or [])]]
@@ -750,7 +765,9 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
             problems += [{"field": "decisions", "entry": i + 1, **p} for p in found]
             # The headline and the summary are held to how the motion ended, where the minutes say it didn't
             # carry, not to the outcome the model gave it.
-            outcomes.append("denied" if any(didnt_carry(p) for p in found) else labeled(text, (evidence or {}).get("outcome")))
+            # A decision shown without its outcome ("unsaid") holds the headline and the summary to none.
+            outcomes.append("denied" if any(didnt_carry(p) for p in found) else
+                            None if any(p["kind"] == "unsaid" for p in found) else labeled(text, (evidence or {}).get("outcome")))
         problems += [{"field": "headline", **p} for p in says_outcome(record, record.get("headline") or "", outcomes)]
         problems += [{"field": "short_headline", **p} for p in says_outcome(record, record.get("short_headline") or "", outcomes)]
         problems += [{"field": "summary", **p} for sentence in sentences(record.get("summary") or "")
@@ -857,6 +874,32 @@ GAP, GAPS, LATER = 150, 300, 12000
 # Sica and Winslow3"), once at least this many of its words, and half of them, are found in order: each
 # of the rest must be in the next stretch of the document.
 IN_ORDER, REST = 12, 600
+# A recording's transcript is a machine's hearing of the meeting, and its summary's quotes slip from it by a word
+# ("Um, hearing no clear consensus" where the transcript has no "um"; "via voice voice" for "via voice vote"): a
+# recording's quote is found with up to SLIPS of its words slipped, one in each SLIP_WORDS of its words. A slip is only
+# a word the transcript leaves out that says nothing (FILLERS, or the word before it said again), or a name it hears
+# another way, spelled nearly the same (near_spelling(): a capitalized word of the transcript, its first letter, and at
+# most SLIP_EDITS letters apart, "Councillor" for "Councilor", "Sica" for "Seca"). Never a word that holds a figure, a
+# date, or that the check reads for an outcome or a vote (slip_guarded()), in the quote or in the transcript.
+SLIPS, SLIP_WORDS, SLIP_EDITS = 2, 6, 2
+FILLERS = frozenset("um uh er ah oh so and well now then but alright right yeah just like".split())
+# And how many places a recording's quote's next part (after "...") is tried at, in order, where its first words are heard.
+LATER_TRIES = 10
+SLIP_GUARDED = re.compile(r"\d|^(?:not?|n't|never|nays?|yeas?|yes|ayes?|opposed?|against|favou?r|abstain\w*|carr(?:y|i\w*)|"
+                          r"fail\w*|pass\w*|okay|ok|second\w*|motion|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+                          r"eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
+                          r"million|billion|none|all|without|objection|kept|keep\w*|remain\w*|sen[dt]\w*|forward\w*|"
+                          r"advanc\w*|submit\w*|return\w*|remov\w*|pull\w*|rescind\w*|recommend\w*|next|agenda|"
+                          r"den\w*|defeat\w*|reject\w*|unanim\w*|veto\w*|"
+                          r"jan\w*|feb\w*|mar\w*|apr\w*|may|june?|july?|aug\w*|sept?\w*|oct\w*|nov\w*|dec\w*|"
+                          r"mon\w*|tue\w*|wed\w*|thu\w*|fri\w*|sat\w*|sun\w*|today|tonight|tomorrow|yesterday)$", re.I)
+# Work a recording's quote may take to be found from each place it may start, and in all (Located.match() calls): past
+# it, it isn't found there, or at all.
+MATCH_CALLS, ALL_CALLS = 300, 3000
+# What a "..." part of a recording's quote, tried past the first place its words are heard, isn't taken past: a
+# motion's result and then another motion, or an item's heading (Located.ended()).
+CARRIED = re.compile(r"\b(?:motion|it|that|order|item|vote)\s+(?:has\s+|is\s+)?(?:pass(?:es|ed)|carri(?:es|ed)|adopted|approved)\b",
+                     re.I)
 # A motion that didn't carry, in the minutes' words: "the motion failed", "Motion fails (2-3)", "MOTION TO
 # RECONSIDER FAILS", "failed by a vote of 3-8", "was defeated", "did not carry", "voted not to". Failing
 # about something else ("plants must be replaced if they fail") isn't.
@@ -964,20 +1007,35 @@ def against_itself(text: str, outcome: str) -> str | None:
 
 
 # What the decision and the quote each say, for an outcome that has words of its own.
+# A committee keeping an item, with words between: Somerville's "Kept the pay-to-play ordinance amendment in committee",
+# Biddeford's "moved that the matter remain in committee", "keep the paper in Committee".
+IN_COMMITTEE = r"\b(?:kept|keep(?:s|ing)?|remains?|remained|stays?|stayed|leave|left)\s+(?:\S+\s+){0,8}?in\s+committee\b"
+# A body an item is sent on to, after "to": the full board, one known by its letters ("to TLSS", "to O&A"), or by the
+# kind of body it is ("to Council as a whole", "to City Council", "to the Board of Finance", "to Planning and Legal", "to
+# the Technology and Utilities SC", "to the manager"). Not any capitalized word: "return to Open Session".
+BODY = (r"(?:the\s+|a\s+)?(?:full\s+|joint\s+)?(?:(?-i:[A-Z][A-Z&]+\b)|(?:[\w&]+\s+){0,4}?(?:city\s+|town\s+)?"
+        r"(?:council|committee|subcommittee|sc|board|commission|legal|law\s+department|counsel|solicitor|manager|administrator|"
+        r"administration|public\s+hearing|planning)\b)")
 SAYS = {
     # "Held in the Finance and Property Committee", Somerville's "Kept in committee": a committee keeping an
     # item is tabling it, or continuing it to a later meeting.
-    "tabled": re.compile(r"\b(?:tabl(?:e|ed|ing)|postpon\w*|h[eo]ld)\b|on\s+the\s+table|\bkept\s+in\s+committee\b", re.I),
+    "tabled": re.compile(r"\b(?:tabl(?:e|ed|ing)|postpon\w*|h[eo]ld)\b|on\s+the\s+table|" + IN_COMMITTEE, re.I),
     # "Held until the next meeting, under the rules": Salem's council, an appointment carried to its next meeting.
     # Gloucester's "(cont. to October 7, 2026)", Lowell's "put over to next meeting", Methuen's policies on
     # "Hold for review", Waltham's hearings "recessed ... to date certain", "delayed ... until the October
-    # meeting", "we will come back to this next time", "bring the Policy back with amendments".
-    "continued": re.compile(r"\b(?:continu\w*|postpon\w*|reschedul\w*|defer\w*|delay\w*|revisit\w*)|\bkept\s+in\s+committee\b|"
+    # meeting", "we will come back to this next time", "bring the Policy back with amendments". "This hearing was
+    # moved to next month", "Motion to move Application #2577 to the October 26, 2026, regular meeting", "Leave on
+    # agenda for another month", "This item will remain on the agenda for October", "added to the next agenda".
+    "continued": re.compile(r"\b(?:continu\w*|postpon\w*|reschedul\w*|defer\w*|delay\w*|revisit\w*)|" + IN_COMMITTEE + "|"
                             r"\bcont\.?\s+(?:to|until)\b|\b(?:put|carr(?:y|ied))\s+over\b|\bon\s+hold\b|"
                             r"\b(?:hold|held)\s+(?:it\s+)?(?:for|until|pending|over)\b|\brecess\w*\b[^.;]{0,80}?\b(?:until|to)\b|"
                             r"\bnext\s+time\b|\bbr(?:ing|ought)\s+(?:\S+\s+){0,4}?back\b|"
                             r"\b(?:at|to|until)\s+(?:the|a|its)\s+(?:next|following|later|future)\s+(?:\S+\s+){0,2}?meeting|"
-                            r"\bh[eo]ld\b[^.;]{0,150}?\b(?:until|till|to)\s+(?:the\s+|its\s+)?(?:next|following)\s+(?:\w+\s+)?meeting", re.I),
+                            r"\bh[eo]ld\b[^.;]{0,150}?\b(?:until|till|to)\s+(?:the\s+|its\s+)?(?:next|following)\s+(?:\w+\s+)?meeting|"
+                            rf"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){{0,8}}?to\s+(?:(?:the|a|its)\s+)?(?:(?:next|following|later|future)\s+"
+                            rf"(?:(?!item|order|business|topic|matter)\S+\s+){{0,2}}?(?:meeting|month|agenda|date|session|week)\b|{MONTH}\s+\d)|"
+                            r"\b(?:remain\w*|stays?|stayed|keep(?:s|ing)?|kept|leave|left)\s+(?:\S+\s+){0,6}?on\s+(?:the\s+)?agenda\b|"
+                            r"\b(?:next|future|later)\s+agenda\b", re.I),
     # A committee's item sent on to the body it reports to: "will move forward to the full board for consent"
     # (Wallingford's Board of Education committees), "forwarded to the full council"; Somerville's council
     # "Placed on file and sent for discussion" to a committee.
@@ -986,10 +1044,81 @@ SAYS = {
                            # Nashua's ordinances "assigned to the PERSONNEL/ADMINISTRATIVE AFFAIRS COMMITTEE", "to send the
                            # Cafeteria Reports (4.2) to the full Board", "To return 30 Cross Street to the City Council".
                            r"\bassign\w*\s+to\b|\b(?:sen[dt]|return\w*)\s+(?:\S+\s+){1,6}?to\s+the\b|"
-                           r"\bforward(?:ed|s|ing)?\s+(?:\w+\s+){0,3}?(?:to\s+the\s+full\b|for\s+(?:consent|approval|action)\b)", re.I),
+                           r"\bforward(?:ed|s|ing)?\s+(?:\w+\s+){0,3}?(?:to\s+the\s+full\b|for\s+(?:consent|approval|action)\b)|"
+                           # Sent on to a body by name: "send this to TLSS", "advance this to City Council", "forward a
+                           # request for a bid waiver to the Board of Finance", "submit the ordinance ... to the City
+                           # Council", "move the union contract forward to the town", "move that topic along to the full
+                           # board".
+                           r"\b(?:sen[dt]|sending|forward\w*|advanc\w*|submit\w*|resubmit\w*|transmit\w*|return\w*)\s+"
+                           r"(?:\S+\s+){0,10}?to\s+" + BODY + "|"
+                           r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?(?:forward|along|on)\s+(?:\S+\s+){0,3}?(?:to|for)\s+" + BODY + "|"
+                           r"\bmov(?:e|ed|es|ing)\s+(?:\S+\s+){0,8}?to\s+the\s+full\b", re.I),
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
-    "withdrawn": re.compile(r"\bwithdr\w*", re.I),
+    # "Policy JIH was removed", "Policy BBBA is being pulled", "Item pulled", "rescinded his motion", "that's been
+    # rescinded". Not an item pulled from the consent agenda to be voted on alone, nor a vote to rescind another.
+    "withdrawn": re.compile(r"\bwithdr\w*|\b(?:was|were|is|are|been|being)\s+(?:\w+\s+)?(?:removed|pulled)"
+                            r"(?=\s*(?:[.;,)]|$|from\s+(?:the\s+)?(?:agenda|warrant|list|consideration|calendar|docket)\b|"
+                            r"by\s+the\s+(?:applicant|petitioner|sponsor|administration)\b))(?![^.;]{0,60}\bconsent\b)|"
+                            r"\bremov\w*\s+(?:\S+\s+){0,8}?(?:from|off)\s+(?:the\s+)?(?:\S+\s+){0,3}?(?:agenda|warrant|list|"
+                            r"consideration|calendar|docket)\b|\bremov\w*\s+article\b|:\s*remov(?:e|ed)\b|\bitem\s+pulled\b|"
+                            r"\bpulled\s+(?:\S+\s+){0,4}?from\s+(?:the\s+)?agenda\b(?![^.;]{0,60}\bconsent\b)|"
+                            r"\b(?:take|took|taken)\s+(?:\S+\s+){0,6}?off\s+the\s+agenda\b|"
+                            r"\brescind\w*\s+(?:his|her|their|its|the|this|that)\s+(?:own\s+)?motion\b|"
+                            r"\b(?:motion|it|that)(?:'s|\s+(?:is|was|has))?\s+(?:been\s+)?rescinded\b", re.I),
 }
+
+
+def in_its_words(outcome: str, text: str, quote: str) -> bool:
+    """Whether a decision and its quote each say its outcome in the outcome's own words (SAYS)."""
+    return bool(SAYS[outcome].search(text) and SAYS[outcome].search(quote))
+
+
+# Outcomes whose words may stand for each other's: an item held is tabled or continued, a committee's
+# recommendation is sent on to its body, and an item referred comes back at a later meeting.
+AKIN = {"tabled": {"continued"}, "continued": {"tabled", "referred"}, "referred": {"recommended", "continued"},
+        "recommended": {"referred"}}
+# The item denied, in a quote: "that the permit be denied", "voted to deny".
+DENIED = re.compile(r"\b(?:be|was|were|is|been)\s+(?:\w+\s+)?(?:denied|rejected|defeated)\b|"
+                    r"\bvot(?:e|ed|es)\s+(?:unanimously\s+)?to\s+(?:deny|reject)\b|\bvoted\s+not\s+to\b|"
+                    r"\b(?:denied|rejected|defeated|disapproved)\s+(?:the|a|an|this|that|his|her|its|their)\b", re.I)
+# A yes that is the item's, not only the motion's: an item tabled, continued or withdrawn wasn't also approved. Not
+# "passed" or "carried" (a motion to hold carries), nor "ok"; but an item's own mark, "JLB: Hold Harmless agreement
+# PASSED", "RESULT: PASSED".
+ITEM_YES = re.compile(r"\b(?:approv(?:e|ed|es|ing)|adopt(?:s|ed|ing)?|accept(?:s|ed|ing)?|authoriz(?:e|ed|es|ing)|"
+                      r"ratif(?:y|ied|ies)|endors(?:e|ed|es)|confirm(?:s|ed|ing)?|enact(?:s|ed|ing)?|ordain(?:s|ed|ing)?)\b|"
+                      # Not a name: "seconded by Councilor Grant".
+                      r"(?-i:\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?|(?:Grant|Award)(?:ed|ing)|GRANT(?:S|ED|ING)?|"
+                      r"AWARD(?:S|ED|ING)?)\b)|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
+
+
+def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
+    """Where a decision and its quote don't both say its outcome in its words (SAYS), what says another: the
+    decision's own first word, a yes or a no, where its words lack the outcome's ("Approved ...", referred; not
+    "Accepted the report and referred it"); in the quote, lacking the outcome's words, the item denied ("that the
+    permit be denied", continued; not a word of no in its title, "Inspection of failed septic systems"), the item
+    approved for an outcome that can't go with that (tabled, continued, withdrawn:
+    "that the Order be approved. The motion carried", tabled), or another outcome's own words ("JLA: Removed",
+    continued). Not a recommendation, which goes with any outcome, nor a motion named for what it would do
+    (PROPOSED). Not the item approved, for an outcome referred or recommended: a committee approves what it sends
+    on ("to approve the proposed revisions ... and forward this item to the full Board"). None where nothing does."""
+    first = re.match(r"\W*(\w+)", text)
+    if first and not SAYS[outcome].search(text) and (
+            SAYS_YES.fullmatch(first.group(1)) or DECISION_NO.fullmatch(first.group(1))):
+        return first.group(1)
+    if SAYS[outcome].search(quote):
+        return None
+    # Not what a motion or a warrant article would do: "To see if the Town will vote to authorize".
+    said = re.sub(r"\bvote\s+to\s+\w+", " ", PROPOSED.sub(" ", quote), flags=re.I)
+    if no := DENIED.search(said):
+        return no.group(0)
+    if outcome in ("tabled", "continued", "withdrawn") and (yes := ITEM_YES.search(said)):
+        return yes.group(0)
+    for other in SAYS:
+        if other not in (outcome, "recommended", *AKIN.get(outcome, ())) and (found := SAYS[other].search(said)):
+            return found.group(0)
+    return None
+
+
 # Worcester's council: an item a councilor holds is marked "Held Under Privilege – Rosen" (or "Held Under Privilege as
 # Amended – King", "Held Under Privilege - Petty (See Item #8a CC)") on a line of its own, and taken up at the next
 # regular meeting, under that heading. Only that line counts as continued (held_under_privilege()): not a motion to
@@ -1117,17 +1246,44 @@ def document_votes(doc: str) -> set[tuple[int, int]]:
 SENTENCE_END = re.compile(r"(?<=[a-z0-9)][.!?])\s+(?=[A-Z0-9(])")
 
 
+def slip_guarded(word: str) -> bool:
+    """Whether a word can't slip (SLIPS): a figure, a number's word, or a word the check reads for how a vote went or
+    what its outcome was (SLIP_GUARDED, and the words of SAYS, SAYS_YES, ITEM_YES, DECISION_NO, RESULT_NO and
+    RESULT_YES)."""
+    return bool(SLIP_GUARDED.search(word) or any(p.search(word) for p in (
+        SAYS_YES, ITEM_YES, DECISION_NO, RESULT_NO, RESULT_YES, *SAYS.values())))
+
+
+def near_spelling(a: str, b: str) -> bool:
+    """Whether a word of a quote and the transcript's word in its place (a name: capitalized, Located.match()) are one
+    word heard another way (SLIPS): the same first letter, at least four letters each, at most SLIP_EDITS letters apart (added, left out or changed), and
+    neither a word that can't slip. Not "increase" for "decrease", nor "upheld" for "overturned"."""
+    if a == b or a[0] != b[0] or min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > SLIP_EDITS:
+        return False
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1] <= SLIP_EDITS and not slip_guarded(a) and not slip_guarded(b)
+
+
 class Located:
     """A document's text without spaces or punctuation, lowercased, with where each of its
     characters came from, to find a quote however the PDF's text broke it up."""
 
-    def __init__(self, doc: str):
+    def __init__(self, doc: str, slips: int = 0):
         self.doc = doc
+        # How many of a quote's words may slip (SLIPS): none in a PDF's text.
+        self.slips = slips
+        self.calls = self.all_calls = 0
         kept = [(c.lower(), i) for i, c in enumerate(doc) if c.isalnum()]
         self.text = "".join(c for c, _ in kept)
         self.at = [i for _, i in kept]
         # What find() found for each quote: the decisions' pages and their checks look for the same quotes.
         self.found: dict[str, list[tuple[int, int]]] = {}
+        # Where motions' results, motions and items' headings are in the document (ended()), found once.
+        self.ends: tuple[list[int], list[int], list[int]] | None = None
 
     def find(self, quote: str) -> list[tuple[int, int]]:
         """Where the quote is in the document, as (start, end) in its text: each of its words in
@@ -1135,7 +1291,7 @@ class Located:
         number), up to GAP characters at a time and GAPS in all. A quote cut with "..." is found
         part by part, in order; and so is one of sentences the minutes have apart, joined without
         the "..." (an item's title, and its result after the discussion: "... Code of Ordinances.
-        RESULT: PLACED ON FILE")."""
+        RESULT: PLACED ON FILE"). A recording's quote may slip by a word or two (SLIPS)."""
         if quote not in self.found:
             self.found[quote] = self.places(quote)
             if not self.found[quote] and not re.search(r"\.\.\.|…", quote):
@@ -1150,48 +1306,145 @@ class Located:
         parts = [p for p in parts if p]
         if not parts or not self.text:
             return []
+        self.all_calls = 0
+        found = self.starting(parts, 0)
+        # A recording's quote whose first word the transcript doesn't have, one that says nothing (FILLERS: "Um,
+        # hearing no clear consensus" for "All right. Hearing no clear consensus"), or hears another way
+        # ("Councillor Sykes" for "Councilor Sykes"): from its second, the first a slip.
+        if not found and self.slips and len(parts[0]) > 3 and min(self.slips, sum(map(len, parts)) // SLIP_WORDS):
+            found = self.starting([parts[0][1:], *parts[1:]], 1, parts[0][0])
+        return found
+
+    def starting(self, parts: list[list[str]], slipped: int, before: str | None = None) -> list[tuple[int, int]]:
+        """Where the quote is (as find() gives it), its words starting at each place its first three are. before: the
+        quote's own first word, slipped, where the transcript has nothing (a word that says nothing, FILLERS) or the
+        word just before those three heard another way (near_spelling()), where the quote then starts."""
         found = []
         first = "".join(parts[0][:3])
+        slips = min(self.slips, (sum(map(len, parts)) + slipped) // SLIP_WORDS)
         start = self.text.find(first)
         while start != -1 and len(found) < 20:
-            end = self.match(parts, start)
+            self.calls = 0
+            begin = start
+            if before and before not in FILLERS:
+                heard = self.word_before(start)
+                begin = heard[1] if heard and self.doc[self.at[heard[1]]].isupper() and near_spelling(before, heard[0]) else None
+            end = self.match(parts, start, slipped, slips) if begin is not None else None
             if end is not None:
-                found.append((self.at[start], self.at[end - 1] + 1))
+                found.append((self.at[begin], self.at[end - 1] + 1))
             start = self.text.find(first, start + 1)
         return found
 
-    def match(self, parts: list[list[str]], start: int) -> int | None:
-        """Where the quote's words, starting at start, end in the text (None if they don't match)."""
-        pos, skipped = start, 0
-        for n, part in enumerate(parts):
-            if n:
-                # A quote cut with "...": the next part, anywhere in the next stretch of the minutes.
-                nxt = self.text.find("".join(part[:3]), pos, pos + LATER)
-                if nxt == -1:
-                    return None
-                pos = nxt
-            i = 0
-            while i < len(part):
-                if self.text.startswith(part[i], pos):
-                    pos += len(part[i])
-                    i += 1
-                    continue
-                # Something of the document's own between two of the quote's words: the rest of the
-                # quote's words must carry on within GAP characters.
-                if i == 0:
-                    return None
-                nxt = self.text.find("".join(part[i:i + 2]), pos, pos + GAP + 1)
-                if nxt != -1 and skipped + (nxt - pos) <= GAPS:
-                    skipped += nxt - pos
-                    pos = nxt
-                    continue
-                # Or the rest in another order, close by.
-                rest = self.text[pos:pos + REST]
-                if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
-                    pos += max(rest.rfind(w) + len(w) for w in part[i:])
-                    break
+    def match(self, parts: list[list[str]], start: int, slipped: int = 0, slips: int = 0, skipped: int = 0) -> int | None:
+        """Where the quote's words, starting at start, end in the text (None if they don't match); slipped: how
+        many of its words have slipped already, of the slips it may have (SLIPS); skipped: how much of the
+        document's own text it has skipped (GAPS)."""
+        if self.slips:
+            self.calls, self.all_calls = self.calls + 1, self.all_calls + 1
+            if self.calls > MATCH_CALLS or self.all_calls > ALL_CALLS:
                 return None
-        return pos
+        pos, part = start, parts[0]
+        i = 0
+        while i < len(part):
+            if self.text.startswith(part[i], pos):
+                pos += len(part[i])
+                i += 1
+                continue
+            # Something of the document's own between two of the quote's words: the rest of the
+            # quote's words must carry on within GAP characters.
+            if i == 0:
+                return None
+            nxt = self.text.find("".join(part[i:i + 2]), pos, pos + GAP + 1)
+            if nxt != -1 and skipped + (nxt - pos) <= GAPS:
+                skipped += nxt - pos
+                pos = nxt
+                continue
+            # Or the rest in another order, close by.
+            rest = self.text[pos:pos + REST]
+            if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
+                pos += max(rest.rfind(w) + len(w) for w in part[i:])
+                break
+            # Or, in a recording's quote, a word slipped (SLIPS): one that says nothing, or the word before it said
+            # again, that the transcript leaves out ("via voice voice"); or a whole word the transcript hears another
+            # way, spelled nearly the same (near_spelling()).
+            if slipped < slips and i + 1 < len(part):
+                if (part[i] in FILLERS or part[i] == part[i - 1]) and self.text.startswith(part[i + 1], pos) \
+                        and self.word_starts(pos):
+                    slipped, i = slipped + 1, i + 1
+                    continue
+                # Or the word before said again where the transcript has another ("The Board, via voice voice,
+                # voted 8-0" for "via voice vote, voted 8-0").
+                heard = self.word(pos)
+                if heard and self.text.startswith(part[i + 1], pos + len(heard)) and (
+                        (self.doc[self.at[pos]].isupper() and near_spelling(part[i], heard))
+                        or (part[i] == part[i - 1] and not slip_guarded(heard))):
+                    slipped, pos, i = slipped + 1, pos + len(heard), i + 1
+                    continue
+            return None
+        return self.later(parts[1:], pos, slipped, slips, skipped) if len(parts) > 1 else pos
+
+    def later(self, parts: list[list[str]], pos: int, slipped: int, slips: int, skipped: int) -> int | None:
+        """Where a quote cut with "..." ends, its next part anywhere in the next stretch of the minutes (LATER). In
+        a recording's (slips), the part where its words go on, not only where its first words are first heard
+        ("Okay, so the motion was um ..." before "Okay, so the motion passes"), but not past another motion's result
+        or an item's heading (ended()), and its first word one that says nothing (FILLERS); in a PDF's, where its first
+        words are first found."""
+        part = parts[0]
+        tries = [(part, slipped)]
+        if slipped < slips and len(part) > 3 and part[0] in FILLERS:
+            tries.append((part[1:], slipped + 1))
+        for words, slid in tries:
+            first = "".join(words[:3])
+            nxt, n = self.text.find(first, pos, pos + LATER), 0
+            while nxt != -1 and n < (LATER_TRIES if slips else 1):
+                if (n or slid > slipped) and self.ended(pos, nxt):
+                    break
+                end = self.match([words, *parts[1:]], nxt, slid, slips, skipped)
+                if end is not None:
+                    return end
+                nxt, n = self.text.find(first, nxt + 1, pos + LATER), n + 1
+        return None
+
+    def word_starts(self, at: int) -> bool:
+        """Whether a word of the document starts at at in its text."""
+        return at < len(self.at) and (self.at[at] == 0 or not self.doc[self.at[at] - 1].isalnum())
+
+    def word_before(self, at: int) -> tuple[str, int] | None:
+        """The document's whole word just before at in its text, with nothing but spaces and punctuation between,
+        lowercased, and where it starts in its text."""
+        if not self.word_starts(at) or at == 0:
+            return None
+        m = re.search(r"([^\W_]+)[\W_]*$", self.doc[max(0, self.at[at] - 60):self.at[at]])
+        if not m or not self.word_starts(at - len(m.group(1))):
+            return None
+        return unicodedata.normalize("NFKC", m.group(1)).lower(), at - len(m.group(1))
+
+    def word(self, at: int) -> str | None:
+        """The document's whole word that starts at at in its text, lowercased (None where none does)."""
+        if not self.word_starts(at):
+            return None
+        m = re.match(r"[^\W_]+", self.doc[self.at[at]:self.at[at] + 60])
+        return unicodedata.normalize("NFKC", m.group(0)).lower() if m else None
+
+    def ended(self, start: int, end: int) -> bool:
+        """Whether the document from start to end in its text holds a motion's result (RESULT_NO, CARRIED) and then
+        another motion's start (MOTION), or an item's heading (HEADING): another item's. Not the motion's own result
+        ("Motion passes. The item is postponed indefinitely")."""
+        if self.ends is None:
+            self.ends = tuple(sorted(m.start() for pattern in patterns for m in pattern.finditer(self.doc))
+                              for patterns in ((RESULT_NO, CARRIED), (MOTION,), (HEADING,)))
+        if not start < end <= len(self.at) - 1:
+            return False
+        a, b = self.at[start], self.at[end]
+        results, motions, headings = self.ends
+        h = bisect.bisect_left(headings, a)
+        if h < len(headings) and headings[h] < b:
+            return True
+        r = bisect.bisect_left(results, a)
+        if r < len(results) and results[r] < b:
+            m = bisect.bisect_right(motions, results[r])
+            return m < len(motions) and motions[m] < b
+        return False
 
 
 # ---- A decision's result, read after its quote ----------------------------------------
@@ -1273,6 +1526,51 @@ def passage(doc: str, end: int, quote: str) -> str:
     elif len(later) > 1:
         cut = min(cut, later[1])
     return text[:cut]
+
+
+# How far past a decision's quote the minutes are read for how its motion ended, where the quote lacks its outcome's
+# words, past the passage (to the next motion) if need be: up to the next item's heading.
+BEYOND = 800
+# A motion or item put aside, in a sentence about it: "the motion was withdrawn", "The item was tabled".
+PUT_ASIDE = re.compile(r"\b(?:motion|it|item|matter|order|request|petition|resolution)\b[^.;\n]{0,40}?\b(?:was|is|were|has\s+been)\s+"
+                       r"(?:withdrawn|tabled|postponed|rescinded|continued)\b", re.I)
+
+
+# A motion to approve the item, named in a quote: "Motion to approve the budget transfer", "moved to adopt the zoning
+# amendment".
+TO_APPROVE = re.compile(r"\b(?:motion|moved?|moves|vote[sd]?)\s+(?:\w+\s+){0,3}?to\s+(?:\w+ly\s+)?"
+                        r"(?:approve|adopt|accept|authorize|grant|award|ratify|enact|ordain|pass)\b", re.I)
+
+
+def approval_carried(outcome: str, quote: str, ended: list) -> str | None:
+    """Where a decision lacks its outcome's own words, and its quote is a motion to approve the item, how that motion
+    ended, where it carried at every place the quote is: the item was approved, not tabled, continued or withdrawn
+    ("Motion to approve the budget transfer", then "Motion carried 5-0", tabled). Not for referred or recommended: a
+    committee's motion to approve is often its recommendation, or sends the item on."""
+    if outcome not in ("tabled", "continued", "withdrawn") or not TO_APPROVE.search(quote):
+        return None
+    if ended and all(r and r[0] for r in ended):
+        return f"{TO_APPROVE.search(quote).group(0)} ... {ended[0][1]}"
+    return None
+
+
+def went_on(outcome: str, doc: str, places: list[tuple[int, int]]) -> str | None:
+    """Where a decision lacks its outcome's own words (an "unsaid" outcome, shown without it), what the minutes say
+    of how the motion ended, past its passage, that goes against it, wherever the quote is: it failed (RESULT_NO), or
+    it was withdrawn, tabled or put off, where that isn't the outcome or one akin to it (AKIN), in a sentence about it
+    (PUT_ASIDE: not a section's heading, "TABLED IN COMMITTEE - None"). Worcester's council: "Councilor King then moved to Hold
+    Item #10c CC Under Privilege.", then the roll call on it in a motion of its own, "Motion failed on a roll call
+    vote of 3 Yeas and 8 Nays". None where one place doesn't."""
+    said = []
+    for _, e in places:
+        text = doc[e:e + BEYOND]
+        text = text[:next((m.start() for m in HEADING.finditer(text)), len(text))]
+        found = RESULT_NO.search(text) or next((m for m in PUT_ASIDE.finditer(text) if not any(
+            SAYS[o].search(m.group(0)) for o in (outcome, *AKIN.get(outcome, ())))), None)
+        if not found:
+            return None
+        said.append(re.split(r"(?<=[.;])\s", text[found.start():found.start() + 150])[0])
+    return " ".join(said[0].split()) if said else None
 
 
 def result(text: str) -> tuple[bool, str] | None:
@@ -1380,9 +1678,17 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
             problems.append({"kind": "outcome", "what": "approved, but the decision or the minutes say no"})
         if against and not FAILED.search(quote):
             problems.append({"kind": "outcome", "what": f"{outcome}, but the vote was {counted[0]} for and {counted[1]} against"})
-        if outcome in SAYS and not (SAYS[outcome].search(text) and SAYS[outcome].search(quote)) and not (
+        # Words the outcome has of its own, missing from the decision or its quote: noted ("unsaid"), and the decision
+        # shown without its outcome (shown()), where nothing above says the motion went the other way, and neither
+        # says another outcome where it lacks its own ("JLB: Hold Harmless agreement PASSED", continued).
+        if outcome in SAYS and not in_its_words(outcome, text, quote) and not (
                 outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
-            problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes don't say so"})
+            other = says_otherwise(outcome, text, quote) or went_on(outcome, doc, places) or (
+                approval_carried(outcome, quote, ended))
+            if other:
+                problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes say: {other[:120]}"})
+            else:
+                problems.append({"kind": "unsaid", "what": f"{outcome}, but the decision or the minutes don't say so"})
     elif outcome == "denied":
         counted = votes_for_against(quote)
         # The quote may say no as a decision does, or move to: "To formally reject the received bid".
@@ -1508,8 +1814,11 @@ def against_minutes(recording: dict, minutes: dict) -> list[dict]:
     Of the 32 meetings in the network with both summaries (2026-11-17), it finds that one."""
     mfc = minutes.get("fact_check") or {}
     gone = {p.get("entry") for p in mfc.get("problems", []) if p["field"] == "decisions" and hides(mfc, p)}
+    # A decision shown without its outcome ("unsaid") has none to hold the recording to.
+    unsaid = {p.get("entry") for p in mfc.get("problems", []) if p["field"] == "decisions" and p["kind"] == "unsaid"}
     evidence = minutes.get("decision_evidence") or []
-    decided = [(subject_words(d), labeled(d, (evidence[i] or {}).get("outcome") if i < len(evidence) else None), d)
+    decided = [(subject_words(d), labeled(d, (evidence[i] or {}).get("outcome") if i < len(evidence) and i + 1 not in unsaid
+                                          else None), d)
                for i, d in enumerate(minutes.get("decisions") or []) if i + 1 not in gone]
     texts = [("summary", None, s) for s in sentences(recording.get("summary") or "")] + \
             [("discussion", i + 1, d) for i, d in enumerate(recording.get("discussion") or [])]
@@ -2172,7 +2481,8 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
       (the whole summary, in another language, where its sentences can't be matched);
       "not_shown" counts the entries left out, for the page to say so;
     - what's only noted (NOTED: a number or name far from its decision's quote, a decision whose
-      result the minutes don't give near its quote) is shown, as it is in a summary that passed,
+      result the minutes don't give near its quote, one whose outcome's own words aren't in it or its
+      quote, shown without its outcome) is shown, as it is in a summary that passed,
       even where another entry of the summary failed: a decision is held back for its own
       problems, never for another decision's;
     - wherever it was checked, a vote count the document doesn't give (near its decision's quote,
@@ -2230,7 +2540,7 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     # each one; none for a decision whose outcome the check questioned.
     evidence = record.get("decision_evidence") or []
     if evidence and len(evidence) == len(record.get("decisions") or []) == len(out.get("decisions") or []):
-        doubted = {p.get("entry") for p in fc["problems"] if p["field"] == "decisions" and p["kind"] == "outcome"}
+        doubted = {p.get("entry") for p in fc["problems"] if p["field"] == "decisions" and p["kind"] in ("outcome", "unsaid")}
         out["decision_outcomes"] = [None if j + 1 in doubted else (e or {}).get("outcome")
                                     for j, e in enumerate(evidence) if j + 1 not in gone]
     # And each one's title, whether it's main, and its topic (summarize.split_decisions), beside the decisions
