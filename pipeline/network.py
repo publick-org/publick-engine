@@ -106,6 +106,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,8 +135,10 @@ STATE_FAILURES = 3
 # the engine version, the layers under defaults/ (a state's layer, defaults/states/<st>.toml, its towns alone; the
 # rest every town), the town's own folder less its data/, and the daily worker that runs it on AWS Batch. Anything
 # else, the workflows under .github/ among them, touches no town. build_inputs() gives the same list as paths for a
-# workflow's `paths:` filter.
-SHARED_FILES = ("engine-version", "workers/daily-town.sh", "workers/daily_aws.py")
+# workflow's `paths:` filter. A publish's plan of an engine-version moved to a newer release takes the canaries alone
+# (plan()'s engine_canaries): the other towns take it at their next daily run.
+ENGINE_FILE = "engine-version"
+SHARED_FILES = (ENGINE_FILE, "workers/daily-town.sh", "workers/daily_aws.py")
 SHARED_FOLDERS = (f"{LAYERS}/",)
 STATE_LAYERS = f"{LAYERS}/states/"
 # A town's config table that says only where and how the town's runs are done (the daily, recordings and archive
@@ -225,6 +228,26 @@ def changed_towns(files: list[str], towns: list[str], states: dict[str, str] | N
         elif len(parts) >= 3 and parts[0] == TOWNS and parts[1] in towns and parts[2] != "data":
             touched.add(parts[1])
     return sorted(touched)
+
+
+def release(version: str | None) -> tuple[int, ...] | None:
+    """An engine release's version (v1.150.0) as numbers to compare; None for anything else (a branch, a commit)."""
+    m = re.fullmatch(r"v(\d+(?:\.\d+)*)", (version or "").strip())
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+
+
+def engine_moved_up(root: Path, since: str | None) -> bool:
+    """Whether engine-version moved to a newer release since the commit since: False for one moved back, between
+    things that aren't releases, or without the commit to compare with."""
+    if not since:
+        return False
+    try:
+        old = subprocess.run(["git", "-C", str(root), "show", f"{since}:{ENGINE_FILE}"], capture_output=True,
+                             text=True, check=True).stdout
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    before, after = release(old), release(engine_version(root))
+    return before is not None and after is not None and after > before
 
 
 def config_builds(old: str, new: str) -> bool:
@@ -631,7 +654,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
-         at: datetime | None = None, since: str | None = None) -> dict:
+         at: datetime | None = None, since: str | None = None, engine_canaries: bool = False) -> dict:
     _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
@@ -645,7 +668,19 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             runs_only = runs_only_changes(root, changed, since)
             changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None
-        towns = changed_towns(changed, towns, states)
+        moved_up = engine_canaries and ENGINE_FILE in changed and engine_moved_up(root, since)
+        if engine_canaries and ENGINE_FILE in changed and not moved_up:
+            print("::notice::engine-version didn't move to a newer release since the commit compared with (a rollback, "
+                  "or a version that isn't a release, or no commit to compare with): every town is published.",
+                  file=sys.stderr)
+        if moved_up:
+            # A publish of an engine moved to a newer release (engine_canaries): the canaries take it now, with what
+            # else changed; every other town takes it at its next daily run, which builds with the engine-version it
+            # reads then. One moved back (a rollback), or whose move can't be told, takes every town, as before.
+            rest = [f for f in changed if f != ENGINE_FILE]
+            towns = sorted(set(changed_towns(rest, towns, states)) | (set(canaries(root)) & set(towns)))
+        else:
+            towns = changed_towns(changed, towns, states)
     if run_slot is not None:
         towns = [t for t in towns if slot(t, slots) == run_slot]
     if due_hours is not None:
@@ -2737,6 +2772,10 @@ def main() -> int:
     p.add_argument("--slot", type=int, help="which of those runs this is (default: all towns)")
     p.add_argument("--towns", help="only these town folders, comma-separated")
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
+    p.add_argument("--engine-canaries", action="store_true", help="with --changed and --since, a publish's: "
+                   "engine-version moved to a newer release publishes the canaries alone, and every other town takes "
+                   "the engine at its next daily run (up to about a day later). To publish every town at once (an urgent "
+                   "fix), plan without --changed (the network workflow run by hand with no towns and no fetch)")
     p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
                    "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)
@@ -2821,7 +2860,8 @@ def main() -> int:
         changed = args.changed.read_text().split() if args.changed else None
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
-                              args.due_hours, since=args.since if changed is not None else None)))
+                              args.due_hours, since=args.since if changed is not None else None,
+                              engine_canaries=args.engine_canaries)))
         if args.unread:
             left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
             args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))

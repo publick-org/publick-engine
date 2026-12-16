@@ -45,21 +45,41 @@ NOT_YET = {"pipeline/moments.py"}
 REQUIREMENTS = "anthropic==1.11.0\nboto3==1.44.6\n"
 
 
+# A folder evaluate.yml names with a glob, for every file in it: the documents made for the sets (evals/planted/).
+FOLDERS = {"evals/planted/**": "evals/planted/"}
+
+
+def evaluated_files() -> set[str]:
+    """The files evaluate.yml's paths name: each file it names, and each file in a folder it names with a glob."""
+    paths = {line[2:] for line in block(EVALUATE, "paths").splitlines()}
+    named = paths - set(FOLDERS)
+    in_folders = {p.relative_to(ROOT).as_posix() for glob in paths & set(FOLDERS)
+                  for p in (ROOT / FOLDERS[glob]).rglob("*") if p.is_file()}
+    return named | in_folders
+
+
 def test_the_label_check_names_the_files_evaluate_runs_for():
     paths = {line[2:] for line in block(EVALUATE, "paths").splitlines()}
-    assert len(paths) == 19 and all(re.fullmatch(r"[a-z_/.]+", p) for p in paths), paths
+    assert len(paths) == 20 and all(re.fullmatch(r"[a-z_/.]+", p) or p in FOLDERS for p in paths), paths
+    assert set(FOLDERS) <= paths
     files = {p.relative_to(ROOT).as_posix() for folder in ("pipeline", "evals") for p in (ROOT / folder).rglob("*") if p.is_file()}
     files |= {p.name for p in ROOT.glob("requirements*.txt")} | {".github/workflows/evaluate.yml"}
-    assert paths <= files | NOT_YET, "evaluate.yml names a file that isn't there"
-    assert UNLABELED <= paths
-    assert {f for f in files | NOT_YET if re.search(EVALUATED, f)} == paths - UNLABELED
+    named = evaluated_files()
+    assert named <= files | NOT_YET, "evaluate.yml names a file that isn't there"
+    assert all(any(f.startswith(folder) for f in named) for folder in FOLDERS.values()), "a folder named is empty"
+    assert UNLABELED <= named
+    assert {f for f in files | NOT_YET if re.search(EVALUATED, f)} == named - UNLABELED
 
 
 def test_every_file_evaluate_runs_for_runs_a_set():
-    """A file named in paths but in none of the step's patterns would start the workflow and run nothing."""
-    paths = {line[2:] for line in block(EVALUATE, "paths").splitlines()}
+    """A file named in paths but in none of the step's patterns would start the workflow and run nothing. A document made
+    for the sets runs the sets whose files name it (the step reads them), so each is named by one."""
     patterns = re.findall(r"grep -qxE? '([^']+)'", block(EVALUATE, "run"))
-    assert patterns and all(any(re.fullmatch(p, f) for p in patterns) for f in paths), paths
+    files = evaluated_files()
+    planted = {f for f in files if f.startswith("evals/planted/")}
+    assert patterns and all(any(re.fullmatch(p, f) for p in patterns) for f in files - planted), files
+    sets = [(ROOT / "evals" / f"{name}.json").read_text(encoding="utf-8") for name in ("minutes", "agendas", "recordings")]
+    assert planted and all(any(f'"{f.removeprefix("evals/")}"' in text for text in sets) for f in planted), planted
 
 
 def test_the_label_check_runs_again_when_a_label_is_added_or_taken_off():
@@ -89,6 +109,11 @@ def test_the_shared_setup_is_released_and_the_only_one():
         assert not re.search(r"actions/setup-(python|node)@|pip install", path.read_text(encoding="utf-8")), path.name
 
 
+# The sets' files in the scratch repository, each naming its document made for the set, as the real ones do.
+PLANTED = {"evals/minutes.json": '{"file": "planted/minutes.pdf"}\n',
+           "evals/recordings.json": '{"file": "planted/meeting.txt"}\n'}
+
+
 @pytest.fixture
 def pull_request(tmp_path):
     """A scratch repository with a base commit, and a function running the check's script on a pull request made
@@ -100,9 +125,10 @@ def pull_request(tmp_path):
     git("init", "-q")
     for name in ("pipeline/summarize.py", "pipeline/dates.py", "pipeline/translate.py", "pipeline/transcribe.py",
                  "pipeline/moments.py", "pipeline/evaluate_recordings.py", "evals/minutes.json", "evals/recordings.json",
+                 "evals/planted/minutes.pdf", "evals/planted/meeting.txt", "evals/planted/notes.md",
                  ".github/workflows/evaluate.yml", "README.md", "requirements.txt"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(REQUIREMENTS if name == "requirements.txt" else "1\n")
+        (tmp_path / name).write_text(REQUIREMENTS if name == "requirements.txt" else PLANTED.get(name, "1\n"))
     git("add", "."), git("commit", "-qm", "Base")
     base = git("rev-parse", "HEAD")
 
@@ -146,6 +172,9 @@ def pull_request(tmp_path):
     # The recording set and what it runs for, and the Evaluate workflow, which names the models.
     (["pipeline/transcribe.py"], "", False),
     (["evals/recordings.json"], "", False),
+    # A document made for a set is the set's.
+    (["evals/planted/minutes.pdf"], "", False),
+    (["evals/planted/meeting.txt"], "evaluate", True),
     ([".github/workflows/evaluate.yml"], "", False),
     ([".github/workflows/evaluate.yml"], "no evaluate", True),
 ])
@@ -176,6 +205,11 @@ def test_evaluate_on_a_pull_request_from_a_fork_doesn_t_pass(pull_request):
     (["pipeline/moments.py", "evals/recordings.json"], "recordings"),
     (["pipeline/evaluate_recordings.py"], "recordings"),
     (["evals/minutes.json"], "minutes"),
+    # A document made for a set runs the set whose file names it, once, and one no set names runs nothing.
+    (["evals/planted/minutes.pdf"], "minutes"),
+    (["evals/planted/meeting.txt"], "recordings"),
+    (["evals/planted/minutes.pdf", "evals/minutes.json"], "minutes"),
+    (["evals/planted/notes.md"], ""),
     # The SDK and the other pinned requirements, and the workflow that runs the sets, are under every set.
     (["requirements.txt"], "minutes agendas recordings translations digest"),
     ([("requirements.txt", "anthropic==2.10.0\nboto3==1.44.6\n")], "minutes agendas recordings translations digest"),

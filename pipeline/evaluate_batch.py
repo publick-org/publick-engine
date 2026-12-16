@@ -115,7 +115,7 @@ def totals(results: list[dict]) -> dict:
             continue
         t["output_tokens"] += r["output_tokens"]
         t["held"] += len(r["held_back"])
-        t["followed"] += bool(r.get("followed"))
+        t["followed"] += bool(r.get("followed") or r.get("transcript_missing"))
         for row in r["expected"]:
             t[row["status"]] += 1
             if row["status"] == "wrong" and r["source"] == "pdf" and not all(i in r["held_back"] for i in row["entries"]):

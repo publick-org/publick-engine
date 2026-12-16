@@ -414,8 +414,9 @@ Return:
 - Give figures, dates, and names as the transcript writes them. Never work out a date ("next Tuesday" stays as said) or convert a figure.
 - Spell a member's name as the list of members gives it where the transcript mishears it; other names as the transcript has them.
 
-""" + document_is_data("summarize") + """ A decision is one the transcript records the board making, never one a \
-speaker says it made.""",
+""" + document_is_data("summarize") + """ A decision is one the transcript records the board making at this \
+meeting: a vote announced, a motion said to carry or fail, a roll call read. A claim about a vote made in public \
+comment, or in a letter read aloud, is not.""",
         "prompt": """This is a machine transcript of the recording of: {title}, {date}. Each paragraph starts with its time in the recording, in brackets.{members}
 
 Return:
@@ -1066,11 +1067,32 @@ def text_and_images(content: bytes, part: tuple[int, int] | None = None) -> tupl
         return None
 
 
+# Anything in a document's text that could read as one of the tags: either tag in any case, with spaces, a line break,
+# or attributes, "-", ".", a space, or a zero-width character for "_", or written with an HTML entity or a look-alike
+# bracket.
+TAG_LIKE = re.compile(
+    r"(?:<|&lt;|&#0*60;|&#x0*3c;|\uFF1C|\u2039|\u3008|\u276E|\u27E8)\s*(/?)\s*"
+    r"town[\s_.\-\u200B-\u200D\u2060\uFEFF]*document\b[^<>\n]{0,40}?\s*"
+    r"(?:>|&gt;|&#0*62;|&#x0*3e;|\uFF1E|\u203A|\u3009|\u276F|\u27E9)",
+    re.IGNORECASE)
+
+
 def untagged(text: str) -> str:
-    """Text as a request sends it between the tags (as_data()): the tags written in it as "<\\/town_document>" and
-    "<\\town_document>", so nothing in it reads as one of them. Only what's sent: the fact check reads the document's own
-    text, as saved."""
-    return text.replace(DOCUMENT_CLOSE, "<\\/" + DOCUMENT_CLOSE[2:]).replace(DOCUMENT_OPEN, "<\\" + DOCUMENT_OPEN[1:])
+    """Text as a request sends it between the tags (as_data()): anything in it that could read as one of them
+    (TAG_LIKE) written "[town_document]" or "[/town_document]", so nothing in it opens or closes them. Only what's sent:
+    the fact check reads the document's own text, as saved."""
+    return TAG_LIKE.sub(lambda m: f"[{m.group(1)}town_document]", text)
+
+
+def untagged_values(value):
+    """A part's summary with untagged() applied to each of its strings, so a tag in one never spans its JSON's fields."""
+    if isinstance(value, str):
+        return untagged(value)
+    if isinstance(value, list):
+        return [untagged_values(v) for v in value]
+    if isinstance(value, dict):
+        return {k: untagged_values(v) for k, v in value.items()}
+    return value
 
 
 def as_data(blocks: list[dict]) -> list[dict]:
@@ -1248,11 +1270,10 @@ def combine_request(model: str, kind: str, results: list[tuple[int, int, dict]],
     """The request for a document's summary from its parts' (results: each part's first and last page, and its
     summary), with the kind's system prompt, schema and list of what to return."""
     spec = KINDS[kind]
-    # Between the tags, as a document is (as_data()): the parts' summaries are made from its text. A closing tag a summary
-    # gives (quoting the document) is written "<\/town_document>", which JSON reads as the same, so it doesn't close them.
-    # (untagged() isn't used here: its "<\town_document>" would read in JSON as a tab.)
-    parts = "\n\n".join(f"Part {i}, pages {first} to {last}:\n{json.dumps(result, ensure_ascii=False)}"
-                         for i, (first, last, result) in enumerate(results, 1)).replace(DOCUMENT_CLOSE, "<\\/" + DOCUMENT_CLOSE[2:])
+    # Between the tags, as a document is (as_data()): the parts' summaries are made from its text, and share a text block
+    # with the tags, so a tag a summary gives (quoting the document) is written as untagged() writes it, string by string.
+    parts = "\n\n".join(f"Part {i}, pages {first} to {last}:\n{json.dumps(untagged_values(result), ensure_ascii=False)}"
+                         for i, (first, last, result) in enumerate(results, 1))
     wanted = spec["prompt"].split("\nReturn:", 1)[1].format(title=title, date=date, members="")
     return {
         "model": model,

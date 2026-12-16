@@ -524,3 +524,26 @@ def test_archive_only_towns_need_the_networks_since(tmp_path):
         job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
                 job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
     assert ("coverage", "state/ma.json") in client.objects   # yesterday's, not overwritten
+
+
+def test_left_out_counts_only_the_configs_not_placed(network):
+    problems, left_out = [], []
+    config = network / "towns" / "gloucester-ma" / "config" / "gloucester.toml"
+    config.write_text(config.read_text().replace('census_geo = "16000US2526150"', 'census_geo = "16000US2599999"'))
+    found = job.sites(network, "MA", ROWS, problems, left_out)
+    assert list(found) == ["2526150"] and left_out == []          # placed by its name: a warning, not left out
+    assert any("isn't a municipality's" in p for p in problems)
+    problems, left_out = [], []
+    assert job.sites(network, "MA", ROWS[1:], problems, left_out) == {} and left_out == ["gloucester-ma"]
+
+
+def test_an_unreadable_config_and_a_second_at_one_place_count_as_left_out(network):
+    copy = network / "towns" / "gloucester-copy" / "config"
+    copy.mkdir(parents=True)
+    shutil.copy(network / "towns" / "gloucester-ma" / "config" / "gloucester.toml", copy / "gloucester.toml")
+    broken = network / "towns" / "broken-ma" / "config"
+    broken.mkdir(parents=True)
+    (broken / "broken.toml").write_text("[town\n")
+    problems, left_out = [], []
+    assert list(job.sites(network, "MA", ROWS, problems, left_out)) == ["2526150"]
+    assert sorted(left_out) == ["broken-ma", "gloucester-ma"]
