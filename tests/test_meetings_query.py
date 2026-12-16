@@ -731,16 +731,26 @@ def test_server_offers_the_staff_memo_prompt(scope):
             # The method: the banner, the search before a silence claim, the board's options, citations.
             assert "Written by an AI model from the towns' public records" in text
             assert "a search of Publick found no" in text
-            assert "Open questions and options for the board" in text
-            assert "first 8 characters of the document id" in text
+            assert "**Issues for the board:**" in text and "**Next steps:**" in text
+            assert "a link to the town's document" in text and "Dec. 8" in text
             # Other towns by statewide search, unless the server answers about one town only.
             assert ("state, no town" in text) == (scope.town is None)
             assert (f"{mq.NETWORK}/mcp" in text) == (scope.town is not None)
             assert "{" + "other_towns}" not in text and "{" + "silence_where}" not in text
+            assert "{" + "other_towns_section}" not in text
+            assert "{" not in text.replace(matter, "")
+            # Other towns: each that took a step kept, with its outcome, on a server that can search them; a town's
+            # own server says it can't, and asks for none of it.
+            statewide = scope.town is None
+            assert ("keep every town that took a step" in text) == statewide
+            assert ("the figure it started at" in text) == statewide
+            assert ("first a count of the towns" in text) == statewide
+            assert ("outcomes in other towns" in text) == statewide
+            assert ("can't search other towns' records, and that Publick's server" in text) == (not statewide)
 
             # The instructions carry a short recipe, for clients that don't show prompts.
             recipe = client.instructions.split("staff_memo prompt", 1)[1]
-            assert "a search of Publick found no" in recipe and "options for the board" in recipe
+            assert "a search of Publick found no" in recipe and "issues for the board" in recipe
             assert ("refused as too large" in recipe) == (scope.town is None)
 
             # A statewide search refused as too large is said, not taken for silence.

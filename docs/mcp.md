@@ -111,16 +111,24 @@ server writes for its own town: `town` may be left out there, and another town i
 method for a staff memo, the research memo a council's staff write for its members before a hearing, to
 run in the reader's own client with these tools:
 
-- what is proposed and where it stands, and the town's own history on it, from the town's record;
-- what other towns did on the same question and what happened after, found by searching the state's towns
-  (`search_decisions` and `search_documents` with `state`), not from a list of neighbours; where a search
-  of the whole state is refused as too large, the memo says so and names the towns it searched instead;
-- the legal angle as the record gives it, and open questions and options for the board;
+- what is proposed and where it stands, and the town's own history on it, from the town's record, with the
+  matter's own documents read to the end;
+- what other towns did on the same question, found by searching the state's towns (`search_decisions` and
+  `search_documents` with `state`), not from a list of neighbours: every town that took a step (a vote, a
+  filing, a hearing, or a decision to drop it), counted; up to about eight of them each get an entry with its
+  status in the record's words, what happened after, why, and what that shows for this town, and the rest are
+  named in a sentence for each outcome; where a search of the whole state is refused as too large, the memo
+  says so and names the towns it searched instead;
+- the legal angle as the record gives it;
 - before a claim that the record shows nothing, a search of the whole state for it, every result gone
   through and each that could answer it opened (a decision `search_decisions` lists, by its document), and
   the claim worded as "a search of Publick found no …" only if none does;
-- a note at the top that a model wrote the memo from the public record, that it can miss facts, and that
-  the towns' documents are the record; and a citation to a document for every claim.
+- the memo's layout: a short plain title; a note that a model wrote the memo from the public record, that it
+  can miss facts, and that the towns' documents are the record; a lead of at most three sentences that opens with
+  where the matter stands; then background, what other towns did, the legal angle, issues for the board as
+  plain questions, next steps with their dates, and sources and limits, where research notes go; at most
+  1,500 words (1,000 on a town's own server, which has no other towns to cover), dates written as a reader
+  does (Dec. 8), and a link to the town's document for every claim (Publick's copy where the town's has none).
 
 A town's own server can't search other towns, so its prompt says to say so and points to
 `https://publick.org/mcp`. A `matter` longer than 2,000 characters, or a town it doesn't take, is refused as
