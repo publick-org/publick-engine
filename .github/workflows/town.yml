@@ -365,6 +365,25 @@ jobs:
         if: inputs.sources != '311'
         run: .publick-engine/.github/scripts/commit-data.sh "Update meetings and indicators" data ':(exclude)data/311'
 
+      # The town's private record of matters, from its agendas and minutes ([matters]; pipeline/matters.py); without
+      # [matters], or with mode "off", it does nothing. It makes no request unless both caps and the private store's
+      # keys are set, and keeps its record in that store, so it writes nothing committed: it runs after the commit.
+      - name: Keep matters record
+        if: inputs.sources != '311'
+        continue-on-error: true
+        # Its requests stop after pipeline/matters.py's TIME_BUDGET; one in flight then may take a while to finish.
+        timeout-minutes: 25
+        run: python -m pipeline.matters --town "$TOWN"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PRIVATE_ENDPOINT: ${{ secrets.PRIVATE_ENDPOINT }}
+          PRIVATE_BUCKET: ${{ secrets.PRIVATE_BUCKET }}
+          PRIVATE_ACCESS_KEY_ID: ${{ secrets.PRIVATE_ACCESS_KEY_ID }}
+          PRIVATE_SECRET_ACCESS_KEY: ${{ secrets.PRIVATE_SECRET_ACCESS_KEY }}
+          PRIVATE_REGION: ${{ vars.PRIVATE_REGION }}
+          MATTERS_MONTHLY: ${{ secrets.MATTERS_MONTHLY }}
+          MATTERS_CATCHUP: ${{ secrets.MATTERS_CATCHUP }}
+
       - name: Fetch 311 requests
         if: inputs.sources != 'meetings'
         continue-on-error: true

@@ -13,7 +13,9 @@ document has "sent" as {"parts", "pages"}, not as a request sent whole has it), 
 transcribed), translation (a summary translated), draft (a batch of the town's own text drafted in
 another language), review (a translation's or a draft's meaning reviewed), digest (the weekly digest's
 subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), recording (a part of a
-meeting's video transcribed by Gemini, pipeline/youtube.py, with the recording's id as its "doc"), failed (one that
+meeting's video transcribed by Gemini, pipeline/youtube.py, with the recording's id as its "doc"), matters and
+matters-relook (a request for the town's record of matters, pipeline/matters.py, a matters line with its "phase"),
+failed (one that
 stopped early, or whose result couldn't be read or saved), or seed (the month's costs from before its log,
 below). A translation's, draft's, or review's line also has its language, "lang". key names the
 request: its response's id, or for one request of a batch, the batch's id and the request's
@@ -110,7 +112,9 @@ made from the month's lines after each line, in the form it has always had: cost
 each document's latest summary this month, replaced_cost for the earlier summaries of a document
 made again this month, failed_cost, transcript_cost, and translation_cost and translations
 (translations, their reviews, and drafts; each document's translation into a language counts once,
-and a batch of drafts as one), digest_cost, and recording_cost. Making it reads the one month's lines, never the summaries. A month
+and a batch of drafts as one), digest_cost, recording_cost, and matters_cost. matters_cost isn't in COSTS: the
+record of matters has caps of its own (pipeline/matters.py), so what it costs doesn't count toward a month's
+summaries' budget or the network's total. Making it reads the one month's lines, never the summaries. A month
 with no lines keeps its row as it is, as do the months before the town had a log.
 
 The summary, transcription, and translation records saved in the town's data folder, and its
@@ -160,7 +164,9 @@ LEDGER = "summary-costs.json"
 COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
-KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING
+# The record of matters' requests (pipeline/matters.py): counted in the row as matters_cost, which isn't in COSTS.
+MATTERS_KINDS = ("matters", "matters-relook")
+KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING + MATTERS_KINDS
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -195,6 +201,9 @@ MERGED = "-merged"
 # The network's monthly budget for summaries and translations, and a month with its own
 # (YYYY-MM=amount, several separated by commas). Secrets, so the run logs never show them.
 BUDGET_KEYS = ("SUMMARY_BUDGET", "SUMMARY_BUDGET_MONTH")
+# The record of matters' caps, each in dollars: a month's weekly requests and second looks, and catching up in all
+# (pipeline/matters.py).
+MATTERS_CAP_KEYS = ("MATTERS_MONTHLY", "MATTERS_CATCHUP")
 
 
 def without_costs(record: dict) -> dict:
@@ -754,7 +763,7 @@ def totals(entries: list[dict]) -> dict:
     paid = dict.fromkeys(COSTS, 0.0)
     # Each document's latest summary this month, and each document's translations, by language.
     latest: dict[str, float] = {}
-    translated, drafts = set(), 0
+    translated, drafts, matters = set(), 0, 0.0
     for entry in entries:
         kind, cost = entry["kind"], entry.get("cost", 0.0)
         if kind == "seed":
@@ -776,6 +785,8 @@ def totals(entries: list[dict]) -> dict:
             paid["digest_cost"] += cost
         elif kind == "recording":
             paid["recording_cost"] += cost
+        elif kind in MATTERS_KINDS:
+            matters += cost
         else:
             paid["translation_cost"] += cost
             if kind == "translation":
@@ -789,6 +800,8 @@ def totals(entries: list[dict]) -> dict:
     for key in ("failed_cost", "transcript_cost", "replaced_cost", "digest_cost", "recording_cost"):
         if paid[key]:
             row[key] = round(paid[key], 4)
+    if matters:
+        row["matters_cost"] = round(matters, 4)
     return row
 
 

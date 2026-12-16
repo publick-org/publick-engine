@@ -706,7 +706,8 @@ def town_env(root: Path, name: str) -> dict:
 PRIVATE_KEYS = cost_log.PRIVATE_KEYS
 BUDGET_KEYS = cost_log.BUDGET_KEYS
 FETCH_KEYS = ("ANTHROPIC_API_KEY", "BLS_API_KEY", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
-              "STORAGE_SESSION_TOKEN", "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS)
+              "STORAGE_SESSION_TOKEN", "STORAGE_CREDENTIALS", *PRIVATE_KEYS, *BUDGET_KEYS,
+              *cost_log.MATTERS_CAP_KEYS)
 PUBLISH_KEYS = SITES_SETTINGS
 # A second sites bucket, published to after the first (mirror_steps()): each SITES_ setting as SITES_MIRROR_.
 MIRROR_KEYS = MIRROR_SETTINGS
@@ -960,9 +961,10 @@ def not_pulled(root: Path, name: str, deploy: bool) -> str | None:
     return None
 
 
-# Steps that only make something of what a run's other steps fetched (its summaries, the digest's subject): a run of
-# named steps that has them is busy again when every other step it ran found its vendor busy.
-FOLLOW_ON_STEPS = ("Summarize agendas", "Write digest subject")
+# Steps that only make something of what a run's other steps fetched (its summaries, the record of matters, the
+# digest's subject): a run of named steps that has them is busy again when every other step it ran found its vendor
+# busy.
+FOLLOW_ON_STEPS = ("Summarize agendas", "Keep matters record", "Write digest subject")
 
 
 def all_busy(steps: list[dict], only_steps: tuple[str, ...]) -> bool:

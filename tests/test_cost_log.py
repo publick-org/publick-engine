@@ -643,11 +643,14 @@ def test_only_the_steps_with_costs_get_the_private_store_and_the_budget():
     assert set(network.keyed(env, network.COLLECT_KEYS)) == set(env) - {"SITES_BUCKET"}
     assert set(network.keyed(env, network.PRIVATE_KEYS)) == set(cost_log.PRIVATE_KEYS)
     # Within the fetch, the summaries alone; and the cost log alone to the digest's subject (pipeline/digest_subject.py,
-    # which logs its request, outside the summaries' budget).
+    # which logs its request, outside the summaries' budget) and to the record of matters (pipeline/matters.py), which
+    # alone has its own caps.
     for source in update.SOURCES:
-        given = set(cost_log.PRIVATE_KEYS + cost_log.BUDGET_KEYS) & set(source.secrets)
+        given = set(cost_log.PRIVATE_KEYS + cost_log.BUDGET_KEYS + cost_log.MATTERS_CAP_KEYS) & set(source.secrets)
         assert given == {"pipeline.summarize": set(cost_log.PRIVATE_KEYS + cost_log.BUDGET_KEYS),
-                         "pipeline.digest_subject": set(cost_log.PRIVATE_KEYS)}.get(source.module, set())
+                         "pipeline.digest_subject": set(cost_log.PRIVATE_KEYS),
+                         "pipeline.matters": set(cost_log.PRIVATE_KEYS + cost_log.MATTERS_CAP_KEYS)}.get(source.module,
+                                                                                                         set())
 
 
 def test_the_digest_subjects_cost_counts_apart():
@@ -658,6 +661,19 @@ def test_the_digest_subjects_cost_counts_apart():
     assert row == {"cost": 0.5, "documents": 1, "digest_cost": 0.002}
     assert cost_log.month_cost(row) == pytest.approx(0.502)
     assert cost_log.parse(json.dumps(entries[1]) + "\n") == [entries[1]]
+
+
+def test_the_matters_records_cost_counts_apart_from_the_budget():
+    """The record of matters' requests (pipeline/matters.py) are paid for, as matters_cost, which neither the summaries'
+    budget nor the network's total counts: the record has caps of its own."""
+    entries = [{"kind": "summary", "key": "a", "doc": "x", "cost": 0.5},
+               {"kind": "matters", "key": "b", "phase": "catch-up", "cost": 0.25},
+               {"kind": "matters-relook", "key": "c", "cost": 0.125}]
+    row = cost_log.totals(entries)
+    assert row == {"cost": 0.5, "documents": 1, "matters_cost": 0.375}
+    assert cost_log.month_cost(row) == pytest.approx(0.5)
+    assert summarize.month_cost({"2026-12": row}, "2026-12") == pytest.approx(0.5)
+    assert cost_log.parse("".join(json.dumps(e) + "\n" for e in entries)) == entries
 
 
 def test_private_client_region_from_the_environment(monkeypatch):

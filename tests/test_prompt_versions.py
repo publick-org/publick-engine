@@ -16,7 +16,7 @@ import json
 
 import pytest
 
-from pipeline import digest_subject, summarize, translate
+from pipeline import digest_subject, matters, summarize, translate
 
 
 def fingerprint(*parts) -> str:
@@ -43,6 +43,9 @@ PROMPTS = {
         translate.NAMES_VERSION, fingerprint(translate.NAMES_SYSTEM, translate.NAMES_PROMPT, translate.GLOSSARY)),
     "digest subject (digest_subject.VERSION)": lambda: (
         digest_subject.VERSION, fingerprint(digest_subject.SYSTEM, digest_subject.PROMPT, digest_subject.SCHEMA)),
+    "record of matters (matters.VERSION)": lambda: (matters.VERSION, fingerprint(matters.SYSTEM, matters.SCHEMA)),
+    "second look at a matter (matters.RELOOK_VERSION)": lambda: (
+        matters.RELOOK_VERSION, fingerprint(matters.RELOOK_SYSTEM, matters.RELOOK_SCHEMA)),
 }
 
 # (version, hash of the prompt).
@@ -69,6 +72,9 @@ PINNED = {
     # drafts made before it, each checked and reviewed, stay shown rather than all made again at once.
     "drafted text (translate.NAMES_VERSION)": (2, "3df0dba9c6397f65"),
     "digest subject (digest_subject.VERSION)": (1, "adfb5068ffa7d1f8"),
+    # Each event and second look keeps its prompt's version, as a record of what made it; nothing is made again.
+    "record of matters (matters.VERSION)": (1, "afbb09fe31c56a7c"),
+    "second look at a matter (matters.RELOOK_VERSION)": (1, "7dd302cc0170a5ba"),
 }
 
 
