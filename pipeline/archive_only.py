@@ -296,7 +296,7 @@ def config_text(town: dict, found) -> str:
             official_site=found.url.rstrip("/"))
     since = date.fromisoformat(town["since"])
     governing = nt.governing_body(found) or nt.default_governing_body(found)
-    nt.config_meetings(c, found, governing, since, short=False)
+    nt.config_meetings(c, found, governing, since, short=False, past_agendas=False)
     c.table("storage", prefix=town["prefix"])
     c.table("document_archive", since=town["since"])
     return "\n".join(_without_fill_ins(c.lines)) + "\n"
