@@ -76,8 +76,8 @@ town's summary step writes) into the network's, states/words.txt, once a day
 before the towns run: every town's translation and fact checks read that one
 file beside their own summaries, never another town's (translate.town_words()).
 
-    python -m pipeline.network plan   [--root .] [--due-hours 12 | --slots 4 --slot N] [--towns a,b] [--changed FILE]
-                                      [--batch-size 4]
+    python -m pipeline.network plan   [--root .] [--due-hours 12 | --slots 4 --slot N] [--towns a,b]
+                                      [--changed FILE [--since COMMIT]] [--batch-size 4]
     python -m pipeline.network run    [--root .] --towns a,b [--fetch [--sources all|meetings|figures|311] [--step NAME ...] [--force] | --collect [--ready]]
                                       [--deploy] [--sample-checks] [--reports DIR]
     python -m pipeline.network report DIR
@@ -86,6 +86,7 @@ file beside their own summaries, never another town's (translate.town_words()).
     python -m pipeline.network budget [--root .] [--monthly 50] --towns-in-run N
     python -m pipeline.network ledgers [--root .] [--towns a,b]
     python -m pipeline.network canaries [--root .]
+    python -m pipeline.network build-inputs
     python -m pipeline.network words    [--root .]
     python -m pipeline.network states [--root .]
 
@@ -129,11 +130,17 @@ STATE_DIR_ENV = "PUBLICK_STATE_DIR"
 STATEWIDE = {"MA": "pipeline.states.ma.statewide"}
 # A state's statewide checks count as failing, in the daily alert, after this many in a row.
 STATE_FAILURES = 3
-# A change to the engine version, the workflows, or the network's layer (defaults/network.toml) rebuilds every
-# town; a change to a state's layer (defaults/states/<st>.toml), that state's towns.
-SHARED_FILES = ("engine-version", f"{LAYERS}/network.toml")
-SHARED_FOLDERS = (".github/",)
+# What a town's build reads in the network's repository, the only changes that rebuild a town (changed_towns()):
+# the engine version, the layers under defaults/ (a state's layer, defaults/states/<st>.toml, its towns alone; the
+# rest every town), the town's own folder less its data/, and the daily worker that runs it on AWS Batch. Anything
+# else, the workflows under .github/ among them, touches no town. build_inputs() gives the same list as paths for a
+# workflow's `paths:` filter.
+SHARED_FILES = ("engine-version", "workers/daily-town.sh", "workers/daily_aws.py")
+SHARED_FOLDERS = (f"{LAYERS}/",)
 STATE_LAYERS = f"{LAYERS}/states/"
+# A town's config table that says only where and how the town's runs are done (the daily, recordings and archive
+# runners), which no page reads: a change to it alone rebuilds nothing (config_builds()).
+RUNS_TABLE = "runs"
 # Seconds before one fetch step is stopped. fetch_311 spends up to 40 minutes
 # on lookups by default (time_budget_seconds), so this leaves it room.
 STEP_TIMEOUT = 3000
@@ -195,23 +202,62 @@ def slot(name: str, slots: int) -> int:
     return int(hashlib.sha256(name.encode()).hexdigest(), 16) % slots
 
 
+def build_inputs() -> list[str]:
+    """The paths a town's build reads, as a workflow's `paths:` filter writes them (SHARED_FILES, SHARED_FOLDERS,
+    a town's folder less its data/): a push or pull request that changes none of them has no town to build."""
+    return [*SHARED_FILES, *(f"{folder}**" for folder in SHARED_FOLDERS), f"{TOWNS}/**", f"!{TOWNS}/*/data/**"]
+
+
 def changed_towns(files: list[str], towns: list[str], states: dict[str, str] | None = None) -> list[str]:
-    """Towns whose folders a change touched (all of them if shared files changed), and the towns of a state
-    whose layer changed (states: each town's [town] state_abbr, lowercase; without it, every town). Data
-    commits aren't changes to rebuild for: they come from the daily run, which has already built and
-    published the town."""
-    if any(f in SHARED_FILES or f.startswith(SHARED_FOLDERS) for f in files):
-        return towns
+    """Towns whose folders a change touched, less their data/; the towns of a state whose layer changed (states:
+    each town's [town] state_abbr, lowercase; without it, every town); and every town if a file all of them read
+    changed (SHARED_FILES, SHARED_FOLDERS). Any other file touches no town. Data commits aren't changes to rebuild
+    for: they come from the daily run, which has already built and published the town."""
     touched = set()
     for f in files:
         parts = f.split("/")
-        if len(parts) >= 3 and parts[0] == TOWNS and parts[1] in towns and parts[2] != "data":
-            touched.add(parts[1])
-        elif f.startswith(STATE_LAYERS) and f.endswith(".toml"):
-            if states is None:
+        if f.startswith(STATE_LAYERS):
+            if not f.endswith(".toml") or states is None:
                 return towns
             touched.update(t for t in towns if states.get(t) == Path(f).stem)
+        elif f in SHARED_FILES or f.startswith(SHARED_FOLDERS):
+            return towns
+        elif len(parts) >= 3 and parts[0] == TOWNS and parts[1] in towns and parts[2] != "data":
+            touched.add(parts[1])
     return sorted(touched)
+
+
+def config_builds(old: str, new: str) -> bool:
+    """Whether a town's config changed in a way its build reads: anything but its [runs] table (RUNS_TABLE). A
+    config either side can't read is taken as a change."""
+    import tomllib
+    try:
+        before, after = tomllib.loads(old), tomllib.loads(new)
+    except tomllib.TOMLDecodeError:
+        return True
+    before.pop(RUNS_TABLE, None)
+    after.pop(RUNS_TABLE, None)
+    return before != after
+
+
+def runs_only_changes(root: Path, files: list[str], since: str) -> set[str]:
+    """The changed files that are a town's config changed in its [runs] table alone since the commit since (git
+    must have it): they rebuild nothing. A config that's new, deleted, or can't be read at either commit isn't
+    one of them."""
+    found = set()
+    for f in files:
+        parts = f.split("/")
+        if not (len(parts) == 4 and parts[0] == TOWNS and parts[2] == "config" and f.endswith(".toml")):
+            continue
+        try:
+            old = subprocess.run(["git", "-C", str(root), "show", f"{since}:{f}"], capture_output=True, text=True,
+                                 check=True).stdout
+            new = (root / f).read_text(encoding="utf-8")
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            continue
+        if not config_builds(old, new):
+            found.add(f)
+    return found
 
 
 def town_state(root: Path, name: str) -> str:
@@ -583,7 +629,7 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
-         at: datetime | None = None) -> dict:
+         at: datetime | None = None, since: str | None = None) -> dict:
     _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
@@ -592,6 +638,10 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
     if only:
         towns = [t for t in towns if t in only]
     if changed is not None:
+        if since:
+            # A config changed in its [runs] table alone: where the town runs, not what it builds.
+            runs_only = runs_only_changes(root, changed, since)
+            changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None
         towns = changed_towns(changed, towns, states)
     if run_slot is not None:
@@ -2622,6 +2672,8 @@ def main() -> int:
     p.add_argument("--slot", type=int, help="which of those runs this is (default: all towns)")
     p.add_argument("--towns", help="only these town folders, comma-separated")
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
+    p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
+                   "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--due-hours", type=float, help="only towns whose last full fetch finished this many hours ago")
     p.add_argument("--unread", type=Path, help="a file to list, one a line, the towns --due-hours left out: kept "
@@ -2683,6 +2735,8 @@ def main() -> int:
     m.add_argument("--monthly", type=float,
                    help="the network's monthly summary budget, in dollars (default: SUMMARY_BUDGET, SUMMARY_BUDGET_MONTH)")
     m.add_argument("--towns-in-run", type=int, required=True)
+    sub.add_parser("build-inputs", help="the paths a town's build reads, one a line, as a workflow's paths: filter "
+                   "writes them")
     c = sub.add_parser("canaries")
     c.add_argument("--root", type=Path, default=Path.cwd())
     lg = sub.add_parser("ledgers")
@@ -2690,6 +2744,9 @@ def main() -> int:
     lg.add_argument("--towns", help="only these town folders, comma-separated")
     args = parser.parse_args()
 
+    if args.command == "build-inputs":
+        print("\n".join(build_inputs()))
+        return 0
     if args.command == "canaries":
         print(" ".join(canaries(args.root.resolve())))
         return 0
@@ -2699,7 +2756,7 @@ def main() -> int:
         changed = args.changed.read_text().split() if args.changed else None
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
-                              args.due_hours)))
+                              args.due_hours, since=args.since if changed is not None else None)))
         if args.unread:
             left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
             args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))

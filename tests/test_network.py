@@ -105,10 +105,78 @@ def test_changes_rebuild_the_towns_they_touch(tmp_path):
     assert network.changed_towns(["towns/salem-ma/site/static/share/salem.png", "README.md"], towns) == ["salem-ma"]
     assert network.changed_towns(["towns/salem-ma/data/311/requests.json"], towns) == []
     assert network.changed_towns(["engine-version"], towns) == towns
-    assert network.changed_towns([".github/workflows/network.yml"], towns) == towns
     assert network.changed_towns(["home/index.html"], towns) == []
     root = make_root(tmp_path)
     assert batches(network.plan(root, changed=["towns/salem-ma/config/salem.toml"])) == [["salem-ma"]]
+
+
+def test_only_what_a_town_s_build_reads_rebuilds_it():
+    """The rule names what a build reads; everything else, the workflows among them, touches no town."""
+    towns = ["gloucester-ma", "manchester-nh", "salem-ma"]
+    states = {"gloucester-ma": "ma", "manchester-nh": "nh", "salem-ma": "ma"}
+    # A workflow alone, any workflow (coverage.yml was on no hand-made list), or another file under .github/.
+    assert network.changed_towns([".github/workflows/network.yml"], towns) == []
+    assert network.changed_towns([".github/workflows/coverage.yml"], towns) == []
+    assert network.changed_towns([".github/FUNDING.yml", ".github/workflows/engine-image.yml"], towns) == []
+    assert network.changed_towns(["scripts/build_home.py", "workers/archive_aws.py", "coverage/ma.csv",
+                                  "states/ma/dls/rates.json", "README.md"], towns) == []
+    # What every town's build reads.
+    assert network.changed_towns(["engine-version"], towns) == towns
+    assert network.changed_towns(["defaults/network.toml"], towns) == towns
+    assert network.changed_towns(["workers/daily-town.sh"], towns) == towns
+    assert network.changed_towns(["workers/daily_aws.py"], towns) == towns
+    # A state's layer: its towns alone; without the towns' states, every town.
+    assert network.changed_towns(["defaults/states/ma.toml"], towns, states) == ["gloucester-ma", "salem-ma"]
+    assert network.changed_towns(["defaults/states/nh.toml", ".github/workflows/coverage.yml"], towns, states) \
+        == ["manchester-nh"]
+    assert network.changed_towns(["defaults/states/ma.toml"], towns) == towns
+    # A workflow beside a town's change doesn't widen it.
+    assert network.changed_towns([".github/workflows/network.yml", "towns/salem-ma/config/salem.toml"], towns) \
+        == ["salem-ma"]
+
+
+def test_build_inputs_are_the_rule_as_a_paths_filter():
+    assert network.build_inputs() == ["engine-version", "workers/daily-town.sh", "workers/daily_aws.py",
+                                      "defaults/**", "towns/**", "!towns/*/data/**"]
+
+
+def test_a_config_changed_in_its_runs_table_alone_builds_nothing():
+    old = '[town]\nname = "Salem"\n\n[runs]\ndaily = "aws"\n'
+    assert not network.config_builds(old, old + 'archive = "aws"\n')
+    assert not network.config_builds('[town]\nname = "Salem"\n', old)
+    assert network.config_builds(old, old.replace("Salem", "Salem, MA"))
+    assert network.config_builds(old, "not toml [")
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+def test_a_runs_only_change_plans_no_town(tmp_path):
+    root = make_root(tmp_path)
+    salem = root / "towns" / "salem-ma" / "config" / "salem.toml"
+    gloucester = root / "towns" / "gloucester-ma" / "config" / "gloucester.toml"
+    salem.write_text('[town]\nname = "Salem"\n')
+    gloucester.write_text('[town]\nname = "Gloucester"\n')
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    salem.write_text('[town]\nname = "Salem"\n\n[runs]\narchive = "aws"\n')
+    gloucester.write_text('[town]\nname = "Gloucester"\nstate_abbr = "MA"\n')
+    changed = ["towns/salem-ma/config/salem.toml", "towns/gloucester-ma/config/gloucester.toml"]
+    assert batches(network.plan(root, changed=changed, since=since)) == [["gloucester-ma"]]
+    # Without the commit to compare with, a config change is a change.
+    assert sorted(sum(batches(network.plan(root, changed=changed)), [])) == ["gloucester-ma", "salem-ma"]
+    # A new town's config is a change, whatever it holds.
+    new = root / "towns" / "nashua-nh" / "config"
+    new.mkdir(parents=True)
+    (new / "nashua.toml").write_text('[runs]\ndaily = "aws"\n')
+    assert batches(network.plan(root, changed=["towns/nashua-nh/config/nashua.toml"], since=since)) \
+        == [["nashua-nh"]]
 
 
 @pytest.fixture(autouse=True)
@@ -2542,3 +2610,22 @@ def test_busy_again_leaves_out_the_steps_that_follow_on():
     assert network.all_busy([busy, summarized, {"name": "Write digest subject", "ok": True}], named)
     assert not network.all_busy([{**busy, "ok": True, "error_kind": None}, summarized], named)
     assert not network.all_busy([summarized], ("Summarize agendas",))
+
+
+def test_the_plan_command_takes_since_and_prints_the_build_inputs(tmp_path, monkeypatch, capsys):
+    root = make_root(tmp_path)
+    salem = root / "towns" / "salem-ma" / "config" / "salem.toml"
+    salem.write_text('[town]\nname = "Salem"\n')
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    salem.write_text('[town]\nname = "Salem"\n\n[runs]\ndaily = "aws"\n')
+    changed = tmp_path / "changed.txt"
+    changed.write_text("towns/salem-ma/config/salem.toml\n.github/workflows/coverage.yml\n")
+    monkeypatch.setattr(sys, "argv", ["network", "plan", "--root", str(root), "--changed", str(changed),
+                                      "--since", "HEAD"])
+    assert network.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"include": []}
+    monkeypatch.setattr(sys, "argv", ["network", "build-inputs"])
+    assert network.main() == 0
+    assert capsys.readouterr().out.split() == network.build_inputs()

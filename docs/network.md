@@ -27,7 +27,7 @@ A town in its own repository has no layers and is read as before. A town folder 
 PUBLICK_TOWN_DIR=towns/<town>-<state> python -m pipeline.config show
 ```
 
-A change to `defaults/network.toml` rebuilds every town in the network's run, and one to `defaults/states/<st>.toml` that state's towns (`pipeline/network.py`, `changed_towns`).
+Only a change to what a town's build reads rebuilds it in the network's run (`pipeline/network.py`, `changed_towns`; `python -m pipeline.network build-inputs` lists them): `engine-version`, anything under `defaults/` and the daily worker (`workers/daily-town.sh`, `workers/daily_aws.py`) rebuild every town, `defaults/states/<st>.toml` that state's towns, and a town's own folder, less its `data/`, that town. A town config changed in its `[runs]` table alone rebuilds nothing (`plan --since`). Anything else, the workflows under `.github/` among them, touches no town.
 
 ## Serving many sites from one bucket
 
