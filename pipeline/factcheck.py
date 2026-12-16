@@ -779,6 +779,8 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         problems += item_action_problems(record, doc, meeting_date, pages)
         problems += item_section_problems(record, doc, pages)
         problems += comment_problems(record, doc, meeting_date)
+    # Text that writes about the document the model was given, not about the meeting (input_problems()).
+    problems += input_problems(record, kind)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
     hard = [p for p in problems if p["kind"] not in NOTED and p["field"] not in ("decision_titles", "short_headline")]
@@ -2464,13 +2466,69 @@ def sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])", text or "") if s]
 
 
+# A summary's text that writes about what the model was given, not about the meeting: "No agenda for this meeting
+# appears in the document provided." (Boston's Retirement Board, 2026-12-22, whose agenda was the city's memo of
+# its 2026 meeting dates), "The document is a memo listing ...", "this PDF", "the attached file", "the details aren't
+# in the transcript.". A reader sees no document "provided" to anyone, so the sentence reads as a broken page. It
+# happens wherever a town posts something else as a meeting's only file (a schedule, a cancellation notice, a cover
+# letter), so it's caught by its words, not by reading pages. Not words about a meeting's own papers: "documents
+# provided by the developer", "the text of the ordinance", "the document retention policy" (a noun after
+# "document"), "the transcript of the hearing".
+_INPUT = r"(?:document|pdf|transcript)"
+ABOUT_INPUT = re.compile(
+    # "the document provided", "the text given", "this PDF attached": not "documents provided by the applicant".
+    r"(?i)\b(?:the|this|these)\s+(?:document|text|pdf|file|transcript|input|excerpt|material)s?\s+(?:you\s+)?"
+    r"(?:provided|given|supplied|attached|uploaded|shared|sent|submitted)\b"
+    r"(?!\s+(?:by|to|for|from|with|under|in|on|at|of|as|during|before|after)\b)"
+    # "the provided document", "the attached text", "the supplied file".
+    r"|\b(?:the|this|these)\s+(?:provided|uploaded|supplied|given)\s+(?:document|text|pdf|file|transcript|input|material)s?\b"
+    # "this PDF", "the PDF": a meeting's papers are its agenda, minutes, plans or memo, never named by their format.
+    r"|\b(?:this|the)\s+pdf\b"
+    # "The document is a memo ...", "The transcript doesn't say ...": the document itself as a sentence's subject.
+    rf"|(?:^|[.;:!?]\s+|,\s+(?:but|and|so)\s+)(?:the|this)\s+{_INPUT}\s+(?:is|isn't|does|doesn't|contains|lists|"
+    r"appears|seems|shows|only|gives|says|provides|includes|describes|consists|covers|mentions|presents|refers|"
+    r"outlines|lacks|has\s+no|does\s+not)\b"
+    # "... isn't in the document.", "... from this transcript,": the document as where something is or isn't.
+    rf"|\b(?:in|from|within)\s+(?:the|this)\s+{_INPUT}(?=\s*(?:[.,;:!?]|$))"
+    # "No agenda ... appears", "no agenda was provided": what the model was given, said of its input.
+    r"|\bno\s+agenda\b[^.;]{0,40}?\b(?:appears|is\s+(?:given|provided|included|shown|found|attached)|"
+    r"was\s+(?:given|provided|included|found|attached))\b")
+
+
+def about_input(text: str) -> str | None:
+    """The words in a summary's text that write about what the model was given (ABOUT_INPUT), or None."""
+    m = ABOUT_INPUT.search(text or "")
+    return m.group(0).strip(" .,;:!?") if m else None
+
+
+def input_problems(record: dict, kind: str) -> list[dict]:
+    """Each headline, short headline, sentence of the summary, item or decision of a summary that writes about the
+    document the model was given rather than about the meeting (about_input()): kind "input", never only noted, and
+    hidden wherever the summary was checked, and wherever it wasn't (shown()), as it needs no document to find. Each
+    sentence of the summary is its own ("what": the sentence), so the others are shown."""
+    problems = []
+    for field in (*FIELDS.get(kind, ()), "short_headline", "decision_titles"):
+        value = record.get(field)
+        if not value:
+            continue
+        if isinstance(value, list):
+            problems += [{"field": field, "entry": i + 1, "kind": "input", "what": words}
+                         for i, text in enumerate(value) if isinstance(text, str) and (words := about_input(text))]
+        elif field == "summary":
+            problems += [{"field": field, "kind": "input", "what": s} for s in sentences(value) if about_input(s)]
+        elif isinstance(value, str) and (words := about_input(value)):
+            problems.append({"field": field, "kind": "input", "what": words})
+    return problems
+
+
 def hides(fc: dict, p: dict) -> bool:
     """Whether a problem keeps its entry, or its headline or summary, off the site (shown()): one found
     against the document's full text that isn't only noted. A decision's title is shown without its own. A short
-    headline with one isn't shown wherever it was checked, as a title isn't (check())."""
+    headline with one isn't shown wherever it was checked, as a title isn't (check()). Text that writes about the
+    model's input ("input", input_problems()) isn't shown however the summary was checked: it needs no document."""
     if p["kind"] in NOTED or p["field"] == "decision_titles":
         return False
-    return fc["result"] == "failed" or p["field"] == "short_headline"
+    return fc["result"] == "failed" or p["field"] == "short_headline" or p["kind"] == "input"
 
 
 def shown(display: dict | None, record: dict | None, kind: str, lang: str | None = None) -> dict | None:
@@ -2497,13 +2555,18 @@ def shown(display: dict | None, record: dict | None, kind: str, lang: str | None
     - an agenda's comment (how to comment in writing or remotely) keeps only the parts the check found in the agenda
       (comment_shown()).
     Weaker checks (scanned pages, a transcription) hide nothing else: what they can't find may be
-    on a page they can't read."""
-    if not display or not record or not record.get("fact_check"):
+    on a page they can't read. Nor does no check at all, but for text that writes about the model's input
+    (input_problems()), which is found here, in a summary checked before it was looked for too, and never shown."""
+    about = input_problems(record, kind) if display and record else []
+    if not display or not record or (not record.get("fact_check") and not about):
         # An item's action, and how to comment, are shown only where the agenda's words for them were found.
         unchecked = ("item_actions", "item_sections", "comment")
         return ({k: v for k, v in display.items() if k not in unchecked} if display and any(k in display for k in unchecked)
                 else display)
-    fc = record["fact_check"]
+    fc = record.get("fact_check") or {"source": "none", "result": "unchecked", "problems": []}
+    had = {(p["field"], p.get("entry"), p["what"]) for p in fc["problems"] if p["kind"] == "input"}
+    if new := [p for p in about if (p["field"], p.get("entry"), p["what"]) not in had]:
+        fc = {**fc, "problems": fc["problems"] + new}
     out = dict(display)
     english = (lang == "en") if lang else (display is record or display.get("headline") == record.get("headline"))
     lang = "en" if english else lang or i18n.language()

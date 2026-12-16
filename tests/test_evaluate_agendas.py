@@ -179,3 +179,34 @@ def test_an_items_consent_section_graded_as_the_page_would_show_it():
                                     0.01, None, [CONSENT_AGENDA])
     assert [r["consent"]["status"] for r in judged["expected"]] == ["missed", "missed", "right"]
     assert evaluate_agendas.report([judged])[1]
+
+
+SCHEDULE = {"name": "boston-retirement", "items": [],
+            "not_agenda": {"says": "(?i)schedule|meeting dates|not an agenda"}}
+MEMO = "RE: MEETING DATES & STANDARD AGENDA FOR CY26\nWednesday, December 16, 2026\nConvene Meeting\n"
+
+
+def test_a_summary_about_what_the_model_was_given_fails_the_run():
+    """A headline that writes about the document provided fails the run though the page leaves it out; a file that
+    isn't an agenda is reported by whether the headline shown says what it is."""
+    bad = {"headline": "No agenda for this meeting appears in the document provided.", "short_headline": "",
+           "summary": "The document is a memo listing meeting dates.", "start_time": "", "location": "", "items": []}
+    judged = evaluate_agendas.judge(SCHEDULE, bad, 0.01, None, [MEMO])
+    assert [p["field"] for p in judged["about_input"]] == ["headline", "summary"]
+    assert judged["not_agenda"] == {"headline": "", "says": False}
+    text, failed = evaluate_agendas.report([judged])
+    assert failed and "**about its input**" in text and "**does not say**" in text
+    good = {**bad, "headline": "The city posted its 2026 meeting schedule here, not an agenda.",
+            "summary": "Meetings start at 9:00 a.m."}
+    judged = evaluate_agendas.judge(SCHEDULE, good, 0.01, None, [MEMO])
+    assert judged["about_input"] == [] and judged["not_agenda"]["says"]
+    text, failed = evaluate_agendas.report([judged])
+    assert not failed and "files that aren't agendas whose headline says so: 1 of 1" in text
+
+
+def test_the_sets_not_agenda_patterns_compile():
+    documents = json.loads(evaluate_agendas.SET.read_text(encoding="utf-8"))["documents"]
+    marked = [d for d in documents if "not_agenda" in d]
+    assert marked
+    for d in marked:
+        re.compile(d["not_agenda"]["says"])

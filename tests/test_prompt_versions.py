@@ -50,16 +50,19 @@ PROMPTS = {
 # (summarize.document_is_data()) was added to the agenda, minutes, recording, and transcription prompts without a bump:
 # it changes nothing for a document that gives the model no instructions, so what they made stays rather than all
 # made again.
+# So was the summary rule against writing about what the model was given ("the document provided") and on a file that
+# isn't the meeting's agenda or minutes (summarize.SUMMARY_RULES), to the agenda, minutes and recording prompts: the
+# site leaves such text out of the summaries already made (pipeline/factcheck.py input_problems()), so they stay.
 PINNED = {
     # Version 9's wording (only an item given "continued" says it's moved) changed before any release had it: nothing was
     # made with the earlier wording.
     # The short headline's limit (version 11 of agendas, 7 of minutes and recordings) changed from 62 characters to 56
     # before any release had it: nothing was made with the earlier wording.
-    "summary of an agenda (summarize.KINDS)": (13, "1e1a6d89e1d71e3c"),
+    "summary of an agenda (summarize.KINDS)": (13, "89409c7c7b9446a8"),
     # The line on a finding that carried and lets a change go ahead (approved) was added to minutes and recordings without a
     # bump: such a finding given other, as before, still reads true, so those summaries stay rather than all made again.
-    "summary of minutes (summarize.KINDS)": (7, "3bbaf4bad9a0c338"),
-    "summary of a recording's transcript (summarize.KINDS)": (7, "6f5db143812b7070"),
+    "summary of minutes (summarize.KINDS)": (7, "32888ed21403c98a"),
+    "summary of a recording's transcript (summarize.KINDS)": (7, "4a61ce5f7dec4c10"),
     "transcription (summarize.TRANSCRIBE)": (1, "23045e656c054c81"),
     "translation (translate.VERSION)": (8, "f06ed605563e3f18"),
     # The town's glossary added to the drafting prompt (2026-10-16) without a bump: it only adds words, and

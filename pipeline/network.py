@@ -1721,12 +1721,14 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
     how many were read with when kept ("read": read_at, which records from before it lack), and of
     those read in the last READ_DAYS, how many ("read_recently") and how many failed
     ("read_failures_recently"): a share that jumps when a library update fails every document of
-    a kind (read_failure_jump())."""
+    a kind (read_failure_jump()); and how many write about the document the model was given rather than about
+    the meeting ("about_input": factcheck.input_problems(), "No agenda appears in the document provided"), checked
+    or not, whose words the site leaves out."""
     # Imported here, as listings is in activity(): factcheck needs the readers' packages.
     from pipeline import factcheck
     counts = {"summaries": 0, "ok": 0, "failed": 0, "weak": 0, "unchecked": 0, "not_yet": 0,
               "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0,
-              "read": 0, "read_recently": 0, "read_failures_recently": 0}
+              "read": 0, "read_recently": 0, "read_failures_recently": 0, "about_input": 0}
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
     for path in sorted((data / "summaries").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -1739,6 +1741,7 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
         if read_since(record.get("read_at"), since):
             counts["read_recently"] += 1
             counts["read_failures_recently"] += bool(record.get("read_failures"))
+        counts["about_input"] += bool(factcheck.input_problems(record, factcheck.kind_of(record)))
         fc = record.get("fact_check")
         if not fc:
             counts["not_yet"] += 1

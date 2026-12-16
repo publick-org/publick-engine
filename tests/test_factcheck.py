@@ -2193,3 +2193,84 @@ def test_a_short_quote_has_no_first_word_to_slip():
     located = factcheck.Located("All right. Hearing no consensus here. Then the board moved on to the next item.", factcheck.SLIPS)
     assert not located.find("Um, hearing no consensus here.")
     assert located.find("Um, then the board moved on to the next item.")
+
+
+# Boston's Retirement Board's agenda of 2026-12-22 was the city's memo of the board's 2026 meeting dates.
+SCHEDULE_MEMO = """TO: CITY CLERK
+FROM: EXECUTIVE OFFICER
+RE: MEETING DATES & STANDARD AGENDA FOR CY26
+Please know that Boston Retirement Board meetings shall take place in the Board Room, Room 816, and commence at 9:00 a.m.:
+Wednesday, January 21, 2026
+Wednesday, December 16, 2026
+The standard administrative session agenda is as follows:
+Convene Meeting (Introduction of Members & Guests)
+Outstanding/Ongoing Investment Issues
+"""
+
+
+def test_text_about_what_the_model_was_given_is_found_by_its_words():
+    about = [
+        "No agenda for this meeting appears in the document provided.",
+        "The document is a memo listing 2026 meeting dates and a standard agenda.",
+        "This PDF lists the board's meeting dates.",
+        "The details of the vote aren't in the transcript.",
+        "Based on the provided text, the board meets monthly.",
+        "No agenda was provided for this meeting.",
+        "The text given doesn't list any items.",
+        "Dates are listed, but the transcript doesn't say who voted.",
+    ]
+    for text in about:
+        assert factcheck.about_input(text), text
+    meeting = [
+        "The city posted its 2026 meeting schedule here, not an agenda.",
+        "Reviewed the documents provided by the developer for 12 Elm Street.",
+        "Adopted the document retention policy.",
+        "The text of the zoning amendment was read into the record.",
+        "Approved the transcript of the March 4 hearing.",
+        "Votes on the CY27 operating budget, an audit services RFP, and a real estate search.",
+        "Public hearing on the Housing Production Plan; the plan is posted as a PDF on the city's website.",
+        "No agenda items were taken up after the vote.",
+        "Text amendments to the sign bylaw.",
+    ]
+    for text in meeting:
+        assert factcheck.about_input(text) is None, text
+
+
+def test_a_summary_about_its_input_isnt_shown_checked_or_not():
+    """The Boston headline was shown though its summary's check failed: the check hides only an entry with a problem
+    of its own, and "No agenda ... in the document provided" has no number or name to fail. It's found by its words
+    now, in a summary checked before it was looked for, and in one never checked."""
+    record = {"kind": "agenda", "headline": "No agenda for this meeting appears in the document provided.",
+              "short_headline": "No agenda in the document provided",
+              "summary": "The document is a memo listing 2026 meeting dates and a standard agenda. Meetings start at 9:00 a.m.",
+              "items": ["Investment issues", "Items from the text provided"]}
+    for fc in (None, {"version": factcheck.VERSION, "source": "pdf", "result": "failed",
+                      "problems": [{"field": "summary", "kind": "date", "what": "December 22, 2026"}]},
+               {"version": factcheck.VERSION, "source": "ai", "result": "ok", "problems": []}):
+        saved = {**record, **({"fact_check": fc} if fc else {})}
+        shown = factcheck.shown(saved, saved, "agenda")
+        assert shown["headline"] == "" and shown["short_headline"] == ""
+        assert shown["summary"] == "Meetings start at 9:00 a.m."
+        assert shown["items"] == ["Investment issues"] and shown["not_shown"] == 1
+    # A translation leaves out the same headline and item, and its summary whole, whose sentences can't be matched.
+    spanish = {"headline": "No aparece ninguna agenda en el documento.", "short_headline": "Sin agenda",
+               "summary": "El documento es un memorando.", "items": ["Inversiones", "Puntos del texto"]}
+    shown = factcheck.shown(spanish, record, "agenda", "es")
+    assert shown["headline"] == "" and shown["summary"] == "" and shown["items"] == ["Inversiones"]
+    # A summary that writes about the meeting is shown as it was.
+    fine = {"kind": "agenda", "headline": "The city posted its 2026 meeting schedule here, not an agenda.",
+            "summary": "", "items": []}
+    assert factcheck.shown(fine, fine, "agenda") is fine
+
+
+def test_the_check_fails_a_summary_about_its_input():
+    record = {"kind": "agenda", "headline": "No agenda for this meeting appears in the document provided.",
+              "summary": "The document is a memo listing 2026 meeting dates and a standard agenda.", "items": []}
+    fc = factcheck.check(record, "agenda", [SCHEDULE_MEMO])
+    assert fc["result"] == "failed"
+    assert {(p["field"], p["kind"]) for p in fc["problems"]} == {("headline", "input"), ("summary", "input")}
+    # Found once, though shown() looks again.
+    shown = factcheck.shown({**record, "fact_check": fc}, {**record, "fact_check": fc}, "agenda")
+    assert shown["headline"] == shown["summary"] == ""
+    assert factcheck.check({**record, "headline": "The city posted its 2026 meeting schedule here, not an agenda.",
+                            "summary": "Meetings are on Wednesdays at 9:00 a.m."}, "agenda", [SCHEDULE_MEMO])["result"] == "ok"

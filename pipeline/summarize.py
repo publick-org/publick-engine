@@ -138,7 +138,10 @@ SUMMARY_RULES = """Summary rules:
 - Write the way a local reporter writes a brief: say what happened, in the words residents use. Vary how sentences start; don't open each one with "The board", "Members", or "Also".
 - Don't say what didn't happen (such as "No votes were taken" or "The meeting was informational") unless the board was expected to act and didn't.
 - Name at most three things in a row. For more, give the most important ones, or a count ("approved six permits").
-- The summary adds what the headline leaves out. Don't say again what the headline says."""
+- The summary adds what the headline leaves out. Don't say again what the headline says.
+- Write about the meeting and what the town posted, never about what you were given: no "the document provided", "the text", "this PDF", or "the transcript". Where what the town posted for this meeting isn't its agenda or minutes (a schedule of the year's meeting dates, a cancellation notice, a cover letter), the headline says what it is, as a resident would read it (for example "The city posted its 2026 meeting schedule here, not an agenda."), and the summary gives what it says about this meeting, if anything."""
+# The last rule above was added without bumping the kinds' versions: summaries already made stay, and the site leaves
+# out any of their text that writes about its input (pipeline/factcheck.py input_problems()). New summaries get it.
 
 # What each decision of minutes or a recording is about, for the past meetings page to filter by
 # (pipeline/build_site.py TOPIC_NAMES says each one).
